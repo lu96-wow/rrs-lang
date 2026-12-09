@@ -1,25 +1,30 @@
-# 04 · `rt` 方言与宿主
+# 07 · `rt` 方言
 
 > `rt` = Scheme 语法 + C 内存模型：没有 GC、没有闭包、没有延续；只有栈、`ptr`、标量、layout struct。
-> 它是**写运行时（分配器、段管理、GC）的语言**，也是唯一的宿主接口层。
+> **`rt` 的目标是 Scheme 运行时本身**：分配器、GC、段/栈管理、syscall stub、需要精确控制寄存器的 vasm 块。
+> 实例/栈/地址空间模型见 `10`；依赖实现才能定的部分见 `T4`。
 
 ---
 
 ## 1. `rt` 是什么
 
+### 1.1 形态
+
 | 项 | 内容 |
 |---|---|
-| 形态 | **静态符号库**，不是模块。无 `require`/`provide`。**R2** |
+| 形态 | **模块 profile**：有显式 `provide` / `require`（`12`）；无运行期模块系统、无动态加载；**R2** |
 | ABI | **与 `scheme` 完全相同**（caller 建帧、栈传参、`SFP[0]` 返回）。**R1** |
 | 栈 | 与 `scheme` **共用分段栈**；机器栈 `sp` 为预留 |
 | 闭包 | 无语言级闭包；函数是 `code` 块，可被包成 `closure` |
 | 控制 | `while` / `return` / `trap`；无 capture/prompt 语法 |
 | GC | 不参与；`rt` 只提供分配器与 GC 本身 |
-| 符号 | `rt.*`（函数）、`d.*`（数据）；code 块与常量池不暴露符号 |
+| 符号 | 模块级绑定是 module symbol（`12 §3`）；运行时内部仍可用 `rt.*`（函数）/`d.*`（数据） |
 
 **R2** 无重定位：地址全部由 link 文件给出，`la` 用 PC-relative ⇒ 镜像 ≤ ±2 GiB。
 
-**为什么要统一 ABI**：若 `rt` 用标准 ABI，则每次跨界调用都要 marshal 参数到 `a0-a7`、管理溢出区、为每个原语生成 stub、`trap` 还要丢弃机器栈。统一之后跨界就是普通调用，这些成本全部归零（`06`）。
+`rt` 的模块级 `define-var` / `define-fun` 产生 module-symbol struct：变量的 `type` 是 τ 对应的 `type` struct，函数的 `type.kind` 是 `procedure`；跨模块引用必须经 `require`（`12 §5`）。`rt` 的内部运行时符号（如 `rt.init`、`d.prompt-stack`）不属于用户模块命名空间，可用固定符号表示。
+
+**为什么要统一 ABI**：若 `rt` 用标准 ABI，则每次跨界调用都要 marshal 参数到 `a0-a7`、管理溢出区、为每个原语生成 stub、`trap` 还要丢弃机器栈。统一之后跨界就是普通调用，这些成本全部归零（`rejected`）。
 
 ---
 
@@ -31,9 +36,13 @@
     | ptr                  ; 原始地址，槽类 raw
     | val                  ; tagged word，槽类 value（受 GC 扫描）
     | bool | unit | never
-    | (struct S)
+    | (struct <label-chain>)
     | (array τ n)
 ```
+
+**内部表示**：所有 `τ` 都是 `12 §3.2` 的 `type` struct（labels + kind + size/align/gc + info），不是符号标签。上面的语法只是表面写法；解析后 `b64` 等内置类型变成 interned `type` struct，`(struct S)` 变成带 `(path S)` label chain 的 nominal `type`。
+
+- 表面类型写 `(struct S)`；模块解析后，用户类型用 type label chain 表示，即 `(struct (path S))`，避免不同模块的同名 `S` 碰撞（`12 §3.2`）。内置类型名（`b64` 等）仍在 `initial-env`，不是 module symbol。
 
 - 没有 `any`：不可动态分派、不可对 `val` 做算术。
 - `val` 是与 `b64` **严格区分**的类型：`b64` 是 raw 标量，`val` 是可能持有 GC 指针的 tagged word。旧设计把两者混为 `b64`，GC 无法正确处理。
@@ -74,8 +83,8 @@
 (set! (τ name) expr)
 ```
 
-- `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块的定义区（连续声明序列的起始位置）。
-- `define-fun`：静态函数，`name` 不是一等值，不能传递或存储。formals 与返回类型显式。
+- `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块的定义区（连续声明序列的起始位置）。模块级名字生成 module-symbol，其 `type` 是 τ 对应的 `type` struct。
+- `define-fun`：静态函数，`name` 不是一等值，不能传递或存储。formals 与返回类型显式。模块级名字生成 `module-symbol`，其 `type.kind = 'procedure`，`params`/`result` 来自声明。
 - `lambda`：**只允许作为 `define-fun` 的 RHS**。不存在用户可见的 lambda 值，不逃逸、不捕获自由变量。
 - `set!`：左值必须是显式类型的变量，`expr` 类型必须等于 `τ`。
 
@@ -105,7 +114,7 @@
 
 - `while`：`(while cond body ...)`，`cond` 必须是 `bool`。
 - `return`：从**最内层 `define-fun`** 返回；`if`/`begin`/`while` 不捕获它。
-- `trap`：不可恢复错误，类型 `never`；实现见 `§7.3`。
+- `trap`：不可恢复错误，类型 `never`；实现见 `04 §7.5`。
 - 定值检查：任何变量在读取前，必须在所有控制流路径上已由 `init` 或 `set!` 初始化。
 - `unit` 是无值类型（`set!`/`while`/`memcpy` 等语句类原语的结果）：不能存储、不能作操作数。
 - `never` 吸收：`join(τ, never) = τ`；`begin` 的非末项为 `never` 时其后不可达但仍须类型正确；函数体为 `never` 时与声明返回类型无关。
@@ -122,7 +131,7 @@
 ```
 
 - 字段类型：标量、`ptr`、嵌套 `struct`、`array`。**禁止 `val`**（保持 raw 布局）。
-- 两种形式都产生 `(struct S)`；区别只在布局是否由编译器推导。
+- 两种形式都产生 nominal `type` struct（`kind = 'struct`，`labels = (path S)`，`info = struct-info`）；区别只在布局是否由编译器推导。模块级 `struct`/`layout-struct` 同时产生 `space = 'type` 的 module symbol（`12 §3`）。
 - 自动布局按顺序自然对齐；显式布局的 `off`/`size`/`align` 全部由使用者给出，编译器校验不一致即报错。
 
 ### 4.2 访问
@@ -135,7 +144,7 @@
 (sizeof S) (alignof S) (offsetof S name)   ; 编译期常量
 ```
 
-- `field-ref` **不返回** struct / array：§5.1 禁止按值传/返 struct，若它返回 struct 值就会同时产生"按值读"与"无法赋值"两种矛盾。嵌套字段一律用 `field-addr` 继续深入。
+- `field-ref` **不返回** struct / array：§4.3 禁止按值传/返 struct，若它返回 struct 值就会同时产生"按值读"与"无法赋值"两种矛盾。嵌套字段一律用 `field-addr` 继续深入。
 - 类型检查边界：`field-ref`/`field-addr` 需要在使用点重写 `S`，而 `(& x)` 与 `ptr` 抹掉了 struct 类型，因此**不做基址类型的交叉校验**。`struct` 的价值在布局与类型闭包，不在访问校验。
 
 ### 4.3 传参与返回
@@ -160,7 +169,7 @@
 
 ### 4.5 与 Scheme struct 的边界
 
-Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`rt` 只能在一个**无分配区**（§6.3）里用 `(unsafe-borrow v)` + `object-as-layout` 观察其 raw 字段。
+Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`rt` 只能在一个**无分配区**（06 §1.3）里用 `(unsafe-borrow v)` + `object-as-layout` 观察其 raw 字段。
 
 ---
 
@@ -222,128 +231,3 @@ vasm 降到物理指令后逐条计算读写集合，与 vasm 声明的 uses/def
 
 ---
 
-## 6. primitives
-
-### 6.1 分类
-
-| 类 | 例子 | 实现位置 |
-|---|---|---|
-| 值操作原语 | `car` / `vector-ref` / `+` | `scheme` 侧（内联序列或 scheme code 块） |
-| 运行时原语 | `alloc` / `gc` / `stack.overflow` / `memcpy` / `syscall` | `rt` 侧（本文 §3–§5） |
-
-**R5** 原语就是 `code` 块；包一层 `closure` 即为一等值（`(map car lst)` 无需额外机制），**不存在 stub 层**。
-
-### 6.2 签名表
-
-记 `Int = {b8,b16,b32,b64,s8,s16,s32,s64}`。
-
-```text
-;; 算术（τ ∈ Int）
-+ - * / rem neg band bor bxor bnot : (τ, τ) → τ / (τ) → τ
-shl shr sar                        : (τ, b64) → τ
-;; 比较
-= != < <= > >=                     : (τ, τ) → bool     ; 含 ptr 的地址序
-;; 布尔
-land lor : (bool, bool) → bool      lnot : (bool) → bool
-;; 内存
-load  : (size, ptr, off) → τ        ; size ∈ {1,2,4,8} 决定 τ
-store : (size, ptr, off, τ) → unit
-memset/memcpy : (ptr, …, b64) → unit
-ptr-add/ptr-sub : (ptr, b64) → ptr   ptr-diff : (ptr, ptr) → s64
-ptr-null : () → ptr                  ptr-null? : (ptr) → bool
-;; struct / array / 地址
-field-ref/field-addr/index-ref/index-addr      sizeof/alignof/offsetof/array-bytes
-(& x) : (τ) → ptr
-;; 转换与归属
-truncate zext sext bitcast ptr->b64 b64->ptr  (the τ expr)
-;; 跨界（编译期内联的极小操作，见 §7）
-make-foreign : (ptr) → val     foreign? : (val) → bool
-foreign-ptr  : (val) → ptr     value-tag : (val) → b8
-;; 仅 with-no-alloc 内（§6.3）
-unsafe-borrow : (val) → ptr    object-as-layout / layout-as-object : (ptr, S) → ptr
-;; 控制
-trap : (b64) → never
-```
-
-`/` 或 `rem` 的除数为 0 时 `trap`。v1 不提供显式溢出检查。
-
-### 6.3 无分配区
-
-`rt` 要看 scheme 对象的字段（GC 扫描、写屏障）时必须解引用 tagged word：
-
-```
-(with-no-alloc body ...)          ; P0′：仅 boot 代码
-(unsafe-borrow v : val) -> ptr    ; 仅在本区内合法
-```
-
-**R6** 块内不得出现 safepoint（分配）——**编译期检查**。因此块内 GC 不可能运行，所有对象地址稳定，解出的 `ptr` 有效，且不需要登记根。借出的 `ptr` 不得逃出块。
-
-无运行时状态：没有 `gc-inhibit` 计数，分配器也没有 trap 路径。
-
----
-
-## 7. 跨界
-
-### 7.1 就是普通调用
-
-统一 ABI 之后，`scheme → rt` 与 `scheme → scheme` 是同一条序列（`03 §3`）。**零 marshaling、零 stub**。
-
-### 7.2 类型映射与转换
-
-| 来源 | 目标 | 转换 | 指令 |
-|---|---|---|---|
-| `value` | `val` | 同一个 word | **0** |
-| `val` | `value` | 同一个 word | **0** |
-| `value`（立即数） | `b64` | 同 word（rt 不解释 tag） | **0** |
-| `value`（外来指针） | `ptr` | `foreign-ptr`：去 tag | 1（`andi`） |
-| `ptr`（8 字节对齐非 0） | `val` | `make-foreign`：打 tag | 1（`ori`） |
-| `value` / `val` | `ptr` | **禁止**（GC 指针不得进 raw） | — |
-
-外来指针编码见 `02 §1`。空指针用 `#f`，不用 tag `100`；未对齐地址不能走该编码（应传 `(base, offset)` 对）。
-
-**生命周期**：`static`（rodata/data/bss）或 `owner-tied`（块由 immobile 的 scheme 对象拥有，视图随 owner 可达）。v1 不做运行时寿命校验，违反即悬空指针。
-
-### 7.3 trap
-
-`trap` 截断到最近 prompt 并把 code 交给 handler（`03 §7.5`）；无 prompt → `rt.exit`。不重置 `sp`。
-
----
-
-## 8. 镜像与 boot
-
-### 8.1 布局
-
-```
-[text]    rt 代码 + scheme code（都是 code 块）
-[rodata]  常量池、code 描述符、layout 描述符、只读表
-[data]    d.* 数据符号、模块全局槽区、运行时状态
-[bss]     未初始化数据
-```
-
-段不在镜像里，启动时分配。没有重定位。
-
-### 8.2 初始化顺序
-
-```
-_start
-  ├─ 建立 d.c-stack-top（sp 的预留值，v1 不使用）
-  ├─ rt.init      分配首段、初始化段头、ap/lim、prompt-stack=0
-  ├─ scheme.init  为一等原语创建 closure（若被引用）
-  └─ 模块体 → rt.exit
-```
-
-**R7** 顺序不可交换：`rt.init` 必须先让 `seg`/`slim`/`ap`/`lim` 合法。
-
-### 8.3 运行时状态全局
-
-| 符号 | 内容 |
-|---|---|
-| `d.c-stack-top` | `sp` 的预留值（v1 不用） |
-| `d.prompt-stack` | prompt 链根 |
-| `d.globals` | 模块全局槽区 |
-
----
-
-## 9. 本文的不变量
-
-R1–R8 定义在 `README §5`。

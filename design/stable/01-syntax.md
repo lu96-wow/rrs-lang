@@ -1,7 +1,8 @@
 # 01 · 前端：文本 → core-expr
 
 > 覆盖 reader、scope/绑定、卫生宏、core form、`module`、静态展开、parse。
-> 不涉及：内存布局（`02`）、调用约定（`03`）、运行期原语（`04`）。
+> **模块符号、provide/require、value/type/macro 命名空间见 `12`**；本文只保留与展开器直接相关的接口。
+> 不涉及：值表示（`02`）、帧与段（`03`）、调用约定（`04`）、原语（`06`）。
 
 ---
 
@@ -9,7 +10,7 @@
 
 **做**：文本 → syntax（含精确 srcloc）；scope 集与绑定表；卫生宏；core form 展开；`module` 边界与两遍模块体；静态变量展开与纯表达式折叠；到 `core-expr` 的边界。
 
-**不做**：require/provide（`rt` 是符号库，见 `04 §1`）；内部定义、`letrec-values`、`case-lambda`、`with-continuation-mark`、多 phase；优化、指令选择、寄存器分配。
+**不做**：模块图与 provide/require 的导出/导入语义（见 `12`；本文只保留接口）；内部定义、`letrec-values`、`case-lambda`、`with-continuation-mark`、多 phase；优化、指令选择、寄存器分配。
 
 ---
 
@@ -31,7 +32,7 @@
 | `syntax-e` | 返回 `e`（原子 / pair / vector），不复制 |
 | `identifier?` | `(and (syntax? x) (symbol? (syntax-e x)))` |
 | `syntax->datum` | 递归压平 |
-| `datum->syntax(ctx, d)` | 以 `ctx` 的 scopes 与 srcloc 重建整棵树 |
+| `datum->syntax(ctx, d)` | `d` 中已有 syntax 原样保留；非 syntax 节点用 `ctx` 的 scopes/srcloc/props 包装；`ctx = #f` 时用空 scope set、`#f` srcloc、空 props（Racket 语义） |
 | `syntax->list` | proper list 或 `#f` |
 | `syntax-srcloc` / `syntax-property(-set)` | 读 srcloc / 属性哈希（至少 `'origin`） |
 
@@ -58,39 +59,40 @@
 ```racket
 (struct scope (id kind table))    ; kind: 'module | 'local | 'macro
 (struct binding (kind payload))
-;; 'variable    payload = key（局部：唯一 fixnum/gensym；模块级：(module-path . sym)）
-;; 'transformer payload = procedure
+;; 'variable    payload = key（局部：唯一 fixnum/gensym；模块级：module symbol）
+;; 'transformer payload = procedure（模块级为 (macro-symbol . procedure)）
+;; 'type        payload = type module symbol + type-decl
 ;; 'core-form   payload = tag
 ;; 'primitive   payload = prim-id      ; 见 04 §6
 ```
 
-`scope.table : phase → sym → {scope-set → binding}`。
+`scope.table : phase → space → sym → {scope-set → binding}`；`space ∈ {value, type, macro}`（`12 §4`）。
 core form 与 P1 原语**不在** scope 表中，而在 `initial-env`。
 
 ### 3.3 添加绑定
 
 ```
-add-binding!(scopes, sym, b, phase)
+add-binding!(scopes, space, sym, b, phase)
   sc = scope-set-max scopes        ; 关键：挂在最大 scope
-  sc.table[phase][sym][scopes] = b
+  sc.table[phase][space][sym][scopes] = b
 ```
 
 挂载在 max scope 使解析只需遍历标识符携带的少数几个 scope，且遮蔽由子集关系表达、无需删除旧绑定。
 
-**同一 `{phase, sym, scopes}` 已存在绑定时报重复定义**（不得静默覆盖）。
+**同一 `{phase, space, sym, scopes}` 已存在绑定时报重复定义**（不得静默覆盖）。
 
 ### 3.4 resolve（最大子集）
 
 ```
-resolve(id, phase):
+resolve(id, phase, space):
   id-sc = scopes(id)
-  cands = { (bset . b) | sc ∈ id-sc, (bset . b) ∈ sc.table[phase][syntax-e id], bset ⊆ id-sc }
-  cands = ∅  → initial-env[phase][sym]           ; 可能为 #f
+  cands = { (bset . b) | sc ∈ id-sc, (bset . b) ∈ sc.table[phase][space][syntax-e id], bset ⊆ id-sc }
+  cands = ∅  → initial-env[phase][space][sym]    ; 可能为 #f
   唯一最大 bset → 对应 b
   否则          → 'ambiguous（报错）
 ```
 
-**S3** 第 1 层只用子集关系；第 2 层只在第 1 层无候选时查询 `initial-env`。不采用最近 scope 优先、multi-scope 或回退。
+**S3** 第 1 层只用子集关系；第 2 层只在第 1 层无候选时查询 `initial-env`。不采用最近 scope 优先、multi-scope 或回退。`space` 的选择见 `12 §4`：head 先查 macro，再查 value；类型位置查 type。
 
 ### 3.5 标识符相等
 
@@ -195,9 +197,13 @@ resolve(s, phase)  add-binding!(scopes, sym, b, phase)
 syntax? identifier? syntax-e syntax->datum syntax->list
 syntax-srcloc syntax-property syntax-property-set datum->syntax
 free-identifier=? bound-identifier=?
-syntax-local-introduce(s)        ; 一次引入 scope flip
+syntax-local-introduce(s)        ; 翻转当前全部 introduction scope
+syntax-local-context()           ; 当前上下文：'expression | 'module | 'top-level
+syntax-local-phase-level()       ; 当前 phase
 syntax-local-value(id, phase)    ; 取 transformer 的编译期值
-generate-temporaries(ids) local-expand(id, ctx) raise-syntax-error(who, msg, stx)
+generate-temporaries(ids)
+local-expand(id, ctx)            ; ctx: ectx | 'expression | 'module | 'top-level
+raise-syntax-error(who, msg, stx)
 ```
 
 **S9** P1 之外不存在编译器内置的语法知识。`define`、`let`、`cond`、`syntax-case`、`syntax-rules` 全部由 P1 与 core form 组装。
@@ -219,7 +225,6 @@ generate-temporaries(ids) local-expand(id, ctx) raise-syntax-error(who, msg, stx
 ---
 
 ## 8. core forms（`scheme` profile，13 个）
-
 ```
 module
 #%define-values  #%define-syntaxes  begin-for-syntax
@@ -246,17 +251,22 @@ if  begin  lambda  set!
 | `lambda` | `(lambda (id ...) expr ...)` | 新建 local scope 加于 formals 与 body；v1 formals 为 proper identifier list，body 内无 define |
 | `set!` | `(set! id expr)` | `id` 必须解析到 variable |
 
+`provide` / `require` / `layout-bind` 是**模块协议形式**，不是表达式 core form；它们只在 `context = 'module` 的顶层合法，由 `12` 的模块展开器处理。`scheme` 的表达式 core form 仍是上表 13 个（**S9**）。
+
 ### 8.1 `module`
 
-1. 要求 `context = 'top`；读取 `path`（符号，不解析）与 `lang`（`rt` 或 `scheme`，未知 profile 报错）。
-2. `msc ← new-scope('module')`；对 `body ...` 整棵树 `add-scope(msc)`。
-3. `ctx' = ctx[context := 'module, module := (module-ctx path msc)]`。
-4. **第一遍**（`only-immediate? = #t`）：逐 form 反复展开头部直到得到 core form 或非定义表达式；按 profile 登记定义（`scheme`：`#%define-values`；`rt`：`define-var`/`define-fun`），`#%define-syntaxes` 就地求值安装，`begin` 展平到同层，`begin-for-syntax` 在 phase 1 处理，其余保留为模块体表达式。
-5. **第二遍**：在登记完成的 `ctx'` 中完整展开所有 RHS 与表达式。
-6. 输出 `(module path lang form** ...)`。
+1. 要求 `context = 'top`；读取 `path`（符号，不解析）与 `lang`（`rt`、`scheme` 或 `image-map`，未知 profile 报错）。`image-map` 是编译期 profile，见 `11 §2`；它只被展开，不进入 parse。
+2. 运行期 module 先按 `12 §2.1` 建依赖图：`require` 必须是字面顶层形式，provider 先展开；循环/未知 path 报错。
+3. `msc ← new-scope('module')`；对 `body ...` 整棵树 `add-scope(msc)`。
+4. `ctx' = ctx[context := 'module, module := (module-ctx path msc)]`。
+5. **第一遍**（`only-immediate? = #t`）：先安装 `require` 导入（value/type/macro，`12 §5`）；逐 form 反复展开头部直到得到 core form 或非定义表达式；按 profile 登记定义（`scheme`：`#%define-values`；`rt`：`define-var`/`define-fun`），`#%define-syntaxes` 就地求值安装，`begin` 展平到同层，`begin-for-syntax` 在 phase 1 处理，其余保留为模块体表达式。
+6. **第二遍**：在登记完成的 `ctx'` 中完整展开所有 RHS 与表达式；处理 `provide` 生成导出签名；处理 `layout-bind` 记录到 link（`12 §5`/§6）。
+7. 输出 `(module path lang form** ...)`。
 
 - 模块体内不得再出现 `module`（v1 不支持嵌套）。
 - `lang` 只选择 profile，不存在 language 提供的模块体协议。
+- `provide`/`require`/`layout-bind` 是模块协议形式，不是表达式 core form；`provide`/`require` 必须字面顶层，`layout-bind` 在展开后顶层。
+- `image-map` profile 的 `region`/`place`/`symbol` 是 profile 专属 core form，参数不递归展开；它们不属于 `scheme` 的 13 个 core form（**S9**）。该 module 由 `11` 的 image-map 层消费，不产生 `core-expr`。
 
 ---
 
@@ -268,6 +278,8 @@ if  begin  lambda  set!
 unit := (module path lang form ...)
 form := (#%define-values (id) expr) | (#%define-syntaxes (id ...) expr)
       | (begin-for-syntax form ...) | expr
+;; provide / require / layout-bind 已在模块展开期消费，不进入 form**；
+;; id 是模块级 key（module symbol）或局部 key。
 expr := (#%app expr expr ...) | (#%datum . d) | (#%top . id)
       | (quote d) | (quote-syntax s)
       | (if expr expr [expr]) | (begin expr ...) | (lambda (id ...) expr ...)
@@ -290,13 +302,13 @@ expr := (#%app expr expr ...) | (#%datum . d) | (#%top . id)
 (struct closure-expr    (code free-refs))
 (struct global-expr     (sym))
 (struct global-set-expr (sym rhs))
-(struct prim-app-expr   (prim rands))         ; 运行期原语（04 §6）
+(struct prim-app-expr   (prim rands))         ; 运行期原语（06 §1）
 (struct quote-expr      (datum))
 (struct var-ref-expr    (key))
 ;; top-ref-expr 保留给 v1 之外的顶层环境，v1 不产生
 ```
 
-`core-expr` 不含用户 `id`，只有 `key`；`prim-app-expr` 的 `prim` 是原语标识而非用户名字。
+`core-expr` 不含用户 `id`，只有 `key`；模块级 `key` 是 module symbol（`12 §3`），局部 `key` 是唯一 fixnum/gensym。`prim-app-expr` 的 `prim` 是原语标识而非用户名字。`global-expr` / `global-set-expr` / `code-expr.name` 使用 module symbol；链接器按其中的 binding label chain 建表。
 
 ### 9.3 parse 契约
 
@@ -305,7 +317,7 @@ parse : syntax × ectx → core-expr
 ```
 
 - 前置条件：输入已完全展开（head 只可能是 core form 或变量）。
-- 遇 identifier：`resolve` 一次取 `key`；解析到 transformer 属内部错误。
+- 遇 identifier：`resolve(id, phase, space)` 一次取 `key`；模块级 `key` 是 module symbol，局部是 fixnum/gensym；解析到 transformer 属内部错误。`space` 选择见 `12 §4`。
 - `quote-syntax` 仅 phase 1；`#%define-syntaxes` / `begin-for-syntax` 已在展开期消费，**不产生 core-expr**。
 - **S7** parse 不修改 scope、不调用展开器。
 

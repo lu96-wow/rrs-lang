@@ -1,6 +1,6 @@
-# 03 · 控制轴：调用、返回、跨段、延续
+# 04 · 控制轴：调用、返回、跨段、延续
 
-> 回答"东西怎么流动"。内存布局见 `02`。
+> 回答"东西怎么流动"。帧与段的**布局**见 `03`；堆与对象见 `05`。
 > 模型来自 **Chez Scheme**：分段栈 + caller 建帧 + 跳转代替 `call`/`ret` + 栈上传参 + 段底 underflow。
 
 ---
@@ -15,8 +15,8 @@
 | `s8` | `slim` | 段上限（`sfp + frame-size <= slim`） | ✔ |
 | `s7` | `seg` | 当前段基址 | ✔（返回、遍历） |
 
-- **C2** 其余全部是 scratch（`t0`–`t6`、`a0`–`a7`、`s0`–`s6`）；**没有 callee-saved 的 scratch**。与 `02 §5` 一致：活值只在两次 safepoint 之间占寄存器。
-- 这五个寄存器由 `scheme` 与 `rt` 共同维护（**R1**）；`asm` 块接触它们必须用 `(fixed-reg vreg preg)` 显式声明（`04 §5`）。
+- **C2** 其余全部是 scratch（`t0`–`t6`、`a0`–`a7`、`s0`–`s6`）；**没有 callee-saved 的 scratch**。与 `03 §2` 一致：活值只在两次 safepoint 之间占寄存器。
+- 这五个寄存器由 `scheme` 与 `rt` 共同维护（**R1**）；`asm` 块接触它们必须用 `(fixed-reg vreg preg)` 显式声明（`07 §5`）。
 - **C1** 机器栈 `sp` 与 `ra` 在 v1 **不使用**：`rt.init` 把 `sp` 置为一块有效区域，仅为将来 FFI / 中断预留。
 
 ---
@@ -25,7 +25,7 @@
 
 ### 2.1 帧头
 
-见 `02 §3.1`：`SFP[0]` 返回地址、`SFP[1]` layout 指针、`SFP[2]` 父帧段内偏移（`0` = 段内最老帧）。
+见 `03 §1.1`：`SFP[0]` 返回地址、`SFP[1]` layout 指针、`SFP[2]` 父帧段内偏移（`0` = 段内最老帧）。
 
 ### 2.2 `code` 描述符（rodata）
 
@@ -40,7 +40,7 @@ name         ptr   调试
 
 ### 2.3 闭包
 
-见 `02 §4.2`：`{ header, desc-ptr, free... }`。
+见 `05 §1.4`：`{ header, desc-ptr, free... }`。
 
 ---
 
@@ -81,7 +81,7 @@ name         ptr   调试
 
 **C4** 四条指令；`seg` 是永不 spill 的固定寄存器，`add` 无依赖停顿。**调用者不做任何恢复**。
 
-这 1 条 `add` 是段内偏移编码的固定开销，换来 resume 的零重定位（§8）。绝对帧指针方案已否决（`06`）。
+这 1 条 `add` 是段内偏移编码的固定开销，换来 resume 的零重定位（§7.3）。绝对帧指针方案已否决（`rejected`）。
 
 ---
 
@@ -104,7 +104,7 @@ name         ptr   调试
 
 ### 6.1 段头
 
-见 `02 §6.1`（64 字节，含内嵌 underflow 记录），首帧在 `seg + 64`。
+见 `03 §3.1`（64 字节，含内嵌 underflow 记录），首帧在 `seg + 64`。
 
 ### 6.2 段底
 
@@ -132,7 +132,7 @@ name         ptr   调试
   r    = mem[h+40]      ; 返回地址
   n    = mem[h+0]       ; 父段基址
   seg  = n
-  slim = n + mem[n+8]
+  slim = n + mem[n+16]
   sfp  = n + p
   jr   r
 ```
@@ -170,7 +170,7 @@ continuation := { header, prompt-mark, seg-chain, top-off, resume-addr }
 
 ### 7.3 resume
 
-按 `02 §8.3` 把冻结链从最老到最新逐段复制进活跃栈，`mem[new+0] = new_base_{i-1}`（`link` 改成父段新基址），然后 `sfp = new_top + top-off`，`jr resume-addr`。
+按 `05 §3.3` 把冻结链从最老到最新逐段复制进活跃栈，`mem[new+0] = new_base_{i-1}`（`link` 改成父段新基址），然后 `sfp = new_top + top-off`，`jr resume-addr`。
 
 **C10** 纯字节拷贝、零重定位、不遍历帧。多 shot：每次从冻结链复制，冻结链不变。
 
@@ -195,7 +195,7 @@ prompt 是独立记录，不是段边界：边界是 `(段, sfp)` 对，两者�
 
 - 截断到最近 prompt，把 code 交给 handler（**C11**）；无 prompt → 退出。
 - 不重置 `sp`、不丢弃任何栈（两世界的帧都在分段栈上，被截断时同等对待）。
-- 策略（转成 `raise` / abort / 退出）见 `05`。
+- 策略（转成 `raise` / abort / 退出）见 `T1`。
 
 ---
 
@@ -203,12 +203,12 @@ prompt 是独立记录，不是段边界：边界是 `(段, sfp)` 对，两者�
 
 | 接缝 | 内容 |
 |---|---|
-| safepoint | `#%app` 求值后、分配点、`resume`（`02 §5`）；此处活值全在槽 |
-| roots | 活跃段链 + 全局区 + rodata + prompt 栈（`02 §7.1`） |
+| safepoint | `#%app` 求值后、分配点、`resume`（`03 §2`）；此处活值全在槽 |
+| roots | 活跃段链 + 全局区 + rodata + prompt 栈（`05 §2.1`） |
 | GC 入口 | 普通 rt 函数，**直接读 `sfp`/`seg`/`ap`/`lim`/`slim`**，无参数 |
-| 段 | GC 不搬移、按段类型扫描（`02 §6.2`） |
+| 段 | GC 不搬移、按段类型扫描（`03 §3.2`） |
 
-GC **不得分配**（`04 §6.3`）：拷贝式 GC 必须用 Cheney 的 scan/alloc 指针。
+GC **不得分配**（`06 §1.4`）：拷贝式 GC 必须用 Cheney 的 scan/alloc 指针。
 
 ---
 

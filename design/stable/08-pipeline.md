@@ -1,0 +1,263 @@
+# 08 · 管道：core-expr、类型检查、槽分类、BIR、lowering
+
+> `07` 定义了 `rt` 的表面语法、类型集合与宿主接口。本文定义它**中间那一段**：
+> 表面 → core-expr → 类型检查 → 槽分类 → lower → BIR。
+>
+> `rt` 与 `scheme` 在此**收敛到同一个 `code` 形态与同一套 BIR**，差别只在类型系统与可用形式。
+
+---
+
+## 1. 位置
+
+```
+                ┌── scheme ──  surface → expand → parse → static ──┐
+                │                                                  ├→ 槽分类 → lower → BIR
+                └── rt ──────  surface → parse ────────→ typecheck ┘
+```
+
+| 阶段 | `scheme` | `rt` |
+|---|---|---|
+| 展开（宏、scope、卫生） | ✔ | ✔（复用同一套，绑定器语法不同） |
+| 静态展开与常量折叠 | ✔ | ✘ |
+| **类型检查** | ✘ | **✔**（本文 §3） |
+| 槽分类 | ✔（`02 §2`） | ✔（`02 §2` + **R3**） |
+| lower | 本文 §5 的 BIR | 同 |
+
+`rt` 复用前端的 scope / 绑定 / `resolve`（`01 §3`），因此名字到 `key` 的解析规则完全相同；差别只在绑定器写作 `(τ name)`。
+
+---
+
+## 2. core-expr
+
+```racket
+(struct rt-module      (path structs inits defs))
+;; structs : 所有 struct / layout-struct 声明，提升到模块级
+;; inits   : 模块体中的顶层表达式，按序执行一次（包装为 rt.__init）
+;; defs    : define-var / define-fun
+
+(struct define-var-expr  (type key init))            ; init 可为 #f
+(struct define-fun-expr  (key formals ret body))     ; formals = (listof (τ key))
+(struct assign-expr      (type key rhs))             ; set!
+(struct if-expr          (type test then else))      ; else 缺省为 unit 常量
+(struct while-expr       (type test body))
+(struct return-expr      (type value))               ; value 可为 #f（unit 函数）
+(struct begin-expr       (type exprs))               ; 块：前导 define-var 构成定义区
+(struct call-expr        (type target rands))        ; target = define-fun 的 module symbol（静态）
+(struct prim-app-expr    (type prim rands))          ; 04 §6.2
+(struct asm-expr         (type bind effects instrs))
+(struct trap-expr        (type code))
+(struct var-ref-expr     (type key))
+(struct unit-expr        (type))                     ; unit 字面量
+(struct literal-expr     (type datum))               ; 整数 / #t / #f
+```
+
+- 每个表达式节点有 `type` 字段，由 `parse` 置 `#f`、由 `typecheck` 填满。
+- **没有 lambda 表达式节点**：`lambda` 只出现在 `define-fun-expr` 的 RHS 位置，`parse` 直接把它折进 `define-fun-expr`。
+- **没有闭包、没有 first-class 函数**：`call-expr` 的 `target` 是编译期已知的 `define-fun` key。
+- 模块级 `key` 是 `module-symbol` struct `(labels space kind type)`（`12 §3`）；块内局部 `key` 仍是唯一 fixnum/gensym。导入绑定解析到原始 module-symbol，不产生新 key。
+- 模块体 = `structs` + `defs` + `inits`；`defs` 的顺序即本模块全局槽的初始化顺序。多个模块按 `12 §8` 的拓扑序初始化（provider 先于 dependent）。
+
+### 2.1 块与作用域
+
+`begin` 是一个块：
+
+- 前导的 `define-var` 序列构成**定义区**，其 `key` 的作用域限于该块；
+- 定义区之后不得再出现 `define-var`（`07 §3`）；
+- `let` 是它的糖：`(let (((τ x) e) ...) body)` → `(begin (define-var (τ x) e) ... body)`，`x` 由卫生机制产生新 `key`。
+
+**`define-fun` 只在模块级**，块内不能定义函数。这与"函数静态、无闭包"一致。
+
+---
+
+## 3. 类型检查
+
+**R9** `typecheck : rt-module → rt-module`，位于 parse 之后、槽分类之前，填满每个节点的 `type`，并检查定值。除 `IntVar` 的统一外不做任何推断。导入的类型/值带原始 module-symbol 的 `type` struct（`12 §3`）；跨模块类型相等按 type struct（nominal label chain / 结构），不按文本名。类型引用 `(struct (base Point))` 通过 `label-index-lookup-type` 查表（`12 §3.1`）。
+
+### 3.1 规则
+
+| 形式 | 规则 |
+|---|---|
+| 字面量整数 | `IntVar`；由上下文统一求解，未约束时默认 `s64`（`07 §2.2`） |
+| `#t`/`#f` | `bool` |
+| `var-ref` | 绑定处声明的类型 |
+| `assign` | `rhs` 类型必须等于 `key` 声明类型；结果 `unit` |
+| `if` | `test : bool`；`type = join(then, else)`；`else` 缺省为 `unit` |
+| `while` | `test : bool`；`body` 任意；结果 `unit` |
+| `return` | 有值：类型必须等于 `define-fun` 的返回类型；无值：返回类型必须是 `unit` |
+| `begin` | 非末项任意（丢弃）；结果 = 末项类型 |
+| `call` | `rands` 类型必须与 `define-fun` 的形参类型逐一相等；结果 = 其返回类型 |
+| `prim-app` | 按 `06 §1.2` 的签名表 |
+| `trap` | `never` |
+| `asm` | 由 `bind` 的 vreg 类型决定；`out` 变量类型必须与结果类型匹配 |
+
+`join`：`join(τ, τ) = τ`；`join(τ, never) = τ`；`join(never, never) = never`；否则类型错误。`never` 是每个类型的子类型（吸收规则见 `07 §3.2`）。
+
+### 3.2 `val` 的限制（**R4**）
+
+- 允许：赋值、传参、返回、`(value-tag v)`、无分配区内的 `(unsafe-borrow v)`。
+- 禁止：作为 `+ - * /`、比较、移位、`if`/`while` 的条件、`field-ref`/`index-ref` 的基址或下标、`struct` 字段类型、`array` 元素类型、`define-fun` 的返回类型以外的算术语境。
+- `val` 与 `b64`/`ptr` 之间**没有隐式转换**（**R3**）。
+
+### 3.3 定值检查
+
+**R10** 局部变量（帧槽）按前向数据流精确检查：
+
+```
+IN[b]  = ⋂ IN[pred]           ; 入口块 = ∅
+OUT[b] = IN[b] ∪ defs(b)
+读 key 要求 key ∈ IN[b]
+while：IN[body] = IN[while]（头），OUT[body] 回代到 IN[while] 求定点
+       ⇒ "只在循环体内被赋值"的变量在循环之后不成立
+return / trap：终止当前路径，不贡献给后继
+```
+
+**模块级变量**（全局槽）只做**顺序**检查，不跨函数：
+
+- `define-var` 带 `init` → 已定值；
+- 省略 `init` → 必须在模块体的定义区被无条件 `set!` 一次，否则读取即报错；被 `layout-bind` 钉到 `kind mmio` 的变量例外，视为外部初始化（`11 §3.7`）。
+- 函数体内对全局的读写**假定**调用者已按顺序完成初始化（C 语义）。跨函数的定值由程序员负责，编译器不检查。
+
+**`val` 槽的未初始化**由 `03 §1.4`（**M5**）兜住：prologue 把 value 区填 `undefined`，因此即使漏查也不会让 GC 读到垃圾。
+
+### 3.4 错误报告
+
+类型错误与定值错误一律带 `srcloc`（来自 reader）与出错节点的源码形态。**不做**隐式转换、整数提升、符号混合；不做类型推断（除 `IntVar` 的统一）。
+
+---
+
+## 4. 槽分类
+
+按 `02 §2.2` 的通用规则 + **R3**：
+
+| 静态类型 | 槽类别 | 说明 |
+|---|---|---|
+| `val` | `value` | tagged word，GC 按 tag 扫描 |
+| `ptr`、`b8..b64`、`s8..s64`、`bool` | `raw` | 不扫描 |
+| `unit` / `never` | 不占槽 | 无值 |
+| `(struct S)` / `(array τ n)` | `raw`，占 `sizeof` 字节 | 见 §4.1 |
+
+- 同一 `key` 若在不同路径上有多个写入，仍需 `join`；但 `rt` 的 `key` 有声明类型，因此结果恒等于声明类型对应的类别。
+- `rt` 没有装箱：没有 `boxed?`，`code-expr.free` 恒为空。
+
+### 4.1 聚合类型占位
+
+`struct` / `array` 局部变量**不是 8 字节槽**，而是在 raw 区内按 `align`/`sizeof` 预留一段：
+
+```
+raw 区 = 8 字节固定槽（按序） ‖ 聚合对象（各按 align 对齐后依次放置）
+```
+
+**R11** 聚合类型只占 raw 区、按 `align` 对齐；内含 `val` 是类型错误。
+
+- `layout` 的 `raw-n` 记 raw 区折算的 8 字节单元数（聚合按 `align(τ)` 补齐后计入），保证 `frame-size` 是 8 的倍数。
+- `layout` 另外带 **`slot-map : key → (region, offset, size)`**（`03 §1.3` 的 `param-slot[]` 是它在形参上的特化）。这是 lower 唯一需要的表。
+- GC 完全不扫描 raw 区，因此不需要知道聚合的内部布局（**R4** 已保证聚合内没有 GC 指针）。
+
+### 4.2 `&` 与地址稳定性
+
+`(& x)` 给出局部变量的 `ptr`。因为**段不移动**（**M14**），栈上地址在对象（段）生命期内稳定，所以 `&` 的结果跨 GC 有效。
+
+但 C 语义同样适用：把局部地址传给会保存它的被调方，是程序员的责任；帧销毁后该 `ptr` 悬空。
+
+---
+
+## 5. BIR（两 profile 的共同目标）
+
+```
+bir-module := (module globals code ...)
+code       := (code sym params layout fsize blocks)
+blocks     := (label: instr ...) ...
+operand    := slot | imm | global-sym | code-sym | label
+;; global-sym 是 module-symbol struct；模块级函数的 code-sym 是 module-symbol；
+;; 嵌套 lambda 的 code-sym 是编译器生成的 code symbol。slot 是帧内槽；label 是 code 内 label。
+```
+
+槽级、块结构、有 label 与 branch、**没有虚拟寄存器**（寄存器只在指令选择内部作短生命期 scratch）。
+
+| 指令 | 操作数 | 产出者 |
+|---|---|---|
+| `(const dst op)` | 立即数 / 符号 / label | 两方 |
+| `(mov dst src)` | | 两方 |
+| `(load size dst addr off)` / `(store size addr off src)` | `off : imm \| slot` | 两方 |
+| `(binop op dst a b)` / `(cmp cc dst a b)` | | 两方 |
+| `(jump l)` / `(br cc l)` / `(label l)` | | 两方 |
+| `(call sym new-frame)` / `(tailcall sym new-frame)` | 调用者已建好帧 | 两方 |
+| `(ret v?)` | | 两方 |
+| `(alloc dst size)` | 分配（safepoint） | 两方 |
+| `(box-new dst v)` / `(box-get dst b)` / `(box-set b v)` | | scheme |
+| `(closure dst code free…)` | 捕获模式来自 `free-entry` | scheme |
+| `(global-get dst sym)` / `(global-set sym v)` | | 两方 |
+| `(capture dst prompt)` / `(resume k v)` / `(prompt-push p h)` / `(prompt-pop)` | | scheme |
+| `(make-foreign dst p)` / `(foreign-ptr dst v)` | | 两方（编译期内联的 1 条指令） |
+| `(asm bind effects instr…)` | 直插 vasm 块 | rt |
+| `(trap code)` | `never` | 两方 |
+
+**R13**：BIR 是两个 profile 的唯一共同目标；两者都不能绕过它直接发机器码。
+
+### 5.1 safepoint 判定
+
+**safepoint = 任何可能分配的指令**：
+
+- `(alloc …)`；
+- `(call …)`，除非被调标记为 `nofree`（`rt.alloc`/`rt.gc` 之外、且其 body 内无 `alloc` 与 `call` 的纯运行时函数可标 `nofree`）；
+- `(capture …)` / `(resume …)`：按 `03 §2` 的第三处 safepoint。
+
+由此 **R6**（无分配区）在 BIR 上是**可判定**的：区内不得出现 safepoint 指令，一次线性扫描即可。
+
+`asm` 不是 safepoint：v1 的 vasm 没有 `call`/`alloc`（`07 §5.1`），因此不会触发 GC。**R14**。
+
+---
+
+## 6. lowering
+
+`lower : rt-module → bir-module`。
+
+| core-expr | 产出 |
+|---|---|
+| 模块级 `define-var` | 全局槽（key 为 module symbol）；`init` 在 `rt.__init` 中按序 `(global-set sym v)` |
+| 块级 `define-var` | `slot-map` 的槽；带 `init` 则一次 `mov`/`store` |
+| `define-fun` | 一个 `code`：`code-desc`（`entry`/`frame-size`/`layout-ptr`/`n-param`/`flags`/`name`）+ `layout`，均入 rodata |
+| `assign` | `(mov slot v)`；聚合/字段赋值走 `(store …)` |
+| `var-ref` | `(mov dst slot)`；全局 → `(global-get)` |
+| `if` | `(br)` + 两个 label，汇合于 join label |
+| `while` | 头 label + test + `(br)` + body + `(jump head)` + exit label |
+| `return` | `(ret v?)` → 返回序列（`04 §4`） |
+| `call` | 建帧 6 步（`04 §3`）后 `(jump entry)`；尾位置 → `(tailcall …)`（`04 §5`） |
+| `prim-app` | 按签名展开为 `binop`/`load`/`store`/`call rt.*` |
+| `asm` | 直插 `(asm …)`，`fixed-reg` 绑定 `s7`–`s11` |
+| `trap` | `(trap code)` |
+| `begin` | 顺序展开 |
+
+- **所有 `rt` 函数都产出 `code-desc` 与 `layout`**，因此它们是普通的 scheme 帧（**R8**、**R12**）。
+- 指令选择、寄存器分配、`sp`/`sfp` 的具体编码不在本文。
+
+### 6.1 与 `scheme` 的收敛点
+
+| 项 | `scheme` | `rt` | 是否共享 |
+|---|---|---|---|
+| 帧头、`layout`、段 | 同 | 同 | ✔ |
+| `code-desc` | 同 | 同 | ✔ |
+| 调用/返回/尾调用/溢出/下溢 | 同 | 同 | ✔ |
+| BIR | 同 | 同 | ✔ |
+| 槽类别规则 | 同（02 §2） | 同（+ 类型决定） | ✔ |
+| 值表示 | tagged word | `val` = tagged word | ✔ |
+| 类型系统 | 无 | 有 | ✘ |
+| 闭包 / box / 延续 / prompt | 有 | 无 | ✘ |
+| `asm` | 无 | 有 | ✘ |
+
+**R12**：`scheme` 的 `code` 与 `rt` 的 `code` 同构 —— 同一 `code-desc` 布局、同一 `layout`、同一帧约定。这是"同一个地址空间、同一套 ABI"的落地形式。
+
+---
+
+## 7. 本文新增的不变量
+
+已并入 `README §5`（R9–R14）：
+
+| ID | 不变量 |
+|---|---|
+| R9 | 类型检查在 parse 之后、槽分类之前；每个表达式有确定静态类型；除 `IntVar` 统一外不做推断 |
+| R10 | 局部定值按前向数据流精确检查（含 `while` 定点）；模块级定值只做顺序检查，不跨函数 |
+| R11 | 聚合类型（struct/array）只占 raw 区、按 `align` 对齐；内含 `val` 为类型错误 |
+| R12 | `rt` 的 `code` 与 `scheme` 的 `code` 同构（同一 `code-desc`/`layout`/帧约定） |
+| R13 | BIR 是两 profile 的唯一共同目标（槽级 + label/branch，无虚拟寄存器） |
+| R14 | `asm` 块不是 safepoint（v1 vasm 无 `call`/`alloc`） |

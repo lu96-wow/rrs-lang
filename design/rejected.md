@@ -1,4 +1,4 @@
-# 06 · 已否决的方向
+# 已否决的方向
 
 保留这份清单是为了**防止重开已论证过的讨论**。每条给出结论与一句理由；详细推演不再保留。
 
@@ -36,7 +36,7 @@
 | `rt` 用 `b64` 兼作"标量"与"tagged word" | GC 无法区分：当指针扫会误扫，不扫会漏扫。改用独立的 `val` 类型（槽类 `value`）。 |
 | "scheme 指针不给 rt，rt 指针可给 scheme"（方向不对称规则） | 该规则的前提是"rt 无法登记 GC 根"。统一 ABI 后 rt 帧由 `layout` 描述符描述，前提消失。改为"静态类型决定槽类别"。 |
 | `export-object` / `export-int` / `export-foreign` / `make-value` / `value-payload` | 每一个都能把 GC 指针变成 `ptr` 或伪造 tag。替换为类型映射（多为零指令）与 `with-no-alloc` 内的借用。 |
-| 用模块系统连接运行时（require/provide） | `rt` 是符号库，静态链接即可；`module path` 只作全局槽命名空间。 |
+| 用**运行期**模块系统连接运行时（动态 require/provide） | `rt`/`scheme` 的 provide/require 是编译期别名，静态链接即可；运行期模块表会引入加载顺序与重定位。 |
 
 ## 语法
 
@@ -49,7 +49,32 @@
 | 用宏模式匹配判定"声明位置" | 宏看不到 `ectx.context`，会把表达式位置的 `(τ x)` 也变成声明。由 profile 的模块体/块定义区扫描判定。 |
 | scope 的 lazy propagation（Racket 的做法） | 排除它是**有意识的取舍**：v1 接受"宏展开 O(树大小 × 嵌套深度)、每次 flip 全树复制"，以换取表示简单。这不是"已否决"，而是已知代价。 |
 
+## 模块
+
+| 方向 | 否决理由 |
+|---|---|
+| 用裸符号或 `(path . name)` 作为模块符号 | 丢失类型/种类信息；不同命名空间无法区分；跨模块同名易碰撞。 |
+| 隐式导出 / 默认 all-defined-out | 导出集合不可审计；依赖图与链接结果不稳定。 |
+| 运行期 module registry / 动态 require | 违反 **R2**；引入加载顺序与重定位。 |
+| 宏与类型共用命名空间 | 宏展开与类型检查互相遮蔽；provide/require 无法分别选择。 |
+| `layout-bind` 做成 provide/require | 它是链接指令，不是导出；导出会把“当前模块名字对象”错误传播到别的模块。 |
+| 跨模块按文本类型名匹配 | 两个模块的 `Point` 会碰撞；必须用 name object/type symbol。 |
+| 导入时复制新的模块符号 | 会产生重复全局槽、重复 code、链接歧义；必须别名原符号。 |
+
+## 布局
+
+| 方向 | 否决理由 |
+|---|---|
+| 用普通宏在展开期算布局 | 宏看不到 section 大小、跨 module 顺序与全局约束。 |
+| 没有 image-map 时使用隐式默认布局 | 程序必须携带布局；隐式默认会让地址来源不可审计，也违反“布局是程序的一部分”。 |
+| 把 image-map 做成运行期 module | 布局是编译期常量；运行期模块会引入初始化顺序和全局槽。 |
+| 允许运行期重定位 | 违反 **R2**；也破坏多实例共享 code/rodata。 |
+| 用 hash 表顺序或文件系统顺序决定放置 | 违反 **S10/L3** 的确定性。 |
+| 每个实例一份不同的编译期布局 | 违反 **N1/R2**；实例差异应由页表和运行时策略解决。 |
+| 在 `mexpr` 里放完整 Scheme | 会重新引入求值、分配、GC 与阶段问题；复杂逻辑用宏生成声明。 |
+| 布局符号前向引用/两遍符号解析 | v1 保持单遍、可预测；需要时用宏重排声明。 |
+
 ## v1 明确不做
 
-内部定义、`letrec-values`、`case-lambda`、`with-continuation-mark`、`require`/`provide`、多 phase、变参、`apply`、浮点（待定）、`let-syntax`（待定）。
+内部定义、`letrec-values`、`case-lambda`、`with-continuation-mark`、多 phase、变参、`apply`、浮点（待定）、`let-syntax`（待定）。`provide`/`require` 已由 `12` 确定为模块协议形式，不属于此列。
 一律**不得**通过临时增加 core form 实现。
