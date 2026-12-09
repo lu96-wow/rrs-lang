@@ -1,0 +1,490 @@
+   Link: Index (index)
+   Link: Search (search)
+   Link: Legalizer (next)
+   Link: Resources (previous)
+   [ ] [ ]
+   Hide navigation sidebar
+   Hide table of contents sidebar
+   Toggle site navigation sidebar
+   LLVM
+   Toggle Light / Dark / Auto color theme
+   Toggle table of contents sidebar
+   Logo
+   LLVM
+   _____________________
+     • Frequently Asked Questions (FAQ)
+     • The LLVM Lexicon
+     • Getting Started/Tutorials [ ]
+       Toggle navigation of Getting Started/Tutorials
+          • Architecture & Platform Information for Compiler Writers
+          • Performance Tips for Frontend Authors
+          • Getting Started with the LLVM System
+          • Getting Started with the LLVM System using Microsoft Visual
+            Studio
+          • LLVM Programmer’s Manual
+          • Debugging LLVM
+          • LLVM Tutorial: Table of Contents [ ]
+            Toggle navigation of LLVM Tutorial: Table of Contents
+               • My First Language Frontend with LLVM Tutorial
+               • 1. Kaleidoscope: Kaleidoscope Introduction and the Lexer
+               • 2. Kaleidoscope: Implementing a Parser and AST
+               • 3. Kaleidoscope: Code generation to LLVM IR
+               • 4. Kaleidoscope: Adding JIT and Optimizer Support
+               • 5. Kaleidoscope: Extending the Language: Control Flow
+               • 6. Kaleidoscope: Extending the Language: User-defined
+                 Operators
+               • 7. Kaleidoscope: Extending the Language: Mutable Variables
+               • 8. Kaleidoscope: Compiling to Object Code
+               • 9. Kaleidoscope: Adding Debug Information
+               • 10. Kaleidoscope: Conclusion and other useful LLVM tidbits
+               • 1. Building a JIT: Starting out with KaleidoscopeJIT
+               • 2. Building a JIT: Adding Optimizations – An introduction to
+                 ORC Layers
+               • 3. Building a JIT: Per-function Lazy Compilation
+               • 4. Building a JIT: Extreme Laziness - Using LazyReexports to
+                 JIT from ASTs
+          • MyFirstTypoFix
+     • Reference [ ]
+       Toggle navigation of Reference
+          • How To Use Attributes
+          • LLVM Command Guide [ ]
+            Toggle navigation of LLVM Command Guide
+               • FileCheck - Flexible pattern matching file verifier
+               • clang-tblgen - Description to C++ Code for Clang
+               • dsymutil - manipulate archived DWARF debug symbol files
+               • lit - LLVM Integrated Tester
+               • llc - LLVM static compiler
+               • lldb-tblgen - Description to C++ Code for LLDB
+               • lli - directly execute programs from LLVM bitcode
+               • llubi - LLVM UB-aware Interpreter
+               • llvm-addr2line - a drop-in replacement for addr2line
+               • llvm-ar - LLVM archiver
+               • llvm-as - LLVM assembler
+               • llvm-bcanalyzer - LLVM bitcode analyzer
+               • llvm-calc-occupancy - AMDGPU occupancy calculator
+               • llvm-cgdata - LLVM CodeGen Data Tool
+               • llvm-config - Print LLVM compilation options
+               • llvm-cov - emit coverage information
+               • llvm-cxxfilt - LLVM symbol name demangler
+               • llvm-cxxmap - Mangled name remapping tool
+               • llvm-debuginfo-analyzer - Print a logical representation of
+                 low-level debug information.
+               • llvm-diff - LLVM structural ‘diff’
+               • llvm-dis - LLVM disassembler
+               • llvm-dwarfdump - dump and verify DWARF debug information
+               • llvm-dwarfutil - A tool to copy and manipulate debug info
+               • llvm-exegesis - LLVM Machine Instruction Benchmark
+               • llvm-extract - extract a function from an LLVM module
+               • llvm-extract-bundle-entry - extract an offload bundle entry
+               • llvm-gsymutil - GSYM dumping, searching and creating utility
+               • llvm-ifs - shared object stubbing tool
+               • llvm-install-name-tool - LLVM tool for manipulating
+                 install-names and rpaths
+               • llvm-ir2vec - IR2Vec and MIR2Vec Embedding Generation Tool
+               • llvm-lib - LLVM lib.exe compatible library tool
+               • llvm-libtool-darwin - LLVM tool for creating libraries for
+                 Darwin
+               • llvm-link - LLVM bitcode linker
+               • llvm-lipo - LLVM tool for manipulating universal binaries
+               • llvm-locstats - calculate statistics on DWARF debug location
+               • llvm-mc - LLVM Machine Code Playground
+               • llvm-mca - LLVM Machine Code Analyzer
+               • llvm-nm - list LLVM bitcode and object file’s symbol table
+               • llvm-objcopy - object copying and editing tool
+               • llvm-objdump - LLVM’s object file dumper
+               • llvm-offload-binary - LLVM Offload Binary Packager
+               • llvm-opt-report - generate optimization report from YAML
+               • llvm-otool - Mach-O dumping tool
+               • llvm-pdbutil - PDB File forensics and diagnostics
+               • llvm-profdata - Profile data tool
+               • llvm-profgen - LLVM SPGO profile generation tool
+               • llvm-ranlib - generates an archive index
+               • llvm-readelf - GNU-style LLVM Object Reader
+               • llvm-readobj - LLVM Object Reader
+               • llvm-reduce - LLVM automatic testcase reducer.
+               • llvm-remarkutil - Remark utility
+               • llvm-size - print size information
+               • llvm-stress - generate random .ll files
+               • llvm-strings - print strings
+               • llvm-strip - object stripping tool
+               • llvm-symbolizer - convert addresses into source code
+                 locations
+               • llvm-tblgen - Target Description to C++ Code for LLVM
+               • llvm-test-mustache-spec - LLVM tool to test Mustache library
+                 compliance
+               • llvm-tli-checker - TargetLibraryInfo vs library checker
+               • mlir-tblgen - Description to C++ Code for MLIR
+               • opt - LLVM optimizer
+               • tblgen - Description to C++ Code
+          • Using -opt-bisect-limit to debug optimization errors
+          • Symbolizer Markup Format
+          • The PDB File Format [ ]
+            Toggle navigation of The PDB File Format
+               • The MSF File Format
+               • The PDB Info Stream (aka the PDB Stream)
+               • The PDB TPI and IPI Streams
+               • The PDB DBI (Debug Info) Stream
+               • The Module Information Stream
+               • The PDB Public Symbol Stream
+               • The PDB Global Symbol Stream
+               • The PDB Serialized Hash Table Format
+               • Introduction
+               • On-Disk Format
+               • Present and Deleted Bit Vectors
+               • CodeView Symbol Records
+               • CodeView Type Records
+          • Garbage Collection with LLVM
+          • Garbage Collection Safepoints in LLVM
+          • libFuzzer – a library for coverage-guided fuzz testing.
+          • Fuzzing LLVM libraries and tools
+          • LLVM Language Reference Manual
+          • LLVM IR Undefined Behavior (UB) Manual
+          • Design and Usage of the InAlloca Attribute
+          • LLVM Bitcode File Format
+          • Machine IR (MIR) Format Reference Manual
+          • Global Instruction Selection [ ]
+            Toggle navigation of Global Instruction Selection
+               • Generic Machine IR
+               • Generic Opcodes
+               • MIR Patterns in TableGen
+               • Core Pipeline
+               • Porting GlobalISel to A New Target
+               • Resources
+               • IRTranslator
+               • Legalizer
+               • RegBankSelect
+               • InstructionSelect
+               • Known Bits Analysis
+          • Convergent Operation Semantics
+          • LLVM Testing Infrastructure Guide [ ]
+            Toggle navigation of LLVM Testing Infrastructure Guide
+               • test-suite Guide
+          • GWP-ASan
+          • XRay Instrumentation
+          • Debugging with XRay
+          • FaultMaps and implicit checks
+          • LLVM Atomic Instructions and Concurrency Guide
+          • Exception Handling in LLVM
+          • LLVM Extensions [ ]
+            Toggle navigation of LLVM Extensions
+          • Aligned Instruction Bundling
+          • How to set up LLVM-style RTTI for your class hierarchy
+          • LLVM Block Frequency Terminology
+          • LLVM Branch Weight Metadata
+          • The Often Misunderstood GEP Instruction
+          • Scudo Hardened Allocator
+          • Memory Model Relaxation Annotations
+          • MemTagSanitizer
+          • Dependence Graphs in LLVM
+          • Speculative Load Hardening
+          • Segmented Stacks in LLVM
+          • LLVM’s Optional Rich Disassembly Output
+          • Stack maps and patch points in LLVM
+          • Coroutines in LLVM
+          • Pointer Authentication
+          • YAML I/O
+          • Convergence And Uniformity
+          • Machine Learning - Guided Optimization (MLGO)
+          • Content Addressable Storage
+          • LLVM CI Best Practices
+          • LLVM GitHub Actions Runners
+          • LLVM AI Tool Use Policy
+          • .llvm.callgraph Section Layout
+          • LLVM Interface Export Annotations
+          • LLVM PC Sections Metadata
+          • LLVM Qualification Group
+          • LLVM Security Response Group
+          • LLVM Security Group Transparency Reports
+          • System Library
+          • Code Transformation Metadata
+          • Type Metadata
+          • XRay Flight Data Recorder Trace Format
+     • User Guides [ ]
+       Toggle navigation of User Guides
+          • How To Build On ARM
+          • How To Build Clang and LLVM with Profile-Guided Optimizations
+          • How to cross-compile Clang/LLVM using Clang/LLVM
+          • LLVM Code Coverage Mapping Format
+          • Control Flow Verification Tool Design Document
+          • Building a Distribution of LLVM
+          • Building LLVM with CMake
+          • A guide to Dockerfiles for building LLVM
+          • Support Library
+          • Advanced Build Configurations
+          • Writing an LLVM Pass
+          • Writing an LLVM Pass (legacy PM version)
+          • LLVM’s Analysis and Transform Passes [ ]
+            Toggle navigation of LLVM’s Analysis and Transform Passes
+               • KernelInfo
+               • Loop Fusion in LLVM
+          • Stack Safety Analysis
+          • MergeFunctions pass, how it works
+          • LLVM Alias Analysis Infrastructure
+          • MemorySSA
+          • MemPGO: Profile-Guided Memory Optimization for LLVM
+          • LLVM Loop Terminology (and Canonical Forms)
+          • LLVM Cycle Terminology
+          • Auto-Vectorization in LLVM [ ]
+            Toggle navigation of Auto-Vectorization in LLVM
+               • Vectorization Plan
+               • The Sandbox Vectorizer
+          • LLVM Link Time Optimization: Design and Implementation
+          • DTLTO [ ]
+            Toggle navigation of DTLTO
+          • The LLVM gold plugin
+          • Remarks
+          • Source Level Debugging with LLVM [ ]
+            Toggle navigation of Source Level Debugging with LLVM
+               • Debug Info Assignment Tracking
+          • How to Update Debug Info: A Guide for LLVM Pass Authors
+          • How to Update Unicode Tables
+          • The LLVM Instrumentor Pass
+          • Instruction referencing for debug info
+          • Debug info migration: From intrinsics to records
+          • Key Instructions debug info in LLVM and Clang
+          • Dynamic Debugging
+          • Future work
+          • Instrumentation Profile Format
+          • InstCombine contributor guide
+          • Writing an LLVM Backend [ ]
+            Toggle navigation of Writing an LLVM Backend
+               • How To Use Instruction Mappings
+          • The LLVM Target-Independent Code Generator
+          • TableGen Overview [ ]
+            Toggle navigation of TableGen Overview
+               • TableGen BackEnds
+               • 1 TableGen Backend Developer’s Guide
+               • 1 TableGen Programmer’s Reference
+          • MCJIT Design and Implementation
+          • ORC Design and Implementation
+          • JITLink and ORC’s ObjectLinkingLayer
+          • Debugging JIT-ed Code
+          • CommandLine 2.0 Library Manual
+          • Extending LLVM: Adding instructions, intrinsics, types, etc.
+          • How To Add A Constrained Floating-Point Intrinsic
+          • How to build Windows Itanium applications.
+          • How to Cross Compile Compiler-rt Builtins For Arm
+          • Using ARM NEON instructions in big-endian mode
+          • Support for AArch64 Scalable Matrix Extension in LLVM
+          • Compiling CUDA with clang
+          • User Guide for NVPTX Back-end
+          • User Guide for AMDGPU Backend [ ]
+            Toggle navigation of User Guide for AMDGPU Backend
+               • Syntax of AMDGPU Instruction Modifiers
+               • Syntax of AMDGPU Instruction Operands
+               • AMDGPU Instruction Syntax
+               • AMDGPU Instructions Notation
+               • DWARF Extensions For Heterogeneous Debugging
+               • Allow Location Descriptions on the DWARF Expression Stack
+               • Developer Guideline for AMDGPU
+          • AMDGPU Asynchronous Operations
+          • AMDGPU DMA Operations
+          • AMDGPU Execution Synchronization
+          • AMDGPU Memory Model
+          • User Guide for SPIR-V Target [ ]
+            Toggle navigation of User Guide for SPIR-V Target
+          • User Guide for the DirectX Target [ ]
+            Toggle navigation of User Guide for the DirectX Target
+               • DirectX Container [ ]
+                 Toggle navigation of DirectX Container
+               • Architecture and Design of DXIL Support in LLVM [ ]
+                 Toggle navigation of Architecture and Design of DXIL Support
+                 in LLVM
+               • Specification of DXIL Operations using TableGen
+                 Representation
+               • DXIL Resource Handling [ ]
+                 Toggle navigation of DXIL Resource Handling
+               • Root Signatures [ ]
+                 Toggle navigation of Root Signatures
+               • Semantic Signatures
+          • User Guide for RISC-V Target
+          • RISC-V Vector Extension
+          • Scheduling Information for RISC-V VCIX Instructions
+          • Sandbox IR: A transactional layer over LLVM IR
+          • Telemetry framework in LLVM [ ]
+            Toggle navigation of Telemetry framework in LLVM
+          • Lightweight Fault Isolation (LFI) in LLVM
+          • LLVM Admin Tasks
+          • Benchmarking tips
+          • CMake Primer
+          • LLVM Community Code of Conduct
+          • FatLTO
+          • LLVM GitHub User Guide
+          • Markdown Quickstart Template
+          • Misexpect
+          • Opaque Pointers
+          • Using the New Pass Manager
+          • LLVM CoC Incident Reporting Guide
+          • Response Guide
+          • TableGen Fundamentals
+          • yaml2obj
+     • Discourse Migration Guide
+     • Getting Involved [ ]
+       Toggle navigation of Getting Involved
+          • Contributing to LLVM
+          • LLVM Developer Policy
+          • LLVM Code-Review Policy and Practices
+          • LLVM Community Support Policy
+          • Sphinx Quickstart Template
+          • How to submit an LLVM bug report
+          • LLVM Bug Life Cycle
+          • LLVM Coding Standards
+          • Bisecting LLVM code
+          • Policies on git repositories
+          • Creating an LLVM Project
+          • How To Release LLVM To The Public
+          • How To Validate a New Release
+          • How To Add Your Build Configuration To LLVM Buildbot
+            Infrastructure
+          • LLVM 24.0.0git Release Notes
+          • How to start LLVM Social in your town
+          • Moving LLVM Projects to GitHub
+          • Test-Suite Extensions
+          • Variable Names Plan
+          • Vector Predication Roadmap
+     • Request For Comment (RFC) process
+     • Project Governance
+   Back to top
+   Edit this page
+   Toggle Light / Dark / Auto color theme
+   Toggle table of contents sidebar
+
+                                 IRTranslator#
+
+   This pass translates the input LLVM-IR Function to a Generic Machine IR
+   MachineFunction. This is typically a direct translation but does
+   occasionally get a bit more involved. For example:
+
+ %2 = add i32 %0, %1
+
+   becomes:
+
+ %2:_(s32) = G_ADD %0:_(s32), %1:_(s32)
+
+   whereas
+
+ call i32 @puts(i8* %cast210)
+
+   is translated according to the ABI rules of the target.
+
+   Note
+
+   The currently implemented portion of the LLVM Language Reference Manual is
+   sufficient for many compilations but it is not 100% complete. Users
+   seeking to compile LLVM-IR containing some of the rarer features may need
+   to implement the translation.
+
+Target Intrinsics#
+
+   There has been some (off-list) debate about whether to add target hooks
+   for translating target intrinsics. Among those who discussed it, it was
+   generally agreed that the IRTranslator should be able to lower target
+   intrinsics in a customizable way but no work has happened to implement
+   this at the time of writing.
+
+Translating Function Calls#
+
+   The IRTranslator also implements the ABI’s calling convention by lowering
+   calls, returns, and arguments to the appropriate physical register usage
+   and instruction sequences. This is achieved using the CallLowering
+   interface, which provides several hooks that targets should implement:
+   lowerFormalArguments, lowerReturn, lowerCall etc.
+
+   In essence, all of these hooks need to find a way to move the
+   argument/return values between the virtual registers used in the rest of
+   the function and either physical registers or the stack, as dictated by
+   the ABI. This may involve splitting large types into smaller ones,
+   introducing sign/zero extensions etc. In order to share as much of this
+   code as possible between the different backends, CallLowering makes
+   available a few helpers and interfaces:
+
+     • ArgInfo - used for formal arguments, but also return values, actual
+       arguments and call results; contains info such as the IR type, the
+       virtual registers etc; large values will likely have to be split into
+       several ArgInfo objects (CallLowering::splitToValueTypes can help with
+       that);
+
+     • ValueAssigner - uses a CCAssignFn, usually generated by TableGen (see
+       Calling Conventions), to decide where to put each ArgInfo (physical
+       register or stack); backends can use the provided
+       IncomingValueAssigner (for formal arguments and call results) and
+       OutgoingValueAssigner (for actual arguments and function returns), but
+       it’s also possible to subclass them;
+
+     • ValueHandler - inserts the necessary instructions for putting each
+       value where it belongs; it has pure virtual methods for assigning
+       values to registers or to addresses, and a host of other helpers;
+
+     • determineAndHandleAssignments (or for more fine grained control,
+       determineAssignments and handleAssignments) - contains some
+       boilerplate for invoking a given ValueAssigner and ValueHandler on a
+       series of ArgInfo objects.
+
+  Aggregates#
+
+   Caution
+
+   This has changed since it was written and is no longer accurate. It has
+   not been refreshed in this pass of improving the documentation as I
+   haven’t worked much in this part of the codebase and it should have
+   attention from someone more knowledgeable about it.
+
+   Aggregates are lowered into multiple virtual registers, similar to
+   SelectionDAG’s multiple vregs via GetValueVTs.
+
+   TODO: As some of the bits are undef (padding), we should consider
+   augmenting the representation with additional metadata (in effect, caching
+   computeKnownBits information on vregs). See PR26161: [GlobalISel] Value to
+   vreg during IR to MachineInstr translation for aggregate type
+
+Translation of Constants#
+
+   Constant operands are translated as a use of a virtual register that is
+   defined by a G_CONSTANT or G_FCONSTANT instruction. These instructions are
+   placed in the entry block to allow them to be subject to the continuous
+   CSE implementation (CSEMIRBuilder). Their debug location information is
+   removed to prevent this from confusing debuggers.
+
+   This is beneficial as it allows us to fold constants into immediate
+   operands during InstructionSelect, while still avoiding redundant
+   materializations for expensive non-foldable constants. However, this can
+   lead to unnecessary spills and reloads in an -O0 pipeline, as these
+   virtual registers can have long live ranges. This can be mitigated by
+   running a localizer after the translator.
+
+Translation of the Byte Type#
+
+   The byte type (bN) has no distinct GMIR representation and is translated
+   as the LLT::integer(N). This mirrors the SelectionDAG behaviour, where bN
+   maps to the same EVT as iN.
+
+     • getLLTForType lowers ByteType to LLT::integer(N).
+
+     • ConstantByte is materialised via G_CONSTANT using the underlying
+       APInt, the same path as ConstantInt.
+
+     • A bitcast between a byte type and a pointer type, scalar or vector,
+       which is the only pointer/non-pointer bitcast IR permits, becomes
+       G_INTTOPTR or G_PTRTOINT on an integer type with the pointer’s shape,
+       since G_BITCAST can’t convert between pointers and other types. When
+       the byte type has a different lane layout, as with <2 x b32> and ptr,
+       a G_BITCAST converts between it and that integer type.
+
+   The mid-end semantics of the byte type (per-bit poison, conditional
+   pointer provenance preservation) are not representable in MIR and are not
+   consumed by any backend pass; they are lost at the IR-to-MIR boundary.
+
+   Next
+   Legalizer
+   Previous
+   Resources
+   Copyright © 2003-2026, LLVM Project
+   Made with Sphinx and @pradyunsg's Furo
+   Last updated on 2026-12-08
+   On this page
+     • IRTranslator
+          • Target Intrinsics
+          • Translating Function Calls
+               • Aggregates
+          • Translation of Constants
+          • Translation of the Byte Type

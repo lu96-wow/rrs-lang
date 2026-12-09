@@ -1,0 +1,25 @@
+   Link: Top (start)
+   Link: Option Index (index)
+   Link: Table of Contents (contents)
+   Link: Stack and Calling (parent)
+   Link: Function Entry (next)
+   Link: Aggregate Return (previous)
+
+   Next: Function Entry and Exit, Previous: How Large Values Are Returned,
+   Up: Stack Layout and Calling Conventions   [Contents][Index]
+
+   ══════════════════════════════════════════════════════════════════════════
+
+    19.9.10 Caller-Saves Register Allocation ¶
+
+   If you enable it, GCC can save registers around function calls. This makes
+   it possible to use call-clobbered registers to hold variables that must
+   live across calls.
+
+   Macro: HARD_REGNO_CALLER_SAVE_MODE (regno, nregs) ¶
+
+   A C expression specifying which mode is required for saving nregs of a
+   pseudo-register in call-clobbered hard register regno. If regno is
+   unsuitable for caller save, VOIDmode should be returned. For most machines
+   this macro need not be defined since GCC will select the smallest suitable
+   mode.
