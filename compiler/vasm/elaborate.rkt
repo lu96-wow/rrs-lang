@@ -173,8 +173,9 @@
        (define count (length ids))
        (when (> count 1)
          (define b (hash-ref blocks (car bs)))
-         (when (or (ormap i-call? (bir-block-instrs b))
-                   (i-tailcall? (bir-block-term b)))
+         (when (or (ormap (lambda (i) (or (i-call? i) (i-call-ptr? i))) (bir-block-instrs b))
+                   (i-tailcall? (bir-block-term b))
+                   (i-tailcall-ptr? (bir-block-term b)))
            (errorf "temp vreg ~a crosses asm blocks with a call in BIR block ~a; not supported"
                    n (car bs)))
          (hash-set! cross n #t))]))

@@ -41,13 +41,13 @@ refs/      本机资料（不入库）
 
 | 部分 | 状态 |
 |---|---|
-| `rt` 编译器 | ✔ 文本 → syntax → rt-module → typecheck → flow/core CFG → BIR → 全函数槽寄存器分配 → vasm → RV64 → flat 镜像 |
+| `rt` 编译器 | ✔ 文本 → syntax → rt-module → typecheck → flow/core CFG → BIR → 全函数槽寄存器分配 → vasm → RV64 → flat 镜像；✔ `lambda-ptr` 函数指针/间接调用/尾调用 |
 | `scheme` 前端 | ✔ reader / expander / phase-1 / parse / static；✘ 槽分类、lower、后端 |
 | 模块系统 | ✔ module graph、provide/require、signature、layout-bind；✘ override、label-index |
 | layout | ✔ region / symbol / place、默认放置、layout-bind link；✘ place 的 at/size/align |
 | asm | ✔ 静态直线块、函数级 vreg、图着色、BIR 槽 coalescing；✘ 跨 BIR 基本块 |
 | 运行时库 | ✔ `rt` / `rt.mem` / `alloc`；✘ `rt.init` / `__init` / GC / syscall |
-| 测试 | ✔ 535 unit/integration/arch + 11 QEMU e2e |
+| 测试 | ✔ 601 unit/integration/arch + 13 QEMU e2e |
 
 ## 跑
 

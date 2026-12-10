@@ -38,6 +38,7 @@
     [(? i-brnz?) (append (list (i-brnz-id (bir-block-term b))) (if next (list next) '()))]
     [(? i-ret?) '()]
     [(? i-tailcall?) '()]
+    [(? i-tailcall-ptr?) '()]
     [(? i-trap?) '()]
     [#f (if next (list next) '())]
     [_ '()]))

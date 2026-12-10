@@ -96,6 +96,24 @@ SRC
 (check-exn exn:fail?
            (lambda () (parse-src "(module m rt (define-fun f ((bool c)) void (when c) (return)))")))
 
+;; lambda-ptr：取值、调用、全局 init
+(define lp-m
+  (parse-src "(module m rt
+    (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+    (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+    (define-fun f () s64
+      (return (lambda-ptr-call op 1 2))))"))
+(define lp-op (findf (lambda (d) (and (define-var-expr? d)
+                                      (eq? (key-name (define-var-expr-key d)) 'op)))
+                     (rt-module-defs lp-m)))
+(check-true (lambda-ptr-expr? (define-var-expr-init lp-op)))
+(define lp-f (findf (lambda (d) (and (define-fun-expr? d)
+                                     (eq? (key-name (define-fun-expr-key d)) 'f)))
+                    (rt-module-defs lp-m)))
+(define lp-ret (car (begin-expr-exprs (define-fun-expr-body lp-f))))
+(check-true (return-expr? lp-ret))
+(check-true (call-ptr-expr? (return-expr-value lp-ret)))
+
 ;; 错误：旧 (set! (τ x) e) 语法不再接受
 (check-exn exn:fail?
            (lambda ()

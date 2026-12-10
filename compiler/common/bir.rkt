@@ -18,11 +18,11 @@
  (struct-out i-const) (struct-out i-mov) (struct-out i-binop) (struct-out i-cmp)
  (struct-out i-load) (struct-out i-store) (struct-out i-addrof) (struct-out i-addr)
  (struct-out i-label) (struct-out i-jump) (struct-out i-brz) (struct-out i-brnz)
- (struct-out i-call) (struct-out i-tailcall) (struct-out i-ret)
+ (struct-out i-call) (struct-out i-call-ptr) (struct-out i-tailcall) (struct-out i-tailcall-ptr) (struct-out i-ret)
  (struct-out i-alloc) (struct-out i-global-get) (struct-out i-global-set)
  (struct-out i-trap) (struct-out i-asm)
  (struct-out i-spill) (struct-out i-reload)
- bir-code? i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-tailcall?
+ bir-code? i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-call-ptr? i-tailcall? i-tailcall-ptr?
  i-trap? i-const? i-mov? i-binop? i-cmp? i-load? i-store? i-addrof? i-addr?
  i-alloc? i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id)
 
@@ -50,7 +50,7 @@
 (struct bir-module (path globals codes) #:transparent)
 
 ;; 指令
-(struct i-const (dst op) #:transparent)              ; op : integer | (label . chain)
+(struct i-const (dst op) #:transparent)              ; op : integer | label | (lambda-desc . chain) | (image …)
 (struct i-mov (dst src) #:transparent)
 (struct i-binop (op dst a b) #:transparent)          ; a/b : slot | integer
 (struct i-cmp (cc dst a b) #:transparent)
@@ -63,7 +63,9 @@
 (struct i-brz (a id) #:transparent)                  ; a == 0 → id
 (struct i-brnz (a id) #:transparent)                 ; a != 0 → id
 (struct i-call (dst sym rands ret-id) #:transparent) ; dst : slot | #f；ret-id : 返回点 label
+(struct i-call-ptr (dst target rands ret-id) #:transparent) ; target : lambda-ptr slot
 (struct i-tailcall (sym rands) #:transparent)
+(struct i-tailcall-ptr (target rands fallback-id ret-id) #:transparent)
 (struct i-ret (value) #:transparent)                 ; value : slot | #f
 (struct i-alloc (dst size) #:transparent)            ; size : integer | slot
 (struct i-global-get (dst label) #:transparent)

@@ -190,6 +190,69 @@
      (if c (set! x 1) (set! x 2))
      (return x)))"))
 
+;; lambda-ptr：局部/全局/调用/尾调用
+(check-not-false
+ (check-src "(module m rt
+   (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+   (define-fun sub ((s64 a) (s64 b)) s64 (return (- a b)))
+   (define-fun f ((s64 a) (s64 b)) s64
+     (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+     (set! op (lambda-ptr sub))
+     (return (lambda-ptr-call op a b))))"))
+
+(check-not-false
+ (check-src "(module m rt
+   (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+   (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+   (define-fun f () s64 (return (lambda-ptr-call op 1 2))))"))
+
+;; lambda-ptr 赋值签名必须一致
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+               (define-fun one ((s64 a)) s64 (return a))
+               (define-fun f () s64
+                 (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+                 (set! op (lambda-ptr one))
+                 (return 0)))")))
+
+;; lambda-ptr-call 参数个数/类型
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+               (define-fun f () s64
+                 (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+                 (return (lambda-ptr-call op 1))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+               (define-fun f () s64
+                 (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+                 (return (lambda-ptr-call op 1 #t))))")))
+
+;; 整数 literal 不能隐式变成 lambda-ptr
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () s64
+                 (define-var ((lambda-ptr (s64 s64) s64) op) 1)
+                 (return 0)))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+               (define-fun f ((bool c)) (lambda-ptr (s64 s64) s64)
+                 (return (if c (lambda-ptr add) 1))))")))
+
+;; 目标必须是 lambda-ptr
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () s64 (return (lambda-ptr-call 1 2))))")))
+
 ;; 全局变量不进定值检查
 (check-not-false
  (check-src "(module m rt (define-var (s64 g)) (define-fun f () s64 (return g)))"))

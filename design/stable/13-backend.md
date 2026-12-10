@@ -128,7 +128,9 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(jump l)` | `jump-auipc-jalr x0 t (l)` | §8 P1：v1 全远形式；`t` 是 auipc 基址 scratch |
 | `(br cc l)` | `branch-auipc-jalr t cc a b (l)` | 条件按上表取反后跳 |
 | `(call sym …)` | `04 §3` 六步 + `jump-auipc-jalr x0 t (entry)` | 需要 4 个 scratch（rdesc/rsize/rlay/rentry） |
+| `(call-ptr target …)` | 从 `target`（code-desc 地址）读 entry/frame-size/layout；用 layout 的 `param-slot[i]` 复制参数 | 同静态 call |
 | `(tailcall sym …)` | `04 §5` | 需要同一组 scratch |
+| `(tailcall-ptr target …)` | 运行期比较 `frame-size`；≤ 当前帧就地重建，否则普通 call + return | 多一个分支与回退返回序列 |
 | `(ret v?)` | `04 §4` 四条 | `ld r 0(sfp); ld p 16(sfp); add sfp seg p; jalr x0 r 0` |
 | `(alloc dst size)` | 内联 bump：`add t, s10, size` → 比较 `t < s9` → `s10 = t`；失败 → `(call rt.alloc size)` | `alloc` 自身是 safepoint（`03 §2`） |
 | `(box-new/-get/-set)`、`(closure …)`、`(global-get/-set)` | 按 `05` 的对象布局做 `alloc` + 存取 | scheme 侧 |
@@ -180,7 +182,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `layout` | `80 + 8·n-param` | `size, align, ptr-base, ptr-n, raw-base, raw-n, val-base, val-n, n-param, flags`，随后 `param-slot[i]` |
 | `type-desc` | 32 | `kind, ptr-off, n-ptr, name` |
 
-- `param-slot[i]` 是该形参槽**相对 `sfp`** 的字节偏移（已含 24 字节帧头），`04 §3` 第 5 步直接使用。
+- `param-slot[i]` 是该形参槽**相对 `sfp`** 的字节偏移（已含 24 字节帧头），`04 §3` 第 5 步直接使用；`lambda-ptr` 间接调用通过 `code-desc.layout-ptr` 在运行期读这张表。
 - 所有描述符进 `rodata`（`09 §1.1`），`immutable`；GC 只读（**M16**）。
 
 ### 6.4 段与 place

@@ -164,4 +164,28 @@ SRC
        (return b)))
    (define-fun main () void (return)))"))
 
+;; lambda-ptr：全局 init 是 code-desc 地址；调用/尾调用落到 BIR 间接指令
+(define lp-b
+  (lower-src "(module m rt
+    (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+    (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+    (define-fun call ((s64 a) (s64 b)) s64
+      (define-var ((lambda-ptr (s64 s64) s64) f) (lambda-ptr add))
+      (let (((s64 r) (lambda-ptr-call f a b)))
+        (return r)))
+    (define-fun tail ((s64 a) (s64 b)) s64
+      (return (lambda-ptr-call op a b)))
+    (define-fun main () void (return)))"))
+(define lp-call (findf (lambda (c) (eq? (key-name (bir-code-sym c)) 'call))
+                       (bir-module-codes lp-b)))
+(define lp-tail (findf (lambda (c) (eq? (key-name (bir-code-sym c)) 'tail))
+                       (bir-module-codes lp-b)))
+(check-true (ormap i-call-ptr? (bir-code-instrs lp-call)))
+(check-true (ormap i-tailcall-ptr? (bir-code-instrs lp-tail)))
+(check-equal? (bir-global-init (car (bir-module-globals lp-b))) '(m add desc))
+(check-true (ormap (lambda (i) (and (i-const? i)
+                                    (pair? (i-const-op i))
+                                    (eq? (car (i-const-op i)) 'lambda-desc)))
+                   (bir-code-instrs lp-call)))
+
 (printf "lower-test: ok\n")

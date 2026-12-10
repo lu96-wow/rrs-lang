@@ -48,6 +48,7 @@
     [(f-return _) '()]
     [(f-trap _) '()]
     [(f-tailcall _ _ _) '()]
+    [(f-tailcall-ptr _ _ _) '()]
     [_ (errorf "block ~a: bad terminator ~a"
                (f-block-id b) (f-block-term b))]))
 
@@ -125,6 +126,7 @@
       [(f-return _) (void)]
       [(f-trap _) (void)]
       [(f-tailcall _ _ _) (void)]
+      [(f-tailcall-ptr _ _ _) (void)]
       [term (errorf "block ~a: bad terminator ~a" (f-block-id b) term)]))
   (void))
 
@@ -137,6 +139,9 @@
 (define (simple-uses e)
   (cond
     [(f-call? e) (append* (map atom-uses (f-call-rands e)))]
+    [(f-lambda-ptr? e) '()]
+    [(f-call-ptr? e) (append (atom-uses (f-call-ptr-target e))
+                             (append* (map atom-uses (f-call-ptr-rands e))))]
     [(f-prim? e)
      ;; (& x) 只取地址，不读取 x 的存储值；未初始化变量也可以取址。
      (if (eq? (f-prim-prim e) '&)
@@ -190,6 +195,8 @@
     [(f-return v) (if v (atom-uses v) '())]
     [(f-trap c) (atom-uses c)]
     [(f-tailcall _ _ rands) (append* (map atom-uses rands))]
+    [(f-tailcall-ptr _ target rands) (append (atom-uses target)
+                                             (append* (map atom-uses rands)))]
     [_ '()]))
 
 (define (local-keys code) (flow-code-locals code))
@@ -277,14 +284,19 @@
                       (type->string ret)
                       (if vt (type->string (ivar-resolved vt)) "?")))])]
         [(f-tailcall t _ _)
-         (define rt (ivar-resolved t))
-         ;; void 函数的尾表达式值被丢弃；其余情况 tailcall 类型必须是返回类型（never 可吸收）。
-         (unless (or (type-void? ret)
-                     (type-never? rt)
-                     (type-equal? rt ret))
-           (errorf "tailcall return type mismatch: expected ~a, got ~a"
-                   (type->string ret) (type->string rt)))]
+         (check-tailcall-type! ret t)]
+        [(f-tailcall-ptr t _ _)
+         (check-tailcall-type! ret t)]
         [_ (void)]))))
+
+(define (check-tailcall-type! ret t)
+  (define rt (ivar-resolved t))
+  ;; void 函数的尾表达式值被丢弃；其余情况 tailcall 类型必须是返回类型（never 可吸收）。
+  (unless (or (type-void? ret)
+              (type-never? rt)
+              (type-equal? rt ret))
+    (errorf "tailcall return type mismatch: expected ~a, got ~a"
+            (type->string ret) (type->string rt))))
 
 (define (core-check! code)
   (core-check-structure! code)

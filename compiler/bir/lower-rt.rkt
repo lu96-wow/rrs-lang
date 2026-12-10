@@ -25,7 +25,8 @@
 
 ;; locals  : key -> slot（本函数内）
 ;; globals : key -> global-ref（整程序，含导入与 layout-bind）
-(struct lctx (layout locals globals labels) #:transparent)
+;; code-labels : function key -> code label（不含 desc）
+(struct lctx (layout locals globals labels code-labels) #:transparent)
 
 ;; 绑定解析结果：局部槽，或模块级 label / image 地址。
 (struct local-ref (slot) #:transparent)
@@ -63,6 +64,12 @@
 
 ;; 多模块：先建全程序的 key -> label 表，再逐模块 lower（别名导入指向提供者的 key）
 (define (lower-program modules [path #f] #:pinned [pinned (hash)])
+  (define code-labels
+    (for*/hash ([m (in-list modules)]
+                [d (in-list (rt-module-defs m))]
+                #:when (define-fun-expr? d))
+      (values (define-fun-expr-key d)
+              (chain (rt-module-path m) (key-name (define-fun-expr-key d))))))
   (define-values (globals gdefs-rev)
     (for*/fold ([globals (make-hash)] [gdefs '()])
                ([m (in-list modules)]
@@ -83,28 +90,32 @@
             (values globals
                     (cons (bir-global l
                                       (define-var-expr-type d)
-                                      (global-init (define-var-expr-init d)))
+                                      (global-init (define-var-expr-init d) code-labels))
                           gdefs))])]
         [else (values globals gdefs)])))
   (define codes
     (append*
      (for/list ([m (in-list modules)])
        (for/list ([d (rt-module-defs m)] #:when (define-fun-expr? d))
-         (lower-code m d globals)))))
+         (lower-code m d globals code-labels)))))
   (bir-module (or path (and (pair? modules) (rt-module-path (car modules))) '(program))
               (reverse gdefs-rev)
               codes))
 
-(define (global-init init)
+(define (global-init init code-labels)
   (cond
     [(not init) #f]
     [(literal-expr? init)
      (define d (literal-expr-datum init))
      (cond [(integer? d) d] [(boolean? d) (if d 1 0)] [else #f])]
-    [else (errorf "module-level initializer must be a literal")]))
+    [(lambda-ptr-expr? init)
+     (define label (hash-ref code-labels (lambda-ptr-expr-target init)
+                             (lambda () (errorf "lambda-ptr: unknown function"))))
+     (append label '(desc))]
+    [else (errorf "module-level initializer must be a literal or lambda-ptr")]))
 
-(define (lower-code m d globals)
-  (define ctx (lctx (make-builder) (make-hash) globals (box 0)))
+(define (lower-code m d globals code-labels)
+  (define ctx (lctx (make-builder) (make-hash) globals (box 0) code-labels))
   (define params
     (for/list ([f (define-fun-expr-formals d)])
       (match-define (list t k n) f)
@@ -178,7 +189,12 @@
      (values '() (i-trap code))]
     [(f-tailcall _ target rands)
      (let-values ([(is vs) (stage-tail-args ctx rands)])
-       (values is (i-tailcall target vs)))]))
+       (values is (i-tailcall target vs)))]
+    [(f-tailcall-ptr _ target rands)
+     (define-values (tis tv) (lower-atom ctx target))
+     (let-values ([(is vs) (stage-tail-args ctx rands)])
+       (values (append tis is)
+               (i-tailcall-ptr tv vs (new-label! ctx) (new-label! ctx))))]))
 
 ;; ---------------------------------------------------------------------------
 ;; 槽与引用
@@ -262,6 +278,18 @@
            #f
            (temp! ctx t (format "ret~a" (key-name target)))))
      (values (append is (list (i-call dst target vs (new-label! ctx)))) dst)]
+    [(f-lambda-ptr t target)
+     (define label (hash-ref (lctx-code-labels ctx) target
+                             (lambda () (errorf "lambda-ptr: unknown function key"))))
+     (define d (temp! ctx t "lptr"))
+     (values (list (i-const d (cons 'lambda-desc (append label '(desc))))) d)]
+    [(f-call-ptr t target rands)
+     (define-values (is vs) (lower-atoms ctx (cons target rands)))
+     (define dst
+       (if (or (type-void? (resolved t)) (type-never? (resolved t)))
+           #f
+           (temp! ctx t "ret*")))
+     (values (append is (list (i-call-ptr dst (car vs) (cdr vs) (new-label! ctx)))) dst)]
     [(f-field t base struct field addr?)
      (define-values (is a ft) (lower-field-address ctx base struct field))
      (cond

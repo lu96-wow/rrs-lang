@@ -36,6 +36,7 @@
     | ptr                  ; 原始地址，槽类 raw
     | val                  ; tagged word，槽类 value（受 GC 扫描）
     | bool | void | never
+    | (lambda-ptr (τ ...) τ)   ; b64 code-desc 地址
     | (struct <label-chain>)
     | (array τ n)
 ```
@@ -46,6 +47,7 @@
 
 - 没有 `any`：不可动态分派、不可对 `val` 做算术。
 - `val` 是与 `b64` **严格区分**的类型：`b64` 是 raw 标量，`val` 是可能持有 GC 指针的 tagged word。旧设计把两者混为 `b64`，GC 无法正确处理。
+- `(lambda-ptr (τ ...) τ)` 是独立的 raw 8B 类型，表示 `code-desc` 地址；不能与 `b64`/`ptr`/`layout-addr` 隐式互转，GC 不扫描。
 - **R3** 静态类型决定槽类别：`val` → `value`；`ptr` 与所有标量 → `raw`。禁止隐式降级。
 - **R4** `val` 只允许：赋值/传参/返回、`value-tag`、无分配区内的借用。禁止算术、比较、字段访问；不得作为 `struct` 字段或 `array` 元素。
 
@@ -81,12 +83,17 @@
 (define-fun name ((τ x) ...) τ body ...)
 (lambda ((τ x) ...) τ body ...)
 (set! name expr)
+(lambda-ptr f)                  ; 取静态函数 f 的 code-desc 地址
+(lambda-ptr-call fp expr ...)   ; 经函数指针调用
 ```
 
 - `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块顶层的任意位置；同一 block 内所有 `define-var` 名字先绑定，initializer 按源码顺序在声明位置执行。声明前允许 `set!`；读取未初始化仍报错。模块级名字生成 module-symbol，其 `type` 是 τ 对应的 `type` struct。
 - `define-fun`：静态函数，`name` 不是一等值，不能传递或存储。formals 与返回类型显式。模块级名字生成 `module-symbol`，其 `type.kind = 'procedure`，`params`/`result` 来自声明。
 - `lambda`：**只允许作为 `define-fun` 的 RHS**。不存在用户可见的 lambda 值，不逃逸、不捕获自由变量。
 - `set!`：左值必须是变量名、`field-ref` 或 `index-ref`；变量类型由声明决定，`expr` 类型必须等于声明类型。不再接受 `(set! (τ x) e)`。
+- `(lambda-ptr f)`：`f` 必须是静态 `define-fun`；结果类型是 `(lambda-ptr (τarg ...) τret)`，值是被调 `code-desc` 的地址（b64，raw 8B）。没有捕获环境。
+- `(lambda-ptr-call fp arg ...)`：`fp` 必须是 `lambda-ptr`；实参和返回值按签名检查。调用时从 `fp` 读 `code-desc`，用其中的 `frame-size`/`layout-ptr`/`entry` 建帧；`layout` 里的 `param-slot[i]` 给出参数槽偏移。
+- `lambda-ptr-call` 在尾位置就是间接尾调用：目标帧 ≤ 当前帧时就地重建；目标帧更大时退化为普通 call + return，语义仍是尾调用。
 
 ### 3.1 糖
 
@@ -121,6 +128,32 @@
 - `void` 是无值类型（类似 C 的 `void`，不是 Racket 的 `#<void>` 值；`when`/`set!`/`while`/`memcpy` 等语句类形式的结果）：不能存储、不能作操作数。
 - `never` 吸收：`join(τ, never) = τ`；`begin` 的非末项为 `never` 时其后不可达但仍须类型正确；函数体为 `never` 时与声明返回类型无关。
 
+### 3.3 闭包（不支持）
+
+`rt` **不提供闭包**，也不支持捕获自由变量：
+
+- `lambda` 只允许作为 `define-fun` 的 RHS，不产生一等函数值；
+- `lambda-ptr` 只携带 `code-desc` 地址，没有环境；
+- `set!` 不会触发变量装箱，也不存在“被捕获变量的 box”。
+
+需要上下文时显式传：
+
+```scheme
+(define-fun apply-with-ctx ((lambda-ptr (ptr s64) s64) f) ((ptr ctx) (s64 x)) s64
+  (return (lambda-ptr-call f ctx x)))
+```
+
+`ctx` 由调用者管理生命周期，可以指向 struct、数组或任意 raw 存储。回调需要修改状态时，修改 `ctx` 指向的存储，而不是捕获变量。
+
+理由：
+
+- `rt` 没有 GC；闭包环境需要堆分配或逃逸分析，破坏“无隐式分配/明确生命周期”的模型。
+- 闭包调用需要额外的环境指针、闭包对象布局和 GC 根描述，和 `lambda-ptr` 的纯代码调用是两套 ABI。
+- 捕获变量的 `set!` 需要 box 或等价间接层，增加帧布局、槽分类和类型系统复杂度。
+- `rt` 的职责是写 Scheme 运行时/内核；回调、dispatch、syscall 表用显式 `ctx` 更直接，也更容易和 C/汇编边界对齐。
+
+`scheme` profile 的闭包在 Scheme 层实现，不进入 `rt`。
+
 ---
 
 ## 4. struct 与 array
@@ -132,7 +165,7 @@
 (layout-struct S (size N) (align N) ((f τ off) ...)) ; 显式布局（ABI 固定）
 ```
 
-- 字段类型：标量、`ptr`、嵌套 `struct`、`array`。**禁止 `val`**（保持 raw 布局）。
+- 字段类型：标量、`ptr`、`lambda-ptr`、嵌套 `struct`、`array`。**禁止 `val`**（保持 raw 布局）。
 - 两种形式都产生 nominal `type` struct（`kind = 'struct`，`labels = (path S)`，`info = struct-info`）；区别只在布局是否由编译器推导。模块级 `struct`/`layout-struct` 同时产生 `space = 'type` 的 module symbol（`12 §3`）。
 - 自动布局按顺序自然对齐；显式布局的 `off`/`size`/`align` 全部由使用者给出，编译器校验不一致即报错。
 

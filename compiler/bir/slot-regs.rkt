@@ -156,7 +156,14 @@
     [(? i-brnz?) (values (uses (i-brnz-a i)) (make-hash))]
     [(? i-call?) (values (candidate-set candidates (i-call-rands i))
                          (if (i-call-dst i) (one-def (i-call-dst i)) (make-hash)))]
+    [(? i-call-ptr?) (values (candidate-set candidates
+                                            (cons (i-call-ptr-target i) (i-call-ptr-rands i)))
+                             (if (i-call-ptr-dst i) (one-def (i-call-ptr-dst i)) (make-hash)))]
     [(? i-tailcall?) (values (candidate-set candidates (i-tailcall-rands i)) (make-hash))]
+    [(? i-tailcall-ptr?) (values (candidate-set candidates
+                                                (cons (i-tailcall-ptr-target i)
+                                                      (i-tailcall-ptr-rands i)))
+                                 (make-hash))]
     [(? i-ret?) (values (if (i-ret-value i) (uses (i-ret-value i)) (make-hash)) (make-hash))]
     [(? i-alloc?) (values (uses (i-alloc-size i)) (one-def (i-alloc-dst i)))]
     [(? i-global-get?) (values (make-hash) (one-def (i-global-get-dst i)))]
@@ -175,8 +182,25 @@
      (values u d)]
     [_ (values (make-hash) (make-hash))]))
 
+(define (term-use-def t candidates)
+  (define (uses . xs) (candidate-set candidates xs))
+  (match t
+    [(? i-brz?) (values (uses (i-brz-a t)) (make-hash))]
+    [(? i-brnz?) (values (uses (i-brnz-a t)) (make-hash))]
+    [(? i-ret?) (values (if (i-ret-value t) (uses (i-ret-value t)) (make-hash))
+                        (make-hash))]
+    [(? i-tailcall?) (values (candidate-set candidates (i-tailcall-rands t))
+                             (make-hash))]
+    [(? i-tailcall-ptr?) (values (candidate-set candidates
+                                                (cons (i-tailcall-ptr-target t)
+                                                      (i-tailcall-ptr-rands t)))
+                                 (make-hash))]
+    [(? i-trap?) (values (uses (i-trap-code t)) (make-hash))]
+    [_ (values (make-hash) (make-hash))]))
+
 (define (block-use-def b candidates)
-  (for/fold ([u (make-hash)] [d (make-hash)])
+  (define-values (tu td) (term-use-def (bir-block-term b) candidates))
+  (for/fold ([u tu] [d td])
             ([i (in-list (bir-block-instrs b))])
     (define-values (ui di) (instr-use-def candidates i))
     (values (hash-union! u ui) (hash-union! d di))))
@@ -192,7 +216,8 @@
   (define g (make-graph))
   (for ([s (in-hash-keys candidates)]) (graph-add-vertex! g s))
   (for ([b (in-list (bir-code-blocks c))])
-    (define live (hash-copy* (hash-ref live-out (bir-block-label b))))
+    (define-values (tu _td) (term-use-def (bir-block-term b) candidates))
+    (define live (hash-union (hash-ref live-out (bir-block-label b)) tu))
     (for ([i (in-list (reverse (bir-block-instrs b)))])
       (define-values (u d) (instr-use-def candidates i))
       (define d* (hash-keep-keys d candidates))
@@ -221,11 +246,12 @@
     (define n (length instrs))
     (define before (make-vector n '()))
     (define after (make-vector n '()))
-    (define live (hash-copy* (hash-ref live-out (bir-block-label b))))
+    (define-values (tu _td) (term-use-def (bir-block-term b) candidates))
+    (define live (hash-union (hash-ref live-out (bir-block-label b)) tu))
     (for ([i (in-range (sub1 n) -1 -1)])
       (define ins (list-ref instrs i))
-      (when (i-call? ins)
-        (define dst (i-call-dst ins))
+      (when (or (i-call? ins) (i-call-ptr? ins))
+        (define dst (if (i-call? ins) (i-call-dst ins) (i-call-ptr-dst ins)))
         (define keep
           (for/list ([s (in-hash-keys live)]
                      #:when (and (hash-has-key? regs s) (not (equal? s dst))))

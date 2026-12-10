@@ -152,7 +152,7 @@
     (for/list ([d (in-list (module-scope-decls sc))])
       (cond
         [(module-var-decl? d)
-         (parse-global-init types (module-var-decl-init-form d) (module-var-decl-binding d))]
+         (parse-global-init types funs (module-var-decl-init-form d) (module-var-decl-binding d))]
         [(module-fun-decl? d)
          (parse-fun-body types funs globals (module-fun-decl-info d) (module-fun-decl-body d))]
         [else (errorf "internal: bad module declaration")])))
@@ -163,15 +163,17 @@
 ;; ---------------------------------------------------------------------------
 ;; 全局变量与函数头
 
-;; 全局初值：v1 只接受字面量（整数/布尔）
-(define (parse-global-init types init-form b)
+;; 全局初值：字面量（整数/布尔）或 (lambda-ptr f) 的 code-desc 地址。
+(define (parse-global-init types funs init-form b)
   (define t (var-binding-type b))
   (define init
     (and init-form
          (cond
            [(exact-integer? init-form) (literal-expr #f init-form)]
            [(boolean? init-form) (literal-expr #f init-form)]
-           [else (errorf "v1 slice: global initializer must be a literal: ~a" init-form)])))
+           [(and (pair? init-form) (eq? (car init-form) 'lambda-ptr))
+            (parse-expr types funs (hash) (empty-local-scope) init-form #f)]
+           [else (errorf "global initializer must be a literal or (lambda-ptr f): ~a" init-form)])))
   (define-var-expr t (var-binding-key b) init))
 
 ;; ---------------------------------------------------------------------------
@@ -264,6 +266,20 @@
        [(list 'return) (return-expr #f #f)]
        [(list 'return e) (return-expr #f (parse-expr types funs globals scopes e fun-ret))]
        [_ (errorf "bad return: ~a" form)])]
+    [(lambda-ptr)
+     (match form
+       [(list 'lambda-ptr f)
+        (unless (symbol? f) (errorf "lambda-ptr expects a function name: ~a" f))
+        (define info (hash-ref funs f #f))
+        (unless info (errorf "lambda-ptr expects a function name: ~a" f))
+        (lambda-ptr-expr #f (fun-info-key info))]
+       [_ (errorf "bad lambda-ptr: ~a" form)])]
+    [(lambda-ptr-call)
+     (match form
+       [(list 'lambda-ptr-call fp arg ...)
+        (call-ptr-expr #f (parse-expr types funs globals scopes fp fun-ret)
+                       (for/list ([a (in-list arg)]) (parse-expr types funs globals scopes a fun-ret)))]
+       [_ (errorf "bad lambda-ptr-call: ~a" form)])]
     [(let) (parse-let types funs globals scopes form fun-ret)]
     [(asm) (parse-asm types funs globals scopes form fun-ret)]
     [(&)

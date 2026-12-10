@@ -20,6 +20,7 @@
  type-never?
  type-bool?
  type-ptr?
+ type-lambda-ptr?
  type-scalar?
  type-struct?
  type-array?
@@ -29,6 +30,9 @@
  array-len
  make-struct-type
  make-array-type
+ lambda-ptr-type
+ lambda-ptr-params
+ lambda-ptr-result
  mk-int-type
  ptr-type bool-type val-type void-type never-type
  int-type-by-name
@@ -88,17 +92,30 @@
 (define (type-value? t) (and (type? t) (eq? (type-kind t) 'value)))
 (define (type-void? t)  (and (type? t) (eq? (type-kind t) 'void)))
 (define (type-never? t) (and (type? t) (eq? (type-kind t) 'never)))
+(define (type-lambda-ptr? t) (and (type? t) (eq? (type-kind t) 'lambda-ptr)))
 (define (type-struct? t) (and (type? t) (eq? (type-kind t) 'struct)))
 (define (type-array? t)  (and (type? t) (eq? (type-kind t) 'array)))
 
-;; R3：`val` → value 槽；其余（标量/ptr/struct/array）→ raw 槽
+;; R3：`val` → value 槽；其余（标量/ptr/lambda-ptr/struct/array）→ raw 槽
 (define (type-raw? t)
-  (and (type? t) (memq (type-kind t) '(scalar struct array))))
+  (and (type? t) (memq (type-kind t) '(scalar struct array lambda-ptr))))
+
+(define (lambda-ptr-type params result)
+  (type (make-label-chain '()) 'lambda-ptr 8 8 'raw
+        (list 'lambda-ptr params result)))
+
+(define (lambda-ptr-params t) (cadr (type-info t)))
+(define (lambda-ptr-result t) (caddr (type-info t)))
 
 (define (type-equal? a b)
   (cond
     [(eq? a b) #t]
     [(or (not (type? a)) (not (type? b))) #f]
+    [(and (type-lambda-ptr? a) (type-lambda-ptr? b))
+     (and (= (length (lambda-ptr-params a)) (length (lambda-ptr-params b)))
+          (andmap type-equal? (lambda-ptr-params a) (lambda-ptr-params b))
+          (type-equal? (lambda-ptr-result a) (lambda-ptr-result b)))]
+    [(or (type-lambda-ptr? a) (type-lambda-ptr? b)) #f]
     [else
      (and (eq? (type-kind a) (type-kind b))
           (equal? (label-chain-labels (type-labels a)) (label-chain-labels (type-labels b)))
@@ -114,6 +131,10 @@
     [(type-value? t) "val"]
     [(type-void? t) "void"]
     [(type-never? t) "never"]
+    [(type-lambda-ptr? t)
+     (format "(lambda-ptr (~a) ~a)"
+             (string-join (map type->string (lambda-ptr-params t)) " ")
+             (type->string (lambda-ptr-result t)))]
     [(type-struct? t)
      (define ls (label-chain-labels (type-labels t)))
      (format "(struct ~a)"

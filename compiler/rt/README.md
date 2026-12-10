@@ -56,6 +56,7 @@ BIR + 已分配 asm
 | 模块系统 | ✔ graph / provide / require / signature / layout-bind |
 | layout | ✔ region / symbol / place / size provider / link |
 | 后端 | ✔ 固定寄存器、大偏移、块切分、code-desc/layout、flat 镜像 |
+| 函数指针 | ✔ `lambda-ptr` 取值/赋值/间接调用/间接尾调用；✘ 闭包 |
 | 运行时库 | ✔ `rt` + `rt.mem` 自动链接；`alloc` 按需；`trap`/`memcpy`/`memset` 已外置 |
 | GC / boot / syscall | ✘ 见 `design/todo/T2`/`T3` |
 

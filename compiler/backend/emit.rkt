@@ -492,7 +492,9 @@
      (append (slot-load 't1 (i-global-set-src i))
              (list (list 'la-pcrel 't0 (i-global-set-label i)) (list 'sd 0 't0 't1)))]
     [(i-call? i) (emit-call i size by-sym desc-of label-chain)]
+    [(i-call-ptr? i) (emit-call-ptr i size label-chain)]
     [(i-tailcall? i) (emit-tailcall i size by-sym)]
+    [(i-tailcall-ptr? i) (emit-tailcall-ptr i size label-chain)]
     [(i-ret? i)
      (append (if (i-ret-value i) (slot-load 'a0 (i-ret-value i)) '())
              (list (list 'ld 't1 's11 0)
@@ -640,6 +642,83 @@
               (plus 't2 's11 (slot-off p))
               (list (list 'sd 0 't2 't1)))))
    (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))))
+
+;; 间接调用：target 是 code-desc 地址（lambda-ptr）。
+;; code-desc: entry +0, frame-size +8, layout-ptr +16
+;; layout:    n-param +64, param-slot[0] +80, param-slot[i] +80+8*i
+(define (layout-param-offset-insns dst rlay idx)
+  (define off (+ 80 (* 8 idx)))
+  (cond
+    [(fits12? off) (list (list 'ld dst rlay off))]
+    [else (append (li-or-addi dst off)
+                  (list (list 'add dst rlay dst))
+                  (list (list 'ld dst dst 0)))]))
+
+(define (emit-call-ptr i size label-chain)
+  (define ret-chain (label-chain (i-call-ptr-ret-id i)))
+  (append
+   (slot-load 't4 (i-call-ptr-target i))
+   (plus 't0 's11 size)
+   (list (list 'la-pcrel 't1 ret-chain)
+         (list 'sd 0 't0 't1)
+         (list 'ld 't5 't4 16)
+         (list 'sd 8 't0 't5)
+         (list 'sub 't1 's11 's7)
+         (list 'sd 16 't0 't1))
+   (append*
+    (for/list ([r (in-list (i-call-ptr-rands i))]
+               [idx (in-naturals)])
+      (append (slot-load 't1 r)
+              (layout-param-offset-insns 't2 't5 idx)
+              (list (list 'add 't2 't0 't2)
+                    (list 'sd 0 't2 't1)))))
+   (list (list 'addi 's11 't0 0)
+         (list 'ld 't3 't4 0)
+         (list 'jalr 'x0 't3 0)
+         (i-label (i-call-ptr-ret-id i)))
+   (if (i-call-ptr-dst i) (slot-store (i-call-ptr-dst i) 'a0) '())))
+
+(define (emit-tailcall-ptr i size label-chain)
+  (define fallback-chain (label-chain (i-tailcall-ptr-fallback-id i)))
+  (define ret-chain (label-chain (i-tailcall-ptr-ret-id i)))
+  (define (copy-args base)
+    (append*
+     (for/list ([r (in-list (i-tailcall-ptr-rands i))]
+                [idx (in-naturals)])
+       (append (slot-load 't1 r)
+               (layout-param-offset-insns 't2 't5 idx)
+               (list (list 'add 't2 base 't2)
+                     (list 'sd 0 't2 't1))))))
+  (append
+   ;; t4 = code-desc, t5 = layout, t0 = target frame size, t1 = my frame size
+   (slot-load 't4 (i-tailcall-ptr-target i))
+   (list (list 'ld 't5 't4 16)
+         (list 'ld 't0 't4 8))
+   (li-or-addi 't1 size)
+   (list (list 'sltu 't2 't1 't0)
+         (list 'branch-auipc-jalr 't6 'bne 't2 'x0 fallback-chain))
+   ;; 目标帧 <= 当前帧：就地重建。
+   (list (list 'sd 8 's11 't5))
+   (copy-args 's11)
+   (list (list 'ld 't3 't4 0)
+         (list 'jalr 'x0 't3 0))
+   ;; 目标帧更大：普通调用，返回后再执行当前函数的返回。
+   (list (i-label (i-tailcall-ptr-fallback-id i)))
+   (plus 't0 's11 size)
+   (list (list 'la-pcrel 't1 ret-chain)
+         (list 'sd 0 't0 't1)
+         (list 'sd 8 't0 't5)
+         (list 'sub 't1 's11 's7)
+         (list 'sd 16 't0 't1))
+   (copy-args 't0)
+   (list (list 'addi 's11 't0 0)
+         (list 'ld 't3 't4 0)
+         (list 'jalr 'x0 't3 0)
+         (i-label (i-tailcall-ptr-ret-id i))
+         (list 'ld 't1 's11 0)
+         (list 'ld 't2 's11 16)
+         (list 'add 's11 's7 't2)
+         (list 'jalr 'x0 't1 0))))
 
 ;; ---------------------------------------------------------------------------
 ;; _start（boot glue；阶段 5 已尽量交给 runtime/）

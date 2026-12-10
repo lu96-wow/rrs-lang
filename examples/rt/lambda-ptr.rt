@@ -1,0 +1,31 @@
+(module lambda-ptr rt
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+  (define-fun sub ((s64 a) (s64 b)) s64 (return (- a b)))
+
+  ;; 模块级函数指针：初始化为 add 的 code-desc 地址。
+  (define-var ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+
+  ;; 尾位置调用 -> 间接尾调用（目标帧 <= 当前帧时就地重建）。
+  (define-fun tail-sub ((s64 a) (s64 b)) s64
+    (define-var ((lambda-ptr (s64 s64) s64) f) (lambda-ptr sub))
+    (return (lambda-ptr-call f a b)))
+
+  ;; 目标帧更大，走普通调用 + 返回的回退路径。
+  (define-fun big ((s64 a)) s64
+    (let (((s64 x) 1) ((s64 y) 2) ((s64 z) 3) ((s64 w) 4))
+      (return (+ a (+ x (+ y (+ z w)))))))
+
+  (define-fun tail-big ((s64 a)) s64
+    (define-var ((lambda-ptr (s64) s64) f) (lambda-ptr big))
+    (return (lambda-ptr-call f a)))
+
+  (define-fun main () void
+    (let (((s64 r) (lambda-ptr-call op 4 2)))          ; 6 -> '6'
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 (+ 48 r))))
+    (let (((s64 r) (tail-sub 9 4)))                    ; 5 -> '5'
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 (+ 48 r))))
+    (let (((s64 r) (tail-big 1)))                      ; 11 -> ';'
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 (+ 48 r))))
+    (return)))

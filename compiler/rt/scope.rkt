@@ -195,6 +195,11 @@
      (match t [(list 'struct name) (list name)] [_ (errorf "bad struct type: ~a" t)])]
     [(and (pair? t) (eq? (car t) 'array))
      (match t [(list 'array elem _) (type-expr-deps elem)] [_ (errorf "bad array type: ~a" t)])]
+    [(and (pair? t) (eq? (car t) 'lambda-ptr))
+     (match t
+       [(list 'lambda-ptr params ret)
+        (append (append* (map type-expr-deps params)) (type-expr-deps ret))]
+       [_ '()])]
     [else '()]))
 
 (define (parse-struct-decl types form)
@@ -283,6 +288,14 @@
           (errorf "array length must be a literal nonnegative integer: ~a" n))
         (make-array-type (parse-type-expr types elem) n)]
        [_ (errorf "bad array type: ~a" form)])]
+    [(and (pair? form) (eq? (car form) 'lambda-ptr))
+     (match form
+       [(list 'lambda-ptr params ret)
+        (unless (list? params)
+          (errorf "lambda-ptr formals must be a list: ~a" params))
+        (lambda-ptr-type (for/list ([p (in-list params)]) (parse-type-expr types p))
+                         (parse-type-expr types ret))]
+       [_ (errorf "bad lambda-ptr type: ~a" form)])]
     [else (errorf "bad type expression: ~a" form)]))
 
 ;; ---------------------------------------------------------------------------

@@ -140,7 +140,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 ```racket
 (struct type
   (labels      ; type label chain；nominal/内置身份
-   kind        ; 'scalar | 'ptr | 'val | 'value | 'bool | 'void | 'never
+   kind        ; 'scalar | 'ptr | 'val | 'value | 'bool | 'void | 'never | 'lambda-ptr
                ; | 'struct | 'array | 'procedure | 'macro
    size        ; 存储字节数；procedure/macro 可为 #f
    align       ; 对齐；procedure/macro 可为 #f
@@ -177,6 +177,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 | scalar / ptr / val / value / bool / void / never | `labels` 相等 |
 | struct | `labels` 相等（nominal）；`info` 布局必须与定义一致 |
 | array | `elem` 与 `count` 相等（结构相等） |
+| lambda-ptr | `params` / `result` 相等（结构相等） |
 | procedure | `params` / `result` 相等（`rt`）；`scheme` 动态签名统一 |
 | macro | `phase` 相等 |
 

@@ -73,6 +73,10 @@
   (define rb (ivar-resolved b))
   (cond
     [(eq? ra rb) ra]
+    [(and (ivar? ra) (type-lambda-ptr? rb))
+     (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb))]
+    [(and (ivar? rb) (type-lambda-ptr? ra))
+     (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb))]
     [(and (ivar? ra) (ivar? rb)) (ivar-set! ra rb) rb]
     [(ivar? ra) (ivar-set! ra rb) rb]
     [(ivar? rb) (ivar-set! rb ra) ra]
@@ -178,6 +182,23 @@
         (unless (type-void? (ivar-resolved ret))
           (errorf "return without a value in a function returning ~a" (type->string (ivar-resolved ret))))
         (return-expr ret #f)])]
+    [(lambda-ptr-expr? e)
+     (define k (lambda-ptr-expr-target e))
+     (define info (hash-ref (tctx-funs ctx) k (lambda () (errorf "lambda-ptr: unknown function: ~a" k))))
+     (lambda-ptr-expr (lambda-ptr-type (map car (fun-info-formals info)) (fun-info-ret info)) k)]
+    [(call-ptr-expr? e)
+     (define target (check-expr ctx (call-ptr-expr-target e)))
+     (define tt (ivar-resolved (expr-type target)))
+     (unless (type-lambda-ptr? tt)
+       (errorf "lambda-ptr-call target must be lambda-ptr, got ~a" (type->string tt)))
+     (define params (lambda-ptr-params tt))
+     (define ret (lambda-ptr-result tt))
+     (define rands (for/list ([r (call-ptr-expr-rands e)]) (check-expr ctx r)))
+     (unless (= (length rands) (length params))
+       (errorf "lambda-ptr-call arity mismatch: ~a vs ~a" (length rands) (length params)))
+     (for ([r rands] [p params])
+       (unify! ctx p (expr-type r) "lambda-ptr-call argument"))
+     (call-ptr-expr ret target rands)]
     [(call-expr? e)
      (define k (call-expr-target e))
      (define info (hash-ref (tctx-funs ctx) k (lambda () (errorf "call to unknown function: ~a" k))))
@@ -198,7 +219,7 @@
      (define ft (cadr f))
      (cond
        [(field-ref-expr-addr? e) (field-ref-expr ptr-type base st (field-ref-expr-field e) #t)]
-       [(or (type-scalar? ft) (type-ptr? ft))
+       [(or (type-scalar? ft) (type-ptr? ft) (type-lambda-ptr? ft))
         (field-ref-expr ft base st (field-ref-expr-field e) #f)]
        [else (errorf "field-ref on aggregate field ~a; use field-addr" (field-ref-expr-field e))])]
     [(index-ref-expr? e)
@@ -210,7 +231,7 @@
      (define et (array-elem at))
      (cond
        [(index-ref-expr-addr? e) (index-ref-expr ptr-type base at idx #t)]
-       [(or (type-scalar? et) (type-ptr? et)) (index-ref-expr et base at idx #f)]
+       [(or (type-scalar? et) (type-ptr? et) (type-lambda-ptr? et)) (index-ref-expr et base at idx #f)]
        [else (errorf "index-ref on aggregate element; use index-addr")])]
     [(trap-expr? e) (trap-expr never-type (trap-expr-code e))]
     [(asm-expr? e) (check-asm e)]
@@ -226,6 +247,10 @@
     ;; IntVar 只表示整数类型，不能与 void 统一；显式 if 的两支必须是同一类型。
     [(type-void? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [(type-void? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
+    [(and (ivar? ra) (type-lambda-ptr? rb))
+     (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
+    [(and (ivar? rb) (type-lambda-ptr? ra))
+     (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [(and (ivar? ra) (ivar? rb)) (unify! ctx ra rb what)]
     [(ivar? ra) (unify! ctx ra rb what)]
     [(ivar? rb) (unify! ctx rb ra what)]
@@ -340,8 +365,8 @@
     [(load)
      ;; (load τ p off)：τ 决定宽度；只允许标量/ptr，聚合与 val 走别的路径。
      (define target (car rands))
-     (unless (and (type? target) (or (type-scalar? target) (type-ptr? target)))
-       (errorf "load: element type must be scalar or ptr, got ~a"
+     (unless (and (type? target) (or (type-scalar? target) (type-ptr? target) (type-lambda-ptr? target)))
+       (errorf "load: element type must be scalar, ptr, or lambda-ptr, got ~a"
                (if (type? target) (type->string target) target)))
      (define p (check-expr ctx (cadr rands)))
      (expect! ctx (expr-type p) type-ptr? "load base")
@@ -351,8 +376,8 @@
     [(store)
      ;; (store τ p off v)：τ 决定宽度；值必须同型。
      (define target (car rands))
-     (unless (and (type? target) (or (type-scalar? target) (type-ptr? target)))
-       (errorf "store: element type must be scalar or ptr, got ~a"
+     (unless (and (type? target) (or (type-scalar? target) (type-ptr? target) (type-lambda-ptr? target)))
+       (errorf "store: element type must be scalar, ptr, or lambda-ptr, got ~a"
                (if (type? target) (type->string target) target)))
      (define p (check-expr ctx (cadr rands)))
      (expect! ctx (expr-type p) type-ptr? "store base")

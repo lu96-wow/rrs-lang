@@ -38,7 +38,7 @@ ptr-base, ptr-n
 raw-base, raw-n
 val-base, val-n
 n-param
-param-slot[i]     第 i 个形参的槽偏移（供调用者建帧写参）
+param-slot[i]     第 i 个形参的槽偏移（供调用者建帧写参；间接调用也读它）
 flags             has-box | all-value-init
 ```
 

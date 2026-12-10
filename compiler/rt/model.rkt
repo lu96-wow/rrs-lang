@@ -18,6 +18,8 @@
          (struct-out return-expr)
          (struct-out begin-expr)
          (struct-out call-expr)
+         (struct-out lambda-ptr-expr)
+         (struct-out call-ptr-expr)
          (struct-out prim-app-expr)
          (struct-out asm-expr)
          (struct-out trap-expr)
@@ -53,6 +55,8 @@
 (struct return-expr (type value) #:transparent)
 (struct begin-expr (type exprs) #:transparent)
 (struct call-expr (type target rands) #:transparent)
+(struct lambda-ptr-expr (type target) #:transparent) ; target : define-fun key
+(struct call-ptr-expr (type target rands) #:transparent) ; target : lambda-ptr expr
 (struct prim-app-expr (type prim rands) #:transparent)
 (struct asm-expr (type bind effects instrs) #:transparent)
 (struct trap-expr (type code) #:transparent)
@@ -73,6 +77,8 @@
     [(return-expr? e) (return-expr-type e)]
     [(begin-expr? e) (begin-expr-type e)]
     [(call-expr? e) (call-expr-type e)]
+    [(lambda-ptr-expr? e) (lambda-ptr-expr-type e)]
+    [(call-ptr-expr? e) (call-ptr-expr-type e)]
     [(prim-app-expr? e) (prim-app-expr-type e)]
     [(asm-expr? e) (asm-expr-type e)]
     [(trap-expr? e) (trap-expr-type e)]
@@ -94,6 +100,8 @@
     [(return-expr? e) (struct-copy return-expr e [type t])]
     [(begin-expr? e) (struct-copy begin-expr e [type t])]
     [(call-expr? e) (struct-copy call-expr e [type t])]
+    [(lambda-ptr-expr? e) (struct-copy lambda-ptr-expr e [type t])]
+    [(call-ptr-expr? e) (struct-copy call-ptr-expr e [type t])]
     [(prim-app-expr? e) (struct-copy prim-app-expr e [type t])]
     [(asm-expr? e) (struct-copy asm-expr e [type t])]
     [(trap-expr? e) (struct-copy trap-expr e [type t])]
