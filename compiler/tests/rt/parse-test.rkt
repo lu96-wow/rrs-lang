@@ -20,7 +20,7 @@
   (define-var ((array b8 16) buf))
   (define-fun add ((s64 x) (s64 y)) s64
     (return (+ x y)))
-  (define (add2 (s64 x) (s64 y)) -> s64
+  (define (add2 (s64 x) (s64 y)) s64
     (return (add x y)))
   (define-fun main () void
     (let (((s64 i) 0))

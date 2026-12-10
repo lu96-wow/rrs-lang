@@ -17,7 +17,7 @@ racket compiler/tests/run.rkt -j 8 e2e
 
 | 类型 | 目录/文件 | 内容 |
 |---|---|---|
-| `unit` | `scheme/` `rt/` `modules/` `layout/` | 按层拆开的单元测试 |
+| `unit` | `scheme/` `rt/` `asm/` `modules/` `layout/` | 按层拆开的单元测试 |
 | `integration` | `driver/` | 多模块编排、导入导出、stage 流程 |
 | `arch` | `arch-test.rkt` | `require` 依赖 DAG/`api.rkt` 边界 |
 | `e2e` | `e2e/` | QEMU 串口端到端；每个用例一个文件，彼此独立 |

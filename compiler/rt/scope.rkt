@@ -135,7 +135,7 @@
           (define b (register-global! types funs globals core))
           (set! decls-rev (cons (module-var-decl form b (define-var-init-form core)) decls-rev))]
          [else (errorf "internal: bad declaration form: ~a" core)])]
-      [(memq head '(provide require layout-bind override)) (void)]
+      [(memq head '(provide require layout-bind bind-rt-entry override)) (void)]
       [else (errorf "v1 slice: unsupported module-level form: ~a" form)]))
 
   (module-scope path types structs funs globals (reverse decls-rev)))

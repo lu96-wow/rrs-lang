@@ -12,7 +12,7 @@
 (check-image-output!
  (lambda (img)
    (write-image! (compile-rt-file example) img))
- #"Habc\n"
+ #"abc\n"
  "array.rt")
 
 (printf "e2e-array: ok\n")

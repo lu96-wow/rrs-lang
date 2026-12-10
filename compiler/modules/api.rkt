@@ -5,10 +5,12 @@
          (all-from-out "scan.rkt")
          (all-from-out "signature.rkt")
          (all-from-out "require-spec.rkt")
-         (all-from-out "layout-bind.rkt"))
+         (all-from-out "layout-bind.rkt")
+         (all-from-out "rt-entry.rkt"))
 
 (require "graph.rkt"
          "scan.rkt"
          "signature.rkt"
          "require-spec.rkt"
-         "layout-bind.rkt")
+         "layout-bind.rkt"
+         "rt-entry.rkt")

@@ -1,11 +1,20 @@
 (module uart-bind rt
+  (require rt)
   ;; layout-bind 把变量 uart 的存储钉到 layout 的 mmio 符号：
   ;; 不再需要 (layout-addr uart) + b64->ptr，(get-addr uart) 就是这个地址。
+  (bind-rt-entry boot)
+
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-var (Uart uart))
+  (define (Uart uart))
   (layout-bind uart uart)
 
-  (define-fun main () void
+  (define (main) void
     (set! (field-ref (get-addr uart) Uart thr) (truncate b8 65))
-    (return)))
+    (return))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)

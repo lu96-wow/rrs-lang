@@ -33,8 +33,9 @@ text --reader--> syntax --expander--> syntax --parse--> core-expr
 | `driver/pipeline.rkt` | 流水线主干：`read-program → expand-program → parse-program → optimize-program` |
 | `driver/main.rkt` | 公开门面：重导出流水线和各阶段入口 |
 | `driver/cli.rkt` | scheme 命令行驱动 |
-| `driver/program.rkt` | rt 整程序：module graph → parse/typecheck/signature → lower → slot-regs → vasm → image |
-| `modules/` | module graph、provide/require、signature、layout-bind |
+| `driver/program.rkt` | rt/asm 整程序：module graph → parse/typecheck/signature/asm label → lower → slot-regs → vasm → image |
+| `asm/` | asm module：扁平指令流、label 解析、静态 boot entry |
+| `modules/` | module graph、provide/require、signature、layout-bind、bind-rt-entry |
 | `layout/` | region/symbol/place、link、layout datum |
 | `bir/` | BIR、BIR CFG、全函数槽寄存器分配 |
 | `vasm/` | asm 校验/liveness/图着色（与 BIR RA 共用 `common/graph.rkt`） |

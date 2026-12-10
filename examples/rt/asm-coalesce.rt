@@ -1,9 +1,11 @@
 (module asm-coalesce rt
+  (require rt)
   ;; asm inout 绑定到局部槽 y：y 有寄存器 home，vreg 固定到同一寄存器，
   ;; 边界 load/store 应被省略。
+  (bind-rt-entry boot)
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-fun main () void
+  (define (main) void
     (let (((s64 y) 65))
       (asm (bind ((inout y a)
                   (temp t (s64))))
@@ -11,4 +13,18 @@
            (li t 1)
            (add a a t))
       (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 y))
-      (return))))
+      (return)))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

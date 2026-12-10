@@ -2,11 +2,12 @@
 
 | 文件 | 内容 | 状态 |
 |---|---|---|
-| `scan.rkt` | module 顶层任意位置的 `require`/`provide`/`layout-bind` 扫描；顶层 `begin` 展平 | ✔ |
+| `scan.rkt` | module 顶层任意位置的 `require`/`provide`/`layout-bind`/`bind-rt-entry` 扫描；顶层 `begin` 展平 | ✔ |
 | `graph.rkt` | `require` 依赖图、拓扑序（provider 先于 dependent）、环/重复/未知 path 检查；每个 module 只 scan/解析一次依赖 | ✔ |
 | `require-spec.rkt` | `rename-in` / `prefix-in` / `only-in` / `except-in` 的解析与解析（别名语义，MO4）；tagged union + `require-group` | ✔ |
 | `signature.rkt` | `module-signature`、确定性 `signature-export-list`、`signature->datum` | ✔ |
 | `layout-bind.rkt` | `(layout-bind id symbol)` 的模块侧：只认本模块自己定义的变量（12 §6） | ✔ |
+| `rt-entry.rkt` | `(bind-rt-entry name)` 的模块侧形式解析；全程序唯一性由 driver 检查 | ✔ v1 |
 | `override.rkt` | `(override <binding-form>)`（MO11） | ✘ rt 协议层未实现 |
 | `label-index.rkt` | label chain 的查询层（MO10） | ✘ 需要 type/macro 跨模块时再加 |
 

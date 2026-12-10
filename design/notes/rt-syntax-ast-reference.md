@@ -221,9 +221,9 @@ define-var  := (define-var (τ name))
 
 define-fun  := (define-fun f ((τ x) ...) τ body ...)
 
-define      := (define (f (τ x) ...) -> τ body ...)
+define      := (define (τ name) [init])                 ; 变量
+             | (define (f (τ x) ...) τ body ...)       ; 函数
              | (define f (lambda ((τ x) ...) τ body ...))
-             ; (define (τ name) init) 明确报错，变量只能 define-var
 
 body        := module-form / expr（函数体内）
 ```
@@ -282,7 +282,7 @@ lvalue := id | (field-ref expr τ field) | (index-ref expr (array τ n) expr)
 |---|---|---|---|
 | `define-var` | 模块体或 block 顶层；同一 block 内名字先全部绑定 | 声明 τ；init 可省；init 类型必须等于 τ；未初始化读取由 core CFG 检查 | ✅ |
 | `define-fun` | 只能模块级 | 静态函数；签名含形参/返回；函数名不是一等值 | ✅ |
-| `define` | 模块级，仅函数头或 lambda RHS | 函数糖；`(define (τ name) init)` 报错 | ✅ |
+| `define` | 模块级/块顶层声明位置 | 自动归一为 `define-var`（变量）或 `define-fun`（函数）；块内只能是变量 | ✅ |
 | `struct` | 模块级 | 自动布局；字段可以是标量/ptr/lambda-ptr/嵌套 struct/array；禁止 `val`（当前未在声明处完整检查） | ⚠ |
 | `layout-struct` | 模块级 | 显式 size/align/field offset；校验对齐/重叠/容量 | ✅ |
 | `let` | 表达式或 block | 不是 lambda 糖；新增局部定义区；letrec 绑定、init 源码序 | ✅ |
@@ -897,7 +897,7 @@ out/inout: slot-store slot preg
 | 4 | `place (size/at/align)` | `layout/elaborate.rkt` 明确报未实现 | layout 语法承诺与实现不一致 |
 | 5 | `trap` surface | 文档 07/08 有 `trap`，当前 parser 没有；runtime 里有 `trap` 函数 | 语言语义与文档冲突 |
 | 6 | 模块级 initializer | 只允许字面量 / `(lambda-ptr f)`；`inits` 恒空 | 文档说模块体表达式按序包装为 `rt.__init` |
-| 7 | `define` 变量糖 | 文档 07 §3.1 列出 `(b64 counter)` / `(define (b64 counter) 0)`；实现明确报错 | 语法文档需二选一 |
+| 7 | `define` 变量糖 | 已由 `0017` 修复：表面 `define` 自动归一为 `define-var` / `define-fun`，core 不变 | 已修 |
 | 8 | `override` | 文档 12 §5.6 完整；rt 模块扫描不识别 | 重复定义无法显式覆盖 |
 | 9 | 跨模块 type/macro | 文档 12 要求；签名只装 variable/procedure | 类型/macro 导入导出未定义 |
 | 10 | struct 类型身份 | 当前 `(path S)`，不含模块 path | 跨模块同名 struct 碰撞 |
@@ -934,8 +934,8 @@ out/inout: slot-store slot preg
 
 ### 12.3 文档内部冲突
 
-- `07 §3.1` 仍列 `(τ name)` / `(define (τ name) init)` 糖，但 `0011 §6` 和实现已删除。
-  改语法时应以 `0011` 为准并更新 `07`。
+- `07 §3.1` 已由 `0017` 更新：表面 `define` 可写变量或函数；core 仍只保留
+  `define-var` / `define-fun`，不再恢复裸 `(τ name)` 声明。
 - `0011 §5.6` 说 `temp` 可以跨 BIR 块；`07 §5.1` 和当前实现说只能同 BIR 基本块内。
 - `13 §4.2` 说帧内标量统一 8B；`common/frame.rkt` 按 `type-size` 分配。
 - `11 §2.2` 说 layout 允许宏/`begin`；`layout/elaborate.rkt` 不经过 expander。

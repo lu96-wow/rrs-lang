@@ -12,7 +12,7 @@
 (check-image-output!
  (lambda (img)
    (write-image! (compile-rt-file example) img))
- #"HA\n"
+ #"A\n"
  "asm.rt")
 
 (printf "e2e-asm: ok\n")

@@ -1,15 +1,31 @@
 (module tail rt
+  (require rt)
+  (bind-rt-entry boot)
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
   ;; 尾递归：1000 次调用只应占一帧。
-  (define-fun loop ((s64 n) (s64 acc)) s64
+  (define (loop (s64 n) (s64 acc)) s64
     (if (< n 1)
         (return acc)
         (return (loop (- n 1) (+ acc n)))))
 
-  (define-fun main () void
+  (define (main) void
     (let (((s64 r) (loop 1000 0)))
       ;; 500500 rem 26 = 0 -> 'A'
       (set! (field-ref (b64->ptr #x10000000) Uart thr)
             (truncate b8 (+ 65 (rem r 26))))
-      (return))))
+      (return)))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

@@ -154,10 +154,12 @@ SRC
   (symbol uart (at #x10000000) (size 4) (kind mmio) (flags r w))
   (symbol buf (region data) (size 32) (align 8) (kind data))
   (place app text text)
-  (place app data data))
+  (place app data data)
+  (entry (app main)))
 SRC
   (hash '((app) text) #x40 '((app) data) #x20)
   '((app))))
+(check-equal? (layout-entry l4) '(app main))
 (define d (layout->datum l4))
 (check-true (layout=? l4 (datum->layout d)))
 ;; 纯数据只含 symbol/number/boolean/list（L12）
@@ -166,8 +168,9 @@ SRC
         [(null? x) #t] [(pair? x) (and (pure? (car x)) (pure? (cdr x)))] [else #f]))
 (check-true (pure? d))
 ;; datum 里的 map 与 region 顺序 = 声明序
-(check-equal? (cadr d) '(version 1))
+(check-equal? (cadr d) '(version 2))
 (check-equal? (caddr d) '(path prog))
+(check-equal? (list-ref d 3) '(entry (app main)))
 (check-equal? (map cadr (filter (lambda (e) (and (pair? e) (eq? (car e) 'region))) d))
               '(text data))
 

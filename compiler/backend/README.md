@@ -53,5 +53,5 @@ section 按 `layout` 的 section 顺序紧排，`place` 规则把 section 头/�
 - `place` 的 `(size)/(at)/(align)` 与“一个 section 一个段”；
 - 类型描述符表、ELF / `.map`；
 - 压缩指令、分支松弛；
-- boot glue（`_start`、`d.arena`/`d.heap`、首次建帧）仍在 `emit.rkt`；
+- boot 只由 layout entry + `bind-rt-entry` + 静态 data 决定；不再生成 `_start`
   完全交给 `runtime/` 需要 `rt.init` / `__init` / boot 库。

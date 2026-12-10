@@ -13,7 +13,7 @@
 (check-image-output!
  (lambda (img)
    (write-image! (compile-rt-file example) img))
- #"HAB\n"
+ #"AB\n"
  "scope-order.rt")
 
 (printf "e2e-scope-order: ok\n")

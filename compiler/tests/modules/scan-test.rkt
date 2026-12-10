@@ -15,7 +15,8 @@
       (provide main)
       (begin
         (require (prefix-in l: lib2))
-        (layout-bind uart uart-sym))
+        (layout-bind uart uart-sym)
+        (bind-rt-entry main))
       (define-var (s64 x) 1))))
 
 (check-equal? (module-scan-path m) 'app)
@@ -23,6 +24,7 @@
 (check-equal? (module-scan-requires m) '(lib (prefix-in l: lib2)))
 (check-equal? (module-scan-provides m) '(main))
 (check-equal? (map (lambda (d) (car d)) (module-scan-layout-binds m)) '(layout-bind))
+(check-equal? (module-scan-rt-entries m) '((bind-rt-entry main)))
 (check-equal? (module-scan-body m)
               '((define-fun main () void (return))
                 (define-var (s64 x) 1))

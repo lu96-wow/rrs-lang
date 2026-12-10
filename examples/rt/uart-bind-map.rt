@@ -1,6 +1,9 @@
 (module uart-bind-map layout
   (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
   (region rodata (after text)      (size #x1000)  (align 16) (flags r))
-  (region data   (after rodata)    (size #x10000) (align 16) (flags r w))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
   (region bss    (after data)      (size #x20000) (align 16) (flags r w))
-  (symbol uart (at #x10000000) (size 4) (align 4) (kind mmio) (flags r w)))
+  (symbol uart (at #x10000000) (size 4) (align 4) (kind mmio) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start))
+)

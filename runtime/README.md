@@ -10,16 +10,16 @@
 
 | 符号 | 状态 |
 |---|---|
-| `rt.put-char` | ✔ 写 UART（参数是绝对地址，由 `_start` 从 layout 传入） |
+| `rt.put-char` | ✔ 写 UART（参数是绝对地址，由 boot/调用者传入） |
 | `rt.exit` | ✔ 打印换行后自旋（`never`） |
 | `rt.trap` | ✔ 自旋（`never`，语言层已外置） |
 | `rt.underflow` | ✔ 自旋（`never`） |
 | `rt.memcpy` / `rt.memset` | ✔ `runtime/rt/mem.rt`，用 `load b8`/`store b8` 循环 |
 | `alloc` | ✔ `runtime/alloc/alloc.rt`，`asm` 读写 `ap`（s10）的 bump allocator |
-| `rt.init` / 段分配 / GC | ✘ 见 `T2`；现在 `_start` 直接写 `d.arena`/`d.heap` |
+| `rt.init` / 段分配 / GC | ✘ 见 `T2`；新 boot 路径由静态 `(d arena)`/`(d heap)` 起步 |
 | `__init` / 模块级非字面量初值 | ✘ 当前模块初值只允许字面量 |
 | `alloc` 的 `lim` 检查 / 慢路径 / GC | ✘ 当前只做 bump |
 
 vasm 的 `fixed-reg` 与 `layout-bind` 已经可用；仍缺的是 `rt.init` / `boot.rt` /
-模块 `__init` 的提取，所以 `_start`、首次建帧、arena/heap 仍是 `backend/emit.rkt`
+模块 `__init` 的提取；新路径的段头/首帧/arena/heap 静态 data 仍由 `backend/emit.rkt` 生成
 的 boot glue。

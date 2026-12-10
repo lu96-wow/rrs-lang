@@ -198,11 +198,10 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 阶段 5 v1 已完成（运行时库）：
 
 - `runtime/rt/rt.rt` 是普通 rt module，由 `compile-program` **自动链接**（用户不能用 path `rt`）。
-- `rt.put-char` / `rt.exit` / `rt.trap` / `rt.underflow` 从 `backend/emit.rkt` 移出：
-  `_start` 现在只为 `put-char` / entry / `exit` 建帧并跳转，横幅与退出都在运行时里。
-- `_start`、`d.arena`/`d.heap`、首次建帧仍是 `backend/emit.rkt` 生成的"boot glue"：
-  完全交给运行时需要 vasm 的 `fixed-reg`（`07 §5`）与 `layout-bind`（`11 §3.7`、阶段 4b）。
-- `program-test` 断言运行时 code 在 BIR 里且拓扑序最先；e2e 输出不变（`H\n` / `Habc\n` / `HC\n`）。
+- `rt.put-char` / `rt.exit` / `rt.trap` / `rt.underflow` 从 `backend/emit.rkt` 移出。
+- `_start` 已删除（`0018`）：`layout (entry …)` + `bind-rt-entry` + `runtime/rt/boot.asm`
+  接管入口；段头/首帧/arena/heap 是静态 data。
+- `program-test` 断言运行时 code 在 BIR 里且拓扑序最先；e2e 不再有 boot banner。
 
 阶段 4b 已完成（布局与模块语义）：
 
@@ -235,8 +234,8 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 - `emit` 的段 = region（`text`/`rodata`/`data`/`bss`），每个 section 一个头 label
   （`(app text)` / `(app rodata)` / …），按 `layout` 的 section 顺序紧排；
   `program-test` 断言 section 头 label 的实际链接地址 == `layout` 的 section base。
-- boot 段（`(d boot)` 的 text/bss）由 driver 以 `#:pre-place` 先分配，
-  `_start` 落在 text 基址；arena/heap 在 boot bss 里。
+- boot data（`(d boot) data`）由 `collect-sections` 生成；`rt.boot` 的 text 由 layout
+  `(place rt.boot text text)` 放在 text 基址；arena/heap/首帧都是静态 data。
 - 布局符号常量（`(layout-addr …)`、`layout-bind` 变量）用固定 16B 的 `li`+`nop` 序列，
   使 measure 与 encode 的尺寸与地址值无关。
 - `layout-bind` 的 pinned 表只带**符号名**，地址在 emit 时由 `layout` 解析，

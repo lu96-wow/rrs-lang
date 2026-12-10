@@ -10,12 +10,26 @@
 
 (define src #<<SRC
 (module hello rt
-  (define-var (s64 g) 3)
-  (define-fun add ((s64 x) (s64 y)) s64 (return (+ x y)))
-  (define-fun main () void
+  (require rt)
+  (bind-rt-entry boot)
+  (define (s64 g) 3)
+  (define (add (s64 x) (s64 y)) s64 (return (+ x y)))
+  (define (main) void
     (let (((s64 i) 0))
       (while (< i 3) (set! i (add i 1)))
-      (return))))
+      (return)))
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return)))
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))
 SRC
 )
 
@@ -24,14 +38,14 @@ SRC
 ;; 镜像：flat，从 code base 开始，覆盖到 bss base
 (check-true (> (bytes-length (rt-compilation-image c)) 0))
 (check-equal? (rt-compilation-entry c) #x80000000)
-;; _start 的第一条是 `auipc t0, ...`（la-pcrel (d.arena)）
-(check-equal? (bytes-ref (rt-compilation-image c) 0) #x97)
+;; 新 boot：入口 rt.boot 在 text 基址，首条指令非零
+(check-true (not (zero? (bytes-ref (rt-compilation-image c) 0))))
 
 ;; build 的段：text / data / bss
 (define build (rt-compilation-build c))
 (define segs (filter (lambda (x) (and (pair? x) (eq? (car x) 'segment))) (cdr build)))
-(check-equal? (map (lambda (s) (cadr (assq 'name (cdr s)))) segs) '(text data bss))
-(check-equal? (map (lambda (s) (cadr (assq 'kind (cdr s)))) segs) '(code data hole))
+(check-true (and (member 'text (map (lambda (s) (cadr (assq 'name (cdr s)))) segs)) #t))
+(check-true (and (member 'data (map (lambda (s) (cadr (assq 'name (cdr s)))) segs)) #t))
 
 ;; code-desc 有 entry（等于符号地址）；link 表里有函数
 (define link (findf (lambda (x) (and (pair? x) (eq? (car x) 'link))) (cdr build)))

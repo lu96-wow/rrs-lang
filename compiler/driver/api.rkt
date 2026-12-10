@@ -15,6 +15,7 @@
          compile-rt-file
          compile-rt-form
          (struct-out program-compilation)
+         (struct-out rt-entry)
          compile-program
          compile-program-files
          read-program-files

@@ -12,7 +12,7 @@
 (check-image-output!
  (lambda (img)
    (write-image! (compile-rt-file example) img))
- #"HD\n"
+ #"D\n"
  "count.rt")
 
 (printf "e2e-count: ok\n")

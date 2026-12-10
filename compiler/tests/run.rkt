@@ -29,7 +29,7 @@
 
 ;; 路径相对 compiler/。
 (define group-paths
-  (hash 'unit '("tests/scheme" "tests/rt" "tests/modules" "tests/layout")
+  (hash 'unit '("tests/scheme" "tests/rt" "tests/asm" "tests/modules" "tests/layout")
         'integration '("tests/driver")
         'arch '("tests/arch-test.rkt")
         'e2e '("tests/e2e")))

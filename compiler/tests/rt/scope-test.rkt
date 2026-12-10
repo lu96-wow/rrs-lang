@@ -161,7 +161,7 @@
    "(module m rt
       (define (s64 x) 1)
       (define ((array b8 4) buf))
-      (define (add (s64 a) (s64 b)) -> s64
+      (define (add (s64 a) (s64 b)) s64
         (return (+ a b)))
       (define id (lambda ((s64 a)) s64 (return a)))
       (define-fun main () void
@@ -202,7 +202,7 @@
              (parse-src
               "(module m rt
                  (define-fun f () void
-                   (define (local (s64 x)) -> s64 (return x))
+                   (define (local (s64 x)) s64 (return x))
                    (return)))")))
 
 ;; 未知类型名：提示不是已声明类型
@@ -215,12 +215,17 @@
            (lambda ()
              (parse-src "(module m rt (define (s64 x) 1 2))")))
 
+;; 函数定义不使用 ->；旧写法明确报错
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (define (f (s64 x)) -> s64 (return x)))")))
+
 ;; 函数名与类型名同名仍然报错
 (check-exn exn:fail?
            (lambda ()
              (parse-src
               "(module m rt
                  (struct S ((x s64)))
-                 (define (S (s64 x)) -> s64 (return x)))")))
+                 (define (S (s64 x)) s64 (return x)))")))
 
 (printf "scope-test: ok\n")

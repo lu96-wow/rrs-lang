@@ -1,13 +1,29 @@
 (module hello rt
+  (require rt)
   ;; 一个最小的 rt 程序：帧、let、while、调用、算术。
-  (define-var (s64 counter) 0)
+  (bind-rt-entry boot)
+  (define (s64 counter) 0)
 
-  (define-fun add ((s64 x) (s64 y)) s64
+  (define (add (s64 x) (s64 y)) s64
     (return (+ x y)))
 
-  (define-fun main () void
+  (define (main) void
     (let (((s64 i) 0))
       (while (< i 3)
         (set! counter (add counter i))
         (set! i (+ i 1)))
-      (return))))
+      (return)))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

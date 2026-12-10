@@ -4,6 +4,7 @@
 
 (require rackunit
          racket/list
+         racket/match
          "../../driver/api.rkt"
          "../../bir/api.rkt"
          "../../modules/api.rkt"
@@ -33,8 +34,24 @@
                    (rt-module-defs m)))
   (define-fun-expr-key d))
 
+
+(define standard-layout
+  '(module boot-map layout
+     (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+     (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+     (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+     (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+     (place rt.boot text text)
+     (entry (rt.boot start))))
+
+(define (with-main-entry form)
+  (match form
+    [(list 'module path lang body ...)
+     (list* 'module path lang (cons '(bind-rt-entry main) body))]
+    [_ form]))
+
 (define (compile-app app-form)
-  (compile-program (list lib app-form) 'main))
+  (compile-program (list lib (with-main-entry app-form) standard-layout) 'main))
 
 (define (call-names pc) (map key-name (main-calls pc)))
 
@@ -103,8 +120,10 @@
      (define-fun helper ((s64 x)) s64 (return x))))
 
 (define pc6 (compile-program (list lib mid
-                                   '(module app rt (require mid)
-                                     (define-fun main () void (m:put-byte (bump 1)) (return))))
+                                   (with-main-entry
+                                    '(module app rt (require mid)
+                                       (define-fun main () void (m:put-byte (bump 1)) (return))))
+                                   standard-layout)
                              'main))
 (check-equal? (call-names pc6) '(inc put-byte))
 (check-eq? (car (main-calls pc6)) (key-of pc6 'lib 'inc))
@@ -119,8 +138,10 @@
 
 ;; all-from-out 的 re-export（app 通过 mid 用 lib 的 put-byte）
 (check-equal? (call-names (compile-program (list lib mid
-                                                '(module app rt (require (only-in mid put-byte))
-                                                  (define-fun main () void (put-byte 1) (return))))
+                                                (with-main-entry
+                                                 '(module app rt (require (only-in mid put-byte))
+                                                    (define-fun main () void (put-byte 1) (return))))
+                                                standard-layout)
                                           'main))
               '(put-byte))
 

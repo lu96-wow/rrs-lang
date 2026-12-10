@@ -294,11 +294,27 @@
     (when (hash-has-key? seen n) (err "duplicate layout symbol ~a" n))
     (hash-set! seen n #t))
 
+  ;; ---- 9) entry：layout 声明镜像入口 label chain（0 或 1）
+  (define entry-forms
+    (for/list ([d (in-list body)]
+               #:when (and (pair? d) (eq? (car d) 'entry)))
+      d))
+  (when (> (length entry-forms) 1)
+    (err "duplicate (entry …) declaration"))
+  (define entry
+    (and (pair? entry-forms)
+         (match (car entry-forms)
+           [(list 'entry chain)
+            (unless (and (list? chain) (>= (length chain) 2) (andmap symbol? chain))
+              (err "entry must be a label chain (module-path ... label): ~a" chain))
+            chain]
+           [_ (err "bad entry form: ~a" (car entry-forms))])))
+
   (layout (module-form-path form)
                 (for/hash ([rs (in-list region-list)])
                   (values (rstate-name rs)
                           (region (rstate-name rs) (rstate-base rs)
                                   (+ (rstate-base rs) (rstate-size rs))
                                   (rstate-size rs) (rstate-align rs) (rstate-flags rs))))
-                region-order sections symbols final-order '()))
+                region-order sections symbols final-order '() entry))
 

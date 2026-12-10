@@ -19,7 +19,7 @@
    (call-with-output-file img #:exists 'replace
      (lambda (o)
        (write-bytes (program-compilation-image pc) o))))
- #"HC\n"
+ #"C\n"
  "app.rt + lib.rt + uart-map.rt")
 
 (printf "e2e-program: ok\n")

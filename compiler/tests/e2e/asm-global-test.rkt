@@ -13,7 +13,7 @@
 (check-image-output!
  (lambda (img)
    (write-image! (compile-rt-file example) img))
- #"HAB\n"
+ #"AB\n"
  "asm-global.rt")
 
 (printf "e2e-asm-global: ok\n")

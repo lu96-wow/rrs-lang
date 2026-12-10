@@ -8,7 +8,9 @@
          "../../driver/api.rkt")
 
 (define-runtime-path hello "../../../examples/rt/hello.rt")
-(define src (file->string hello))
+(define hello-src (file->string hello))
+;; run-flow 是单 module 前端口径；hello 现在带 layout/boot，用最小单 module 测 stage。
+(define src "(module m rt (define-fun main () void (return)))")
 
 ;; 跑到 lower：有 bir，没有 image
 (define ctx-lower (run-flow 'rt (hash 'source src) 'lower))
@@ -16,7 +18,7 @@
 (check-false (hash-has-key? ctx-lower 'image))
 
 ;; stage 视图只用于看前端中间产物；完整流程（含 runtime/、layout）走 compile-rt-source
-(define full (compile-rt-source src))
+(define full (compile-rt-source hello-src))
 (check-true (bytes? (rt-compilation-image full)))
 (check-equal? (rt-compilation-entry full) #x80000000)
 (check-true (pair? (rt-compilation-forms full)))

@@ -13,7 +13,7 @@
 (check-image-output!
  (lambda (img)
    (write-image! (compile-rt-file example) img))
- #"HB\n"
+ #"B\n"
  "mem.rt")
 
 (printf "e2e-mem: ok\n")

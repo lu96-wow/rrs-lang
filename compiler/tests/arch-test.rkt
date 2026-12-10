@@ -25,13 +25,14 @@
 (define-runtime-path here ".")
 (define compiler-root (simplify-path (path->complete-path (build-path here ".."))))
 
-(define layers '(common syntax scheme rt bir vasm backend modules layout driver))
+(define layers '(common syntax scheme rt asm bir vasm backend modules layout driver))
 
 (define allowed
   (hash 'common '()
         'syntax '(common)
         'scheme '(common syntax)
         'rt '(common)
+        'asm '(common)
         'bir '(common rt scheme)
         'vasm '(common bir)
         'backend '(common bir vasm layout)

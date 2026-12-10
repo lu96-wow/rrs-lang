@@ -117,7 +117,7 @@ core 只有 `define-var` / `define-fun`；表面 `define` 在**声明位置**归
 (define (b64 counter) [init])        ; 变量；init 可省略
   ══> (define-var (b64 counter) [init])
 
-(define (f (b64 x)) -> b64 body ...) ; 函数
+(define (f (b64 x)) b64 body ...) ; 函数
   ══> (define-fun f ((b64 x)) b64 body ...)
 
 (define f (lambda ((b64 x)) b64 body ...))  ; 函数的 lambda 写法
@@ -128,7 +128,7 @@ core 只有 `define-var` / `define-fun`；表面 `define` 在**声明位置**归
 ```
 
 - **类型名不占函数名命名空间**：`(τ name)` 不再作为裸声明；`define` 的第二个元素是
-  `(τ name)` 二元组即为变量定义，是 `(name (τ x) ...) -> τ ...` 即为函数定义；
+  `(τ name)` 二元组即为变量定义，是 `(name (τ x) ...) τ ...` 即为函数定义；
   `τ` 必须是已声明的类型名，与类型名同名的函数定义必须报错。
 - "是否声明位置"由 profile 的模块体/块顶层扫描判定，**不得**由宏的模式匹配判定（宏看不到上下文）。
   模块体的 `define` 可归一成变量或函数；块顶层的 `define` 只能是变量，函数只在模块级。

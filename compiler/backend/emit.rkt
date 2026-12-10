@@ -126,13 +126,17 @@
 (define (code-module c) (drop-right (bir-code-label c) 1))
 (define (global-module g) (drop-right (bir-global-label g) 1))
 
-(define (collect-sections m params entry-name [has-image? #t] [image #f])
+(define (collect-sections m params [has-image? #t] [image #f]
+                          #:extra-sections [extra '()]
+                          #:extra-modules [extra-modules '()]
+                          #:rt-entry [rt-entry-key #f])
   (define codes (bir-module-codes m))
   (define globals (bir-module-globals m))
-  (define entry (findf (lambda (c) (eq? (key-name (bir-code-sym c)) entry-name)) codes))
-  (unless entry (errorf "no entry function named ~a" entry-name))
-  (unless (null? (bir-code-params entry))
-    (errorf "v1 slice: entry function must take no parameters"))
+  (define rt-entry-code
+    (and rt-entry-key
+         (findf (lambda (c) (eq? (bir-code-sym c) rt-entry-key)) codes)))
+  (unless rt-entry-code
+    (errorf "static boot needs a bind-rt-entry target in BIR"))
 
   ;; 模块顺序：先 code，再只有全局槽的模块；去重并保持首次出现序。
   (define module-order
@@ -161,14 +165,20 @@
 
   (define sections
     (append
-     (list (make-boot-text entry params by-label))
      (append* (for/list ([p (in-list module-order)])
                 (module-sections p
                                  (reverse (hash-ref codes-by-module p '()))
                                  (reverse (hash-ref globals-by-module p '()))
                                  by-sym desc-of has-image? image)))
-     (list (make-boot-bss params))))
-  (values sections (cons '(d boot) module-order)))
+     extra
+     (list (make-boot-data params rt-entry-code))))
+  ;; asm 等额外 module 也参与 layout 的默认 placement 顺序。
+  (define full-order
+    (append module-order
+            (for/list ([p (in-list extra-modules)]
+                       #:unless (member (path-list p) module-order))
+              (path-list p))))
+  (values sections (cons '(d boot) full-order)))
 
 ;; ---- 每类 section 的构造（保持扁平，避免深嵌套）
 
@@ -179,24 +189,41 @@
      (cons (cons 'block (cons (cons head labels) instrs)) rest)]
     [_ (errorf "section has no code block for head ~a" head)]))
 
-(define (make-boot-text entry params by-label)
-  (define head '(d boot text))
-  (b-section (list '(d boot) 'text)
-             (add-section-head head (emit-start entry params by-label))
-             '() (list head)))
-
 (define (make-data-b-section key head items)
   (b-section key '() items (cons head (data-item-labels items))))
 
-(define (make-boot-bss params)
-  (define head '(d boot bss))
+;; boot：段头和首帧是静态 data，asm 只负责把地址装进 s7-s11。
+(define (make-boot-data params rt-entry-code)
+  (define head '(d boot data))
+  (define arena-size (image-params-bss-size params))
+  (define heap-size (image-params-heap-size params))
+  (define entry-layout (bir-code-layout rt-entry-code))
+  (define frame-size (frame-layout-size entry-layout))
+  (unless (<= (+ 64 frame-size) arena-size)
+    (errorf "static boot frame (~a) does not fit in arena (~a)" (+ 64 frame-size) arena-size))
   (define items
-    (list (cons 'label head)
-          (cons 'label '(d arena)) (list 'align 16)
-          (list 'reserve (image-params-bss-size params))
-          (cons 'label '(d heap)) (list 'align 16)
-          (list 'reserve (image-params-heap-size params))))
-  (make-data-b-section (list '(d boot) 'bss) head items))
+    (list
+     (cons 'label head)
+
+     (cons 'label '(d arena)) (list 'align 16)
+     ;; 64-byte segment header
+     (list 'value 8 0)              ; link
+     (list 'value 8 0)              ; owner
+     (list 'value 8 arena-size)     ; limit
+     (list 'value 8 frame-size)     ; used
+     (list 'value 8 1)              ; flags: bottom
+     (list 'value 8 0)              ; ur.ret-addr
+     (list 'value 8 0)              ; ur.parent-sfp
+     (list 'value 8 0)              ; reserved
+     ;; first frame at arena+64
+     (list 'value 8 '(rt underflow))
+     (list 'value 8 (append (bir-code-label rt-entry-code) '(layout)))
+     (list 'value 8 0)
+     (list 'fill (- arena-size 64 frame-size) 0)
+
+     (cons 'label '(d heap)) (list 'align 16)
+     (list 'fill heap-size 0)))
+  (make-data-b-section (list '(d boot) 'data) head items))
 
 (define (module-sections p codes globals by-sym desc-of has-image? image)
   (filter values
@@ -287,19 +314,25 @@
                                          #:when (not (eq? (cadr (b-section-key s)) 'text)))
                                 (b-section-items s))))
   ;; 一个 kind 一个段；地址无关紧要，只要互不重叠、足够大
+  (define (place-labels segname labels)
+    (and (pair? labels) (cons 'place (cons segname labels))))
   (define spec
     `((origin #x10000000)
       (segments
        (segment (name text) (kind code) (start #x10000000) (end #x14000000) (align 16))
        (segment (name data) (kind data) (start #x20000000) (end #x24000000) (align 16))
        (segment (name bss) (kind hole) (start #x30000000) (size #x4000000) (align 16)))
-      (place text ,@(text-heads sections))
-      (place data ,@(append* (for/list ([s (in-list sections)]
-                                        #:when (memq (cadr (b-section-key s)) '(rodata data)))
-                               (b-section-labels s))))
-      (place bss ,@(append* (for/list ([s (in-list sections)]
-                                       #:when (eq? (cadr (b-section-key s)) 'bss))
-                              (b-section-labels s))))))
+      ,@(filter values
+                (list
+                 (place-labels 'text (text-heads sections))
+                 (place-labels 'data
+                               (append* (for/list ([s (in-list sections)]
+                                                   #:when (memq (cadr (b-section-key s)) '(rodata data)))
+                                          (b-section-labels s))))
+                 (place-labels 'bss
+                               (append* (for/list ([s (in-list sections)]
+                                                   #:when (eq? (cadr (b-section-key s)) 'bss))
+                                          (b-section-labels s))))))))
   (define measured (layout-program target code data-items spec))
   (define anchors (cdr (assq 'anchors (cdr measured))))
   (define seg-sizes
@@ -342,12 +375,14 @@
 ;; ---------------------------------------------------------------------------
 ;; emit
 
-(define (build-program m params entry-name image sections)
+(define (build-program m params image sections extra-sections rt-entry)
   (define secs
     (cond
-      [sections sections]
+      [sections (append sections extra-sections)]
       [else (let-values ([(collected _order)
-                         (collect-sections m params entry-name (and image #t) image)])
+                         (collect-sections m params (and image #t) image
+                                           #:extra-sections extra-sections
+                                           #:rt-entry rt-entry)])
               collected)]))
   (define ordered (ordered-sections secs image))
   (define spec (make-final-spec params image ordered))
@@ -365,22 +400,35 @@
                  (cons 'layout-spec spec))
            core-flow))
 
-(define (emit-image m [params (default-image-params)] [entry-name 'main] #:image [image #f]
-                    #:sections [sections #f])
-  (define build (build-program m params entry-name image sections))
+(define (emit-image m [params (default-image-params)] #:image [image #f]
+                    #:sections [sections #f]
+                    #:extra-sections [extra-sections '()]
+                    #:entry-chain [entry-chain #f]
+                    #:rt-entry [rt-entry #f])
+  (unless entry-chain
+    (errorf "emit-image needs layout entry label chain"))
+  (define build (build-program m params image sections extra-sections rt-entry))
   (values (build->flat-image build)
-          (entry-address params image)
+          (link-symbol-address build entry-chain)
           build))
 
-(define (emit-program m [params (default-image-params)] [entry-name 'main] #:image [image #f]
-                      #:sections [sections #f])
-  (build-program m params entry-name image sections))
+;; layout (entry …) 的地址来自最终 link 表；没有 layout entry 时沿用 text 基址。
+(define (link-symbol-address build chain)
+  (define link (findf (lambda (x) (and (pair? x) (eq? (car x) 'link))) (cdr build)))
+  (unless link (errorf "entry: build has no link table"))
+  (define hit
+    (findf (lambda (e)
+             (and (pair? e) (eq? (car e) 'symbol) (equal? (cadr e) chain)))
+           (cdr link)))
+  (unless hit (errorf "layout entry label not found: ~a" chain))
+  (caddr hit))
 
-(define (entry-address params image)
-  (define text (and image (layout-region image 'text)))
-  (if text (region-base text) (image-params-code-base params)))
+(define (emit-program m [params (default-image-params)] #:image [image #f]
+                      #:sections [sections #f]
+                      #:extra-sections [extra-sections '()]
+                      #:rt-entry [rt-entry #f])
+  (build-program m params image sections extra-sections rt-entry))
 
-;; image 存在时按 layout 的 section 顺序（= 地址分配顺序）；否则用 collect 顺序。
 (define (ordered-sections sections image)
   (cond
     [(not image) sections]
@@ -740,81 +788,6 @@
          (list 'jalr 'x0 't1 0))))
 
 ;; ---------------------------------------------------------------------------
-;; _start（boot glue；阶段 5 已尽量交给 runtime/）
-
-(define (emit-start entry params by-label)
-  (define echain (bir-code-label entry))
-  (define elayout (append echain '(layout)))
-  (define uart #x10000000)              ; boot glue：QEMU virt 16550；阶段 5b 移进 runtime/
-  (define put-char (hash-ref by-label '(rt put-char)
-                             (lambda () (errorf "runtime library missing (rt put-char)"))))
-  (define exit-fn (hash-ref by-label '(rt exit)
-                            (lambda () (errorf "runtime library missing (rt exit)"))))
-  (define pc-layout (bir-code-layout put-char))
-  (define pc-params (frame-layout-param-slots pc-layout))
-  (define (param i) (list-ref pc-params i))
-  (define arena-size (image-params-bss-size params))
-  (define heap-size (image-params-heap-size params))
-  (define banner
-    (append
-     (list (list 'addi 't0 's11 24)
-           (list 'la-pcrel 't1 '(_start banner-done))
-           (list 'sd 0 't0 't1)
-           (list 'la-pcrel 't1 (append (bir-code-label put-char) '(layout)))
-           (list 'sd 8 't0 't1)
-           (list 'sub 't1 's11 's7)
-           (list 'sd 16 't0 't1)
-           (list 'li 't1 uart)
-           (list 'sd (param 0) 't0 't1)
-           (list 'li 't1 72)
-           (list 'sd (param 1) 't0 't1)
-           (list 'addi 's11 't0 0)
-           (list 'jump-auipc-jalr 'x0 't3 (bir-code-label put-char)))))
-  (define body
-    (append
-     (list
-      (list 'la-pcrel 't0 '(d arena))
-      (list 'addi 's7 't0 0)
-      (list 'addi 's11 't0 64)
-      (list 'la-pcrel 't1 '(rt underflow))
-      (list 'sd 0 's11 't1)
-      (list 'sd 16 's11 'x0)
-      (list 'sd 8 's11 'x0)
-      (list 'li 't2 arena-size)
-      (list 'add 's8 't0 't2)
-      (list 'la-pcrel 's10 '(d heap))
-      (list 'li 't2 heap-size)
-      (list 'add 's9 's10 't2))
-     banner))
-  (define main-call
-    (list
-     (list 'addi 't0 's11 24)
-     (list 'la-pcrel 't1 '(_start done))
-     (list 'sd 0 't0 't1)
-     (list 'la-pcrel 't1 elayout)
-     (list 'sd 8 't0 't1)
-     (list 'sub 't1 's11 's7)
-     (list 'sd 16 't0 't1)
-     (list 'addi 's11 't0 0)
-     (list 'jump-auipc-jalr 'x0 't3 echain)))
-  (list
-   (cons 'block (cons '((_start)) body))
-   (cons 'block (cons '((_start banner-done)) main-call))
-   (cons 'block (cons '((_start done))
-         (append
-          (list (list 'addi 't0 's11 24)
-                (list 'la-pcrel 't1 '(_start done))
-                (list 'sd 0 't0 't1)
-                (list 'la-pcrel 't1 (append (bir-code-label exit-fn) '(layout)))
-                (list 'sd 8 't0 't1)
-                (list 'sub 't1 's11 's7)
-                (list 'sd 16 't0 't1)
-                (list 'li 't1 uart)
-                (list 'sd (car (frame-layout-param-slots (bir-code-layout exit-fn))) 't0 't1)
-                (list 'addi 's11 't0 0))
-          (list (list 'jump-auipc-jalr 'x0 't6 (bir-code-label exit-fn))))))))
-
-;; ---------------------------------------------------------------------------
 ;; layout-spec 与镜像
 
 (define (region->segment-kind r)
@@ -869,18 +842,24 @@
      (define bss-size (max (+ (bytes-of 'bss) (image-params-bss-size params)
                               (image-params-heap-size params))
                            16))
+     (define (place-labels segname labels)
+       (and (pair? labels) (cons 'place (cons segname labels))))
      `((origin ,code-base)
        (segments
         (segment (name text) (kind code) (start ,code-base) (end ,text-end) (align 16))
         (segment (name data) (kind data) (start ,data-base) (end ,data-end) (align 16))
         (segment (name bss) (kind hole) (start ,bss-base) (size ,bss-size) (align 16)))
-       (place text ,@(text-heads sections))
-       (place data ,@(append* (for/list ([s (in-list sections)]
-                                         #:when (memq (cadr (b-section-key s)) '(rodata data)))
-                                (b-section-labels s))))
-       (place bss ,@(append* (for/list ([s (in-list sections)]
-                                        #:when (eq? (cadr (b-section-key s)) 'bss))
-                               (b-section-labels s)))))]))
+       ,@(filter values
+                 (list
+                  (place-labels 'text (text-heads sections))
+                  (place-labels 'data
+                                (append* (for/list ([s (in-list sections)]
+                                                    #:when (memq (cadr (b-section-key s)) '(rodata data)))
+                                           (b-section-labels s))))
+                  (place-labels 'bss
+                                (append* (for/list ([s (in-list sections)]
+                                                    #:when (eq? (cadr (b-section-key s)) 'bss))
+                                           (b-section-labels s)))))))]))
 
 (define (section->region-name s image)
   (define sec (layout-section image (path-list (car (b-section-key s))) (cadr (b-section-key s))))

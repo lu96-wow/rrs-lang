@@ -42,19 +42,21 @@
 (struct layout-binding (module-symbol symbol addr size align) #:transparent)
 
 (struct layout
-  (path regions region-order sections symbol-table symbol-order binds)
+  (path regions region-order sections symbol-table symbol-order binds entry)
   #:transparent)
 ;; regions / symbol-table : hash name -> struct
 ;; region-order      : (listof name)，声明序
 ;; sections          : (listof section)，显式 place 声明序
 ;; symbol-order      : (listof name)，规范序（region autos → placement autos → 显式 → bind）
 ;; binds             : (listof layout-binding)，module 拓扑序 × layout-bind 源码序
+;; entry             : #f | label-chain，layout 声明的镜像入口链
 
 ;; ---------------------------------------------------------------------------
 ;; 查询
 
 (define (empty-layout)
-  (layout '() (make-hash) '() '() (make-hash) '() '()))
+  (layout '() (make-hash) '() '() (make-hash) '() '() #f))
+
 
 (define (layout-region l name) (hash-ref (layout-regions l) name #f))
 (define (lookup-symbol l name) (hash-ref (layout-symbol-table l) name #f))
@@ -111,8 +113,9 @@
 
 (define (layout->datum l)
   `(layout
-    (version 1)
+    (version 2)
     (path ,@(path->datum (layout-path l)))
+    ,@(if (layout-entry l) (list (list 'entry (layout-entry l))) '())
     ,@(for/list ([name (in-list (layout-region-order l))])
         (define r (layout-region l name))
         (list 'region (region-name r) (region-base r) (region-end r)
@@ -136,7 +139,7 @@
 (define (datum->layout d)
   (match d
     [(list 'layout
-           (list 'version 1)
+           (list 'version 2)
            (list 'path path ...)
            entries ...)
      (define regions (make-hash))
@@ -145,8 +148,14 @@
      (define symbols (make-hash))
      (define symbol-order-rev '())
      (define binds-rev '())
+     (define entry #f)
      (for ([e (in-list entries)])
        (match e
+         [(list 'entry chain)
+          (when entry (error 'layout "duplicate entry"))
+          (unless (and (list? chain) (>= (length chain) 2) (andmap symbol? chain))
+            (error 'layout "bad entry label chain: ~a" chain))
+          (set! entry chain)]
          [(list 'region name base end size align flags)
           (hash-set! regions name (region name base end size align flags))
           (set! region-order-rev (cons name region-order-rev))]
@@ -163,7 +172,7 @@
          [_ (error 'layout "bad layout entry: ~a" e)]))
      (layout (datum->path path) regions (reverse region-order-rev)
                    (reverse sections-rev) symbols (reverse symbol-order-rev)
-                   (reverse binds-rev))]
+                   (reverse binds-rev) entry)]
     [_ (error 'layout "bad layout datum")]))
 
 (define (layout=? a b)

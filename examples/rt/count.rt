@@ -1,14 +1,16 @@
 (module count rt
+  (require rt)
   ;; 用一个绝对地址的 struct 观察内存写：QEMU virt 的 16550 在 0x10000000。
   ;; 这不需要 layout（指针就是整数地址）。
+  (bind-rt-entry boot)
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-var (s64 counter) 0)
+  (define (s64 counter) 0)
 
-  (define-fun add ((s64 x) (s64 y)) s64
+  (define (add (s64 x) (s64 y)) s64
     (return (+ x y)))
 
-  (define-fun main () void
+  (define (main) void
     (let (((s64 i) 0))
       (while (< i 3)
         (set! counter (add counter i))
@@ -16,4 +18,18 @@
       ;; 'A' + counter
       (set! (field-ref (b64->ptr #x10000000) Uart thr)
             (truncate b8 (+ 65 counter)))
-      (return))))
+      (return)))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

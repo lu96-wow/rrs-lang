@@ -1,10 +1,12 @@
 (module asm-global rt
+  (require rt)
   ;; asm bind 读写全局变量：全局访问在 asm 前后落成 load/store。
+  (bind-rt-entry boot)
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-var (s64 a) 65)
+  (define (s64 a) 65)
 
-  (define-fun main () void
+  (define (main) void
     (let (((s64 x) 0))
       (asm (bind ((in a t1)
                   (out x u1)))
@@ -15,4 +17,18 @@
            (li t2 66))
       (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 x))
       (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 a))
-      (return))))
+      (return)))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

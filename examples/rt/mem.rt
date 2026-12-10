@@ -2,11 +2,12 @@
   ;; 外置库测试：memset/memcpy 来自 (require rt)，由 runtime/rt/mem.rt 提供。
   (require rt)
 
+  (bind-rt-entry boot)
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-fun main () void
-    (define-var ((array b8 3) src))
-    (define-var ((array b8 3) dst))
+  (define (main) void
+    (define ((array b8 3) src))
+    (define ((array b8 3) dst))
     (set! (index-ref (get-addr src) (array b8 3) 0) (truncate b8 65))
     (set! (index-ref (get-addr src) (array b8 3) 1) (truncate b8 66))
     (set! (index-ref (get-addr src) (array b8 3) 2) (truncate b8 67))
@@ -14,4 +15,18 @@
     (memcpy (get-addr dst) (get-addr src) 3)
     (set! (field-ref (b64->ptr #x10000000) Uart thr)
           (index-ref (get-addr dst) (array b8 3) 1))
-    (return)))
+    (return))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

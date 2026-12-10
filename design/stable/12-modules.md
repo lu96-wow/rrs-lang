@@ -239,8 +239,8 @@ module symbol 把 **binding label chain** 和 **type struct** 嵌在一起：
 | `(define x e)`，`e` 不是 `lambda` | `scheme` | `(module-symbol (path x) value variable <value-type>)` |
 | `(define (f ...) ...)` / `(define f (lambda ...))` | `scheme` | `(module-symbol (path f) value procedure <value-type>)` |
 | `define-syntax` | 任一 | `(module-symbol (path m) macro macro <macro-type>)` |
-| `define-var (τ x)` | `rt` | `(module-symbol (path x) value variable <τ>)` |
-| `define-fun f (...) -> τ` | `rt` | `(module-symbol (path f) value procedure <procedure-type>)` |
+| `(define (τ x) ...)` / `define-var (τ x)` | `rt` | `(module-symbol (path x) value variable <τ>)` |
+| `(define (f ...) τ ...)` / `define-fun f (...) τ` | `rt` | `(module-symbol (path f) value procedure <procedure-type>)` |
 | `struct S` / `layout-struct S` | `rt` | `(module-symbol (path S) type type <struct-type>)` |
 
 - `scheme` 的 procedure 绑定是 `kind = procedure`、`type = value`；`layout-bind` 只钉这个 lambda 的 code 入口。定义形态不是 lambda 时 `kind = variable`，只能钉存储。

@@ -18,7 +18,7 @@
 (define pc (compile-program-files (list app lib map-path) 'main))
 
 ;; 依赖图：runtime 最先，provider 先于 dependent（MO5）
-(check-equal? (module-graph-order (program-compilation-graph pc)) '(rt.mem rt lib app))
+(check-equal? (module-graph-order (program-compilation-graph pc)) '(rt.mem rt rt.boot lib app))
 
 ;; 运行时库总是被链接（阶段 5），且排在用户模块之前
 (define all-labels (map bir-code-label (bir-module-codes (program-compilation-bir pc))))
@@ -28,7 +28,7 @@
 
 ;; 用户模块的 code 都在同一个 BIR 里，label 带 module path
 (check-equal? (filter (lambda (l) (memq (car l) '(lib app))) all-labels)
-              '((lib inc) (lib put-byte) (app main)))
+              '((lib inc) (lib put-byte) (app main) (app boot)))
 
 ;; app 的 main 调的是 lib 的函数（key 是 lib 的）
 (define main-code
@@ -43,19 +43,19 @@
 (check-equal? (region-base (layout-region layout 'data)) #x80011000)
 (check-equal? (layout-symbol-address layout 'uart) #x10000000)
 
-;; 4c：每个 module 的 section 由默认 placement 分配（boot 在最前）
-(define boot (layout-section layout '(d boot) 'text))
-(check-not-false boot)
-(check-equal? (section-base boot) #x80000000)
+;; 新 boot 路径：rt.boot 显式放在 text 基址；不再有 (d boot) text/bss
+(define boot-text (layout-section layout '(rt.boot) 'text))
+(check-not-false boot-text)
+(check-equal? (section-base boot-text) #x80000000)
 (for ([m '((rt.mem) (rt) (lib) (app))])
   (define sec (layout-section layout m 'text))
   (check-not-false sec)
   (check-true (> (section-size sec) 0))
-  (check-true (>= (section-base sec) (section-end boot))))
-;; rodata / data / bss 也都有 section
+  (check-true (>= (section-base sec) (section-end boot-text))))
+;; rodata / data 也都有 section；静态 boot state 在 (d boot) data
 (check-not-false (layout-section layout '(app) 'rodata))
 (check-not-false (layout-section layout '(lib) 'rodata))
-(check-not-false (layout-section layout '(d boot) 'bss))
+(check-not-false (layout-section layout '(d boot) 'data))
 ;; section 不重叠且顺序递增
 (define text-secs (filter (lambda (s) (eq? (section-kind s) 'text))
                           (layout-sections layout)))
@@ -77,6 +77,95 @@
 ;; 镜像：入口是 text 的基址，非空
 (check-equal? (program-compilation-entry pc) #x80000000)
 (check-true (> (bytes-length (program-compilation-image pc)) 0))
+
+;; asm module：扁平 text section 进入镜像，可跳到 require 进来的 rt label
+(define apc
+  (compile-program
+   '((module a rt
+       (provide main)
+       (bind-rt-entry main)
+       (define-fun main () void (return)))
+     (module boot asm
+       (require a)
+       (provide start)
+       (label start)
+       (j main))
+     (module m layout
+       (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+       (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+       (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+       (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+       (place boot text text)
+       (entry (boot start))))))
+(check-true (and (memq 'boot (module-graph-order (program-compilation-graph apc))) #t))
+(define alink (findf (lambda (x) (and (pair? x) (eq? (car x) 'link))) (cdr (program-compilation-build apc))))
+(check-true (and (member '(boot start) (map cadr (filter (lambda (e) (and (pair? e) (eq? (car e) 'symbol))) (cdr alink)))) #t))
+(check-true (> (bytes-length (program-compilation-image apc)) 0))
+
+;; layout (entry label-chain)：入口地址来自最终 link 表，不是 text 基址
+(define lepc
+  (compile-program
+   '((module a rt
+       (provide main)
+       (bind-rt-entry main)
+       (define-fun main () void (return)))
+     (module boot asm
+       (label start)
+       (j (a main)))
+     (module m layout
+       (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+       (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+       (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+       (region bss    (after data)      (size #x20000) (align 16) (flags r w))
+       (entry (boot start))))))
+(define lelink (findf (lambda (x) (and (pair? x) (eq? (car x) 'link)))
+                      (cdr (program-compilation-build lepc))))
+(define lestart
+  (findf (lambda (e) (and (pair? e) (eq? (car e) 'symbol)
+                          (equal? (cadr e) '(boot start))))
+         (cdr lelink)))
+(check-equal? (program-compilation-entry lepc) (caddr lestart))
+
+;; bind-rt-entry：显式、本模块 define-fun、无参数、全程序唯一
+(define epc
+  (compile-program
+   '((module e rt
+       (bind-rt-entry main)
+       (define (main) void (return)))
+     (module m layout
+       (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+       (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+       (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+       (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+       (place rt.boot text text)
+       (entry (rt.boot start))))))
+(check-equal? (rt-entry-name (program-compilation-rt-entry epc)) 'main)
+(check-equal? (rt-entry-path (program-compilation-rt-entry epc)) 'e)
+(check-equal? (key-name (rt-entry-key (program-compilation-rt-entry epc))) 'main)
+
+(check-exn exn:fail?
+           (lambda ()
+             (compile-program
+              '((module e rt
+                  (bind-rt-entry nope)
+                  (define (main) void (return)))))))
+
+(check-exn exn:fail?
+           (lambda ()
+             (compile-program
+              '((module e rt
+                  (bind-rt-entry main)
+                  (define (main (s64 x)) void (return)))))))
+
+(check-exn exn:fail?
+           (lambda ()
+             (compile-program
+              '((module a rt
+                  (bind-rt-entry fa)
+                  (define (fa) void (return)))
+                (module b rt
+                  (bind-rt-entry fb)
+                  (define (fb) void (return)))))))
 
 ;; 缺 layout 时 (layout-addr …) 要报错
 (check-exn exn:fail?

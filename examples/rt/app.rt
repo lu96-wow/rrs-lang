@@ -1,6 +1,14 @@
 (module app rt
+  (require rt)
   (require lib)
+  (bind-rt-entry boot)
 
-  (define-fun main () void
+  (define (main) void
     (put-byte (+ 65 (inc 1)))
-    (return)))
+    (return))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)

@@ -5,7 +5,7 @@
 ;; 这一层是纯语法归一，只在声明位置调用：
 ;;
 ;;   (define (τ name) [init])                    -> (define-var (τ name) [init])
-;;   (define (f (τ x) ...) -> τ body ...)        -> (define-fun f ((τ x) ...) τ body ...)
+;;   (define (f (τ x) ...) τ body ...)           -> (define-fun f ((τ x) ...) τ body ...)
 ;;   (define f (lambda ((τ x) ...) τ body ...))  -> (define-fun f ((τ x) ...) τ body ...)
 ;;
 ;; 输出只含 define-var / define-fun。判定变量声明时需要一个“τ 能否解析成
@@ -30,9 +30,15 @@
 
 (define (normalize-define-form form type-parser)
   (match form
-    ;; 函数：显式 -> 返回类型
-    [(list 'define (list name formals ...) '-> ret body ...)
+    ;; 旧语法：显式 ->。现在不再接受，给出明确提示。
+    [(list 'define (list name formals ...) '-> _ ...)
      #:when (symbol? name)
+     (errorf "define function syntax does not use ->; expected (define (f (τ x) ...) τ body ...): ~a"
+             form)]
+    ;; 函数：(define (f (τ x) ...) τ body ...)
+    ;; 先认函数形状，避免和变量 (define (τ name) init) 混淆。
+    [(list 'define (list name formals ...) ret body ...)
+     #:when (and (symbol? name) (andmap formal-shape? formals))
      (append (list 'define-fun name formals ret) body)]
     ;; 函数：lambda 必须紧跟在名字后面；lambda 只允许作为 define 的 RHS（07 §3）
     [(list 'define name (list 'lambda formals ret body ...))
@@ -51,7 +57,10 @@
                  (or (symbol? tname)
                      (and (pair? tname) (memq (car tname) '(struct array lambda-ptr)))))
      (errorf "define: ~a is not a declared type name: ~a" tname form)]
-    [_ (errorf "bad define: expected (define (τ name) [init]), (define (f (τ x) ...) -> τ body ...), or (define f (lambda ((τ x) ...) τ body ...)): ~a" form)]))
+    [_ (errorf "bad define: expected (define (τ name) [init]), (define (f (τ x) ...) τ body ...), or (define f (lambda ((τ x) ...) τ body ...)): ~a" form)]))
+
+(define (formal-shape? f)
+  (and (list? f) (= 2 (length f)) (symbol? (cadr f))))
 
 (define (known-type-expr? type-parser t)
   (with-handlers ([exn:fail? (lambda (_) #f)])

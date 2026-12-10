@@ -1,9 +1,11 @@
 (module array rt
+  (require rt)
+  (bind-rt-entry boot)
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-var ((array b8 3) buf))
+  (define ((array b8 3) buf))
 
-  (define-fun main () void
+  (define (main) void
     (set! (index-ref (get-addr buf) (array b8 3) 0) (truncate b8 97))
     (set! (index-ref (get-addr buf) (array b8 3) 1) (truncate b8 98))
     (set! (index-ref (get-addr buf) (array b8 3) 2) (truncate b8 99))
@@ -12,4 +14,18 @@
         (set! (field-ref (b64->ptr #x10000000) Uart thr)
               (index-ref (get-addr buf) (array b8 3) (truncate b64 i)))
         (set! i (+ i 1)))
-      (return))))
+      (return)))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

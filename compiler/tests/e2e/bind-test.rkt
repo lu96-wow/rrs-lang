@@ -18,7 +18,7 @@
    (call-with-output-file img #:exists 'replace
      (lambda (o)
        (write-bytes (program-compilation-image pc) o))))
- #"HA\n"
+ #"A\n"
  "uart-bind.rt layout-bind")
 
 (printf "e2e-bind: ok\n")

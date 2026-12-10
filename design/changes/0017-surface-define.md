@@ -2,7 +2,7 @@
 
 - **状态**：已接受
 - **日期**：2026-12-10
-- **修改**：`stable/07-rt-lang.md`（§3.1 糖）、`stable/08-pipeline.md`（§2.1 块与作用域）、`compiler/rt/desugar.rkt`（新增）、`compiler/rt/`（scope/parse 调用）、`compiler/rt/README.md`
+- **修改**：`stable/07-rt-lang.md`（§3.1 糖）、`stable/08-pipeline.md`（§2.1 块与作用域）、`compiler/rt/desugar.rkt`（新增）、`compiler/rt/`（scope/parse 调用）、`compiler/rt/README.md`、`examples/rt/`
 - **关联**：`07 §3`、`08 §2.1`、`0011`（Q10）
 
 ## 问题
@@ -22,7 +22,7 @@ scope/parse/typecheck 能保持简单的关键。但用户写代码时不应该�
    (define (τ name) [init])                     ; 变量（init 可省略）
      ══> (define-var (τ name) [init])
 
-   (define (f (τ x) ...) -> τ body ...)         ; 函数
+   (define (f (τ x) ...) τ body ...)            ; 函数
      ══> (define-fun f ((τ x) ...) τ body ...)
 
    (define f (lambda ((τ x) ...) τ body ...))   ; 函数的 lambda 写法
@@ -37,7 +37,7 @@ scope/parse/typecheck 能保持简单的关键。但用户写代码时不应该�
      `define` 只能归一成 `define-var`；块内函数定义报错（`08 §2.1`）。
 
 4. **判定顺序**：
-   1. 第二个元素是 `(f (τ x) ...)` 且后面紧跟 `->` → 函数；
+   1. 第二个元素是 `(f (τ x) ...)`、后面跟返回类型 → 函数；
    2. `(define f (lambda ...))` → 函数；
    3. 第二个元素是 `(τ name)`、`name` 是符号、`τ` 能解析成已声明类型 → 变量；
    4. 否则报错。
@@ -62,7 +62,8 @@ scope/parse/typecheck 能保持简单的关键。但用户写代码时不应该�
 - 模块级三种表面 `define` 分别得到 `define-var` / `define-fun`；
 - 块顶层 `define` 的 letrec 绑定与源码顺序初始化；
 - 块内函数定义、未知类型名、多个 initializer、函数名与类型名同名均报错；
-- 归一后的 `rt-module` 可继续通过 typecheck。
+- 归一后的 `rt-module` 可继续通过 typecheck；
+- `examples/rt/` 全部改用表面 `define`，由 QEMU e2e 覆盖完整编译/运行链路。
 
 ## 不在本变更内
 

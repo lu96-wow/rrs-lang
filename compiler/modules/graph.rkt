@@ -35,7 +35,7 @@
   (for ([form (in-list forms)])
     (case (module-form-lang form)
       [(layout) (set! maps (cons form maps))]
-      [(rt scheme) (set! runtime-rev (cons form runtime-rev))]
+      [(rt scheme asm) (set! runtime-rev (cons form runtime-rev))]
       [else (error 'modules "unknown module lang: ~a" (module-form-lang form))]))
   (when (> (length maps) 1)
     (error 'modules "exactly one layout module is allowed"))
