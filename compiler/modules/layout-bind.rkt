@@ -21,28 +21,34 @@
 ;; 供 layout-bind 检查使用；不要再用位置向量传 kind/type/init?/key。
 (struct module-def (kind type init? key) #:transparent)
 
-;; records: (list (cons name symbol))，由 driver 从 rt-module 提取
+;; records: (listof raw-layout-bind)，由 driver 从 rt-module 提取
 (struct layout-bind-spec (name symbol kind type init?) #:transparent)
 
+;; 模块侧原始请求：名字 + 目标布局符号。
+(struct raw-layout-bind (name symbol) #:transparent)
+
 (define (parse-layout-binds body)
-  (define out '())
+  (define out-rev '())
+  (define seen (make-hash))
   (for ([d (in-list body)]
         #:when (and (pair? d) (eq? (car d) 'layout-bind)))
     (match d
       [(list 'layout-bind name sym)
        (unless (symbol? name) (err "layout-bind: id must be a symbol: ~a" name))
        (unless (symbol? sym) (err "layout-bind: layout symbol must be a symbol: ~a" sym))
-       (when (findf (lambda (b) (eq? (layout-bind-spec-name b) name)) out)
+       (when (hash-has-key? seen name)
          (err "duplicate layout-bind for ~a" name))
-       (set! out (append out (list (cons name sym))))]
+       (hash-set! seen name #t)
+       (set! out-rev (cons (raw-layout-bind name sym) out-rev))]
       [_ (err "bad layout-bind form: ~a" d)]))
-  out)
+  (reverse out-rev))
 
 ;; defs : hash 本地名 -> module-def
 ;; 只认本模块的定义；import 进来的名字不在 defs 里（rt parse 的 defs 只含本模块）。
 (define (check-layout-bind-targets binds defs)
   (for/list ([b (in-list binds)])
-    (match-define (cons name sym) b)
+    (define name (raw-layout-bind-name b))
+    (define sym (raw-layout-bind-symbol b))
     (define d (hash-ref defs name #f))
     (unless d
       (err "layout-bind ~a: must name a value defined in this module (not an import or local)" name))

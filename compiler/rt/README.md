@@ -65,8 +65,8 @@ BIR + 已分配 asm
 |---|---|
 | `model.rkt` | core-expr 节点（类型/key/frame 在 `common/`） |
 | `prims.rkt` | 原语名表与 arity |
-| `scope.rkt` | module/local scope、类型解析、导入、初始化顺序 |
-| `parse.rkt` | 表面语法 → core-expr |
+| `scope.rkt` | module/local scope、类型解析、导入、decls 源码序（var/fun 交错保留） |
+| `parse.rkt` | 表面语法 → core-expr；provide spec 是 tagged union |
 | `typecheck.rkt` | 类型检查；定值由 core CFG 完成 |
 | `flow.rkt` | core-expr → ANF/flow-core；块永远显式终止 |
 | `core-cfg.rkt` | flow-core 的结构校验、CFG、定值、全路径返回、不可达块裁剪 |
@@ -138,6 +138,9 @@ racket compiler/tests/run.rkt -j 8 e2e
 ## 关键实现约定
 
 - **flow-core 块**：每个块都有显式 `jump/branch/return/trap/tailcall` 终结指令；不存在 fallthrough term。BIR 里 branch 的 then 由“紧接在后的 block”表达，core CFG 与 lower 都会校验这个物理顺序。
+- **模块声明序**：`module-scope.decls` 按源码顺序保存 `module-var-decl` / `module-fun-decl`；`rt-module.defs` 直接按这个顺序生成，不再把 global 与 function 分成两段。
+- **局部定义区**：`parse-block` / `parse-let` 先用 `local-decl(name, binding, init-form)` 完成全部绑定，再按源码顺序解析 initializer；不再用并行列表/位置 cons 传中间态。
+- **赋值/asm 中间态**：`parse-assign-target` 显式区分 field/index 与旧 `(τ x)` 写法；`parse-asm-bind` 用 `asm-bind-spec` 在 parse 内表达 bind，离开 parse 时转回 BIR/vasm 的 `(vreg mode key type)` 列表契约。
 - **槽**：raw 区 = 8B 固定槽 ‖ 聚合（按 `align`）；value 区在 raw 之后，每槽 8B。
 - **帧头**：`SFP[0]` 返回地址、`SFP[1]` layout、`SFP[2]` 父帧段内偏移。
 - **调用**：调用者建帧、复制参数、推进 `sfp`，然后 `jump-auipc-jalr`。

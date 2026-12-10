@@ -845,3 +845,11 @@ local scope 的建立：
 - 2026-12-10：`vasm/elaborate` 收口：引入 `asm-entry(block raw vblock)` 显式状态；`collect-asm-entries` / `validate-entries` / `entry-by-raw` 分开；`coalesced-vregs` 用冲突哨兵，不再维护独立的 bad 表。
 - 2026-12-10：`driver/flow` 收口：stage 表明确定位为前端产物查看器，rt 停在 `lower`；完整 emit 只走 `compile-program`；`run-flow` 校验 `requires/provides`；`rt-compilation` 增加 `forms`，`module/checked` 在完整多模块编译时不再伪装成单模块。
 - 2026-12-10：`vasm/validate` + `analysis` 收口：`fixed-reg` 从伪指令变成 `vblock.fixed` 显式状态；`binds`/`instrs` 反序累加；`liveness.interference` 直接保存 `graph`，删除 graph↔hash 往返。
+- 2026-12-10：`imagemap` 状态收口：`mexpr` env 改用 `mexpr-value`；`auto-symbol-name(s-for)` 统一自动符号名；`datum->image-layout` 反序累加；`elaborate` 的 `sections`/`explicit-order` 反序定稿；开放 region 自动符号收尾不再静默覆盖显式符号。
+- 2026-12-10：`modules` 状态收口：`require-spec` 改成 tagged union；新增 `require-group`；`signature-export-list` 提供确定性导出序；`graph` 每个 module 只 scan/解析一次并缓存 deps；scan/layout-bind/graph 的反序累加。
+- 2026-12-10：`rt/scope` + `parse` 收口：`module-scope.decls` 用 `module-var-decl` / `module-fun-decl` 保留源码交错序；删除冗余 `init-forms` 与两段式 global/fun 输出；`auto-layout-struct` 反序累加；provide 的 `all-defined` / `all-from` 导出序确定。
+- 2026-12-10：`provide` AST 收口：`provide-names` / `provide-all-defined` / `provide-all-from` / `provide-prefix` / `provide-except` tagged union；`build-exports` 按 struct match，`all-from-out` 路径比较改用 `member`。
+- 2026-12-10：`parse-block` / `parse-let` 收口：新增 `local-decl(name, binding, init-form)`；绑定阶段与 initializer 阶段共用同一状态；删除并行 `bindings` 列表与 `(cons binding init)` 位置对。
+- 2026-12-10：`parse-assign` / `parse-asm` 收口：抽出 `parse-assign-target`；asm bind 在 parse 内部用 `asm-bind-spec`，对外仍输出 `(vreg mode key type)` 列表，不改 lower/vasm 契约。
+- 2026-12-10：`scheme/parse` + `static` 收口：`annotate-boxing` 改用统一 `map-core-expr` 重建；删除重复 require；`make-static-env` 用 hash set 替代 list `member`；`static-eval`/`static-expand` 用 `last`。
+- 2026-12-10：`scheme` 分析状态收口：新增 `core-facts(captured, mutated, mutated-globals, boxed)`，一次遍历供 boxing 与 static 使用；free keys 仍按词法上下文单独计算；旧 `collect-*` 保留为薄包装。

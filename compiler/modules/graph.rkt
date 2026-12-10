@@ -31,27 +31,33 @@
 
 (define (build-graph forms)
   (define maps '())
-  (define runtime '())
+  (define runtime-rev '())
   (for ([form (in-list forms)])
     (case (module-form-lang form)
       [(image-map) (set! maps (cons form maps))]
-      [(rt scheme) (set! runtime (append runtime (list form)))]
+      [(rt scheme) (set! runtime-rev (cons form runtime-rev))]
       [else (error 'modules "unknown module lang: ~a" (module-form-lang form))]))
   (when (> (length maps) 1)
     (error 'modules "exactly one image-map module is allowed"))
+  (define runtime (reverse runtime-rev))
   (define by-path (make-hash))
+  (define deps (make-hash))
   (for ([form (in-list runtime)])
     (define p (module-form-path form))
     (when (hash-has-key? by-path p)
       (error 'modules "duplicate module path: ~a" p))
-    (hash-set! by-path p form))
+    (hash-set! by-path p form)
+    (define scan (scan-module form))
+    (hash-set! deps p
+               (append* (for/list ([spec (in-list (module-scan-requires scan))])
+                          (require-spec-paths spec)))))
   ;; 未知依赖
   (for ([form (in-list runtime)])
-    (for ([dep (in-list (require-paths form))])
+    (for ([dep (in-list (hash-ref deps (module-form-path form)))])
       (unless (hash-has-key? by-path dep)
         (error 'modules "module ~a requires unknown module ~a" (module-form-path form) dep))))
   ;; 拓扑序：DFS，同层按源码序（12 MO5）
-  (define order '())
+  (define order-rev '())
   (define done (make-hash))
   (define stack '())
   (define (visit p)
@@ -60,9 +66,9 @@
       [(memq p stack) (error 'modules "require cycle: ~a" (reverse (cons p stack)))]
       [else
        (set! stack (cons p stack))
-       (for ([dep (in-list (require-paths (hash-ref by-path p)))]) (visit dep))
+       (for ([dep (in-list (hash-ref deps p))]) (visit dep))
        (set! stack (cdr stack))
        (hash-set! done p #t)
-       (set! order (append order (list p)))]))
+       (set! order-rev (cons p order-rev))]))
   (for ([form (in-list runtime)]) (visit (module-form-path form)))
-  (module-graph (and (pair? maps) (car maps)) by-path order))
+  (module-graph (and (pair? maps) (car maps)) by-path (reverse order-rev)))

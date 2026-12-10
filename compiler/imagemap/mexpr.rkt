@@ -8,11 +8,16 @@
 ;; env : 布局符号名 -> #(addr end size align)
 
 (provide eval-mexpr
-         (struct-out mexpr-error))
+         (struct-out mexpr-error)
+         (struct-out mexpr-value))
 
 (require racket/match)
 
 (struct mexpr-error exn:fail (form) #:transparent)
+
+;; mexpr 环境值：布局符号的 addr/end/size/align。
+;; end/size 在开放 region 收尾前可能是 #f；此时查询会报 mexpr-error。
+(struct mexpr-value (addr end size align) #:transparent)
 
 (define (eval-mexpr env e)
   (define (bad) (raise (mexpr-error (format "bad mexpr: ~a" e) (current-continuation-marks) e)))
@@ -47,8 +52,13 @@
   (unless v
     (raise (mexpr-error (format "unknown layout symbol in mexpr: ~a" name)
                         (current-continuation-marks) name)))
-  (case field
-    [(addr) (vector-ref v 0)]
-    [(end) (vector-ref v 1)]
-    [(size) (vector-ref v 2)]
-    [(align) (vector-ref v 3)]))
+  (define value
+    (case field
+      [(addr) (mexpr-value-addr v)]
+      [(end) (mexpr-value-end v)]
+      [(size) (mexpr-value-size v)]
+      [(align) (mexpr-value-align v)]))
+  (if (eq? value #f)
+      (raise (mexpr-error (format "layout symbol ~a has no ~a yet" name field)
+                          (current-continuation-marks) name))
+      value))

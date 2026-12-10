@@ -22,6 +22,8 @@
  layout-section
  empty-image-layout
  section-name
+ auto-symbol-name
+ auto-symbol-names-for
  auto-symbol-name?
  auto-symbol-names
  module-path-text
@@ -77,22 +79,25 @@
 (define (section-name module kind)
   (string->symbol (format "~a/~a" (module-path-text module) kind)))
 
+(define (auto-symbol-name base suffix)
+  (string->symbol (format "~a~a" base suffix)))
+
+;; 一个布局对象对应的四个名字：本体 / -end / -size / -align。
+(define (auto-symbol-names-for base)
+  (list base
+        (auto-symbol-name base "-end")
+        (auto-symbol-name base "-size")
+        (auto-symbol-name base "-align")))
+
 ;; 自动符号集合（从 regions/sections 推导；不依赖 struct 里的额外字段）
 (define (auto-symbol-names l)
   (define region-autos
     (append* (for/list ([name (in-list (image-layout-region-order l))])
-               (define r (layout-region l name))
-               (list (region-name r)
-                     (string->symbol (format "~a-end" name))
-                     (string->symbol (format "~a-size" name))
-                     (string->symbol (format "~a-align" name))))))
+               (auto-symbol-names-for name))))
   (define section-autos
     (append* (for/list ([s (in-list (image-layout-sections l))])
-               (define n (section-name (section-module s) (section-kind s)))
-               (list n
-                     (string->symbol (format "~a-end" n))
-                     (string->symbol (format "~a-size" n))
-                     (string->symbol (format "~a-align" n))))))
+               (auto-symbol-names-for
+                (section-name (section-module s) (section-kind s))))))
   (append region-autos section-autos))
 
 (define (auto-symbol-name? l name)
@@ -103,8 +108,6 @@
 
 (define (path->datum p) (if (symbol? p) (list p) p))
 (define (datum->path d) (cond [(symbol? d) d] [(list? d) d] [else d]))
-
-(define (module-symbol-datum ms) (module-symbol->datum ms))
 
 (define (image-layout->datum l)
   `(image-layout
@@ -137,27 +140,30 @@
            (list 'map path ...)
            entries ...)
      (define regions (make-hash))
-     (define region-order '())
-     (define sections '())
+     (define region-order-rev '())
+     (define sections-rev '())
      (define symbols (make-hash))
-     (define symbol-order '())
-     (define binds '())
+     (define symbol-order-rev '())
+     (define binds-rev '())
      (for ([e (in-list entries)])
        (match e
          [(list 'region name base end size align flags)
           (hash-set! regions name (region name base end size align flags))
-          (set! region-order (append region-order (list name)))]
+          (set! region-order-rev (cons name region-order-rev))]
          [(list 'section module kind reg base end size align)
-          (set! sections (append sections (list (section module kind reg base end size align))))]
+          (set! sections-rev (cons (section module kind reg base end size align) sections-rev))]
          [(list 'symbol name addr end size align kind flags)
           (hash-set! symbols name (layout-symbol name addr end size align kind flags))
-          (set! symbol-order (append symbol-order (list name)))]
+          (set! symbol-order-rev (cons name symbol-order-rev))]
          [(list 'bind msdummy sym addr size align)
-          (set! binds (append binds (list (layout-binding (datum->module-symbol msdummy)
-                                                          sym addr size align))))]
+          (set! binds-rev
+                (cons (layout-binding (datum->module-symbol msdummy)
+                                      sym addr size align)
+                      binds-rev))]
          [_ (error 'imagemap "bad image-layout entry: ~a" e)]))
-     (image-layout (datum->path path) regions region-order sections
-                   symbols symbol-order binds)]
+     (image-layout (datum->path path) regions (reverse region-order-rev)
+                   (reverse sections-rev) symbols (reverse symbol-order-rev)
+                   (reverse binds-rev))]
     [_ (error 'imagemap "bad image-layout datum")]))
 
 (define (image-layout=? a b)

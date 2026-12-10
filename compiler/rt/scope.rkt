@@ -12,6 +12,8 @@
 
 (provide (struct-out var-binding)
          (struct-out fun-info)
+         (struct-out module-var-decl)
+         (struct-out module-fun-decl)
          (struct-out module-scope)
          (struct-out local-scope)
          build-module-scope
@@ -60,17 +62,27 @@
     (or found (hash-ref frame name #f))))
 
 ;; ---------------------------------------------------------------------------
-;; module scope
+;; 模块级声明
+
+;; 按源码顺序记录模块级声明；parse 直接消费这个列表，
+;; 不再把 global 和 function 分成两段输出。
+(struct module-var-decl (form binding init-form) #:transparent)
+(struct module-fun-decl (form info body) #:transparent)
 
 (struct module-scope
-  (path types structs funs globals global-bindings init-forms)
+  (path types structs funs globals decls)
   #:transparent)
-;; types           : type-env
-;; structs         : (listof type)，源码序
-;; funs            : hash name -> fun-info
-;; globals         : hash name -> var-binding
-;; global-bindings : (listof (cons form var-binding))，源码序
-;; init-forms      : (listof (cons form var-binding))，仅有 init 的 define-var，源码序
+;; types   : type-env
+;; structs : (listof type)，源码序
+;; funs    : hash name -> fun-info
+;; globals : hash name -> var-binding
+;; decls   : (listof module-var-decl | module-fun-decl)，源码序
+
+(define (define-var-init-form form)
+  (match form
+    [(list 'define-var _ init) init]
+    [(list 'define-var _) #f]
+    [_ #f]))
 
 (define (build-module-scope path body #:imports [imports (hash)])
   (define types (make-type-env))
@@ -100,30 +112,27 @@
   (when (duplicate? type-names)
     (errorf "duplicate type declaration"))
   (define resolved-types (resolve-type-forms types type-forms))
-  (define structs
-    (for/list ([name type-names] [t resolved-types]) t))
+  (define structs resolved-types)
 
-  ;; 2) 函数签名 / 全局变量；按源码序登记。
-  (define global-bindings '())
+  ;; 2) 函数签名 / 全局变量；按源码序登记，并保留声明序。
+  (define decls-rev '())
   (for ([form body])
     (define head (and (pair? form) (car form)))
     (cond
       [(memq head '(struct layout-struct)) (void)]
-      [(eq? head 'define-fun) (register-define-fun! types funs globals form)]
-      [(eq? head 'define) (register-define-form! types funs globals form)]
+      [(eq? head 'define-fun)
+       (define-values (info fbody) (register-define-fun! types funs globals form))
+       (set! decls-rev (cons (module-fun-decl form info fbody) decls-rev))]
+      [(eq? head 'define)
+       (define-values (info fbody) (register-define-form! types funs globals form))
+       (set! decls-rev (cons (module-fun-decl form info fbody) decls-rev))]
       [(eq? head 'define-var)
-       (set! global-bindings
-             (append global-bindings
-                     (list (cons form (register-global! types funs globals form)))))]
+       (define b (register-global! types funs globals form))
+       (set! decls-rev (cons (module-var-decl form b (define-var-init-form form)) decls-rev))]
       [(memq head '(provide require layout-bind override)) (void)]
       [else (errorf "v1 slice: unsupported module-level form: ~a" form)]))
 
-  (define init-forms
-    (for/list ([gb (in-list global-bindings)]
-               #:when (match (car gb) [(list _ _ _) #t] [_ #f]))
-      gb))
-
-  (module-scope path types structs funs globals global-bindings init-forms))
+  (module-scope path types structs funs globals (reverse decls-rev)))
 
 (define (duplicate? xs)
   (define seen (make-hash))
@@ -229,13 +238,13 @@
     [_ (errorf "bad struct form: ~a" form)]))
 
 (define (auto-layout-struct name fields)     ; fields : (list (name type))
-  (define-values (out _cur _align)
+  (define-values (out-rev _cur _align)
     (for/fold ([out '()] [cur 0] [align 1]) ([f fields])
       (match-define (list fname ft) f)
       (define a (max 1 (type-align ft)))
       (define off (align-up cur a))
-      (values (append out (list (list fname ft off))) (+ off (type-size ft)) (max align a))))
-  (make-struct-type name out))
+      (values (cons (list fname ft off) out) (+ off (type-size ft)) (max align a))))
+  (make-struct-type name (reverse out-rev)))
 
 (define (check-explicit-layout! name size align fields)
   (define natural-align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields)))
@@ -297,20 +306,20 @@
 (define (register-define-fun! types funs globals form)
   (match form
     [(list 'define-fun name formals ret body ...)
-     (register-fun! types funs globals name formals ret body)]
+     (values (register-fun! types funs globals name formals ret body) body)]
     [_ (errorf "bad define-fun: ~a" form)]))
 
 (define (register-define-form! types funs globals form)
   (match form
     ;; (define (f (τ x) ...) -> τ body ...)
     [(list 'define (list name formals ...) '-> ret body ...)
-     (register-fun! types funs globals name formals ret body)]
+     (values (register-fun! types funs globals name formals ret body) body)]
     ;; (define (τ name) init) —— 0011 §6：删除变量 define 糖
     [(list 'define (list tname var) _ ...)
      (errorf "v1: variable definitions must use define-var: ~a" form)]
     ;; (define name (lambda (formals) ret body ...))
     [(list 'define name (list 'lambda formals ret body ...))
-     (register-fun! types funs globals name formals ret body)]
+     (values (register-fun! types funs globals name formals ret body) body)]
     [_ (errorf "bad define: ~a" form)]))
 
 (define (register-fun! types funs globals name formals ret body)
@@ -328,4 +337,6 @@
         [_ (errorf "bad formal: ~a" f)])))
   (define ret-t (parse-type-expr types ret))
   (void body)
-  (hash-set! funs name (fun-info (make-key name) fmls ret-t)))
+  (define info (fun-info (make-key name) fmls ret-t))
+  (hash-set! funs name info)
+  info)

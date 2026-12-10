@@ -38,6 +38,13 @@
 
 ;; --- provide / 导出签名（12 §5）----------------------------------------------
 
+;; provide spec 的 tagged union；每种只带有效字段。
+(struct provide-names (pairs) #:transparent)       ; pairs : (listof (cons local export))
+(struct provide-all-defined () #:transparent)
+(struct provide-all-from (paths) #:transparent)
+(struct provide-prefix (prefix inner) #:transparent) ; inner : (listof provide-spec)
+(struct provide-except (inner names) #:transparent)  ; names : (listof symbol)
+
 (define (parse-provide-specs specs) (map parse-provide-spec specs))
 
 ;; provide spec AST（12 §5.1）
@@ -48,58 +55,60 @@
       [(and (pair? n) (memq (car n) '(value type macro))) (cadr n)]
       [else (errorf "bad name-spec: ~a" n)]))
   (cond
-    [(symbol? spec) (list 'names (list (cons spec spec)))]
+    [(symbol? spec) (provide-names (list (cons spec spec)))]
     [(pair? spec)
      (case (car spec)
        [(value)
         (match spec
-          [(list 'value id) (list 'names (list (cons (name-spec-name id) id)))]
+          [(list 'value id) (provide-names (list (cons (name-spec-name id) id)))]
           [_ (errorf "bad (value …): ~a" spec)])]
-       [(all-defined-out) (list 'all-defined)]
+       [(all-defined-out) (provide-all-defined)]
        [(all-from-out)
         (match spec
-          [(list 'all-from-out paths ...) (list 'all-from (map (lambda (p) p) paths))]
+          [(list 'all-from-out paths ...) (provide-all-from paths)]
           [_ (errorf "bad all-from-out: ~a" spec)])]
        [(rename-out)
-        (list 'names
-              (for/list ([pair (cdr spec)])
-                (match pair
-                  [(list old new) (cons (name-spec-name old) new)]
-                  [_ (errorf "bad rename-out pair: ~a" pair)])))]
+        (provide-names
+         (for/list ([pair (in-list (cdr spec))])
+           (match pair
+             [(list old new) (cons (name-spec-name old) new)]
+             [_ (errorf "bad rename-out pair: ~a" pair)])))]
        [(prefix-out)
         (match spec
           [(list 'prefix-out prefix sub ...)
            (unless (symbol? prefix) (errorf "prefix-out: prefix must be a symbol: ~a" prefix))
-           (list 'prefix prefix (map parse-provide-spec sub))]
+           (provide-prefix prefix (map parse-provide-spec sub))]
           [_ (errorf "bad prefix-out: ~a" spec)])]
        [(except-out)
         (match spec
           [(list 'except-out sub names ...)
-           (list 'except (parse-provide-spec sub) (map name-spec-name names))]
+           (provide-except (parse-provide-spec sub) (map name-spec-name names))]
           [_ (errorf "bad except-out: ~a" spec)])]
        [else (errorf "v1 slice: unsupported provide spec: ~a" spec)])]
     [else (errorf "bad provide spec: ~a" spec)]))
 
 (define (build-exports path provided-specs globals funs import-origins)
+  (define (symbol-name<? a b) (string<? (symbol->string a) (symbol->string b)))
   (define (all-defined-names)
-    (append (hash-keys globals) (hash-keys funs)))
+    (sort (append (hash-keys globals) (hash-keys funs)) symbol-name<?))
   (define (materialize spec)
-    (case (car spec)
-      [(all-defined)
+    (cond
+      [(provide-names? spec) (provide-names-pairs spec)]
+      [(provide-all-defined? spec)
        (for/list ([n (in-list (all-defined-names))]) (cons n n))]
-      [(names) (cadr spec)]
-      [(all-from)
-       (define paths (cadr spec))
-       (for/list ([(n src) (in-hash import-origins)] #:when (memq src paths))
-         (cons n n))]
-      [(prefix)
-       (define p (cadr spec))
-       (append* (for/list ([sub (in-list (caddr spec))])
+      [(provide-all-from? spec)
+       (define paths (provide-all-from-paths spec))
+       (sort (for/list ([(n src) (in-hash import-origins)] #:when (member src paths))
+               (cons n n))
+             (lambda (a b) (symbol-name<? (car a) (car b))))]
+      [(provide-prefix? spec)
+       (define p (provide-prefix-prefix spec))
+       (append* (for/list ([sub (in-list (provide-prefix-inner spec))])
                   (for/list ([pr (in-list (materialize sub))])
                     (cons (car pr) (string->symbol (format "~a~a" p (cdr pr)))))))]
-      [(except)
-       (define names (caddr spec))
-       (for/list ([pr (in-list (materialize (cadr spec)))]
+      [(provide-except? spec)
+       (define names (provide-except-names spec))
+       (for/list ([pr (in-list (materialize (provide-except-inner spec)))]
                   #:unless (memq (car pr) names))
          pr)]
       [else (errorf "internal: bad provide spec ~a" spec)]))
@@ -139,30 +148,23 @@
                     #:when (and (pair? form) (eq? (car form) 'provide)))
            (parse-provide-specs (cdr form))))))
 
-  (define global-defs
-    (for/list ([gb (in-list (module-scope-global-bindings sc))])
-      (parse-global-init types (car gb) (cdr gb))))
-  (define fun-defs
-    (filter values
-            (for/list ([form body])
-              (define head (and (pair? form) (car form)))
-              (cond
-                [(eq? head 'define-fun) (parse-define-fun-body types funs globals form)]
-                [(eq? head 'define) (parse-define-form-body types funs globals form)]
-                [else #f]))))
+  (define defs
+    (for/list ([d (in-list (module-scope-decls sc))])
+      (cond
+        [(module-var-decl? d)
+         (parse-global-init types (module-var-decl-init-form d) (module-var-decl-binding d))]
+        [(module-fun-decl? d)
+         (parse-fun-body types funs globals (module-fun-decl-info d) (module-fun-decl-body d))]
+        [else (errorf "internal: bad module declaration")])))
   (rt-module path types (module-scope-structs sc) '()
-             (append global-defs fun-defs)
+             defs
              (build-exports path provided globals funs import-origins)))
 
 ;; ---------------------------------------------------------------------------
 ;; 全局变量与函数头
 
 ;; 全局初值：v1 只接受字面量（整数/布尔）
-(define (parse-global-init types form b)
-  (define init-form
-    (match form
-      [(list _ _ i) i]
-      [_ #f]))
+(define (parse-global-init types init-form b)
   (define t (var-binding-type b))
   (define init
     (and init-form
@@ -174,21 +176,6 @@
 
 ;; ---------------------------------------------------------------------------
 ;; 函数体
-
-(define (parse-define-fun-body types funs globals form)
-  (match form
-    [(list 'define-fun name _ _ _ ...)
-     (parse-fun-body types funs globals (hash-ref funs name) (cddddr form))]
-    [_ (errorf "bad define-fun: ~a" form)]))
-
-(define (parse-define-form-body types funs globals form)
-  (match form
-    [(list 'define (list name _ ...) '-> _ body ...)
-     (parse-fun-body types funs globals (hash-ref funs name) body)]
-    [(list 'define name (list 'lambda _ _ body ...))
-     (parse-fun-body types funs globals (hash-ref funs name) body)]
-    [(list 'define _ _) #f]
-    [_ (errorf "bad define: ~a" form)]))
 
 (define (parse-fun-body types funs globals info body)
   (define scopes (local-scope-push (empty-local-scope)))
@@ -202,26 +189,32 @@
 ;; ---------------------------------------------------------------------------
 ;; 块与语句（08 §2.1：前导 define-var 构成定义区）
 
-(define (decl-form? types f)
+;; 局部定义区的绑定阶段状态：名字、已绑定的 var-binding、initializer 源码。
+(struct local-decl (name binding init-form) #:transparent)
+
+(define (decl-form? f)
   (eq? (and (pair? f) (car f)) 'define-var))
 
 (define (parse-block types funs globals scopes forms fun-ret)
   (define scopes* (local-scope-push scopes))
-  (define-values (decls rest) (splitf-at forms (lambda (f) (decl-form? types f))))
+  (define-values (decl-forms rest)
+    (splitf-at forms (lambda (f) (decl-form? f))))
   ;; 0011 §4.3：局部定义区先绑定全部名字（letrec 绑定），再解析 initializer/body。
-  (define bindings
-    (for/list ([f decls])
+  (define decls
+    (for/list ([f decl-forms])
       (define b (parse-define-var types f))
       (define name (key-name (var-binding-key b)))
       (local-scope-add! scopes* name b)
-      b))
+      (local-decl name b (match f [(list _ _ i) i] [_ #f]))))
   (define decl-exprs
-    (for/list ([f decls] [b bindings])
-      (define init-form (match f [(list _ _ i) i] [_ #f]))
+    (for/list ([d (in-list decls)])
+      (define b (local-decl-binding d))
+      (define init-form (local-decl-init-form d))
       (define init (and init-form (parse-expr types funs globals scopes* init-form fun-ret)))
       (define-var-expr (var-binding-type b) (var-binding-key b) init)))
   (append decl-exprs
-          (for/list ([f rest]) (parse-expr types funs globals scopes* f fun-ret))))
+          (for/list ([f (in-list rest)])
+            (parse-expr types funs globals scopes* f fun-ret))))
 
 (define (env-global globals name) (hash-ref globals name #f))
 (define (lookup types scopes globals name)
@@ -360,75 +353,97 @@
 
 (define (parse-assign types funs globals scopes target rhs fun-ret)
   (define rv (parse-expr types funs globals scopes rhs fun-ret))
+  (assign-expr #f (parse-assign-target types funs globals scopes target fun-ret) rv))
+
+;; 赋值左值：field-ref / index-ref 复用右值解析；
+;; 兼容旧的 (set! (τ x) e) 写法，τ 由声明决定，仅取变量部分。
+(define (parse-assign-target types funs globals scopes target fun-ret)
   (cond
     [(and (pair? target) (memq (car target) '(field-ref index-ref)))
-     (assign-expr #f (parse-pair types funs globals scopes target fun-ret) rv)]
+     (parse-pair types funs globals scopes target fun-ret)]
     [(and (pair? target) (= 2 (length target)))
      (match target
-       [(list _ var) (assign-expr #f (parse-expr types funs globals scopes var fun-ret) rv)]
+       [(list _tname var) (parse-expr types funs globals scopes var fun-ret)]
        [_ (errorf "bad set! target: ~a" target)])]
-    [else (assign-expr #f (parse-expr types funs globals scopes target fun-ret) rv)]))
+    [else (parse-expr types funs globals scopes target fun-ret)]))
 
 (define (parse-let types funs globals scopes form fun-ret)
   (match form
     [(list 'let bindings body ...)
-     (define parsed
-       (for/list ([b bindings])
-         (match b
-           [(list (list tname name) init)
-            (unless (symbol? name) (errorf "let name must be a symbol: ~a" name))
-            (list name (parse-type-expr types tname) init)]
-           [_ (errorf "bad let binding: ~a" b)])))
      ;; 0011 §4.3：let 的绑定是 letrec 语义；initializer 仍按源码顺序执行。
      (define scopes* (local-scope-push scopes))
-     (define bs
-       (for/list ([p parsed])
-         (match-define (list name t init) p)
-         (define b (var-binding (make-key name) t))
-         (local-scope-add! scopes* name b)
-         (cons b init)))
+     (define decls
+       (for/list ([b (in-list bindings)])
+         (match b
+           [(list (list tname name) init-form)
+            (unless (symbol? name) (errorf "let name must be a symbol: ~a" name))
+            (define t (parse-type-expr types tname))
+            (define binding (var-binding (make-key name) t))
+            (local-scope-add! scopes* name binding)
+            (local-decl name binding init-form)]
+           [_ (errorf "bad let binding: ~a" b)])))
      (define defs
-       (for/list ([pr bs])
-         (match-define (cons b init-form) pr)
-         (define init (parse-expr types funs globals scopes* init-form fun-ret))
+       (for/list ([d (in-list decls)])
+         (define b (local-decl-binding d))
+         (define init (parse-expr types funs globals scopes* (local-decl-init-form d) fun-ret))
          (define-var-expr (var-binding-type b) (var-binding-key b) init)))
      (begin-expr #f (append defs (parse-block types funs globals scopes* body fun-ret)))]
     [_ (errorf "bad let: ~a" form)]))
 
+;; ---------------------------------------------------------------------------
+;; asm
+
+;; parse 阶段的 asm bind 状态；离开 parse 时转回 BIR/vasm 现有的
+;; `(vreg mode key type)` 列表契约。
+(struct asm-bind-spec (vreg mode key type) #:transparent)
+
+(define (asm-bind-spec->raw b)
+  (list (asm-bind-spec-vreg b)
+        (asm-bind-spec-mode b)
+        (asm-bind-spec-key b)
+        (asm-bind-spec-type b)))
+
+(define (parse-asm-bind types globals scopes bind-form)
+  (match bind-form
+    [(list 'bind (list entries ...))
+     (for/list ([e (in-list entries)])
+       (match e
+         ;; temp 没有 rt 绑定，类型必须显式写：(temp asm-var (τ))
+         [(list 'temp v (list tname))
+          (unless (symbol? v)
+            (errorf "asm bind vreg must be a symbol: ~a" v))
+          (asm-bind-spec v 'temp #f (parse-type-expr types tname))]
+         ;; 操作在前：(in in-var asm-var) / (out out-var asm-var)
+         ;; vreg 的类型从 rt 变量的声明推断。
+         [(list mode var v)
+          (unless (memq mode '(in out inout))
+            (errorf "asm bind mode must be in/out/inout/temp: ~a" mode))
+          (unless (symbol? var)
+            (errorf "asm bind rt variable must be a symbol: ~a" var))
+          (unless (symbol? v)
+            (errorf "asm bind vreg must be a symbol: ~a" v))
+          (define b (lookup types scopes globals var))
+          (unless b (errorf "asm bind: unbound ~a" var))
+          (asm-bind-spec v mode (var-binding-key b) (var-binding-type b))]
+         [_ (errorf "bad asm bind entry: ~a" e)]))]
+    [_ (errorf "bad asm bind: ~a" bind-form)]))
+
+(define (parse-asm-effects effects-form)
+  (match effects-form
+    [(list 'effects es ...)
+     (for ([e (in-list es)])
+       (unless (memq e '(:memory-read :memory-write :memory :trap))
+         (errorf "unknown asm effect: ~a" e)))
+     es]
+    [_ (errorf "bad asm effects: ~a" effects-form)]))
+
 (define (parse-asm types funs globals scopes form fun-ret)
   (match form
     [(list 'asm bind-form effects-form instr ...)
-     (define bind
-       (match bind-form
-         [(list 'bind (list entries ...))
-          (for/list ([e entries])
-            (match e
-              ;; temp 没有 rt 绑定，类型必须显式写：(temp asm-var (τ))
-              [(list 'temp v (list tname))
-               (list v 'temp #f (parse-type-expr types tname))]
-              ;; 操作在前：(in in-var asm-var) / (out out-var asm-var)
-              ;; vreg 的类型从 rt 变量的声明推断。
-              [(list mode var v)
-               (unless (memq mode '(in out inout))
-                 (errorf "asm bind mode must be in/out/inout/temp: ~a" mode))
-               (unless (symbol? var)
-                 (errorf "asm bind rt variable must be a symbol: ~a" var))
-               (unless (symbol? v)
-                 (errorf "asm bind vreg must be a symbol: ~a" v))
-               (define b (lookup types scopes globals var))
-               (unless b (errorf "asm bind: unbound ~a" var))
-               (list v mode (var-binding-key b) (var-binding-type b))]
-              [_ (errorf "bad asm bind entry: ~a" e)]))]
-         [_ (errorf "bad asm bind: ~a" bind-form)]))
-     (define effects
-       (match effects-form
-         [(list 'effects es ...)
-          (for ([e es])
-            (unless (memq e '(:memory-read :memory-write :memory :trap))
-              (errorf "unknown asm effect: ~a" e)))
-          es]
-         [_ (errorf "bad asm effects: ~a" effects-form)]))
+     (define binds
+       (map asm-bind-spec->raw (parse-asm-bind types globals scopes bind-form)))
+     (define effects (parse-asm-effects effects-form))
      ;; asm 指令保持原样；不在这里为任何指令做名字解析。
      ;; asm 只补 rt 做不到的机器操作，地址/全局访问用 rt 的 & / 变量。
-     (asm-expr #f bind effects instr)]
+     (asm-expr #f binds effects instr)]
     [_ (errorf "bad asm: ~a" form)]))

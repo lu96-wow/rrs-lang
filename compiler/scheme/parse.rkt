@@ -12,6 +12,7 @@
  (struct-out define-values-expr)
  (struct-out code-expr)
  (struct-out free-entry)
+ (struct-out core-facts)
  (struct-out app-expr)
  (struct-out if-expr)
  (struct-out begin-expr)
@@ -29,6 +30,7 @@
  parse-expression
  module-key?
  module-key-sym
+ collect-core-facts
  collect-mutated-global-syms
  collect-mutated-keys
  collect-captured-keys
@@ -37,10 +39,7 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
-         "../common/api.rkt"
-         "../syntax/api.rkt"
-         "../syntax/api.rkt"
-         "../common/api.rkt")
+         "../syntax/api.rkt")
 
 (struct module-expr (path globals body) #:transparent)
 (struct global-entry (sym key) #:transparent)
@@ -266,44 +265,76 @@
     [(module-expr? e) (module-expr-body e)]
     [else '()]))
 
-(define (collect-code-exprs e)
-  (append
-   (if (code-expr? e) (list e) '())
-   (append* (map collect-code-exprs (core-expr-children e)))))
+;; Module-wide facts in one traversal.  Free keys are lexical (per code body),
+;; so they stay in `collect-free-keys`; these fields are context-free facts that
+;; static expansion and boxing need.
+(struct core-facts (captured mutated mutated-globals boxed) #:transparent)
 
-(define (collect-captured-keys e)
-  (remove-duplicates
-   (append* (for/list ([c (in-list (collect-code-exprs e))])
-              (map free-entry-key (code-expr-free c))))))
-
-(define (collect-mutated-keys e)
-  (define acc '())
+(define (collect-core-facts e)
+  (define captured-rev '())
+  (define mutated '())
+  (define mutated-globals '())
   (let walk ([x e])
+    (when (code-expr? x)
+      (set! captured-rev
+            (append (reverse (map free-entry-key (code-expr-free x))) captured-rev)))
     (when (set-expr? x)
-      (set! acc (cons (set-expr-key x) acc)))
-    (for-each walk (core-expr-children x)))
-  (remove-duplicates acc))
-
-(define (collect-mutated-global-syms e)
-  (define acc '())
-  (let walk ([x e])
+      (set! mutated (cons (set-expr-key x) mutated)))
     (when (global-set-expr? x)
-      (set! acc (cons (global-set-expr-sym x) acc)))
+      (set! mutated-globals (cons (global-set-expr-sym x) mutated-globals)))
     (for-each walk (core-expr-children x)))
-  (remove-duplicates acc))
+  (define captured (remove-duplicates (reverse captured-rev)))
+  (define mutated* (remove-duplicates mutated))
+  (define mutated-set (set->hash mutated*))
+  (core-facts captured mutated* (remove-duplicates mutated-globals)
+              (filter (lambda (k) (hash-has-key? mutated-set k)) captured)))
 
-(define (collect-boxed-keys e)
-  (define mutated (collect-mutated-keys e))
-  (define captured (collect-captured-keys e))
-  (filter (lambda (k) (key-in? k mutated)) captured))
+(define (collect-captured-keys e) (core-facts-captured (collect-core-facts e)))
+(define (collect-mutated-keys e) (core-facts-mutated (collect-core-facts e)))
+(define (collect-mutated-global-syms e) (core-facts-mutated-globals (collect-core-facts e)))
+(define (collect-boxed-keys e) (core-facts-boxed (collect-core-facts e)))
+;; Generic child rewriting.  New core-expr variants go here once; analyses that
+;; only need child traversal keep using `core-expr-children`.
+(define (map-core-expr e f)
+  (cond
+    [(define-values-expr? e)
+     (struct-copy define-values-expr e [rhs (f (define-values-expr-rhs e))])]
+    [(code-expr? e)
+     (struct-copy code-expr e [body (map f (code-expr-body e))])]
+    [(app-expr? e)
+     (struct-copy app-expr e
+                  [rator (f (app-expr-rator e))]
+                  [rands (map f (app-expr-rands e))])]
+    [(if-expr? e)
+     (struct-copy if-expr e
+                  [test (f (if-expr-test e))]
+                  [then (f (if-expr-then e))]
+                  [else (f (if-expr-else e))])]
+    [(begin-expr? e)
+     (struct-copy begin-expr e [exprs (map f (begin-expr-exprs e))])]
+    [(set-expr? e)
+     (struct-copy set-expr e [rhs (f (set-expr-rhs e))])]
+    [(box-expr? e)
+     (struct-copy box-expr e [rhs (f (box-expr-rhs e))])]
+    [(closure-expr? e)
+     (struct-copy closure-expr e [code (f (closure-expr-code e))])]
+    [(global-set-expr? e)
+     (struct-copy global-set-expr e [rhs (f (global-set-expr-rhs e))])]
+    [(prim-app-expr? e)
+     (struct-copy prim-app-expr e [rands (map f (prim-app-expr-rands e))])]
+    [(module-expr? e)
+     (struct-copy module-expr e [body (map f (module-expr-body e))])]
+    [else e]))
 
 ;; Set free-entry modes and expose the fact to later passes.  Insertion of
 ;; explicit box-expr/box-ref-expr nodes belongs to the memory-axis pass; parse
 ;; only commits the mode (02 §4.4: lower must not choose it).
 (define (annotate-boxing mod)
-  (define boxed (collect-boxed-keys mod))
+  (define facts (collect-core-facts mod))
+  (define boxed (core-facts-boxed facts))
   (define (rewrite e)
     (cond
+      ;; code/closure 需要额外改 free 的 mode；其余节点统一走 map-core-expr。
       [(code-expr? e)
        (struct-copy code-expr e
                     [free (for/list ([f (in-list (code-expr-free e))])
@@ -319,23 +350,5 @@
                        (free-entry (free-entry-key f)
                                    (if (key-in? (free-entry-key f) boxed)
                                        'box 'value)))])]
-      [(define-values-expr? e)
-       (struct-copy define-values-expr e [rhs (rewrite (define-values-expr-rhs e))])]
-      [(app-expr? e)
-       (struct-copy app-expr e
-                    [rator (rewrite (app-expr-rator e))]
-                    [rands (map rewrite (app-expr-rands e))])]
-      [(if-expr? e)
-       (struct-copy if-expr e
-                    [test (rewrite (if-expr-test e))]
-                    [then (rewrite (if-expr-then e))]
-                    [else (rewrite (if-expr-else e))])]
-      [(begin-expr? e) (struct-copy begin-expr e [exprs (map rewrite (begin-expr-exprs e))])]
-      [(set-expr? e) (struct-copy set-expr e [rhs (rewrite (set-expr-rhs e))])]
-      [(box-expr? e) (struct-copy box-expr e [rhs (rewrite (box-expr-rhs e))])]
-      [(global-set-expr? e) (struct-copy global-set-expr e [rhs (rewrite (global-set-expr-rhs e))])]
-      [(prim-app-expr? e) (struct-copy prim-app-expr e [rands (map rewrite (prim-app-expr-rands e))])]
-      [(prim-ref-expr? e) e]
-      [(module-expr? e) (struct-copy module-expr e [body (map rewrite (module-expr-body e))])]
-      [else e]))
+      [else (map-core-expr e rewrite)]))
   (rewrite mod))

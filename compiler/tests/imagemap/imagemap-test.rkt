@@ -214,6 +214,13 @@ SRC
            (lambda ()
              (elab* "(module m image-map
                       (region text (base #x80000000) (size #x1000)))"
-                    (hash '((app) data) #x10) '((app)))))
+                    (hash '((app) data) #x10) '((app))))) 
+
+;; 开放 region 的自动符号收尾不能静默覆盖显式符号
+(check-exn exn:fail?
+           (lambda ()
+             (elab "(module m image-map
+                      (region text (base #x1000) (align 16))
+                      (symbol text-size (at #x2000) (size 4) (kind data)))")))
 
 (printf "imagemap-test: ok (4c)\n")

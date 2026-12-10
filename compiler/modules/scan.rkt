@@ -33,18 +33,22 @@
   (define path (module-form-path form))
   (define lang (module-form-lang form))
   (define body (flatten-module-begin (module-form-body form)))
-  (define requires '())
-  (define provides '())
-  (define layout-binds '())
-  (define rest '())
+  (define requires-rev '())
+  (define provides-rev '())
+  (define layout-binds-rev '())
+  (define rest-rev '())
   (for ([d (in-list body)])
     (define head (and (pair? d) (car d)))
     (case head
-      [(require) (set! requires (append requires (cdr d)))]
-      [(provide) (set! provides (append provides (cdr d)))]
-      [(layout-bind) (set! layout-binds (append layout-binds (list d)))]
-      [else (set! rest (append rest (list d)))]))
-  (module-scan path lang requires provides layout-binds rest))
+      [(require) (set! requires-rev (append (reverse (cdr d)) requires-rev))]
+      [(provide) (set! provides-rev (append (reverse (cdr d)) provides-rev))]
+      [(layout-bind) (set! layout-binds-rev (cons d layout-binds-rev))]
+      [else (set! rest-rev (cons d rest-rev))]))
+  (module-scan path lang
+               (reverse requires-rev)
+               (reverse provides-rev)
+               (reverse layout-binds-rev)
+               (reverse rest-rev)))
 
 ;; 只展平“顶层”的 begin：begin 出现在表达式内部时不在这里处理。
 (define (flatten-module-begin forms)

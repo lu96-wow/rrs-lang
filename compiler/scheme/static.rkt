@@ -14,11 +14,8 @@
 
 (require racket/list
          "../common/api.rkt"
-         "../common/api.rkt"
          "../syntax/api.rkt"
-         "./parse.rkt"
-         "../syntax/api.rkt"
-         "../common/api.rkt")
+         "./parse.rkt")
 
 (struct static (value) #:transparent)
 (define (static-value? v) (static? v))
@@ -43,7 +40,7 @@
           (static-eval (if (static-value t) (if-expr-then e) (if-expr-else e)) env))]
     [(begin-expr? e)
      (define vals (map (lambda (x) (static-eval x env)) (begin-expr-exprs e)))
-     (and (pair? vals) (andmap static-value? vals) (car (reverse vals)))]
+     (and (pair? vals) (andmap static-value? vals) (last vals))]
     [(prim-app-expr? e)
      (static-eval-primitive (prim-app-expr-prim e) (prim-app-expr-rands e) env)]
     [(prim-ref-expr? e) #f]
@@ -74,12 +71,13 @@
 
 (define (make-static-env mod)
   (define global-keys (map global-entry-key (module-expr-globals mod)))
+  (define global-key-set (set->hash global-keys))
+  (define facts (collect-core-facts mod))
   (define mutated-keys
     (append
-     (for/list ([k (in-list (collect-mutated-keys mod))]
-                #:when (module-symbol? k))
-       k)
-     (collect-mutated-global-syms mod)))
+     (filter module-symbol? (core-facts-mutated facts))
+     (core-facts-mutated-globals facts)))
+  (define mutated-key-set (set->hash mutated-keys))
   (define initial (for/hash ([k (in-list global-keys)]) (values k 'unknown)))
   (let loop ([env initial] [changed? #t])
     (if (not changed?)
@@ -93,8 +91,8 @@
                            (if (not (module-key? key))
                                (values env any?)
                                (cond
-                                 [(or (not (member key global-keys))
-                                      (member key mutated-keys))
+                                 [(or (not (hash-has-key? global-key-set key))
+                                      (hash-has-key? mutated-key-set key))
                                   (values env any?)]
                                  [(eq? (hash-ref env key 'unknown) 'unknown)
                                   (define v (static-eval (define-values-expr-rhs d) env))
@@ -135,7 +133,7 @@
        (define es (map fold-expression (begin-expr-exprs e)))
        (define vals (map (lambda (x) (static-eval x env)) es))
        (if (and (pair? vals) (andmap static? vals))
-           (quote-expr (static-value (car (reverse vals))))
+           (quote-expr (static-value (last vals)))
            (begin-expr es))]
       [(prim-app-expr? e)
        (define rands (map fold-expression (prim-app-expr-rands e)))

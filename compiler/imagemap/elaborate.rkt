@@ -57,11 +57,12 @@
   (define body (module-form-body form))
   (define regions (make-hash))
   (define region-order '())
-  (define env (make-hash))              ; mexpr: name -> #(addr end size align)（end/size 可为 #f）
+  (define region-auto-names (make-hash))  ; region 自己创建的自动符号；收尾可覆盖
+  (define env (make-hash))                ; mexpr: name -> mexpr-value
   (define symbols (make-hash))
-  (define explicit-order '())
-  (define sections '())
-  (define placed (make-hash))           ; (list module kind) -> section
+  (define explicit-order-rev '())
+  (define sections-rev '())
+  (define placed (make-hash))             ; (list module kind) -> section
 
   (define (region-of name)
     (or (hash-ref regions name #f) (err "unknown region ~a" name)))
@@ -102,12 +103,13 @@
     (define (add-region-sym! n addr sz al)
       (define s (layout-symbol n addr (if sz (+ addr sz) #f) sz al kind flags))
       (hash-set! symbols n s)
-      (hash-set! env n (vector addr (if sz (+ addr sz) #f) sz al)))
+      (hash-set! env n (mexpr-value addr (if sz (+ addr sz) #f) sz al))
+      (hash-set! region-auto-names n #t))
     (add-region-sym! name base size align)
-    (add-region-sym! (string->symbol (format "~a-align" name)) align 0 1)
+    (add-region-sym! (auto-symbol-name name "-align") align 0 1)
     (when size
-      (add-region-sym! (string->symbol (format "~a-end" name)) (+ base size) 0 1)
-      (add-region-sym! (string->symbol (format "~a-size" name)) size 0 1)))
+      (add-region-sym! (auto-symbol-name name "-end") (+ base size) 0 1)
+      (add-region-sym! (auto-symbol-name name "-size") size 0 1)))
 
   (unless (pair? region-order) (err "image-map has no regions"))
 
@@ -130,7 +132,7 @@
       (err "duplicate place for (~a ~a)" module kind))
     (define sec (section (path-list module) kind (rstate-name region) base (+ base size) size align))
     (hash-set! placed (list (path-list module) kind) sec)
-    (set! sections (append sections (list sec)))
+    (set! sections-rev (cons sec sections-rev))
     sec)
 
   ;; ---- 2) pre-place（boot 段；由 driver 传入，先于源码声明）
@@ -145,17 +147,15 @@
     (when (hash-has-key? symbols name) (err "duplicate symbol ~a" name))
     (define s (layout-symbol name addr end size align kind flags))
     (hash-set! symbols name s)
-    (hash-set! env name (vector addr end size align))
-    (set! explicit-order (append explicit-order (list name)))
-    (for ([sn (list (string->symbol (format "~a-end" name))
-                    (string->symbol (format "~a-size" name))
-                    (string->symbol (format "~a-align" name)))]
+    (hash-set! env name (mexpr-value addr end size align))
+    (set! explicit-order-rev (cons name explicit-order-rev))
+    (for ([sn (in-list (rest (auto-symbol-names-for name)))]
           [a2 (list end size align)]
           [sz (list 0 0 0)])
       (when (hash-has-key? symbols sn) (err "auto symbol ~a collides with an explicit symbol" sn))
       (define s2 (layout-symbol sn a2 a2 sz 1 kind flags))
       (hash-set! symbols sn s2)
-      (hash-set! env sn (vector a2 a2 sz 1))))
+      (hash-set! env sn (mexpr-value a2 a2 sz 1))))
 
   (for ([d (in-list body)]
         #:when (and (pair? d) (memq (car d) '(place symbol))))
@@ -219,6 +219,11 @@
         (define-values (base end) (alloc-in! rs actual 1 (format "(~a ~a)" module kind)))
         (register-section! module kind rs base actual 16 #f))))
 
+  ;; 声明序定稿：section 顺序 = 显式 place 源码序 → 默认 placement；
+  ;; explicit-order 只含显式 symbol，顺序 = 源码序。
+  (define explicit-order (reverse explicit-order-rev))
+  (define sections (reverse sections-rev))
+
   ;; ---- 5) 开放 region 收尾（11 §4.2 第 4 步）+ region 自动符号定稿
   (for ([name (in-list region-order)])
     (define rs (hash-ref regions name))
@@ -232,14 +237,15 @@
     (define end (+ base size))
     (define align (rstate-align rs))
     (define kind (if (memq 'x (rstate-flags rs)) 'code 'data))
-    (for ([sn (list name
-                    (string->symbol (format "~a-end" name))
-                    (string->symbol (format "~a-size" name))
-                    (string->symbol (format "~a-align" name)))]
+    (for ([sn (in-list (auto-symbol-names-for name))]
           [addr (list base end size align)]
           [sz (list size 0 0 0)])
+      ;; region 自动符号可以覆盖步骤 1 的临时值；显式符号则不能。
+      (define existing (hash-ref symbols sn #f))
+      (when (and existing (not (hash-has-key? region-auto-names sn)))
+        (err "auto symbol ~a collides with an explicit symbol" sn))
       (hash-set! symbols sn (layout-symbol sn addr (+ addr sz) sz 1 kind (rstate-flags rs)))
-      (hash-set! env sn (vector addr (+ addr sz) sz 1))))
+      (hash-set! env sn (mexpr-value addr (+ addr sz) sz 1))))
 
   ;; ---- 6) 区间检查（L5/L9）
   (define region-list (for/list ([n (in-list region-order)]) (hash-ref regions n)))
@@ -268,10 +274,7 @@
     (define n (section-name (section-module s) (section-kind s)))
     (define kind (case (section-kind s) [(text) 'code] [(bss) 'bss] [else 'data]))
     (define flags (rstate-flags (region-of (section-region s))))
-    (for ([sn (list n
-                    (string->symbol (format "~a-end" n))
-                    (string->symbol (format "~a-size" n))
-                    (string->symbol (format "~a-align" n)))]
+    (for ([sn (in-list (auto-symbol-names-for n))]
           [addr (list (section-base s) (section-end s) (section-size s) (section-align s))]
           [sz (list (section-size s) 0 0 0)])
       (when (hash-has-key? symbols sn) (err "auto symbol ~a collides with another symbol" sn))
@@ -281,21 +284,11 @@
   (define final-order
     (append
      (append* (for/list ([n (in-list region-order)])
-                (list n
-                      (string->symbol (format "~a-end" n))
-                      (string->symbol (format "~a-size" n))
-                      (string->symbol (format "~a-align" n)))))
+                (auto-symbol-names-for n)))
      (append* (for/list ([s (in-list sections)])
-                (define n (section-name (section-module s) (section-kind s)))
-                (list n
-                      (string->symbol (format "~a-end" n))
-                      (string->symbol (format "~a-size" n))
-                      (string->symbol (format "~a-align" n)))))
+                (auto-symbol-names-for (section-name (section-module s) (section-kind s)))))
      (append* (for/list ([n (in-list explicit-order)])
-                (list n
-                      (string->symbol (format "~a-end" n))
-                      (string->symbol (format "~a-size" n))
-                      (string->symbol (format "~a-align" n)))))))
+                (auto-symbol-names-for n)))))
   (define seen (make-hash))
   (for ([n (in-list final-order)])
     (when (hash-has-key? seen n) (err "duplicate layout symbol ~a" n))

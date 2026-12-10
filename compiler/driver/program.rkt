@@ -108,12 +108,12 @@
   (define specs (module-scan-requires scan))
   (define resolved
     (for/list ([spec (in-list specs)])
-      (cons (car (require-spec-paths spec))
-            (resolve-require-spec spec sigs))))
+      (require-group (car (require-spec-paths spec))
+                     (resolve-require-spec spec sigs))))
   (define imports (install-imports resolved))
   (define import-origins
-    (for*/hash ([g (in-list resolved)] [e (in-list (cdr g))])
-      (values (car e) (car g))))
+    (for*/hash ([g (in-list resolved)] [e (in-list (require-group-entries g))])
+      (values (car e) (require-group-path g))))
   (define m (parse-rt-module (if (symbol? path) (list path) path)
                              (module-scan-body scan)
                              #:imports imports

@@ -102,8 +102,22 @@
               (define-var (s64 a) b)
               (define-var (s64 c)))
             #:imports (hash))]
-       [names (map (lambda (gb) (key-name (var-binding-key (cdr gb))))
-                   (module-scope-init-forms sc))])
+       [var-decls (filter module-var-decl? (module-scope-decls sc))]
+       [inits (filter (lambda (d) (module-var-decl-init-form d)) var-decls)]
+       [names (map (lambda (d) (key-name (var-binding-key (module-var-decl-binding d)))) inits)])
   (check-equal? names '(b a) "只有带 init 的变量；顺序保持源码序"))
+
+;; 模块 defs 保持源码交错顺序（变量/函数不再分成两段）
+(let* ([m (parse-src "(module m rt
+                     (define-var (s64 a) 1)
+                     (define-fun f () unit (return))
+                     (define-var (s64 b) 2))")]
+       [names (map (lambda (d)
+                     (cond
+                       [(define-var-expr? d) (key-name (define-var-expr-key d))]
+                       [(define-fun-expr? d) (key-name (define-fun-expr-key d))]
+                       [else '?]))
+                   (rt-module-defs m))])
+  (check-equal? names '(a f b)))
 
 (printf "scope-test: ok\n")
