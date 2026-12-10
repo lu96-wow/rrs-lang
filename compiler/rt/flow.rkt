@@ -184,8 +184,15 @@
      (flow-tail-exprs b (cdr es) ret)]))
 
 (define (flow-tail-value b ret v)
-  (terminate! b (f-return (if (type-unit? ret) #f v)))
-  (f-unit))
+  (cond
+    ;; never 函数没有合法 return；尾位置落空视为不可达的 trap。
+    ;; 这样 `(define-fun trap () never (while #t 0))` 也能通过 CFG。
+    [(type-never? ret)
+     (terminate! b (f-trap (f-lit 0 (int-type-by-name 's64))))
+     (f-unit)]
+    [else
+     (terminate! b (f-return (if (type-unit? ret) #f v)))
+     (f-unit)]))
 
 (define (flow-tailcall b e)
   (define rands (for/list ([r (call-expr-rands e)]) (flow-expr b r)))

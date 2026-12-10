@@ -30,9 +30,21 @@ emit-image         sections + image    -> 段字节 + flat 镜像
 section 按 `image-layout` 的 section 顺序紧排，`place` 规则把 section 头/所有 label
 放进对应 region 的段。`build->flat-image` 把有字节的段按 `start` 拷进一个 buffer。
 
+## 已实现
+
+- BIR → RV64、固定寄存器、大偏移展开、块切分、code-desc / layout、flat 镜像；
+- 调用 / 返回 / `i-tailcall`；
+- BIR 槽 home 寄存器：`slot-load/store` 优先使用 `bir-code.regs`；
+- `i-spill` / `i-reload`：call 点强制帧槽保存/恢复；
+- 参数 home 的 prologue 装入；
+- asm：`emit-asm` 发射已分配的 native 指令，in/out/inout 边界 load/store
+  在同一 home 寄存器时省略；
+- `effects.rkt`：vasm 表面指令 → native + 指令读写集合。
+
 ## 没做
 
-- `place` 的 `(size)/(at)/(align)` 与"一个 section 一个段"（4d）。
-- `asm`/vasm、tailcall、类型描述符表、ELF/`.map`。
-- boot glue（`_start`、`d.arena`/`d.heap`、首次建帧）仍在 `emit.rkt`；完全交给
-  `runtime/` 需要 vasm 的 `fixed-reg`。
+- `place` 的 `(size)/(at)/(align)` 与“一个 section 一个段”；
+- 类型描述符表、ELF / `.map`；
+- 压缩指令、分支松弛；
+- boot glue（`_start`、`d.arena`/`d.heap`、首次建帧）仍在 `emit.rkt`；
+  完全交给 `runtime/` 需要 `rt.init` / `__init` / boot 库。

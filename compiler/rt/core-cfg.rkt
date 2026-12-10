@@ -81,7 +81,11 @@
 (define (simple-uses e)
   (cond
     [(f-call? e) (append* (map atom-uses (f-call-rands e)))]
-    [(f-prim? e) (append* (for/list ([r (f-prim-rands e)] #:unless (type? r)) (atom-uses r)))]
+    [(f-prim? e)
+     ;; (& x) 只取地址，不读取 x 的存储值；未初始化变量也可以取址。
+     (if (eq? (f-prim-prim e) '&)
+         '()
+         (append* (for/list ([r (f-prim-rands e)] #:unless (type? r)) (atom-uses r))))]
     [(f-field? e) (atom-uses (f-field-base e))]
     [(f-index? e) (append (atom-uses (f-index-base e)) (atom-uses (f-index-idx e)))]
     [(f-asm? e)

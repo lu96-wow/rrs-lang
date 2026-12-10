@@ -11,9 +11,9 @@
 | 代码怎么分层、依赖方向、测试怎么组织 | `design/stable/14-engineering.md` |
 | 还没定的东西 | `design/todo/`、`design/changes/` |
 | 编译器实现 | `compiler/`（门面 `compiler/api.rkt`） |
-| 用 `rt` 写的运行时库 | `runtime/rt/rt.rt`（随镜像自动链接） |
+| 用 `rt` 写的运行时库 | `runtime/rt/`（core + mem 自动链接）、`runtime/alloc/`（按需） |
 | 语言库（boot-0/1/prelude） | `lib/`（待建） |
-| 跨层测试（不变量、golden、QEMU） | `tests/`（待建） |
+| 跨层测试 | `compiler/tests/`（unit/integration/arch/e2e）；`tests/` 的 conformance/golden 待建 |
 | 可运行样例 | `examples/rt/`、`compiler/examples/` |
 
 ## 目录
@@ -24,18 +24,30 @@ compiler/  编译器（Racket 宿主）
   common/  跨阶段纯数据（syntax、scope、label-chain、type、BIR）
   syntax/  文本 → syntax（reader、expander、phase-1、boot 宿主层）
   scheme/  scheme profile 的 core-expr（parse、static）
-  rt/      rt profile（parse、typecheck、lower）
-  bir/     两个 profile 的收敛点（08 §5、R13）
+  rt/      rt profile（scope、parse、typecheck、flow/core CFG）
+  bir/     两个 profile 的收敛点 + BIR CFG + 全函数槽寄存器分配
   backend/ BIR → RV64 → 镜像（唯一 require riscv-compiler 的层）
-  modules/ 模块系统（12，待建）
-  imagemap/映像布局（11，待建）
-  driver/  编排、stage 表、CLI
-runtime/   用 rt 写的运行时库（自动链接）
+  modules/ 模块系统（graph、provide/require、signature、layout-bind）
+  imagemap/映像布局（region/symbol/place、link、layout datum）
+  driver/  编排、stage 表、CLI、整程序链接
+runtime/   用 rt 写的运行时库（core + mem 自动链接；alloc 按需）
 lib/       boot-0 / boot-1 / prelude（待建）
-tests/     不变量测试、golden、QEMU 端到端（待建）
+tests/     跨层 conformance / golden（待建；现有测试在 compiler/tests/）
 examples/  可运行样例
 refs/      本机资料（不入库）
 ```
+
+## 当前状态
+
+| 部分 | 状态 |
+|---|---|
+| `rt` 编译器 | ✔ 文本 → syntax → rt-module → typecheck → flow/core CFG → BIR → 全函数槽寄存器分配 → vasm → RV64 → flat 镜像 |
+| `scheme` 前端 | ✔ reader / expander / phase-1 / parse / static；✘ 槽分类、lower、后端 |
+| 模块系统 | ✔ module graph、provide/require、signature、layout-bind；✘ override、label-index |
+| image-map | ✔ region / symbol / place、默认放置、layout-bind link；✘ place 的 at/size/align |
+| asm | ✔ 静态直线块、函数级 vreg、图着色、BIR 槽 coalescing；✘ 跨 BIR 基本块 |
+| 运行时库 | ✔ `rt` / `rt.mem` / `alloc`；✘ `rt.init` / `__init` / GC / syscall |
+| 测试 | ✔ 535 unit/integration/arch + 11 QEMU e2e |
 
 ## 跑
 

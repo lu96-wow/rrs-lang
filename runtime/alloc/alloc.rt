@@ -1,0 +1,16 @@
+(module alloc rt
+  ;; bump allocator（0011 §5.7）：ap 是固定寄存器 s10。
+  ;; fast path 用 asm 更新 ap；本轮不做 lim 检查/慢路径/GC。
+
+  (provide alloc)
+
+  (define-fun alloc ((b64 n)) ptr
+    (let (((ptr p) (ptr-null)))
+      (asm (bind ((out p p)
+                  (in n n)
+                  (temp ap (ptr))))
+           (effects)
+           (fixed-reg ap s10)
+           (move p ap)
+           (add ap ap n))
+      (return p))))

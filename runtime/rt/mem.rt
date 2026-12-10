@@ -1,0 +1,19 @@
+(module rt.mem rt
+  ;; 内存原语库（0011 §5.2）：用 load/store 写普通 rt 循环。
+  ;; 不依赖 asm，也不进编译器内置。
+
+  (provide memcpy memset)
+
+  (define-fun memcpy ((ptr dst) (ptr src) (b64 n)) unit
+    (let (((b64 i) 0))
+      (while (< i n)
+        (store b8 dst i (load b8 src i))
+        (set! i (+ i 1)))
+      (return)))
+
+  (define-fun memset ((ptr p) (b8 v) (b64 n)) unit
+    (let (((b64 i) 0))
+      (while (< i n)
+        (store b8 p i v)
+        (set! i (+ i 1)))
+      (return))))

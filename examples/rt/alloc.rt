@@ -1,0 +1,12 @@
+(module alloc-test rt
+  ;; 外置 allocator：alloc 来自 (require alloc)，fast path 用 s10。
+  (require alloc)
+
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-fun main () unit
+    (let (((ptr p) (alloc 8)))
+      (store b8 p 0 (truncate b8 65))
+      (set! (field-ref (b64->ptr #x10000000) Uart thr)
+            (load b8 p 0))
+      (return))))

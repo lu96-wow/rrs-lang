@@ -1,0 +1,16 @@
+(module asm-cross rt
+  ;; 同一个 BIR 基本块内的两个 asm 块用同一个 temp vreg 携带值。
+  ;; 该 temp 使用保留寄存器 s2-s6，块内不能有 call。
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-fun main () unit
+    (let (((s64 x) 0))
+      (asm (bind ((temp t (s64))))
+           (effects)
+           (li t 65))
+      (asm (bind ((out x u)
+                  (temp t (s64))))
+           (effects)
+           (move u t))
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 x))
+      (return))))

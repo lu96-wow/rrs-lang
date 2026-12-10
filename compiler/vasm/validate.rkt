@@ -16,7 +16,8 @@
 
 (define (validate-asm-block bind-entries effects instrs
                             #:effects [effect-fn #f]
-                            #:normalize-preg [normalize values])
+                            #:normalize-preg [normalize values]
+                            #:initial-defined [initial-defined '()])
   (unless effect-fn (errorf "validate-asm-block needs #:effects"))
   (define vregs (make-hash))
   (define binds '())
@@ -30,9 +31,14 @@
        (hash-set! vregs name v)
        (set! binds (append binds (list (vbind v mode source))))]
       [_ (errorf "bad bind entry: ~a" e)]))
-  (define initial (for/hash ([b (in-list binds)]
-                            #:when (memq (vbind-mode b) '(in inout)))
-                    (values (vreg-name (vbind-vreg b)) #t)))
+  (define initial
+    (for/fold ([h (make-hash)])
+              ([b (in-list binds)]
+               #:when (memq (vbind-mode b) '(in inout)))
+      (hash-set! h (vreg-name (vbind-vreg b)) #t)
+      h))
+  (for ([n (in-list initial-defined)])
+    (hash-set! initial n #t))
   (define defined (hash-copy initial))
   (define written (make-hash))
   (define fixed (make-hash))
@@ -52,6 +58,8 @@
           (define p (normalize preg))
           (when (hash-has-key? fixed p) (errorf "two vregs fixed to ~a" p))
           (hash-set! fixed p v)
+          ;; fixed-reg 让 vreg 在入口就拥有物理寄存器的当前值。
+          (hash-set! defined v #t)
           (set! vins (append vins (list (vinstr i '() '()))))]
          [_ (errorf "bad fixed-reg: ~a" i)])]
       [else

@@ -1,6 +1,6 @@
 # 0011 · 控制流、作用域与运行时外置（临时重构）
 
-- **状态**：草案（讨论中；Q1–Q10 已定）
+- **状态**：已落地（保留为变更记录；当前实现状态见 §0.2）
 - **日期**：2026-12-10
 - **性质**：临时重构记录。先统一问题与边界，再把决定逐步升格进 `stable/`。
 - **关联**：`01`（letrec/S5）、`04`（返回/尾调用）、`07`（rt 语法）、`08`（typecheck/BIR）、`12`（provide/require/作用域）、`13`（后端）、`14`（工程边界）、`T1`、`T5`
@@ -31,6 +31,25 @@
 | Q8b | `asm` 用独立分析层 `compiler/vasm/`；vreg 是函数级的，参与全局 liveness/寄存器分配；asm 本身不参与基本块分析（BIR CFG 视为单节点）；禁止 `b`/`j` 等控制转移 |
 | Q9 | `return` 后不可达代码保留语义，但不生成 |
 | Q10 | 删除裸 `(τ name)` / `(define (τ name) init)`，只保留 `define-var` / `define-fun` |
+
+### 0.2 当前落地状态（2026-12-10）
+
+| 项 | 状态 |
+|---|---|
+| `modules/scan`：顶层任意位置协议 + `begin` 展平 | ✔ |
+| `rt/scope`：module/local letrec 绑定、类型前向引用、初始化源码序 | ✔ |
+| `rt/flow` + `rt/core-cfg`：ANF、可达性、定值、全路径返回、尾位置、`never` | ✔ |
+| 尾调用：`i-tailcall` + backend `04 §5` | ✔ |
+| BIR 显式 blocks + `bir-cfg` | ✔ |
+| 全函数 BIR 槽寄存器分配：CFG liveness/干涉图/着色 | ✔ |
+| call spill/reload、参数 prologue home | ✔ |
+| vasm：函数级 vreg、图着色、`fixed-reg`、asm 无 `la` | ✔ |
+| 运行时外置：`trap` / `memcpy` / `memset` / `alloc` | ✔ v1 |
+| `runtime/rt/boot.rt` / `rt.init` / 模块 `__init` | ✘ |
+| GC、真实段溢出/下溢、syscall | ✘ |
+| `scheme` 后端（槽分类/lower） | ✘ |
+
+当前测试：`compiler/tests/run.rkt` 的 unit/integration/arch 535 项，QEMU e2e 11 项。
 
 ---
 
@@ -436,11 +455,11 @@ common ← bir ← vasm ← backend
 - 禁止 `b` / `j` / `beq` / `bne` / `jal` / `jr` 等一切控制转移；
 - 禁止 label；
 - 禁止块内 `call`（先保持纯直线；需要慢路径时后续再定）；
-- 允许 `move`、`li`、`la`、算术/位运算/移位、`cmp`、`load`、`store`、`fence`、`ecall`、`ebreak`、`fixed-reg`；
+- 允许 `move`、`li`、算术/位运算/移位、`cmp`、`load`、`store`、`fence`、`ecall`、`ebreak`、`fixed-reg`；
 - `effects` 必须覆盖实际内存/trap 效果；
 - 每个 vreg 首次使用前必须已定义；`out` / `inout` 在块尾必须已赋值；
 - `fixed-reg` 同一物理寄存器不得绑定两个 vreg；
-- 跨 asm 块携带 `temp` vreg 的命名/绑定规则待定（见 §9 待定）。
+- asm 属于一个 BIR 基本块；同一基本块内多个 asm 块可共享 `temp`，跨 BIR 块明确报错。
 
 ### 5.7 allocator 库：`runtime/alloc/`
 
@@ -525,18 +544,19 @@ runtime/alloc/
 4. 尾调用 **本轮完整实现**：core 标记 `tail?`，lower 生成 `i-tailcall`，backend 实现 `04 §5`。
 5. runtime 库 **显式 `(require rt)`**；编译器内部检查直接引用 `rt.trap`。
 6. `load`/`store` 采用 `(load τ p off)` / `(store τ p off v)`。
-7. **本轮实现最小 `asm`**；完整功能与架构后补。
+7. 最小 `asm` 已落地；后续只扩展 rt 做不到的机器操作（CSR、块内 call 等）。
 8. `return` 后不可达代码 **保留语义但不生成**。
 9. 删除裸 `(τ name)` / `(define (τ name) init)`，只保留 `define-var` / `define-fun`。
 10. `alloc` **移出编译器**，放在独立目录 `runtime/alloc/`，用 `asm` + `load/store` 实现；rt 不生成 `i-alloc`。
 11. `asm` 有独立分析层 `compiler/vasm/`；vreg 是函数级的，参与 BIR CFG 的全局 liveness 与全局寄存器分配；asm 本身不参与基本块分析（BIR CFG 视为单节点）；asm block 内部仍是静态直线块，禁止 `b`/`j`/label/call。
-12. 最小 asm 指令集先定为 `move/li/la`、整数算术/位运算/移位、`cmp`、`load/store`、`fence`、`ecall`、`ebreak`、`fixed-reg`；CSR、块内 call 后补。
-13. 全局寄存器分配采用**图着色**；先不做 spill，寄存器不足报错。
+12. 最小 asm 指令集先定为 `move/li`、整数算术/位运算/移位、`cmp`、`load/store`、`fence`、`ecall`、`ebreak`、`fixed-reg`；CSR、块内 call 后补。asm 不提供 `la`。
+13. vasm 采用函数级图着色，不做 spill，寄存器不足报错；BIR 槽分配采用图着色，未着色即整段留在帧槽，跨 call 用 `i-spill`/`i-reload`。
 14. BIR 改成**显式 blocks**；typecheck 保持在 ANF 之前；`rt/scope` 独立成 pass。
 
-### 待定
+### 已收口（原待定）
 
-1. **跨 asm 块携带 `temp` vreg 的命名/绑定规则**（函数级 vreg 如何在不同 `asm` block 的 `bind` 中声明为同一个 vreg）。
+1. **跨 asm 块 temp**：asm 属于一个 BIR 基本块；同一基本块内多个 asm 块可以共享
+   `temp`，使用保留寄存器 `s2`–`s6`，块内禁止 call/tailcall；跨 BIR 块明确报错。
 
 ### 9.1 Q3 的最终语义：绑定与初始化分开
 
@@ -757,7 +777,7 @@ local scope 的建立：
 **已定：BIR 从“平铺 instrs + label”改成显式 blocks。**
 
 ```racket
-(struct bir-code (label sym params layout entry blocks) #:transparent)
+(struct bir-code (label sym params layout entry blocks regs) #:transparent)
 (struct bir-block (label instrs term) #:transparent)
 ```
 
@@ -808,3 +828,11 @@ local scope 的建立：
 - 2026-12-10：新增 `bir/bir-cfg.rkt`：block/目标/fallthrough 校验、successors、可达性/不可达；新增 `bir-cfg-test`。
 - 2026-12-10：新增 `backend/effects.rkt`：vasm 指令 → native → `instruction-read/write-registers`；新增 `compiler/vasm/`（model/validate/analysis/regalloc/elaborate）与 `vasm-test`。
 - 2026-12-10：asm 接入主编译链：lower 生成 raw `i-asm`；driver 在 lower 后调用 `elaborate-vasm` 做校验/图着色/native 化；backend 发射已分配的 asm block（in/out 绑定自动 load/store）。新增 `examples/rt/asm.rt` 的 QEMU 测试。
+- 2026-12-10：asm bind 收口：S-表达式、操作在前：`(in in-var asm-var)` / `(out out-var asm-var)` / `(inout io-var asm-var)`；类型从 rt 变量声明推断。`temp` 为 `(temp asm-var (τ))`。`in`/`out` 是操作数约束，复用 vreg 的物理寄存器；asm 视为所在基本块的一部分。`la` 的操作数走 rt module 作用域，lower 成 label chain。
+- 2026-12-10：`load`/`store` 落地；`trap`/`memcpy`/`memset` 从编译器内置移出，`runtime/rt/mem.rt` 用 `load/store` 实现；`trap` 改为 `never` 库函数。
+- 2026-12-10：`runtime/alloc/alloc.rt` 用 `asm` + `fixed-reg s10` 实现 bump allocator；`(require alloc)` 时才链接。
+- 2026-12-10：vasm 函数级收口：同名 vreg 跨 asm 块共享颜色，干涉图/clobber/fixed 约束函数级合并；`temp` 跨块暂明确报错。`li`/`cmp`/`la` 的 native 映射修正（`li` 用原生 `li`，`cmp` 按 cc 展开，`la` 用 `la-pcrel`）。
+- 2026-12-10：asm bind 支持全局/导入/`layout-bind` 变量；全局访问在 lower 时落成 asm 前 load / asm 后 store。`la` 到 `layout-bind` 变量改用 image 地址常量槽。
+- 2026-12-10：支持同一 BIR 基本块内跨 asm 块的 `temp`（保留寄存器 s2–s6，块内禁止 call/tailcall）；跨 BIR 块仍报错。
+- 2026-12-10：删除 asm 的 `la`。设计原则：asm 只补 rt 做不到的机器操作；地址/全局访问用 `&` / `image-addr` / `layout-bind`。asm 属于 BIR 基本块；parse 只解析 bind/effects，指令保持原样。
+- 2026-12-10：新增 `bir/slot-regs.rkt`：全函数 BIR 槽寄存器分配。所有 raw 8B 非取址槽/参数参与 CFG liveness + 干涉图 + 图着色；可分配 s0/s1/a1-a7/t4/t5；跨 call 的已分配槽用 `i-spill`/`i-reload`；参数在 prologue 从帧槽装入。vasm 把 asm bind 的 vreg 固定到槽 home，backend slot-load/store 支持寄存器 home，emit-asm 省略边界 move。

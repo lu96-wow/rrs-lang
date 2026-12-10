@@ -2,7 +2,10 @@
   ;; 最小运行时库（阶段 5 v1）：由 rt 自己写、永远链接进镜像。
   ;; 更完整的 init/段/alloc/GC 见 design/todo/T2、T3。
 
+  (require rt.mem)
+
   (provide put-char exit trap underflow)
+  (provide (all-from-out rt.mem))
 
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
@@ -12,12 +15,13 @@
     (return))
 
   ;; 永不返回：_start 会为它建一帧，打印换行后自旋
-  (define-fun exit ((b64 base)) unit
+  (define-fun exit ((b64 base)) never
     (put-char base 10)
     (while #t 0))
 
-  (define-fun trap () unit
+  ;; 语言层 trap 已外置：编译器内部检查直接引用 (rt trap)。
+  (define-fun trap ((s64 code)) never
     (while #t 0))
 
-  (define-fun underflow () unit
+  (define-fun underflow () never
     (while #t 0)))

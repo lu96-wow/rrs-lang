@@ -1,7 +1,8 @@
 # compiler/ — 编译器
 
-目录结构、层边界与依赖规则见 `design/stable/14-engineering.md`。本文件描述 `scheme` profile 的前半段
-（`syntax/` + `scheme/` + `driver/`），`rt` profile 见 `rt/README.md`，后端见 `backend/`。
+目录结构、层边界与依赖规则见 `design/stable/14-engineering.md`。
+本文件主要描述 `scheme` profile 的前半段（`syntax/` + `scheme/` + `driver/`）；
+`rt` 已实现到镜像，见 `rt/README.md`；生成本身见 `backend/`、`bir/`、`vasm/`。
 
 这是 `design/stable/01-syntax.md` 的可运行实现。宿主是 Racket；输出是 `core-expr`，不依赖 Racket 的 syntax/expander 实现。
 
@@ -30,8 +31,13 @@ text --reader--> syntax --expander--> syntax --parse--> core-expr
 | `scheme/static.rkt` | 静态变量展开 + 纯表达式折叠 |
 | `driver/pipeline.rkt` | 流水线主干：`read-program → expand-program → parse-program → optimize-program` |
 | `driver/main.rkt` | 公开门面：重导出流水线和各阶段入口 |
-| `driver/cli.rkt` | 命令行驱动 |
-| `tests/` | reader / scope / expander / parse / static 测试 |
+| `driver/cli.rkt` | scheme 命令行驱动 |
+| `driver/program.rkt` | rt 整程序：module graph → parse/typecheck/signature → lower → slot-regs → vasm → image |
+| `modules/` | module graph、provide/require、signature、layout-bind |
+| `imagemap/` | region/symbol/place、link、layout datum |
+| `bir/` | BIR、BIR CFG、全函数槽寄存器分配 |
+| `vasm/` | asm 校验/liveness/图着色 |
+| `tests/` | 全部测试入口 `compiler/tests/run.rkt` |
 
 ## 代码组织
 
@@ -118,7 +124,8 @@ racket compiler/tests/run.rkt unit integration arch
 - 没有 `override` 的重复定义仍是错误，不会静默 last-wins；
 - 目前只支持 `#%define-values` / `#%define-syntaxes`；`require` / `provide` / `layout-bind` 的 override 待模块系统。
 
-尚未对齐：module graph、`provide` / `require`、module-signature、`label-index`、`layout-bind`、`rt` typecheck。当前仍是单 module。
+尚未对齐：`label-index`、跨模块 type/macro；`override` 只在 scheme 前端的模块定义层实现。
+`scheme` profile 仍是单 module；`rt` 已实现 module graph、`provide`/`require`、signature、`layout-bind`。
 
 ## 与文档目标的已知差距
 
@@ -128,10 +135,15 @@ racket compiler/tests/run.rkt unit integration arch
 2. **`let` 目前展开为 lambda 应用。** 07 中“let 不是 IIFE”的槽分配方案属于 memory 轴；在前端没有 `let` core form 的前提下，prelude 只能先给出语义等价的 lambda 应用。
 3. **`prim-ref-expr` 是内部扩展。** 01 §9.2 没有“原语作为一等值”的节点，但 04 R5 要求原语一等。parse 对裸原语（如 `(define f car)`）产生 `prim-ref-expr`；`prim-app-expr` 的既有形状不变。
 4. **boxing 只做到判定。** parse 计算 `captured? ∧ mutated?` 并写入 `free-entry.mode`；`box-expr` / `box-ref-expr` 节点已定义，但把它们插入到 owner 帧的初始化/读写是 memory 轴 pass 的工作。
-5. **`rt` profile 未实现。** `(module ... rt ...)` 会明确报错；05 的 `rt` core-expr/typecheck 是下一阶段。
+5. **`scheme` profile 没有后端。** `rt` profile 已实现 parse/typecheck/flow/core CFG/lower/BIR/RA/backend；
+   `scheme` 仍停在 `core-expr`，槽分类与 lower 待做。
 6. **`syntax-case` / `syntax-rules` / `with-syntax` / `syntax` 是宿主 boot 原型。** 语义已可用（literals、`_`、datum pattern、proper/improper list、vector、一层 ellipsis、`(syntax tmpl)`），但实现仍是 Racket 宿主代码，不是 in-language boot-0/boot-1；尚未支持嵌套 ellipsis 模板、fender、`quasisyntax`、自定义 ellipsis 标识符。
-7. **CLI 只打印 core-expr，不生成代码。** 槽分类、layout、lower、BIR 属于 `02`/`05`。
-8. **模块系统其余部分与 image-map 层未实现。** 设计见 `design/stable/12-modules.md` 与 `11-image-map.md`；当前实现已引入 `module-symbol`、`label-chain`、`type` 和 `phase × space` 绑定表，模块级 key 是 module symbol，transformer 在 `macro` space；但仍是单 module，没有 module graph、`provide` / `require`、`label-index`、`layout-bind`、`image-ref` 或 link 阶段。boot/prelude 属于 initial-env，不参与 module graph。
+7. **scheme CLI 只打印 core-expr，不生成代码。** `rt` CLI 已能生成 flat 镜像并在 QEMU 运行；
+   scheme 的槽分类/lower/BIR 仍待做。
+8. **scheme 仍是单 module；rt 已有模块层与 image-map。** 设计见 `12`/`11`；
+   `rt` 已实现 module graph、provide/require、signature、layout-bind、region/symbol/place/link；
+   仍缺 `override`（rt 协议层）、`label-index`、跨模块 type/macro，以及 image-map 的
+   `place (size/at/align)`。boot/prelude 属于 initial-env，不参与 module graph。
 
 ## 关键实现选择
 

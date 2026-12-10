@@ -35,13 +35,31 @@
   (graph checked bir sections sizes image-layout image entry build) #:transparent)
 
 (define-runtime-path runtime-rt "../../runtime/rt/rt.rt")
+(define-runtime-path runtime-mem "../../runtime/rt/mem.rt")
+(define-runtime-path runtime-alloc "../../runtime/alloc/alloc.rt")
 
-;; 运行时库作为普通 rt module 链接（阶段 5）。用户不能自己定义 path = rt。
+;; 运行时库作为普通 rt module 链接（阶段 5）。
+;; runtime core 自动链接；用户仍要显式 (require rt) 才拿到 API。
+(define (read-runtime-file path)
+  (map stx->datum (call-with-input-file path read-syntax-port)))
+
+(define (requires-path? forms path)
+  (for/or ([form (in-list forms)])
+    (for/or ([spec (in-list (module-form-require-specs form))])
+      (memq path (require-spec-paths spec)))))
+
 (define (link-runtime forms)
-  (define runtime (map stx->datum (call-with-input-file runtime-rt read-syntax-port)))
+  ;; core runtime 总是进入镜像；alloc 只由 (require alloc) 拉入。
+  (define runtime
+    (append (read-runtime-file runtime-mem)
+            (read-runtime-file runtime-rt)
+            (if (requires-path? forms 'alloc)
+                (read-runtime-file runtime-alloc)
+                '())))
   (define paths (for/list ([f (in-list forms)]) (module-form-path f)))
-  (when (memq 'rt paths)
-    (error 'modules "user module path `rt` collides with the runtime library"))
+  (for ([p (in-list '(rt rt.mem alloc))])
+    (when (memq p paths)
+      (error 'modules "user module path `~a` collides with the runtime library" p)))
   (append runtime forms))
 
 (define (compile-program forms0 [entry 'main] [params (default-image-params)])
@@ -97,7 +115,9 @@
     (for/hash ([r (in-list bind-records)])
       (values (list-ref r 2) (list-ref r 5))))
   (define bir0 (lower-program checked #:pinned pinned-names))
-  (define bir (elaborate-vasm bir0
+  ;; 先给 asm 绑定的标量槽选 home 寄存器，再让 vasm 把对应 vreg 固定到同一寄存器。
+  (define bir1 (assign-slot-registers bir0))
+  (define bir (elaborate-vasm bir1
                               #:effects vasm-instr-effects
                               #:native vasm-instr->native
                               #:normalize-preg normalize-physical-register))

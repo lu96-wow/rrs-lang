@@ -153,4 +153,21 @@
    (int-type-name (expr-type (return-expr-value r))))
  "b64")
 
+;; load/store：τ 决定结果/值类型，基址必须是 ptr
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((ptr p) (ptr q)) b64
+     (store b64 p 0 (load b64 q 8))
+     (return (load b64 p 0))))"))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((ptr p)) b64 (return (load val p 0))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((ptr p)) unit
+                 (store b64 p 0 #t)
+                 (return)))")))
+
 (printf "typecheck-test: ok\n")

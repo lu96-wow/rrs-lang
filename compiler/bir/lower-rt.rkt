@@ -101,7 +101,8 @@
             (define-fun-expr-key d) params
             (layout-finish! (lctx-layout ctx))
             (flow-code-entry fc)
-            blocks))
+            blocks
+            #f))
 
 ;; ---------------------------------------------------------------------------
 ;; flow-core lowering
@@ -444,16 +445,61 @@
 
 
 (define (lower-asm ctx e)
-  (define bind (asm-expr-bind e))
-  (define out (findf (lambda (b) (and (memq (cadr b) '(out inout)) (caddr b))) bind))
-  (define result
-    (if out
-        (let ([k (caddr out)])
-          (cond
-            [(hash-ref (lctx-keys ctx) k #f) => values]
-            [else (errorf "asm out bind must be a local variable: ~a" (key-name k))]))
-        (temp! ctx unit-type "asm")))
-  (values (list (i-asm bind (asm-expr-effects e) (asm-expr-instrs e))) result))
+  ;; asm 的 in/out/inout 可以引用局部或全局/pinned 变量。
+  ;; 全局访问在 lower 时变成 asm 前的 load / asm 后的 store；
+  ;; i-asm 内部仍然只看到局部槽。
+  (define out-box (box #f))
+  (define bind/pieces
+    (for/list ([b (in-list (asm-expr-bind e))])
+      (rewrite-asm-bind ctx b out-box)))
+  (define bind* (map car bind/pieces))
+  (define pre (append* (map cadr bind/pieces)))
+  (define post (append* (map caddr bind/pieces)))
+  (define result (or (unbox out-box) (temp! ctx unit-type "asm")))
+  ;; asm 指令保持原样；asm 不解析地址/全局名，也不含 la。
+  (define instrs (asm-expr-instrs e))
+  (values (append pre (list (i-asm bind* (asm-expr-effects e) instrs)) post)
+          result))
+
+;; 返回 (list bind pre post)
+(define (rewrite-asm-bind ctx b out-box)
+  (match-define (list v mode key type) b)
+  (define t (resolved type))
+  (cond
+    [(eq? mode 'temp)
+     (list (list v mode #f type) '() '())]
+    [else
+     (cond
+       [(hash-ref (lctx-keys ctx) key #f)
+        => (lambda (slot)
+             (when (memq mode '(out inout)) (set-box! out-box slot))
+             (list (list v mode slot type) '() '()))]
+       [(hash-ref (lctx-globals ctx) key #f)
+        => (lambda (g)
+             (define tmp (temp! ctx t (key-name key)))
+             (define-values (pre post)
+               (case (car g)
+                 [(label)
+                  (values (if (memq mode '(in inout))
+                              (list (i-global-get tmp (cdr g)))
+                              '())
+                          (if (memq mode '(out inout))
+                              (list (i-global-set (cdr g) tmp))
+                              '()))]
+                 [(image)
+                  (define addr (temp! ctx ptr-type "pinned-addr"))
+                  (define c (i-const addr (cons 'image (cdr g))))
+                  (values (append (list c)
+                                  (if (memq mode '(in inout))
+                                      (list (i-load t tmp addr 0))
+                                      '()))
+                          (if (memq mode '(out inout))
+                              (list (i-store t addr 0 tmp))
+                              '()))]
+                 [else (errorf "bad global binding for asm: ~a" g)]))
+             (when (memq mode '(out inout)) (set-box! out-box tmp))
+             (list (list v mode tmp type) pre post))]
+       [else (errorf "asm bind: unbound variable key ~a" (key-name key))])]))
 
 ;; ---------------------------------------------------------------------------
 ;; 原语
@@ -570,7 +616,16 @@
      (values (append is (list (i-binop 'and tag (car vs) 7)
                               (i-cmp 'eq d tag 4)))
              d)]
-    [(trap)
-     (define-values (is _vs) (lower-rands))
-     (values (append is (list (i-trap 7))) (temp! ctx never-type "never"))]
+    [(load)
+     ;; rands = (τ p off)；τ 是类型实参，不参与 lower-rands。
+     (define t (car rands))
+     (define-values (is vs) (lower-rands))
+     (define d (temp! ctx t "load"))
+     (values (append is (list (i-load t d (car vs) (cadr vs)))) d)]
+    [(store)
+     ;; rands = (τ p off v)
+     (define t (car rands))
+     (define-values (is vs) (lower-rands))
+     (values (append is (list (i-store t (car vs) (cadr vs) (caddr vs))))
+             (temp! ctx unit-type "unit"))]
     [else (errorf "v1 slice: primitive ~a is not lowered" prim)]))

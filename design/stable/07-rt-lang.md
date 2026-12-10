@@ -179,7 +179,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 
 ```scheme
 (asm
-  (bind ((a in (b64 x)) (p in (ptr base)) (t temp (b64)) (r out (b64 y))))
+  (bind ((in x a) (in base p) (temp t (b64)) (out y r)))
   (effects :memory)
   (add t a 1)
   (load 8 r p t))
@@ -188,7 +188,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 ### 5.1 指令（v1 直线，无 label、无 branch）
 
 ```
-(move d s) (li d imm) (la d sym)
+(move d s) (li d imm)
 (add|sub|and|or|xor d a b)  (shl|shr|sar d a b)  (mul|div|rem d a b)
 (cmp cc d a b)
 (load size d addr off)  (store size addr off s)   ; off : imm | vreg
@@ -196,9 +196,21 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 (fixed-reg vreg preg)
 ```
 
+- bind 是 S-表达式，**操作在前**：
+  - `(in in-var asm-var)`：rt 变量 → asm vreg；
+  - `(out out-var asm-var)`：asm vreg → rt 变量；
+  - `(inout io-var asm-var)`：双向。
+- `in` / `out` / `inout` 只写 rt 变量名；vreg 类型从该变量的声明类型推断，不重复写 `(τ x)`。
+- `in` / `out` / `inout` 可以引用局部变量，也可以引用本模块全局 / `require` 导入的变量 / `layout-bind` 变量；全局访问在 lower 时变成 asm 前 load、asm 后 store。
+- asm **不提供 `la`**：取地址用 rt 的 `&`、`image-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
+- asm 属于一个 BIR 基本块；解析器只解析 `bind` / `effects`，指令保持原样，不为指令做地址/名字解析。
+- `in` / `out` 是**操作数约束**，不是 asm 的局部变量：rt 变量与 vreg 可以复用同一个物理寄存器；asm 是所在基本块的一部分，不是单独的作用域。
+- 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7/t4/t5`，跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 vreg 固定到同一寄存器，边界 load/store 可省略。未着色/`value`/聚合/取址槽仍走帧内 load/store。
+- `temp` 没有 rt 绑定，类型必须显式写成 `(temp asm-var (τ))`。
 - `load`/`store` 的 `size ∈ {1,2,4,8}`，必须与类型匹配。
-- `la d sym` 的 `sym` 是**数据/全局符号**（v1 没有代码 label，`la` 不能用于跳转目标）。
+- vreg 是**函数级**身份：同一个 vreg 名出现在多个 asm 块里，使用同一个物理寄存器；干涉图与 `fixed-reg` 约束在函数级合并。
 - `(fixed-reg vreg preg)` 把 vreg 钉到物理寄存器，用于 `ecall`、CSR、以及 `sfp`/`seg`/`slim`/`ap`/`lim` 这些固定寄存器。同块内不得把两个 vreg 钉到同一 `preg`。
+- `temp` 可以在**同一个 BIR 基本块内**的多个 asm 块之间携带值；这类 temp 使用保留寄存器 `s2`–`s6`，且该基本块内不能有 `call`/`tailcall`。跨 BIR 块的 temp 仍不支持，跨块值请用 `in`/`out`/`inout` 经过 rt 槽。
 - `ecall`/CSR 的操作数由块内自行搬到 `a0-a7`。
 
 ### 5.2 effects

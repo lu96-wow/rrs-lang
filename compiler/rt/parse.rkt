@@ -318,6 +318,21 @@
      (match form
        [(list 'array-bytes tname) (prim-app-expr #f 'array-bytes (list (parse-type-expr types tname)))]
        [_ (errorf "bad array-bytes: ~a" form)])]
+    [(load store)
+     ;; (load τ p off) / (store τ p off v)：τ 是类型实参，不是普通表达式。
+     (match form
+       [(list 'load tname p off)
+        (prim-app-expr #f 'load
+                       (list (parse-type-expr types tname)
+                             (parse-expr types funs globals scopes p fun-ret)
+                             (parse-expr types funs globals scopes off fun-ret)))]
+       [(list 'store tname p off v)
+        (prim-app-expr #f 'store
+                       (list (parse-type-expr types tname)
+                             (parse-expr types funs globals scopes p fun-ret)
+                             (parse-expr types funs globals scopes off fun-ret)
+                             (parse-expr types funs globals scopes v fun-ret)))]
+       [_ (errorf "bad ~a: ~a" head form)])]
     [(truncate zext sext bitcast)
      (match form
        [(list h tname e)
@@ -388,15 +403,21 @@
          [(list 'bind (list entries ...))
           (for/list ([e entries])
             (match e
-              [(list v mode (list tname var))
+              ;; temp 没有 rt 绑定，类型必须显式写：(temp asm-var (τ))
+              [(list 'temp v (list tname))
+               (list v 'temp #f (parse-type-expr types tname))]
+              ;; 操作在前：(in in-var asm-var) / (out out-var asm-var)
+              ;; vreg 的类型从 rt 变量的声明推断。
+              [(list mode var v)
                (unless (memq mode '(in out inout))
-                 (errorf "asm bind mode must be in/out/inout: ~a" mode))
-               (define t (parse-type-expr types tname))
+                 (errorf "asm bind mode must be in/out/inout/temp: ~a" mode))
+               (unless (symbol? var)
+                 (errorf "asm bind rt variable must be a symbol: ~a" var))
+               (unless (symbol? v)
+                 (errorf "asm bind vreg must be a symbol: ~a" v))
                (define b (lookup types scopes globals var))
                (unless b (errorf "asm bind: unbound ~a" var))
-               (list v mode (var-binding-key b) t)]
-              [(list v 'temp (list tname))
-               (list v 'temp #f (parse-type-expr types tname))]
+               (list v mode (var-binding-key b) (var-binding-type b))]
               [_ (errorf "bad asm bind entry: ~a" e)]))]
          [_ (errorf "bad asm bind: ~a" bind-form)]))
      (define effects
@@ -407,5 +428,7 @@
               (errorf "unknown asm effect: ~a" e)))
           es]
          [_ (errorf "bad asm effects: ~a" effects-form)]))
+     ;; asm 指令保持原样；不在这里为任何指令做名字解析。
+     ;; asm 只补 rt 做不到的机器操作，地址/全局访问用 rt 的 & / 变量。
      (asm-expr #f bind effects instr)]
     [_ (errorf "bad asm: ~a" form)]))

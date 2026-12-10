@@ -1,0 +1,18 @@
+(module asm-global rt
+  ;; asm bind 读写全局变量：全局访问在 asm 前后落成 load/store。
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-var (s64 a) 65)
+
+  (define-fun main () unit
+    (let (((s64 x) 0))
+      (asm (bind ((in a t1)
+                  (out x u1)))
+           (effects)
+           (move u1 t1))
+      (asm (bind ((out a t2)))
+           (effects)
+           (li t2 66))
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 x))
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 a))
+      (return))))

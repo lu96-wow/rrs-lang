@@ -328,11 +328,29 @@
      (define base (check-expr ctx (car rands)))
      (expect! ctx (expr-type base) type-ptr? prim)
      (prim-app-expr ptr-type prim (list base (cadr rands)))]
-    [(trap)
-     (define rs (checked))
-     (unify! ctx (int-type-by-name 'b64) (expr-type (car rs)) prim)
-     (prim-app-expr never-type prim rs)]
-    [(load store memset memcpy)
-     (errorf "v1 slice: ~a is not implemented yet" prim)]
+    [(load)
+     ;; (load τ p off)：τ 决定宽度；只允许标量/ptr，聚合与 val 走别的路径。
+     (define target (car rands))
+     (unless (and (type? target) (or (type-scalar? target) (type-ptr? target)))
+       (errorf "load: element type must be scalar or ptr, got ~a"
+               (if (type? target) (type->string target) target)))
+     (define p (check-expr ctx (cadr rands)))
+     (expect! ctx (expr-type p) type-ptr? "load base")
+     (define off (check-expr ctx (caddr rands)))
+     (unify! ctx (int-type-by-name 'b64) (expr-type off) "load offset")
+     (prim-app-expr target prim (list target p off))]
+    [(store)
+     ;; (store τ p off v)：τ 决定宽度；值必须同型。
+     (define target (car rands))
+     (unless (and (type? target) (or (type-scalar? target) (type-ptr? target)))
+       (errorf "store: element type must be scalar or ptr, got ~a"
+               (if (type? target) (type->string target) target)))
+     (define p (check-expr ctx (cadr rands)))
+     (expect! ctx (expr-type p) type-ptr? "store base")
+     (define off (check-expr ctx (caddr rands)))
+     (unify! ctx (int-type-by-name 'b64) (expr-type off) "store offset")
+     (define v (check-expr ctx (cadddr rands)))
+     (unify! ctx target (expr-type v) "store value")
+     (prim-app-expr unit-type prim (list target p off v))]
     [else (errorf "unknown primitive: ~a" prim)]))
 

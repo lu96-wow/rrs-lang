@@ -6,9 +6,9 @@
 |---|---|
 | `flow.rkt` | **stage 表**：`(name requires provides run)`；`run-flow` 支持"跑到某层"或"从某层到某层" |
 | `pipeline.rkt` / `main.rkt` | scheme profile 的流水线（01） |
-| `rt-compile.rkt` | rt profile：单模块入口（`--emit` 前缀运行）+ `rt-compilation` |
-| `program.rkt` | **整程序**：graph → 逐模块 parse/typecheck/signature → lower（pinned=符号名）→ collect → measure → elaborate（size provider）→ layout-bind link → emit；多文件入口 |
+| `rt-compile.rkt` | rt profile 入口（`--emit` 前缀运行）+ `rt-compilation`；整程序走 `program.rkt` |
+| `program.rkt` | **整程序**：graph → 逐模块 parse/typecheck/signature → lower → slot-regs → vasm → collect/measure → image-map/link → emit；多文件入口 |
 | `cli-rt.rkt` | rt 命令行（`--emit read/parse/typecheck/lower/emit`） |
 | `cli.rkt` | scheme 命令行 |
 
-阶段 3 已完成 stage 表与前缀运行；一条统一的 `compile` 等 `scheme` 有后端（阶段 6）。
+`rt` 已走完整条流水线；`scheme` 的 stage 表目前只到 static（后端待阶段 6）。

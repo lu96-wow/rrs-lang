@@ -31,10 +31,10 @@ common ← syntax ← scheme
                  ← rt
                  ← modules ← driver
                  ← imagemap ← driver
-common ← bir ← backend ← driver
+common ← bir ← vasm ← backend ← driver
 ```
 
-`bir/` 只依赖 `common/`；`backend/` 只依赖 `common/` + `bir/`；`driver/` 可以依赖所有层，反向禁止。`scheme/` 与 `rt/` 互不依赖。用 `compiler/tests/arch-test.rkt` 机械检查（扫 `require` 的相对路径）。
+`bir/` 只依赖 `common/`；`vasm/` 依赖 `common/` + `bir/`；`backend/` 依赖 `common/` + `bir/` + `imagemap/`（并通过 `vasm/api` 消费已分配 asm）；`driver/` 可以依赖所有层，反向禁止。`scheme/` 与 `rt/` 互不依赖。用 `compiler/tests/arch-test.rkt` 机械检查（扫 `require` 的相对路径）。
 
 **P5 · 中间产物是规范数据。**
 BIR、`image-layout`、`layout-spec` 都要有纯数据形式（`11 §4.4`、`12 §3.3` 已要求）。层间只传纯数据或"记录 + 序列化函数"，不传闭包/AST/编译器内部对象。这样 golden 测试、`--dump` 与跨进程分段编译都成立。
@@ -48,20 +48,20 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 | 目录 | 归属文档 | 内容 | 现在 |
 |---|---|---|---|
-| `compiler/common/` | `02`/`12` | syntax、scope、label chain/index、type、key、module-symbol、frame/slot、BIR 结构体、纯数据往返 | 部分（在 `frontend/`、`rt/model.rkt`） |
+| `compiler/common/` | `02`/`12` | syntax、scope、label chain/index、type、key、module-symbol、frame/slot、BIR 结构体、纯数据往返 | ✔ |
 | `compiler/syntax/` | `01` | reader、scope 表、expander、13 core form、phase-1 解释器、boot 宿主层 | ✔（移动即可） |
 | `compiler/scheme/` | `01 §9`、`02 §2.2` | parse、static、槽分类、lower（scheme 列） | parse/static ✔；槽分类/lower 待建 |
-| `compiler/rt/` | `07`/`08` | parse、typecheck、槽分类、lower（rt 列）、`model`（core-expr） | ✔（切片） |
-| `compiler/modules/` | `12` | module graph、provide/require、导出签名、label index、`override`、`layout-bind` 记录 | 待建 |
-| `compiler/imagemap/` | `11` | `mexpr`、elaborate、link、`layout-datum` | 待建 |
-| `compiler/bir/` | `08 §5` | BIR 不变量、两 profile 的 lower 入口、槽/帧定稿 | 部分（在 `rt/lower.rkt`） |
-| `compiler/backend/` | `13` | 指令选择、块切分、数据项、`layout-spec`、调用 `riscv-compiler`、镜像落盘、fixup | ✔（切片：`emit.rkt`） |
-| `compiler/driver/` | `08 §1`、`12 §7` | stage 表、flow 选择器、一次编译的编排、CLI、诊断 | 部分（`pipeline.rkt`/`main.rkt`） |
-| `compiler/tests/` | — | 单元 + 架构 + 不变量测试 | 部分 |
-| `runtime/` | `06`/`07`、`T2`/`T3` | 用 `rt` 写的运行时库（init、段、alloc、GC、mem、trap、syscall），永远链接 | 待建 |
+| `compiler/rt/` | `07`/`08` | scope、parse、typecheck、flow/core CFG | ✔ |
+| `compiler/modules/` | `12` | module graph、provide/require、导出签名、`layout-bind`、协议扫描 | ✔ v1；`override`/`label-index` 待建 |
+| `compiler/imagemap/` | `11` | `mexpr`、elaborate、link、`layout-datum` | ✔ v1；`place` 的 at/size/align 待建 |
+| `compiler/bir/` | `08 §5` | BIR、lower-rt、BIR CFG、全函数槽寄存器分配 | ✔ rt；lower-scheme 待建 |
+| `compiler/backend/` | `13` | 指令选择、块切分、数据项、`layout-spec`、调用 `riscv-compiler`、镜像落盘、fixup | ✔；ELF/map/压缩/松弛待建 |
+| `compiler/driver/` | `08 §1`、`12 §7` | stage 表、flow 选择器、一次编译的编排、CLI、诊断 | ✔ rt 全流程；scheme 到 static |
+| `compiler/tests/` | — | 单元 + 集成 + 架构 + QEMU e2e | ✔（runner：`compiler/tests/run.rkt`） |
+| `runtime/` | `06`/`07`、`T2`/`T3` | 用 `rt` 写的运行时库（init、段、alloc、GC、mem、trap、syscall），永远链接 | 部分：`rt`/`rt.mem`/`alloc`；init/GC/syscall 待建 |
 | `lib/` | `01 §7` | boot-0 / boot-1 / scheme prelude（in-language，替换宿主实现） | 待建 |
-| `tests/` | — | `conformance/`（按不变量编号）、`e2e/`（QEMU）、`golden/`（确定性） | 待建 |
-| `examples/` | — | 可运行样例（`scheme` 与 `rt` 各一组） | `rt/examples` ✔ |
+| `tests/` | — | `conformance/`（按不变量编号）、`e2e/`（QEMU）、`golden/`（确定性） | 待建；现有测试在 `compiler/tests/` |
+| `examples/` | — | 可运行样例（`scheme` 与 `rt` 各一组） | `examples/rt` ✔；scheme 仅前端口径 |
 | `design/` | — | 文档 | ✔ |
 | `refs/` | — | 本机资料，不入库 | ✔ |
 

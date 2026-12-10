@@ -6,7 +6,8 @@
 ;; 全局分配器（regalloc.rkt）使用这里的干涉边和物理寄存器 clobber。
 
 (provide (struct-out liveness)
-         block-liveness)
+         block-liveness
+         merge-liveness)
 
 (require racket/list
          racket/match
@@ -76,3 +77,25 @@
     (for* ([a (in-list names)] [b (in-list names)] #:unless (equal? a b))
       (add-edge! g a b)))
   (liveness live-in live-out g forbidden fixed))
+
+;; 函数级合并：同名的 vreg 在多个 asm 块里是同一个身份；
+;; 干涉边、物理 clobber、fixed-reg 约束按并集合并。
+(define (merge-liveness lvs)
+  (define g (make-hash))
+  (define forbidden (make-hash))
+  (define fixed (make-hash))
+  (for ([lv (in-list lvs)])
+    (for ([(v edges) (in-hash (liveness-interference lv))])
+      (unless (hash-has-key? g v) (hash-set! g v (make-hash)))
+      (for ([n (in-hash-keys edges)])
+        (hash-set! (hash-ref g v) n #t)))
+    (for ([(v ps) (in-hash (liveness-forbidden lv))])
+      (unless (hash-has-key? forbidden v) (hash-set! forbidden v (make-hash)))
+      (for ([p (in-hash-keys ps)])
+        (hash-set! (hash-ref forbidden v) p #t)))
+    (for ([(v p) (in-hash (liveness-fixed lv))])
+      (define old (hash-ref fixed v #f))
+      (when (and old (not (equal? old p)))
+        (errorf "fixed-reg conflict for vreg ~a: ~a vs ~a" v old p))
+      (hash-set! fixed v p)))
+  (liveness (vector) (vector) g forbidden fixed))

@@ -72,13 +72,37 @@
     [(fits12? n) (list (list 'addi r base n))]
     [else (append (li-or-addi r n) (list (list 'add r r base)))]))
 
-(define (slot-load r s)
-  (define off (slot-off s))
-  (if (fits12? off) (list (list 'ld r 's11 off)) (append (plus r 's11 off) (list (list 'ld r r 0)))))
+;; 当前函数的 BIR 槽 -> 物理寄存器 home（由 bir/slot-regs.rkt 计算）。
+;; #f 表示所有槽按内存处理。
+(define current-slot-regs (make-parameter #f))
 
-(define (slot-store s r)                      ; r 不得是 t6
+(define (slot-home s)
+  (define regs (current-slot-regs))
+  (and regs (hash-ref regs s #f)))
+
+(define (slot-load-mem r s)
   (define off (slot-off s))
-  (if (fits12? off) (list (list 'sd off 's11 r)) (append (plus 't6 's11 off) (list (list 'sd 0 't6 r)))))
+  (if (fits12? off) (list (list 'ld r 's11 off))
+      (append (plus r 's11 off) (list (list 'ld r r 0)))))
+
+(define (slot-store-mem s r)                  ; r 不得是 t6（内存路径）
+  (define off (slot-off s))
+  (if (fits12? off) (list (list 'sd off 's11 r))
+      (append (plus 't6 's11 off) (list (list 'sd 0 't6 r)))))
+
+(define (slot-load r s)
+  (define p (slot-home s))
+  (cond
+    [(and p (eq? p r)) '()]
+    [p (list (list 'addi r p 0))]
+    [else (slot-load-mem r s)]))
+
+(define (slot-store s r)
+  (define p (slot-home s))
+  (cond
+    [(and p (eq? p r)) '()]
+    [p (list (list 'addi p r 0))]
+    [else (slot-store-mem s r)]))
 
 (define (load-mnemonic t)
   (cond
@@ -381,13 +405,23 @@
     (sort (filter (lambda (s) (eq? (slot-region s) 'value))
                   (hash-values (frame-layout-slot-map layout)))
           < #:key slot-off))
-  (define prologue
-    (append* (for/list ([s (in-list val-slots)])
-               (append (li-or-addi 't0 UNDEFINED) (slot-store s 't0)))))
-  (define body
-    (append* (for/list ([i (in-list (bir-code-instrs c))])
-               (emit-bir i size by-sym desc-of label-chain image has-image?))))
-  (append prologue body))
+  (parameterize ([current-slot-regs (bir-code-regs c)])
+    (define val-prologue
+      (append* (for/list ([s (in-list val-slots)])
+                 (append (li-or-addi 't0 UNDEFINED) (slot-store s 't0)))))
+    ;; 参数槽如果分配了 home 寄存器，入口从帧槽装入。
+    (define param-prologue
+      (append*
+       (for/list ([off (in-list (frame-layout-param-slots layout))])
+         (define s
+           (findf (lambda (sl) (= (slot-off sl) off))
+                  (hash-values (frame-layout-slot-map layout))))
+         (define p (and s (slot-home s)))
+         (if p (slot-load-mem p s) '()))))
+    (define body
+      (append* (for/list ([i (in-list (bir-code-instrs c))])
+                 (emit-bir i size by-sym desc-of label-chain image has-image?))))
+    (append val-prologue param-prologue body)))
 
 ;; li 的字节数随值变化；补 nop 到固定 16B，保证 measure 与 encode 尺寸一致（E2/E8）
 (define (emit-address-const value)
@@ -454,6 +488,14 @@
              (list (list 'addi 's10 't0 0)))]
     [(i-trap? i) (list (list 'jump-auipc-jalr 'x0 't6 '(rt trap)))]
     [(i-asm? i) (emit-asm i)]
+    [(i-spill? i)
+     (define s (i-spill-slot i))
+     (define p (slot-home s))
+     (if p (slot-store-mem s p) '())]
+    [(i-reload? i)
+     (define s (i-reload-slot i))
+     (define p (slot-home s))
+     (if p (slot-load-mem p s) '())]
     [else (errorf "cannot emit: ~a" i)]))
 
 (define (emit-binop i)

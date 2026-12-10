@@ -18,7 +18,7 @@
 (define pc (compile-program-files (list app lib map-path) 'main))
 
 ;; 依赖图：runtime 最先，provider 先于 dependent（MO5）
-(check-equal? (module-graph-order (program-compilation-graph pc)) '(rt lib app))
+(check-equal? (module-graph-order (program-compilation-graph pc)) '(rt.mem rt lib app))
 
 ;; 运行时库总是被链接（阶段 5），且排在用户模块之前
 (define all-labels (map bir-code-label (bir-module-codes (program-compilation-bir pc))))
@@ -47,7 +47,7 @@
 (define boot (layout-section layout '(d boot) 'text))
 (check-not-false boot)
 (check-equal? (section-base boot) #x80000000)
-(for ([m '((rt) (lib) (app))])
+(for ([m '((rt.mem) (rt) (lib) (app))])
   (define sec (layout-section layout m 'text))
   (check-not-false sec)
   (check-true (> (section-size sec) 0))

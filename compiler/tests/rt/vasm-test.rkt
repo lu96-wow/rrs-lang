@@ -26,6 +26,12 @@
 (let-values ([(r w) (vasm-instr-effects '(store 1 p i v))])
   (check-equal? r '(p v))
   (check-equal? w '()))
+(let-values ([(r w) (vasm-instr-effects '(cmp eq d a b))])
+  (check-equal? r '(a b))
+  (check-equal? w '(d)))
+(let-values ([(r w) (vasm-instr-effects '(li d 5000))])
+  (check-equal? r '())
+  (check-equal? w '(d)))
 
 ;; 合法块：a,b in，t out
 (define v1
@@ -91,5 +97,9 @@
            (lambda ()
              (allocate-block v1 #:available '(x5)
                              #:normalize-preg normalize-physical-register)))
+
+;; asm 不提供 la：地址用 rt 的 & / image-addr / layout-bind。
+(check-exn exn:fail?
+           (lambda () (vasm-instr-effects '(la t (m a)))))
 
 (printf "vasm-test: ok\n")

@@ -10,7 +10,7 @@
 | `key.rkt` | 局部绑定 key、IntVar（`08 §3.1`） |
 | `type.rkt` | 内置类型、struct/array 构造、谓词、类型环境（`07 §2`） |
 | `frame.rkt` | 槽、帧布局、`layout` 字段（`03 §1`、`08 §4`） |
-| `bir.rkt` | BIR 结构体（`08 §5`） |
+| `bir.rkt` | BIR 结构体、显式 blocks、`i-spill`/`i-reload`、`bir-code.regs`（`08 §5`） |
 | `module-form.rkt` | `(module path lang body …)` 的 datum 访问（`12 §2`） |
 
 阶段 2 已完成：`rt/model.rkt` 只剩 core-expr，`backend/` 只依赖 `common/` + `bir/`。

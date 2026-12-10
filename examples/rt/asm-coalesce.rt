@@ -1,0 +1,14 @@
+(module asm-coalesce rt
+  ;; asm inout 绑定到局部槽 y：y 有寄存器 home，vreg 固定到同一寄存器，
+  ;; 边界 load/store 应被省略。
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-fun main () unit
+    (let (((s64 y) 65))
+      (asm (bind ((inout y a)
+                  (temp t (s64))))
+           (effects)
+           (li t 1)
+           (add a a t))
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 y))
+      (return))))

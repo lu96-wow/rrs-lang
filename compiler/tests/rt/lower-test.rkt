@@ -91,4 +91,13 @@ SRC
                   (bir-module-codes b))])
    (ormap i-tailcall? (bir-code-instrs f))))
 
+;; load/store 直接映射为 i-load / i-store
+(check-true
+ (let* ([b (lower-src "(module m rt
+     (define-fun f ((ptr p) (ptr q)) unit
+       (store b64 p 0 (load b64 q 8))
+       (return)))")]
+        [is (bir-code-instrs (car (bir-module-codes b)))])
+   (and (ormap i-load? is) (ormap i-store? is))))
+
 (printf "lower-test: ok\n")
