@@ -3,7 +3,7 @@
 - **状态**：已接受（v1 脚手架，非最终设计）
 - **日期**：2026-12-09
 - **新增**：`stable/13-backend.md`（E1–E9）
-- **修改**：`stable/11-image-map.md §4.3`（size provider 的时机措辞）、`README.md`（§2 文档表、§4 管道、§5 E 系列）
+- **修改**：`stable/11-layout.md §4.3`（size provider 的时机措辞）、`README.md`（§2 文档表、§4 管道、§5 E 系列）
 - **登记**：`todo/T5-backend.md` 收敛去向
 
 ## 动机
@@ -23,7 +23,7 @@
 - 需要代码内位置的地址一律给 label（调用返回点、capture/resume 点），用 `la-pcrel` 取。
 - `capture` 是**内联序列**，不能做成 `call`：它要复制发出 capture 的那一帧本身，再改 `seg`/`slim`/`sfp`；被调帧若在旧段上，返回就回到冻结段了。
 - 流水线顺序固定为：**度量 → link → bind-labels → encode**；`bind-labels` 之后尺寸冻结。
-- `image-layout` 是段与地址的唯一真值来源，`layout-spec` 只是投影。
+- `layout` 是段与地址的唯一真值来源，`layout-spec` 只是投影。
 
 ### 2. v1 脚手架（P1–P9）
 

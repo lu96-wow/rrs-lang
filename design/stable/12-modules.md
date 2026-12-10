@@ -12,7 +12,7 @@
 1. 给每个模块级绑定一个**纯数据、带类型描述**的身份：module symbol。
 2. 用 `provide` / `require` 显式导出/导入；没有隐式导出。
 3. 把 **value / type / macro** 三个命名空间分开；宏不与编译期类型混在一起。
-4. 用 `layout-bind` 把**当前模块**的名字对象钉到 image-map 的布局符号上。
+4. 用 `layout-bind` 把**当前模块**的名字对象钉到 layout 的布局符号上。
 
 运行期没有模块注册表、没有动态加载、没有跨模块查找；`require` 只是编译期别名，链接期按 module symbol 解析（**R2** 不变）。
 
@@ -34,7 +34,7 @@
 (module <path> <lang> <form> ...)
 ```
 
-`<lang>` ∈ `scheme | rt | image-map`。`<form>` 中属于模块协议的形式：
+`<lang>` ∈ `scheme | rt | layout`。`<form>` 中属于模块协议的形式：
 
 | 形式 | 作用域 | 处理时机 |
 |---|---|---|
@@ -50,12 +50,12 @@
 - `require` / `provide` / `override` 必须是**可静态识别的顶层形式**；除标准 prelude 糖 `define/override` / `define-syntax/override` 外，不得由用户宏生成。这样依赖图与导出顺序不依赖任意展开结果。
 - `layout-bind` 可以在展开后出现在顶层（允许宏生成），但不得嵌套在表达式里。
 - `provide` / `require` / `layout-bind` / `override` 在 module 顶层是保留形式；不得用同名宏/定义遮蔽。
-- `image-map` module 不允许 `provide` / `require`；它不是运行期模块，不参与依赖图。运行期 module 也不能 `require` image-map。
-- 一个程序**恰好一个** image-map module；所有 module（含 image-map）的 `path` 必须唯一。
+- `layout` module 不允许 `provide` / `require`；它不是运行期模块，不参与依赖图。运行期 module 也不能 `require` layout。
+- 一个程序**恰好一个** layout module；所有 module（含 layout）的 `path` 必须唯一。
 
 ### 2.1 依赖图与展开顺序
 
-1. 读取所有 module；分离出 image-map module。
+1. 读取所有 module；分离出 layout module。
 2. 从所有字面 `require` spec（包括 `(override (require ...))` 的内层）提取 module path，建依赖图。
 3. 未知 path、重复 path、环 ⇒ 编译错误。
 4. 按拓扑序展开运行期 module：**provider 先于 dependent**；同一层按源码顺序。
@@ -64,7 +64,7 @@
    - 再展开模块体，建立定义与 module symbol；
    - 再处理 `provide`，生成导出签名；`override` 包住的 `provide` 允许替换冲突导出；
    - 最后记录 `layout-bind`；`override` 包住的 `layout-bind` 允许替换冲突布局绑定。
-6. image-map module 单独展开/elaborate；在 link 时与所有 module 的 `layout-bind` 合并。
+6. layout module 单独展开/elaborate；在 link 时与所有 module 的 `layout-bind` 合并。
 
 因为 provider 已展开，dependent 导入的宏在展开期可用，导入的类型在 `rt` 类型检查时可用。
 
@@ -74,7 +74,7 @@ v1 的 `require` 只允许**同 profile**：
 
 - `scheme` module 只能 `require` `scheme` module；
 - `rt` module 只能 `require` `rt` module；
-- image-map module 不参与 require。
+- layout module 不参与 require。
 
 理由：两边的 value type 不同（`value` vs `rt` 的 `τ`），跨 profile 调用需要 closure/primitive 包装，属于原语/跨界设计，不在模块系统 v1 内。将来若要放开，应新增显式的跨 profile 导入形式，不得靠类型文本兼容。
 
@@ -128,7 +128,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
   (label-index-insert-type!    idx chain type)
   ```
 - 插入只发生在模块展开期；provider 先写入，dependent 后查询。link 之后可冻结为只读。
-- **规范身份仍是 `label-chain`，不是 hash**：hash 只是查询加速器。`type`/`module-symbol` 里不存 hash；`image-layout` 也不序列化 hash。
+- **规范身份仍是 `label-chain`，不是 hash**：hash 只是查询加速器。`type`/`module-symbol` 里不存 hash；`layout` 也不序列化 hash。
 - **不得遍历 hash 生成输出**：嵌套 hash 的迭代顺序不确定。`provide`/`require`/link/`.map` 的顺序一律来自声明顺序、module 拓扑序或显式排序；hash 只做 lookup（**S10/L3**）。
 - `label-index` 只索引非空 label chain；结构类型（`labels = ()`）按结构相等，不进 hash。
 - `label-index` 可从 module 声明重建；不进入纯数据契约。
@@ -140,7 +140,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 ```racket
 (struct type
   (labels      ; type label chain；nominal/内置身份
-   kind        ; 'scalar | 'ptr | 'val | 'value | 'bool | 'unit | 'never
+   kind        ; 'scalar | 'ptr | 'val | 'value | 'bool | 'void | 'never
                ; | 'struct | 'array | 'procedure | 'macro
    size        ; 存储字节数；procedure/macro 可为 #f
    align       ; 对齐；procedure/macro 可为 #f
@@ -174,13 +174,13 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 
 | kind | 相等判定 |
 |---|---|
-| scalar / ptr / val / value / bool / unit / never | `labels` 相等 |
+| scalar / ptr / val / value / bool / void / never | `labels` 相等 |
 | struct | `labels` 相等（nominal）；`info` 布局必须与定义一致 |
 | array | `elem` 与 `count` 相等（结构相等） |
 | procedure | `params` / `result` 相等（`rt`）；`scheme` 动态签名统一 |
 | macro | `phase` 相等 |
 
-**纯数据序列化**（用于 `image-layout`、`.map`、测试）：
+**纯数据序列化**（用于 `layout`、`.map`、测试）：
 
 ```scheme
 type-datum := (type <labels> <kind> <size> <align> <gc> <info-datum>)
@@ -416,12 +416,12 @@ override-form := (#%define-values ...)
 
 `layout-bind` 不是 `provide`/`require`，也不是普通表达式；它只做一件事：
 
-> 把**当前模块**的 value/procedure 名字对象绑定到 image-map 的布局符号。
+> 把**当前模块**的 value/procedure 名字对象绑定到 layout 的布局符号。
 
 规则：
 
 - `<id>` 必须在当前 module 中解析到**当前模块自己定义**的 value 或 procedure 绑定；import 的别名、local 变量、type、macro 都不是合法目标。若同名还有 type/macro，`layout-bind` 只针对 value/procedure；若只有 type/macro，报错。
-- `<layout-symbol>` 是字面布局符号，不参与 scope 解析；必须是 image-map 中显式 `symbol`，不能是 region/placement 自动符号。
+- `<layout-symbol>` 是字面布局符号，不参与 scope 解析；必须是 layout 中显式 `symbol`，不能是 region/placement 自动符号。
 - 记录形式：
 
 ```scheme
@@ -435,7 +435,7 @@ override-form := (#%define-values ...)
   - `mmio` 只允许无 init、无 `val` 的 `rt` raw 变量；`scheme` 值不能钉到 `mmio`。
 - 一个 `module-symbol` 至多一个 `layout-binding`；一个布局符号至多被一个 `module-symbol` 绑定。
 - 被钉住的定义不计入 module 的普通 `text`/`data`/`bss` section；procedure 的 closure/global 槽仍按普通规则生成，value 的 `global-desc` 指向布局地址。
-- `layout-bind` 不导出、不导入、不改变 `provide` 签名；它只写进 image-map 的 link 输入。
+- `layout-bind` 不导出、不导入、不改变 `provide` 签名；它只写进 layout 的 link 输入。
 
 `layout-bind` 是模块协议形式（不是 `scheme` 表达式 core form），由模块展开器在定义建立后处理；不产生运行期代码。
 
@@ -451,17 +451,17 @@ read all modules
        expand body -> definitions / module symbols
        process provide -> module-signature
        process layout-bind -> layout-binding
-  -> image-map elaborate (separate)
+  -> layout elaborate (separate)
   -> parse / typecheck each module (module symbols as keys)
   -> section size analysis
-  -> image-map link (image-spec + sizes + layout-bindings)
+  -> layout link (layout-plan + sizes + layout-bindings)
   -> static / slot classify / lower / BIR / emit
 ```
 
 - `require` 只影响编译期绑定；`provide` 只生成导出签名；两者在 parse 之前已完全消费。
 - `module-symbol` 是 parse/typecheck/BIR 的 key；binding label chain 是链接器符号表键。
 - 类型检查使用 module-symbol 的 `type` struct；跨模块类型不做文本匹配。
-- `layout-bind` 在 link 时与 image-map 的显式 `symbol` 对齐；详见 `11 §3.7`。
+- `layout-bind` 在 link 时与 layout 的显式 `symbol` 对齐；详见 `11 §3.7`。
 
 ---
 
@@ -485,8 +485,8 @@ read all modules
 | **MO6** | 同一本地名 + 同一 space 导入自不同 module symbol，或导入与本地定义同名同 space ⇒ 错误；不同 space 可同名；导出名在同一 space 冲突 ⇒ 错误。冲突只能由 `override` 显式替换，不得静默 last-wins |
 | **MO7** | `layout-bind` 只接受当前 module 自己定义的 value/procedure；目标必须是显式布局符号；一对一；kind/flags/size/align 必须匹配；不参与 provide/require |
 | **MO8** | `provide`/`require`/`layout-bind`/type/macro 绑定都是编译期擦除；不生成运行期模块表、动态加载或重定位 |
-| **MO9** | v1 的 `require` 只允许同 profile；image-map 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
-| **MO10** | `label-index` 是嵌套 hash/trie，仅用于查询；规范身份是 `label-chain`；不得遍历 hash 生成输出；hash 不进入 `type`/`module-symbol`/`image-layout`，可从声明重建 |
+| **MO9** | v1 的 `require` 只允许同 profile；layout 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
+| **MO10** | `label-index` 是嵌套 hash/trie，仅用于查询；规范身份是 `label-chain`；不得遍历 hash 生成输出；hash 不进入 `type`/`module-symbol`/`layout`，可从声明重建 |
 | **MO11** | 显式覆盖：只有 `(override <binding-form>)` 可以替换同 phase/space/local name/scope set 的冲突项；不得隐式 last-wins；override 不影响 S3 的词法遮蔽与跨 space 共存 |
 
 ---
@@ -496,14 +496,14 @@ read all modules
 | 错误 | 时机 |
 |---|---|
 | module path 重复 / 未知 require path / 依赖环 | header scan |
-| `require`/`provide` 不是字面顶层 / image-map module 使用 provide/require | header scan |
+| `require`/`provide` 不是字面顶层 / layout module 使用 provide/require | header scan |
 | provide 未定义名字 / 导出名冲突 / rename/only/except 未匹配 | provide |
 | require 导入名冲突 / 同一空间歧义 / 未匹配 rename/only/except | require |
 | 冲突项未用 `override` / `override` 目标非法或跨越 phase/space/module | 模块展开 |
 | module symbol 的 label chain/type 与链接表不一致 | link |
 | `layout-bind` 目标是 import/local/type/macro/未定义 | 模块展开后 |
 | `layout-bind` 目标不是显式布局符号 / 重复绑定 / kind/flags/size/align 不匹配 | link |
-| 缺少 image-map module | 启动检查（**L1**） |
+| 缺少 layout module | 启动检查（**L1**） |
 
 ---
 

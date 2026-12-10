@@ -8,7 +8,7 @@
 ;;   - 每个 stage 是纯函数：context 进，context 出
 ;;   - requires/provides 是显式键契约，run-flow 会检查
 ;;
-;; 完整 rt 编译（runtime 链接、image-map、最终 emit）在 driver/program.rkt；
+;; 完整 rt 编译（runtime 链接、layout、最终 emit）在 driver/program.rkt；
 ;; 因此 rt-stages 停在 lower，不提供会误导人的“单模块 emit”。
 
 (provide (struct-out stage)

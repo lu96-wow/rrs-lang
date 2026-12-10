@@ -12,9 +12,9 @@
 (module hello rt
   (define-var (s64 g) 3)
   (define-fun add ((s64 x) (s64 y)) s64 (return (+ x y)))
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 i) 0))
-      (while (< i 3) (set! (s64 i) (add i 1)))
+      (while (< i 3) (set! i (add i 1)))
       (return))))
 SRC
 )
@@ -53,6 +53,6 @@ SRC
 ;; 错误：入口函数没有参数之外的限制
 (check-exn exn:fail?
            (lambda ()
-             (compile-src "(module m rt (define-fun main ((s64 x)) unit (return)))")))
+             (compile-src "(module m rt (define-fun main ((s64 x)) void (return)))")))
 
 (printf "emit-test: ok\n")

@@ -30,14 +30,14 @@ text ──syntax──> syntax ──parse──> core-expr ──lower──> 
 common ← syntax ← scheme
                  ← rt
                  ← modules ← driver
-                 ← imagemap ← driver
+                 ← layout ← driver
 common ← bir ← vasm ← backend ← driver
 ```
 
-`bir/` 只依赖 `common/`；`vasm/` 依赖 `common/` + `bir/`；`backend/` 依赖 `common/` + `bir/` + `imagemap/`（并通过 `vasm/api` 消费已分配 asm）；`driver/` 可以依赖所有层，反向禁止。`scheme/` 与 `rt/` 互不依赖。用 `compiler/tests/arch-test.rkt` 机械检查（扫 `require` 的相对路径）。
+`bir/` 只依赖 `common/`；`vasm/` 依赖 `common/` + `bir/`；`backend/` 依赖 `common/` + `bir/` + `layout/`（并通过 `vasm/api` 消费已分配 asm）；`driver/` 可以依赖所有层，反向禁止。`scheme/` 与 `rt/` 互不依赖。用 `compiler/tests/arch-test.rkt` 机械检查（扫 `require` 的相对路径）。
 
 **P5 · 中间产物是规范数据。**
-BIR、`image-layout`、`layout-spec` 都要有纯数据形式（`11 §4.4`、`12 §3.3` 已要求）。层间只传纯数据或"记录 + 序列化函数"，不传闭包/AST/编译器内部对象。这样 golden 测试、`--dump` 与跨进程分段编译都成立。
+BIR、`layout`、`layout-spec` 都要有纯数据形式（`11 §4.4`、`12 §3.3` 已要求）。层间只传纯数据或"记录 + 序列化函数"，不传闭包/AST/编译器内部对象。这样 golden 测试、`--dump` 与跨进程分段编译都成立。
 
 **P6 · 横切关注点不是目录。**
 README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`E*` 不变量落在各阶段的 pass 与测试里（见 §6），不设 `memory/`、`control/` 目录；也不按 profile 复制后端（`E1`）。
@@ -53,7 +53,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `compiler/scheme/` | `01 §9`、`02 §2.2` | parse、static、槽分类、lower（scheme 列） | parse/static ✔；槽分类/lower 待建 |
 | `compiler/rt/` | `07`/`08` | scope、parse、typecheck、flow/core CFG | ✔ |
 | `compiler/modules/` | `12` | module graph、provide/require、导出签名、`layout-bind`、协议扫描 | ✔ v1；`override`/`label-index` 待建 |
-| `compiler/imagemap/` | `11` | `mexpr`、elaborate、link、`layout-datum` | ✔ v1；`place` 的 at/size/align 待建 |
+| `compiler/layout/` | `11` | `mexpr`、elaborate、link、`layout-datum` | ✔ v1；`place` 的 at/size/align 待建 |
 | `compiler/bir/` | `08 §5` | BIR、lower-rt、BIR CFG、全函数槽寄存器分配 | ✔ rt；lower-scheme 待建 |
 | `compiler/backend/` | `13` | 指令选择、块切分、数据项、`layout-spec`、调用 `riscv-compiler`、镜像落盘、fixup | ✔；ELF/map/压缩/松弛待建 |
 | `compiler/driver/` | `08 §1`、`12 §7` | stage 表、flow 选择器、一次编译的编排、CLI、诊断 | ✔ rt 全流程；scheme 到 static |
@@ -73,11 +73,11 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 | 边界 | 产出 | 消费者 | 规范形式 | 硬边界 |
 |---|---|---|---|---|
-| `syntax/api` | `syntax`（含 scope） | `scheme/`、`modules/`、`imagemap/` | 记录树，可 `stx->datum` | — |
+| `syntax/api` | `syntax`（含 scope） | `scheme/`、`modules/`、`layout/` | 记录树，可 `stx->datum` | — |
 | `scheme/api` | `core-expr`（含 `key`、`layout` 占位） | `bir/` | 记录树 | **scope 消失**（S7） |
 | `rt/api` | `rt-module`（含 `type`、`key`、`layout`） | `bir/` | 记录树 | 同上 |
-| `modules/api` | 依赖图、导出签名、`layout-binding` | `driver/`、`imagemap/` | 纯数据（`12 §3.3`） | 运行期擦除（MO8） |
-| `imagemap/api` | `image-layout` | `backend/`、`scheme/static` | 纯数据（`11 §4.4`） | 无运行期表示（L2） |
+| `modules/api` | 依赖图、导出签名、`layout-binding` | `driver/`、`layout/` | 纯数据（`12 §3.3`） | 运行期擦除（MO8） |
+| `layout/api` | `layout` | `backend/`、`scheme/static` | 纯数据（`11 §4.4`） | 无运行期表示（L2） |
 | `bir/api` | `bir-module` | `backend/` | 记录树 + 可序列化 | **语法消失**（S6/R13） |
 | `backend/api` | 段字节 + `link` 表 + 入口 | `driver/` | 字节 + 纯数据 | 无重定位（E5） |
 
@@ -105,7 +105,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `compiler/tests/arch-test.rkt` | `require` 依赖 DAG、层外只 require `api.rkt` | 每次改动 |
 | `compiler/tests/e2e/` | QEMU 程序 + 期望串口输出（一个用例一个文件） | CI（有 qemu 时） |
 | `tests/conformance/` | 按不变量编号：`M.md`+`M-test.rkt`、`C`、`R`、`E`、`L`、`MO` | CI |
-| `tests/golden/` | 固定输入的 `bir` / `image-layout` / 字节摘要（S10/L3/E2） | CI |
+| `tests/golden/` | 固定输入的 `bir` / `layout` / 字节摘要（S10/L3/E2） | CI |
 | `tests/e2e/` | QEMU 程序 + 期望串口输出 | CI（有 qemu 时） |
 
 `conformance` 是文档 §5 不变量表的**可执行版本**：每个 ID 至少一个断言，测试文件顶部写它覆盖的 ID。
@@ -123,8 +123,8 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 |---|---|---|
 | 1 | 建目录、`git mv` 现有文件到 §2 的位置；`require` 只改路径 | 全部现有测试通过 |
 | 2 | 拆 `rt/model.rkt` → `common/{type,key,frame}.rkt` + `rt/model.rkt`（只留 core-expr）；`bir/bir.rkt` 移入 `common/` | `backend/` 不再 require `rt/` |
-| 3 | 抽 `driver/{flow,compile,diagnostics}.rkt`；stage 表可前缀运行（`--emit bir`、`--emit image-layout`） | 任何 stage 可单独跑 |
-| 4 | 建 `modules/`、`imagemap/`；单 module → 多 module；`image-ref`/`layout-bind` 打通 | 两个 rt 模块互相 `require` 并跑通 |
+| 3 | 抽 `driver/{flow,compile,diagnostics}.rkt`；stage 表可前缀运行（`--emit bir`、`--emit layout`） | 任何 stage 可单独跑 |
+| 4 | 建 `modules/`、`layout/`；单 module → 多 module；`layout-ref`/`layout-bind` 打通 | 两个 rt 模块互相 `require` 并跑通 |
 | 5 | 建 `runtime/`：`rt` 写的 init/段/alloc/trap/syscall；`_start` 从 `backend/` 移出 | 用户程序不含 UART 也能打印 |
 | 6 | 补 `scheme/` 的槽分类与 lower（与 `rt/` 共用 `bir/` 与 `backend/`） | 一个 scheme 程序跑到 QEMU |
 | 7 | `runtime/` 的 GC 与段生命周期（`T2`）；`lib/boot-0`/`boot-1` 替换宿主 prelude（`T1 C1`） | `T2`/`T1` 条目关闭 |
@@ -164,7 +164,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 - `frontend/` 已移除；所有文件按 §2/§8 落位，测试全绿（`compiler/tests/{scheme,rt}` + `arch-test`）。
 - 每层有 `api.rkt` 门面；`compiler/api.rkt` 是唯一对外入口。
-- `modules/`、`imagemap/`、`bir/`、`runtime/`、`lib/`、`tests/` 已建目录与 README/接口形状，实现待阶段 4/5/7。
+- `modules/`、`layout/`、`bir/`、`runtime/`、`lib/`、`tests/` 已建目录与 README/接口形状，实现待阶段 4/5/7。
 - `arch-test.rkt` 已强制 DAG；跨层仍直接 require 内部文件 **57 处**，阶段 2 收紧到只走 `api.rkt`。
 阶段 2 已完成：
 
@@ -183,16 +183,16 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
   `compiler/tests/driver/flow-test.rkt` 覆盖前缀与错误。
 - 统一的 `compile`（一条入口跑两个 profile）等 `scheme` 有槽分类/lower/后端（阶段 6）。
 
-阶段 4 已完成（多模块 + image-map，v1 子集）：
+阶段 4 已完成（多模块 + layout，v1 子集）：
 
 - `modules/`：`require` 依赖图（环/重复/未知 path 报错）、拓扑序、`provide` 导出签名、
   导入是**别名**（指向提供者的 key，不复制 code/槽）；支持 `value` 与 `all-defined-out`。
-- `imagemap/`：`region`（`base`/`after` + `size`/`align`/`flags`）、`symbol`（`at`、`region`+`offset`）、
+- `layout/`：`region`（`base`/`after` + `size`/`align`/`flags`）、`symbol`（`at`、`region`+`offset`）、
   `mexpr`（`addr/end/size/align` + 四则/对齐）、`place` 记录与校验。
 - `driver/program.rkt`：整程序编译；`cli-rt` 支持多文件。
-- 语义变化：`profile` 的 region 基址就是 `backend/` 的段基址（**E7**）；`(image-addr name)` 在
+- 语义变化：`profile` 的 region 基址就是 `backend/` 的段基址（**E7**）；`(layout-addr name)` 在
   elaborate 后变成 `li` 立即数；`--emit` 只在单模块时可用。
-- `examples/rt/{app,lib,uart-map}.rt` 走通 `app → lib` 调用 + `(image-addr uart)`，
+- `examples/rt/{app,lib,uart-map}.rt` 走通 `app → lib` 调用 + `(layout-addr uart)`，
   QEMU 串口输出 `HC`；`program-test` 覆盖拓扑序、跨模块调用目标、符号地址与四类错误。
 
 阶段 5 v1 已完成（运行时库）：
@@ -206,12 +206,12 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 阶段 4b 已完成（布局与模块语义）：
 
-- `imagemap/layout.rkt`：`region`/`section`/`layout-symbol`/`layout-binding` + `image-layout`
-  规范形式；`image-layout->datum` / `datum->image-layout` / `image-layout=?` 往返（L12）。
-- `imagemap/elaborate.rkt`：`symbol` 可在 region cursor 处分配（`(region r)(size n)`）、
+- `layout/layout.rkt`：`region`/`section`/`layout-symbol`/`layout-binding` + `layout`
+  规范形式；`layout->datum` / `datum->layout` / `layout=?` 往返（L12）。
+- `layout/elaborate.rkt`：`symbol` 可在 region cursor 处分配（`(region r)(size n)`）、
   `place` 消费 cursor（`(size n)` / `(at e)`）、区间与溢出检查、自动符号
   （`r/r-end/r-size/r-align`、`m/s…`、`x/x-end/x-size/x-align`，11 §3.5）。
-- `imagemap/link.rkt`：`layout-bind` 链接侧——目标必须显式符号（不能是自动符号）、
+- `layout/link.rkt`：`layout-bind` 链接侧——目标必须显式符号（不能是自动符号）、
   kind/flags/size/align 检查、一对一（L11）；产出 `bind` 与 `pinned` 表。
 - `modules/require-spec.rkt`：`rename-in` / `prefix-in` / `only-in` / `except-in`；
   `modules/layout-bind.rkt`：模块侧只认本模块自己定义的变量（12 §6）。
@@ -219,27 +219,27 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 - `driver/program.rkt`：layout-bind 记录 → 链接检查 → `lower-program #:pinned`；
   被钉住的变量不进 `data`/`bss`，读写走绝对地址常量（`(& uart)` 就是符号地址）。
 - 例子：`examples/rt/uart-bind.rt` + `uart-bind-map.rt`，QEMU 输出 `HA\n`；
-  `compiler/tests/{imagemap,driver}` 覆盖分配/自动符号/往返/别名导入/layout-bind 错误面。
+  `compiler/tests/{layout,driver}` 覆盖分配/自动符号/往返/别名导入/layout-bind 错误面。
 
 阶段 4c 已完成（度量先于 link，section 真正生效）：
 
 - `backend/` 拆成三段：`collect-sections`（BIR → 按 `(module, kind)` 分组的 section，无地址）、
   `measure-sections`（provisional 布局 → 每个 section 的字节数）、`emit-image`（用最终
-  `image-layout` 出字节）。三者共用同一份 section 内容，尺寸不会漂移。
+  `layout` 出字节）。三者共用同一份 section 内容，尺寸不会漂移。
 - `driver/program.rkt` 的顺序固定为：
   `lower → collect → measure → elaborate(sizes) → layout-bind link → emit → flat`，
   即 **度量先于 link、编码晚于 link**（**E8**）。
-- `imagemap/elaborate` 接受 `#:sizes` / `#:module-order` / `#:pre-place`：
+- `layout/elaborate` 接受 `#:sizes` / `#:module-order` / `#:pre-place`：
   默认 placement（未显式 place 的 section 按 module 顺序进同名 region，11 §3.2）、
   开放 region（`end = cursor`）、容量与越界检查。
 - `emit` 的段 = region（`text`/`rodata`/`data`/`bss`），每个 section 一个头 label
-  （`(app text)` / `(app rodata)` / …），按 `image-layout` 的 section 顺序紧排；
-  `program-test` 断言 section 头 label 的实际链接地址 == `image-layout` 的 section base。
+  （`(app text)` / `(app rodata)` / …），按 `layout` 的 section 顺序紧排；
+  `program-test` 断言 section 头 label 的实际链接地址 == `layout` 的 section base。
 - boot 段（`(d boot)` 的 text/bss）由 driver 以 `#:pre-place` 先分配，
   `_start` 落在 text 基址；arena/heap 在 boot bss 里。
-- 布局符号常量（`(image-addr …)`、`layout-bind` 变量）用固定 16B 的 `li`+`nop` 序列，
+- 布局符号常量（`(layout-addr …)`、`layout-bind` 变量）用固定 16B 的 `li`+`nop` 序列，
   使 measure 与 encode 的尺寸与地址值无关。
-- `layout-bind` 的 pinned 表只带**符号名**，地址在 emit 时由 `image-layout` 解析，
+- `layout-bind` 的 pinned 表只带**符号名**，地址在 emit 时由 `layout` 解析，
   消除了 "lower 需要地址、地址需要尺寸、尺寸需要 lower" 的循环。
 
 阶段 4d（仍未做，只在需要时才做）：

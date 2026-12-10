@@ -6,6 +6,6 @@
   (define-fun inc ((s64 x)) s64
     (return (+ x 1)))
 
-  (define-fun put-byte ((s64 v)) unit
-    (set! (field-ref (b64->ptr (image-addr uart)) Uart thr) (truncate b8 v))
+  (define-fun put-byte ((s64 v)) void
+    (set! (field-ref (b64->ptr (layout-addr uart)) Uart thr) (truncate b8 v))
     (return)))

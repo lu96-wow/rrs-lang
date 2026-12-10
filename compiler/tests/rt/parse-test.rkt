@@ -22,11 +22,11 @@
     (return (+ x y)))
   (define (add2 (s64 x) (s64 y)) -> s64
     (return (add x y)))
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 i) 0))
       (while (< i 3)
-        (set! (s64 counter) (+ counter 1))
-        (set! (s64 i) (+ i 1)))
+        (set! counter (+ counter 1))
+        (set! i (+ i 1)))
       (if (= counter 3)
           (return)
           (return)))))
@@ -82,7 +82,7 @@ SRC
 
 ;; when 是核心形式；if 必须显式 else
 (define when-m
-  (parse-src "(module m rt (define-fun f ((bool c)) unit (when c (return)) (return)))"))
+  (parse-src "(module m rt (define-fun f ((bool c)) void (when c (return)) (return)))"))
 (define when-fn (car (filter define-fun-expr? (rt-module-defs when-m))))
 (define when-body (begin-expr-exprs (define-fun-expr-body when-fn)))
 (check-true (when-expr? (car when-body)))
@@ -90,15 +90,25 @@ SRC
 
 ;; 错误：if 缺省 else
 (check-exn exn:fail?
-           (lambda () (parse-src "(module m rt (define-fun f ((bool c)) unit (if c (return)) (return)))")))
+           (lambda () (parse-src "(module m rt (define-fun f ((bool c)) void (if c (return)) (return)))")))
 
 ;; 错误：when 至少要有一个 body
 (check-exn exn:fail?
-           (lambda () (parse-src "(module m rt (define-fun f ((bool c)) unit (when c) (return)))")))
+           (lambda () (parse-src "(module m rt (define-fun f ((bool c)) void (when c) (return)))")))
+
+;; 错误：旧 (set! (τ x) e) 语法不再接受
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (define-fun f () void (set! (s64 x) 1) (return)))")))
+
+;; 错误：任意二元列表不能当左值
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (define-fun f () void (set! (foo x) 1) (return)))")))
 
 ;; 错误：未绑定标识符
 (check-exn exn:fail?
-           (lambda () (parse-src "(module m rt (define-fun f () unit (return nope)))")))
+           (lambda () (parse-src "(module m rt (define-fun f () void (return nope)))")))
 
 ;; 错误：重复类型
 (check-exn exn:fail?

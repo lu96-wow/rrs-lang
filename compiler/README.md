@@ -35,7 +35,7 @@ text --reader--> syntax --expander--> syntax --parse--> core-expr
 | `driver/cli.rkt` | scheme 命令行驱动 |
 | `driver/program.rkt` | rt 整程序：module graph → parse/typecheck/signature → lower → slot-regs → vasm → image |
 | `modules/` | module graph、provide/require、signature、layout-bind |
-| `imagemap/` | region/symbol/place、link、layout datum |
+| `layout/` | region/symbol/place、link、layout datum |
 | `bir/` | BIR、BIR CFG、全函数槽寄存器分配 |
 | `vasm/` | asm 校验/liveness/图着色（与 BIR RA 共用 `common/graph.rkt`） |
 | `tests/` | 全部测试入口 `compiler/tests/run.rkt` |
@@ -141,9 +141,9 @@ racket compiler/tests/run.rkt unit integration arch
 6. **`syntax-case` / `syntax-rules` / `with-syntax` / `syntax` 是宿主 boot 原型。** 语义已可用（literals、`_`、datum pattern、proper/improper list、vector、一层 ellipsis、`(syntax tmpl)`），但实现仍是 Racket 宿主代码，不是 in-language boot-0/boot-1；尚未支持嵌套 ellipsis 模板、fender、`quasisyntax`、自定义 ellipsis 标识符。
 7. **scheme CLI 只打印 core-expr，不生成代码。** `rt` CLI 已能生成 flat 镜像并在 QEMU 运行；
    scheme 的槽分类/lower/BIR 仍待做。
-8. **scheme 仍是单 module；rt 已有模块层与 image-map。** 设计见 `12`/`11`；
+8. **scheme 仍是单 module；rt 已有模块层与 layout。** 设计见 `12`/`11`；
    `rt` 已实现 module graph、provide/require、signature、layout-bind、region/symbol/place/link；
-   仍缺 `override`（rt 协议层）、`label-index`、跨模块 type/macro，以及 image-map 的
+   仍缺 `override`（rt 协议层）、`label-index`、跨模块 type/macro，以及 layout 的
    `place (size/at/align)`。boot/prelude 属于 initial-env，不参与 module graph。
 
 ## 关键实现选择

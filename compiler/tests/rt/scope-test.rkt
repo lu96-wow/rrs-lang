@@ -63,6 +63,38 @@
                      (define-var (s64 b) 1)
                      (return a))))")))
 
+;; begin 顶层 define-var 不要求连续；声明前允许 set!
+(check-not-false
+ (parse-src
+  "(module m rt
+     (define-fun f () s64
+       (begin
+         (set! x 1)
+         (define-var (s64 x) 2)
+         (return x))))"))
+
+;; 声明前读取仍然由定值分析报错
+(check-exn exn:fail?
+           (lambda ()
+             (check-src
+              "(module m rt
+                 (define-fun f () s64
+                   (begin
+                     (return x)
+                     (define-var (s64 x) 1))))")))
+
+;; 同一 block 内重复声明仍然报错
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src
+              "(module m rt
+                 (define-fun f () s64
+                   (begin
+                     (define-var (s64 x) 1)
+                     (set! x 2)
+                     (define-var (s64 x) 3)
+                     (return x))))")))
+
 ;; 模块级函数前向引用仍然合法
 (check-not-false
  (check-src
@@ -85,14 +117,14 @@
              (parse-src
               "(module m rt
                  (struct S ((x s64)))
-                 (define-fun S () unit (return)))")))
+                 (define-fun S () void (return)))")))
 
 ;; 同一 value 空间重复名报错
 (check-exn exn:fail?
            (lambda ()
              (parse-src
               "(module m rt
-                 (define-fun x () unit (return))
+                 (define-fun x () void (return))
                  (define-var (s64 x) 0))")))
 
 ;; module-scope 记录 initializer 的源码顺序
@@ -110,7 +142,7 @@
 ;; 模块 defs 保持源码交错顺序（变量/函数不再分成两段）
 (let* ([m (parse-src "(module m rt
                      (define-var (s64 a) 1)
-                     (define-fun f () unit (return))
+                     (define-fun f () void (return))
                      (define-var (s64 b) 2))")]
        [names (map (lambda (d)
                      (cond

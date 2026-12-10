@@ -3,7 +3,7 @@
   ;; 边界 load/store 应被省略。
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 y) 65))
       (asm (bind ((inout y a)
                   (temp t (s64))))

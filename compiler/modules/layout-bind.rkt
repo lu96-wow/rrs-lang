@@ -7,7 +7,7 @@
 ;; 这里只做两件事：
 ;;   1. 从 module 体里认出字面 `(layout-bind id sym)`；
 ;;   2. 检查 id 解析到**本模块自己定义**的 value/procedure。
-;; 链接侧（符号存在、kind/flags/size/align）在 imagemap/link.rkt（11 §3.7）。
+;; 链接侧（符号存在、kind/flags/size/align）在 layout/link.rkt（11 §3.7）。
 
 (provide (struct-out layout-bind-spec)
          (struct-out module-def)

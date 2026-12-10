@@ -4,7 +4,7 @@
 ;;
 ;; 目标：
 ;;   - 控制形式（if/while/begin/return/trap）显式化成块和终结指令；
-;;   - 子表达式先求值到 atom（var/lit/unit），再进入语句；
+;;   - 子表达式先求值到 atom（var/lit/void），再进入语句；
 ;;   - 函数体最后的表达式按隐式 return 收口。
 ;;
 ;; 本层不做类型检查、不做定值分析、不做尾调用标记。
@@ -24,7 +24,7 @@
          (struct-out f-asm)
          (struct-out f-var)
          (struct-out f-lit)
-         (struct-out f-unit)
+         (struct-out f-void)
          (struct-out f-jump)
          (struct-out f-branch)
          (struct-out f-return)
@@ -43,7 +43,8 @@
 ;; ---------------------------------------------------------------------------
 ;; flow-core 数据
 
-(struct flow-code (formals ret blocks entry) #:transparent)
+(struct flow-code (formals ret blocks entry locals) #:transparent)
+;; locals : 函数体内所有局部 key（formals + 所有 define-var，含不可达声明）
 (struct f-block (id stmts term) #:transparent)
 
 (struct f-define (key type init) #:transparent)      ; init : atom | #f
@@ -62,7 +63,7 @@
 
 (struct f-var (key type) #:transparent)
 (struct f-lit (datum type) #:transparent)
-(struct f-unit () #:transparent)
+(struct f-void () #:transparent)
 
 (struct f-jump (id) #:transparent)
 (struct f-branch (cond then else) #:transparent)
@@ -70,7 +71,7 @@
 (struct f-trap (code) #:transparent)
 (struct f-tailcall (type target rands) #:transparent)
 
-(define (atom? a) (or (f-var? a) (f-lit? a) (f-unit? a)))
+(define (atom? a) (or (f-var? a) (f-lit? a) (f-void? a)))
 
 ;; ---------------------------------------------------------------------------
 ;; builder 内部用反序累加，push/finish 时再 reverse；避免每条指令 append。
@@ -120,12 +121,12 @@
 (define (temp! type name)
   (f-var (make-key name) (resolved-type type)))
 
-(define (unit-temp) (f-unit))
+(define (void-temp) (f-void))
 
 (define (value-temp! type name)
   (define t (resolved-type type))
-  (if (or (type-unit? t) (type-never? t))
-      (unit-temp)
+  (if (or (type-void? t) (type-never? t))
+      (void-temp)
       (temp! t name)))
 
 (define (dst-of a) (and (f-var? a) a))
@@ -133,16 +134,42 @@
 ;; ---------------------------------------------------------------------------
 ;; 入口
 
+(define (collect-declared-keys e)
+  (define acc (make-hasheq))
+  (define (walk e)
+    (cond
+      [(define-var-expr? e)
+       (hash-set! acc (define-var-expr-key e) #t)
+       (when (define-var-expr-init e) (walk (define-var-expr-init e)))]
+      [(assign-expr? e) (walk (assign-expr-target e)) (walk (assign-expr-rhs e))]
+      [(if-expr? e) (walk (if-expr-test e)) (walk (if-expr-then e)) (walk (if-expr-else e))]
+      [(when-expr? e) (walk (when-expr-test e)) (for-each walk (when-expr-body e))]
+      [(while-expr? e) (walk (while-expr-test e)) (for-each walk (while-expr-body e))]
+      [(return-expr? e) (when (return-expr-value e) (walk (return-expr-value e)))]
+      [(begin-expr? e) (for-each walk (begin-expr-exprs e))]
+      [(call-expr? e) (for-each walk (call-expr-rands e))]
+      [(prim-app-expr? e)
+       (for-each (lambda (r) (unless (or (type? r) (symbol? r)) (walk r)))
+                 (prim-app-expr-rands e))]
+      [(field-ref-expr? e) (walk (field-ref-expr-base e))]
+      [(index-ref-expr? e) (walk (index-ref-expr-base e)) (walk (index-ref-expr-index e))]
+      [(trap-expr? e) (walk (trap-expr-code e))]
+      [else (void)]))
+  (walk e)
+  (hash-keys acc))
+
 (define (flow-function d)
   (define b (make-fb))
   (define body (define-fun-expr-body d))
   (define ret (resolved-type (define-fun-expr-ret d)))
   (flow-tail b body ret)
   (define blocks (finish! b))
-  (flow-code (define-fun-expr-formals d)
+  (define formals (define-fun-expr-formals d))
+  (flow-code formals
              (define-fun-expr-ret d)
              blocks
-             (f-block-id (car blocks))))
+             (f-block-id (car blocks))
+             (append (map cadr formals) (collect-declared-keys body))))
 
 ;; ---------------------------------------------------------------------------
 ;; 尾位置
@@ -158,7 +185,7 @@
      (flow-tail b (if-expr-then e) ret)
      (start-block! b else-id)
      (flow-tail b (if-expr-else e) ret)
-     (f-unit)]
+     (f-void)]
     [(begin-expr? e)
      (flow-tail-exprs b (begin-expr-exprs e) ret)]
     [(return-expr? e) (flow-return b e)]
@@ -173,8 +200,8 @@
 
 (define (flow-tail-exprs b es ret)
   (cond
-    [(null? es) (flow-tail-value b ret (f-unit))]
-    [(fb-term b) (f-unit)]
+    [(null? es) (flow-tail-value b ret (f-void))]
+    [(fb-term b) (f-void)]
     [(null? (cdr es))
      (flow-tail b (car es) ret)]
     [else
@@ -187,15 +214,15 @@
     ;; 这样 `(define-fun trap () never (while #t 0))` 也能通过 CFG。
     [(type-never? ret)
      (terminate! b (f-trap (f-lit 0 (int-type-by-name 's64))))
-     (f-unit)]
+     (f-void)]
     [else
-     (terminate! b (f-return (if (type-unit? ret) #f v)))
-     (f-unit)]))
+     (terminate! b (f-return (if (type-void? ret) #f v)))
+     (f-void)]))
 
 (define (flow-tailcall b e)
   (define rands (for/list ([r (call-expr-rands e)]) (flow-expr b r)))
   (terminate! b (f-tailcall (expr-type* e) (call-expr-target e) rands))
-  (f-unit))
+  (f-void))
 
 ;; ---------------------------------------------------------------------------
 ;; 表达式
@@ -204,7 +231,7 @@
   (cond
     [(literal-expr? e) (f-lit (literal-expr-datum e) (expr-type* e))]
     [(var-ref-expr? e) (f-var (var-ref-expr-key e) (expr-type* e))]
-    [(unit-expr? e) (f-unit)]
+    [(void-expr? e) (f-void)]
     [(define-var-expr? e) (flow-define b e)]
     [(assign-expr? e) (flow-assign b e)]
     [(if-expr? e) (flow-if b e)]
@@ -222,8 +249,8 @@
 
 (define (flow-exprs b es)
   (cond
-    [(null? es) (f-unit)]
-    [(fb-term b) (f-unit)]
+    [(null? es) (f-void)]
+    [(fb-term b) (f-void)]
     [else
      (define v (flow-expr b (car es)))
      (if (null? (cdr es)) v (flow-exprs b (cdr es)))]))
@@ -234,7 +261,7 @@
   (emit! b (f-define (define-var-expr-key e)
                      (resolved-type (define-var-expr-type e))
                      init))
-  (f-unit))
+  (f-void))
 
 (define (flow-assign b e)
   (define rhs (flow-expr b (assign-expr-rhs e)))
@@ -254,7 +281,7 @@
        (f-lindex base (index-ref-expr-elem-type target) idx)]
       [else (errorf "bad assign target: ~a" target)]))
   (emit! b (f-set lv rhs))
-  (f-unit))
+  (f-void))
 
 (define (flow-if b e)
   (define test (flow-expr b (if-expr-test e)))
@@ -293,7 +320,7 @@
   (unless (fb-term b) (terminate! b (f-jump exit-id)))
 
   (start-block! b exit-id)
-  (f-unit))
+  (f-void))
 
 (define (flow-while b e)
   (define head-id (new-id! b))
@@ -310,7 +337,7 @@
   (unless (fb-term b) (terminate! b (f-jump head-id)))
 
   (start-block! b exit-id)
-  (f-unit))
+  (f-void))
 
 (define (flow-return b e)
   (define rv (return-expr-value e))
@@ -319,12 +346,12 @@
     [else
      (define v (and rv (flow-expr b rv)))
      (terminate! b (f-return v))
-     (f-unit)]))
+     (f-void)]))
 
 (define (flow-trap b e)
   (define code (flow-expr b (trap-expr-code e)))
   (terminate! b (f-trap code))
-  (f-unit))
+  (f-void))
 
 (define (flow-call b e)
   (define rands (for/list ([r (call-expr-rands e)]) (flow-expr b r)))

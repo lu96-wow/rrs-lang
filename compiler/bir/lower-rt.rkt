@@ -35,9 +35,9 @@
   (define r (ivar-resolved t))
   (if (ivar? r) (int-type-by-name 's64) r))
 
-;; unit/never 不占语义存储；给它们一个 8 字节临时槽，让 IR 形状统一（值被忽略）
+;; void/never 不占语义存储；给它们一个 8 字节临时槽，让 IR 形状统一（值被忽略）
 (define (temp! ctx t name)
-  (define t* (let ([r (resolved t)]) (if (or (type-unit? r) (type-never? r)) (int-type-by-name 's64) r)))
+  (define t* (let ([r (resolved t)]) (if (or (type-void? r) (type-never? r)) (int-type-by-name 's64) r)))
   (layout-add-temp! (lctx-layout ctx) t* name))
 
 (define (new-label! ctx)
@@ -204,8 +204,10 @@
              s)]))
 
 ;; 写绑定：局部 mov；全局 label 用 global-set；image 用绝对地址 + store。
+;; 块顶层声明前允许 set!；此时槽尚未在 f-define 处分配，按需建槽。
 (define (lower-store-ref ctx k t value)
-  (match (ref-of ctx k "write")
+  (match (or (lookup-ref ctx k)
+             (local-ref (slot-for-key! ctx k t (key-name k))))
     [(local-ref s) (list (i-mov s value))]
     [(global-ref 'label target)
      (list (i-global-set target value))]
@@ -225,7 +227,7 @@
 (define (literal-op datum)
   (cond
     [(boolean? datum) (if datum 1 0)]
-    [(and (pair? datum) (eq? (car datum) 'image-ref)) (cons 'image (cadr datum))]
+    [(and (pair? datum) (eq? (car datum) 'layout-ref)) (cons 'image (cadr datum))]
     [else datum]))
 
 ;; ---------------------------------------------------------------------------
@@ -239,8 +241,8 @@
      (define t (resolved (f-lit-type a)))
      (define s (temp! ctx t "lit"))
      (values (list (i-const s (literal-op (f-lit-datum a)))) s)]
-    [(f-unit? a)
-     (values '() (temp! ctx unit-type "unit"))]
+    [(f-void? a)
+     (values '() (temp! ctx void-type "void"))]
     [else (errorf "flow: bad atom ~a" a)]))
 
 ;; (values instrs slots)，保持 rands 的求值顺序。
@@ -256,7 +258,7 @@
     [(f-call t target rands)
      (define-values (is vs) (lower-atoms ctx rands))
      (define dst
-       (if (or (type-unit? (resolved t)) (type-never? (resolved t)))
+       (if (or (type-void? (resolved t)) (type-never? (resolved t)))
            #f
            (temp! ctx t (format "ret~a" (key-name target)))))
      (values (append is (list (i-call dst target vs (new-label! ctx)))) dst)]
@@ -328,7 +330,7 @@
 (define (atom-type* a)
   (cond [(f-var? a) (f-var-type a)]
         [(f-lit? a) (f-lit-type a)]
-        [(f-unit? a) unit-type]
+        [(f-void? a) void-type]
         [else (errorf "flow: bad atom ~a" a)]))
 
 (define (trap-code code)
@@ -497,5 +499,5 @@
      (define t (car rands))
      (define-values (is vs) (lower-rands))
      (values (append is (list (i-store t (car vs) (cadr vs) (caddr vs))))
-             (temp! ctx unit-type "unit"))]
+             (temp! ctx void-type "void"))]
     [else (errorf "v1 slice: primitive ~a is not lowered" prim)]))

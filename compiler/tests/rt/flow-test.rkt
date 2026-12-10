@@ -39,7 +39,7 @@
 ;; when：入口 branch / body / exit；body 结束后跳 exit。
 (define f-when (flow-src "(module m rt
   (define-fun f ((bool c) (s64 x)) s64
-    (when c (set! (s64 x) 1))
+    (when c (set! x 1))
     (return x)))"))
 (check-equal? (length (flow-code-blocks f-when)) 3)
 (check-true (ormap (lambda (b) (f-branch? (f-block-term b))) (flow-code-blocks f-when)))
@@ -49,7 +49,7 @@
   (define-fun f ((s64 n)) s64
     (let (((s64 i) 0))
       (while (< i n)
-        (set! (s64 i) (+ i 1)))
+        (set! i (+ i 1)))
       (return i))))"))
 (check-true (ormap (lambda (b) (f-branch? (f-block-term b))) (flow-code-blocks f3)))
 (check-true (ormap (lambda (b) (f-jump? (f-block-term b))) (flow-code-blocks f3)))

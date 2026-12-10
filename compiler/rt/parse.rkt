@@ -187,9 +187,9 @@
                    (fun-info-ret info) (begin-expr #f exprs)))
 
 ;; ---------------------------------------------------------------------------
-;; 块与语句（08 §2.1：前导 define-var 构成定义区）
+;; 块与语句（08 §2.1：块顶层 define-var 构成定义区）
 
-;; 局部定义区的绑定阶段状态：名字、已绑定的 var-binding、initializer 源码。
+;; let 的绑定阶段状态：名字、已绑定的 var-binding、initializer 源码。
 (struct local-decl (name binding init-form) #:transparent)
 
 (define (decl-form? f)
@@ -197,24 +197,21 @@
 
 (define (parse-block types funs globals scopes forms fun-ret)
   (define scopes* (local-scope-push scopes))
-  (define-values (decl-forms rest)
-    (splitf-at forms (lambda (f) (decl-form? f))))
-  ;; 0011 §4.3：局部定义区先绑定全部名字（letrec 绑定），再解析 initializer/body。
-  (define decls
-    (for/list ([f decl-forms])
-      (define b (parse-define-var types f))
-      (define name (key-name (var-binding-key b)))
-      (local-scope-add! scopes* name b)
-      (local-decl name b (match f [(list _ _ i) i] [_ #f]))))
-  (define decl-exprs
-    (for/list ([d (in-list decls)])
-      (define b (local-decl-binding d))
-      (define init-form (local-decl-init-form d))
-      (define init (and init-form (parse-expr types funs globals scopes* init-form fun-ret)))
-      (define-var-expr (var-binding-type b) (var-binding-key b) init)))
-  (append decl-exprs
-          (for/list ([f (in-list rest)])
-            (parse-expr types funs globals scopes* f fun-ret))))
+  ;; 0011 §4.3：块顶层所有 define-var 名字先绑定（letrec），
+  ;; 但 initializer / 表达式仍按源码顺序处理。
+  (define decl-bindings (make-hasheq))
+  (for ([f (in-list forms)] #:when (decl-form? f))
+    (define b (parse-define-var types f))
+    (local-scope-add! scopes* (key-name (var-binding-key b)) b)
+    (hash-set! decl-bindings f b))
+  (for/list ([f (in-list forms)])
+    (cond
+      [(decl-form? f)
+       (define b (hash-ref decl-bindings f))
+       (define init-form (match f [(list _ _ i) i] [_ #f]))
+       (define init (and init-form (parse-expr types funs globals scopes* init-form fun-ret)))
+       (define-var-expr (var-binding-type b) (var-binding-key b) init)]
+      [else (parse-expr types funs globals scopes* f fun-ret)])))
 
 (define (env-global globals name) (hash-ref globals name #f))
 (define (lookup types scopes globals name)
@@ -306,9 +303,9 @@
         (unless (struct-field bt fld) (errorf "no field ~a in ~a" fld tname))
         (prim-app-expr #f 'offsetof (list bt fld))]
        [_ (errorf "bad offsetof: ~a" form)])]
-    [(image-addr image-size image-align)
+    [(layout-addr layout-size layout-align)
      (match form
-       [(list h name) (literal-expr #f (list 'image-ref name (string->symbol (substring (symbol->string h) 6))))]
+       [(list h name) (literal-expr #f (list 'layout-ref name (string->symbol (substring (symbol->string h) 6))))]
        [_ (errorf "bad ~a: ~a" head form)])]
     [(array-bytes)
      (match form
@@ -358,17 +355,15 @@
   (define rv (parse-expr types funs globals scopes rhs fun-ret))
   (assign-expr #f (parse-assign-target types funs globals scopes target fun-ret) rv))
 
-;; 赋值左值：field-ref / index-ref 复用右值解析；
-;; 兼容旧的 (set! (τ x) e) 写法，τ 由声明决定，仅取变量部分。
+;; 赋值左值：变量名 / field-ref / index-ref；类型由声明决定。
 (define (parse-assign-target types funs globals scopes target fun-ret)
   (cond
     [(and (pair? target) (memq (car target) '(field-ref index-ref)))
      (parse-pair types funs globals scopes target fun-ret)]
-    [(and (pair? target) (= 2 (length target)))
-     (match target
-       [(list _tname var) (parse-expr types funs globals scopes var fun-ret)]
-       [_ (errorf "bad set! target: ~a" target)])]
-    [else (parse-expr types funs globals scopes target fun-ret)]))
+    [(symbol? target)
+     (parse-expr types funs globals scopes target fun-ret)]
+    [else
+     (errorf "set! target must be a variable, field-ref, or index-ref: ~a" target)]))
 
 (define (parse-let types funs globals scopes form fun-ret)
   (match form

@@ -8,8 +8,8 @@
 ;;         ──emit-image───────> 段字节 + flat 镜像
 ;;
 ;; analyze：module graph、逐模块 parse/typecheck/signature、layout-bind 请求。
-;; assemble：lower → slot-regs → vasm → collect → measure → image-map link。
-;; emit：用最终 image-layout 编码。
+;; assemble：lower → slot-regs → vasm → collect → measure → layout link。
+;; emit：用最终 layout 编码。
 ;;
 ;; 关键不变量（13 §7）：**度量先于 link，编码晚于 link**（E8）。
 
@@ -23,19 +23,19 @@
          racket/runtime-path
          "../syntax/api.rkt"
          "../modules/api.rkt"
-         "../imagemap/api.rkt"
+         "../layout/api.rkt"
          "../rt/api.rkt"
          "../bir/api.rkt"
          "../vasm/api.rkt"
          "../backend/api.rkt")
 
 (struct program-compilation
-  (graph checked bir sections sizes image-layout image entry build) #:transparent)
+  (graph checked bir sections sizes layout image entry build) #:transparent)
 
 ;; 阶段状态。字段只增不改，pass 之间不靠位置参数/可变累加器传递。
 (struct module-analysis (checked bind-requests) #:transparent)
-(struct program-analysis (graph map-form checked bind-requests) #:transparent)
-(struct assembled-program (bir sections sizes image-layout) #:transparent)
+(struct program-analysis (graph layout-form checked bind-requests) #:transparent)
+(struct assembled-program (bir sections sizes layout) #:transparent)
 
 (define-runtime-path runtime-rt "../../runtime/rt/rt.rt")
 (define-runtime-path runtime-mem "../../runtime/rt/mem.rt")
@@ -72,7 +72,7 @@
   (define analysis (analyze-program (link-runtime forms0)))
   (define assembled (assemble-program analysis params entry))
   (define bir (assembled-program-bir assembled))
-  (define layout (assembled-program-image-layout assembled))
+  (define layout (assembled-program-layout assembled))
   ;; emit 重新 collect 一次，让 (image …) 常量拿到最终地址；
   ;; collect/measure 的内容与 assemble 时一致，尺寸不会漂移。
   (define-values (image entry-addr build)
@@ -90,16 +90,16 @@
 
 (define (analyze-program forms)
   (define graph (build-graph forms))
-  (define map-form (module-graph-image-map graph))
+  (define layout-form (module-graph-layout graph))
   (define order (module-graph-order graph))
   (define sigs (make-hash))
   (define modules
     (for/list ([path (in-list order)])
       (analyze-module (hash-ref (module-graph-modules graph) path) path sigs)))
   (define bind-requests (append* (map module-analysis-bind-requests modules)))
-  (when (and (pair? bind-requests) (not map-form))
-    (error 'modules "layout-bind requires exactly one image-map module"))
-  (program-analysis graph map-form
+  (when (and (pair? bind-requests) (not layout-form))
+    (error 'modules "layout-bind requires exactly one layout module"))
+  (program-analysis graph layout-form
                     (map module-analysis-checked modules)
                     bind-requests))
 
@@ -125,7 +125,7 @@
   (define tc (typecheck-module m #:funs imported-funs))
   (hash-set! sigs path (make-signature path (rt-module-exports tc)))
   ;; layout-bind（12 §6）：模块侧只认本模块自己定义的变量；
-  ;; 链接侧（符号/kind/flags/size/align）在 assemble 的 image-map link 做。
+  ;; 链接侧（符号/kind/flags/size/align）在 assemble 的 layout link 做。
   (define defs (module-local-defs tc))
   (define binds (check-layout-bind-targets
                  (parse-layout-binds (module-scan-layout-binds scan))
@@ -171,11 +171,11 @@
                               #:native vasm-instr->native
                               #:normalize-preg normalize-physical-register))
   (define-values (sections collect-order)
-    (collect-sections bir params entry (and (program-analysis-map-form analysis) #t)))
+    (collect-sections bir params entry (and (program-analysis-layout-form analysis) #t)))
   (define sizes (measure-sections sections params (image-params-target params)))
   (define layout0
-    (and (program-analysis-map-form analysis)
-         (elaborate-image (program-analysis-map-form analysis)
+    (and (program-analysis-layout-form analysis)
+         (elaborate-layout (program-analysis-layout-form analysis)
                           #:sizes sizes
                           #:module-order collect-order
                           #:pre-place (boot-pre-place sizes))))
@@ -187,7 +187,7 @@
            l)))
   (assembled-program bir sections sizes layout))
 
-;; pinned 只给符号名：地址在 emit 时由 image-layout 解析（无循环依赖）
+;; pinned 只给符号名：地址在 emit 时由 layout 解析（无循环依赖）
 (define (pinned-names analysis)
   (for/hash ([r (in-list (program-analysis-bind-requests analysis))])
     (values (layout-bind-request-key r)

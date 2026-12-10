@@ -3,14 +3,14 @@
 - **状态**：已接受
 - **日期**：2026-12-09
 - **前置**：`0002-modules.md`
-- **修改**：`stable/12-modules.md`（type / module-symbol 改为 struct；label chain 语义）、`stable/05-objects.md`（编译期 type 与运行期 type-desc 区分；global-desc 取 type 的 size/align/gc）、`stable/07-rt-lang.md`（τ 内部是 type struct）、`stable/08-pipeline.md`（module-symbol struct、type struct 类型检查）、`stable/11-image-map.md`（bind 序列化 type/module-symbol）、`README.md`（MO1/MO2/L12、术语）
+- **修改**：`stable/12-modules.md`（type / module-symbol 改为 struct；label chain 语义）、`stable/05-objects.md`（编译期 type 与运行期 type-desc 区分；global-desc 取 type 的 size/align/gc）、`stable/07-rt-lang.md`（τ 内部是 type struct）、`stable/08-pipeline.md`（module-symbol struct、type struct 类型检查）、`stable/11-layout.md`（bind 序列化 type/module-symbol）、`README.md`（MO1/MO2/L12、术语）
 
 ## 动机
 
 `0002` 把类型描述写成 `(value τ)` / `(procedure sig)` / `(type decl)` 这样的列表/标签：
 
 - 只能表达“是哪一类”，不能直接携带 size/align/gc/字段/签名；
-- `layout-bind`、跨模块 `rt` 类型检查、`image-layout` 都要二次查表；
+- `layout-bind`、跨模块 `rt` 类型检查、`layout` 都要二次查表；
 - label chain 与类型信息分离，rename/prefix 后身份容易丢。
 
 要求：**类型本身是 struct，带完整信息；结构体和 label chain 嵌在同一个对象里。**
@@ -25,7 +25,7 @@
 ```
 
 - `labels`：type label chain。用户类型 `(base Point)`，内置 `(builtin s64)`，array/procedure 为 `()`。
-- `kind`：`scalar | ptr | val | value | bool | unit | never | struct | array | procedure | macro`。
+- `kind`：`scalar | ptr | val | value | bool | void | never | struct | array | procedure | macro`。
 - `size` / `align` / `gc`：存储信息；procedure/macro 可为 `#f`。
 - `info`：kind-specific（scalar/struct/array/procedure/macro）。
 - 类型相等：struct 按 `labels`（nominal），array/procedure 按结构，scalar 按 `labels`。
@@ -51,8 +51,8 @@
 
 ### 纯数据
 
-- `type->datum` 与 `module-symbol->datum` 是 `image-layout` 的序列化入口。
-- `image-layout` 里禁止直接放 struct；必须序列化为 `(type ...)` / `(module-symbol ...)` 纯数据。
+- `type->datum` 与 `module-symbol->datum` 是 `layout` 的序列化入口。
+- `layout` 里禁止直接放 struct；必须序列化为 `(type ...)` / `(module-symbol ...)` 纯数据。
 
 ## 受影响的不变量
 

@@ -4,7 +4,7 @@
 
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-fun main () unit
+  (define-fun main () void
     (let (((ptr p) (alloc 8)))
       (store b8 p 0 (truncate b8 65))
       (set! (field-ref (b64->ptr #x10000000) Uart thr)

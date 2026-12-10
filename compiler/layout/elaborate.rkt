@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; image-map：声明 + size provider → image-layout（11 §2–§4）
+;; layout：声明 + size provider → layout（11 §2–§4）
 ;;
 ;; 4c 起支持：
 ;;   - region：`(size …)` 可省略（开放 region，end = cursor）
@@ -15,9 +15,9 @@
 (provide (struct-out region)
          (struct-out section)
          (struct-out layout-symbol)
-         (struct-out image-layout)
+         (struct-out layout)
          (struct-out layout-binding)
-         elaborate-image
+         elaborate-layout
          layout-region
          lookup-symbol
          layout-symbol-address
@@ -26,10 +26,10 @@
          auto-symbol-name?
          auto-symbol-names
          module-path-text
-         empty-image-layout
-         image-layout->datum
-         datum->image-layout
-         image-layout=?)
+         empty-layout
+         layout->datum
+         datum->layout
+         layout=?)
 
 (require racket/list
          racket/match
@@ -39,7 +39,7 @@
 
 ;; 说明：struct/访问器、datum 往返都在 layout.rkt；这里只 re-provide。
 
-(define (err fmt . args) (apply error 'imagemap (string-append "image-map: " fmt) args))
+(define (err fmt . args) (apply error 'layout (string-append "layout: " fmt) args))
 
 (define (pow2? n) (and (exact-positive-integer? n) (zero? (bitwise-and n (sub1 n)))))
 (define (path-list p) (if (symbol? p) (list p) p))
@@ -50,7 +50,7 @@
 
 ;; ---------------------------------------------------------------------------
 
-(define (elaborate-image form
+(define (elaborate-layout form
                          #:sizes [sizes (hash)]
                          #:module-order [module-order '()]
                          #:pre-place [pre-place '()])
@@ -111,7 +111,7 @@
       (add-region-sym! (auto-symbol-name name "-end") (+ base size) 0 1)
       (add-region-sym! (auto-symbol-name name "-size") size 0 1)))
 
-  (unless (pair? region-order) (err "image-map has no regions"))
+  (unless (pair? region-order) (err "layout has no regions"))
 
   (define (size-of module kind)
     (hash-ref sizes (list (path-list module) kind) #f))
@@ -294,7 +294,7 @@
     (when (hash-has-key? seen n) (err "duplicate layout symbol ~a" n))
     (hash-set! seen n #t))
 
-  (image-layout (module-form-path form)
+  (layout (module-form-path form)
                 (for/hash ([rs (in-list region-list)])
                   (values (rstate-name rs)
                           (region (rstate-name rs) (rstate-base rs)

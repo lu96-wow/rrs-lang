@@ -39,16 +39,16 @@
 (struct define-fun-expr  (key formals ret body))     ; formals = (listof (τ key))
 (struct assign-expr      (type key rhs))             ; set!
 (struct if-expr          (type test then else))
-(struct when-expr        (type test body))            ; 单分支；body 是块，结果恒为 unit
+(struct when-expr        (type test body))            ; 单分支；body 是块，结果恒为 void
 (struct while-expr       (type test body))
-(struct return-expr      (type value))               ; value 可为 #f（unit 函数）
-(struct begin-expr       (type exprs))               ; 块：前导 define-var 构成定义区
+(struct return-expr      (type value))               ; value 可为 #f（void 函数）
+(struct begin-expr       (type exprs))               ; 块：顶层所有 define-var 构成定义区
 (struct call-expr        (type target rands))        ; target = define-fun 的 module symbol（静态）
 (struct prim-app-expr    (type prim rands))          ; 04 §6.2
 (struct asm-expr         (type bind effects instrs))
 (struct trap-expr        (type code))
 (struct var-ref-expr     (type key))
-(struct unit-expr        (type))                     ; unit 字面量
+(struct void-expr        (type))                     ; 内部无值占位，不是字面量
 (struct literal-expr     (type datum))               ; 整数 / #t / #f
 ```
 
@@ -62,8 +62,9 @@
 
 `begin` 是一个块：
 
-- 前导的 `define-var` 序列构成**定义区**，其 `key` 的作用域限于该块；
-- 定义区之后不得再出现 `define-var`（`07 §3`）；
+- 该 block 顶层出现的所有 `define-var` 构成**定义区**，不要求连续；
+- 定义区名字先全部绑定（letrec 绑定语义），initializer 按源码顺序在声明位置执行；
+- 允许在声明前 `set!`；读取尚未初始化的变量仍由 core CFG 的定值分析报错；
 - `let` 是它的糖：`(let (((τ x) e) ...) body)` → `(begin (define-var (τ x) e) ... body)`，`x` 由卫生机制产生新 `key`。
 
 **`define-fun` 只在模块级**，块内不能定义函数。这与"函数静态、无闭包"一致。
@@ -81,11 +82,11 @@
 | 字面量整数 | `IntVar`；由上下文统一求解，未约束时默认 `s64`（`07 §2.2`） |
 | `#t`/`#f` | `bool` |
 | `var-ref` | 绑定处声明的类型 |
-| `assign` | `rhs` 类型必须等于 `key` 声明类型；结果 `unit` |
+| `assign` | `rhs` 类型必须等于 `key` 声明类型；结果 `void` |
 | `if` | `test : bool`；`type = join(then, else)`；两分支类型必须一致 |
-| `when` | `test : bool`；`body` 是块，任意类型；结果 `unit` |
-| `while` | `test : bool`；`body` 任意；结果 `unit` |
-| `return` | 有值：类型必须等于 `define-fun` 的返回类型；无值：返回类型必须是 `unit` |
+| `when` | `test : bool`；`body` 是块，任意类型；结果 `void` |
+| `while` | `test : bool`；`body` 任意；结果 `void` |
+| `return` | 有值：类型必须等于 `define-fun` 的返回类型；无值：返回类型必须是 `void` |
 | `begin` | 非末项任意（丢弃）；结果 = 末项类型 |
 | `call` | `rands` 类型必须与 `define-fun` 的形参类型逐一相等；结果 = 其返回类型 |
 | `prim-app` | 按 `06 §1.2` 的签名表 |
@@ -113,6 +114,15 @@ while：IN[body] = IN[while]（头），OUT[body] 回代到 IN[while] 求定点
 return / trap：终止当前路径，不贡献给后继
 ```
 
+**局部变量**（块内槽）：
+
+- 块顶层所有 `define-var` 名字先绑定（letrec），不要求连续；
+- initializer 按源码顺序在声明位置执行；
+- 声明前允许 `set!`；首次写入可按需分配槽，后续 `define-var` 带 `init` 时在声明位置覆盖；
+- `define-var` 无 `init` 只分配存储，不构成定值；读取前必须由 `init` 或 `set!` 定值；
+- 定值分析按 CFG：`if` 两支都定值才在汇合后定值；`when` 只有 true 分支；`while` 体不保证循环后定值；`return` / `trap` 终止路径；
+- 同一 block 内重复 `define-var` 报错；嵌套 block 可遮蔽外层。
+
 **模块级变量**（全局槽）只做**顺序**检查，不跨函数：
 
 - `define-var` 带 `init` → 已定值；
@@ -135,7 +145,7 @@ return / trap：终止当前路径，不贡献给后继
 |---|---|---|
 | `val` | `value` | tagged word，GC 按 tag 扫描 |
 | `ptr`、`b8..b64`、`s8..s64`、`bool` | `raw` | 不扫描 |
-| `unit` / `never` | 不占槽 | 无值 |
+| `void` / `never` | 不占槽 | 无值 |
 | `(struct S)` / `(array τ n)` | `raw`，占 `sizeof` 字节 | 见 §4.1 |
 
 - 同一 `key` 若在不同路径上有多个写入，仍需 `join`；但 `rt` 的 `key` 有声明类型，因此结果恒等于声明类型对应的类别。

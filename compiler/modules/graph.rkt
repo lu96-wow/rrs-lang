@@ -3,7 +3,7 @@
 ;; 模块图（12 §2.1）
 ;;
 ;; 输入是读进来的 module 形式（datum）。输出是拓扑序的运行期 module，
-;; 以及恰好一个 image-map module（可以没有，单模块切片仍然可用）。
+;; 以及恰好一个 layout module（可以没有，单模块切片仍然可用）。
 ;;
 ;; v1 支持：`(require <path>)`、`(provide id | (value id) | (all-defined-out) | (rename-out …))`。
 
@@ -20,8 +20,8 @@
          "require-spec.rkt"
          "scan.rkt")
 
-(struct module-graph (image-map modules order) #:transparent)
-;; image-map : module 形式或 #f
+(struct module-graph (layout modules order) #:transparent)
+;; layout : module 形式或 #f
 ;; modules   : hash path -> module 形式
 ;; order     : 运行期 module 的 path（拓扑序，同层按源码序）
 
@@ -34,11 +34,11 @@
   (define runtime-rev '())
   (for ([form (in-list forms)])
     (case (module-form-lang form)
-      [(image-map) (set! maps (cons form maps))]
+      [(layout) (set! maps (cons form maps))]
       [(rt scheme) (set! runtime-rev (cons form runtime-rev))]
       [else (error 'modules "unknown module lang: ~a" (module-form-lang form))]))
   (when (> (length maps) 1)
-    (error 'modules "exactly one image-map module is allowed"))
+    (error 'modules "exactly one layout module is allowed"))
   (define runtime (reverse runtime-rev))
   (define by-path (make-hash))
   (define deps (make-hash))

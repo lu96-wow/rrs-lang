@@ -28,7 +28,7 @@ compiler/  编译器（Racket 宿主）
   bir/     两个 profile 的收敛点 + BIR CFG + 全函数槽寄存器分配
   backend/ BIR → RV64 → 镜像（唯一 require riscv-compiler 的层）
   modules/ 模块系统（graph、provide/require、signature、layout-bind）
-  imagemap/映像布局（region/symbol/place、link、layout datum）
+  layout/映像布局（region/symbol/place、link、layout datum）
   driver/  编排、stage 表、CLI、整程序链接
 runtime/   用 rt 写的运行时库（core + mem 自动链接；alloc 按需）
 lib/       boot-0 / boot-1 / prelude（待建）
@@ -44,7 +44,7 @@ refs/      本机资料（不入库）
 | `rt` 编译器 | ✔ 文本 → syntax → rt-module → typecheck → flow/core CFG → BIR → 全函数槽寄存器分配 → vasm → RV64 → flat 镜像 |
 | `scheme` 前端 | ✔ reader / expander / phase-1 / parse / static；✘ 槽分类、lower、后端 |
 | 模块系统 | ✔ module graph、provide/require、signature、layout-bind；✘ override、label-index |
-| image-map | ✔ region / symbol / place、默认放置、layout-bind link；✘ place 的 at/size/align |
+| layout | ✔ region / symbol / place、默认放置、layout-bind link；✘ place 的 at/size/align |
 | asm | ✔ 静态直线块、函数级 vreg、图着色、BIR 槽 coalescing；✘ 跨 BIR 基本块 |
 | 运行时库 | ✔ `rt` / `rt.mem` / `alloc`；✘ `rt.init` / `__init` / GC / syscall |
 | 测试 | ✔ 535 unit/integration/arch + 11 QEMU e2e |
@@ -56,7 +56,7 @@ refs/      本机资料（不入库）
 racket compiler/driver/cli-rt.rkt -o hello.bin examples/rt/hello.rt
 timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel hello.bin
 
-# 多模块 + image-map（app 调用 lib，UART 地址来自 image-map）
+# 多模块 + layout（app 调用 lib，UART 地址来自 layout-addr）
 racket compiler/driver/cli-rt.rkt -o app.bin \
   examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
 
@@ -77,7 +77,7 @@ racket compiler/tests/run.rkt unit integration arch
 racket compiler/tests/run.rkt -j 8 e2e
 ```
 
-测试类型：`unit`（scheme/rt/modules/imagemap）、`integration`（driver）、`arch`（层间依赖）、
+测试类型：`unit`（scheme/rt/modules/layout）、`integration`（driver）、`arch`（层间依赖）、
 `e2e`（QEMU 串口，每个用例独立进程）。`run.rkt` 先 `raco make -j` 预编译，再用
 `raco test --process -j` 多进程跑；默认全部类型。
 

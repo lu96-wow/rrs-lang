@@ -4,7 +4,7 @@
 
   (define-var (s64 a) 65)
 
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 x) 0))
       (asm (bind ((in a t1)
                   (out x u1)))

@@ -1,7 +1,7 @@
 (module asm rt
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 x) 0))
       ;; asm 块是静态直线块；out 绑定写回 x。
       (asm (bind ((out x t)))

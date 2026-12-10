@@ -7,7 +7,7 @@
         (return acc)
         (return (loop (- n 1) (+ acc n)))))
 
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 r) (loop 1000 0)))
       ;; 500500 rem 26 = 0 -> 'A'
       (set! (field-ref (b64->ptr #x10000000) Uart thr)

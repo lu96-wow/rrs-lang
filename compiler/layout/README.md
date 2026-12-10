@@ -1,8 +1,8 @@
-# imagemap/ — 映像布局（11）
+# layout/ — 映像布局（11）
 
 | 文件 | 内容 |
 |---|---|
-| `layout.rkt` | `region` / `section` / `layout-symbol` / `layout-binding` / `image-layout`；自动符号名 helper；`image-layout->datum` / `datum->image-layout` / `image-layout=?`（L12，含 bind，往返无损） |
+| `layout.rkt` | `region` / `section` / `layout-symbol` / `layout-binding` / `layout`；自动符号名 helper；`layout->datum` / `datum->layout` / `layout=?`（L12，含 bind，往返无损） |
 | `mexpr.rkt` | 链接脚本整数表达式（11 §3.4）：符号地址/end/size/align 查询、四则、对齐；env 值是 `mexpr-value`，无前向引用 |
 | `elaborate.rkt` | region/symbol/place → 地址；自动符号；默认 placement；开放 region；size provider；容量/越界检查 |
 | `link.rkt` | `layout-bind` 链接侧（11 §3.7、L11）：显式符号、kind/flags/size/align、一对一 |
@@ -23,5 +23,5 @@
 ## 没做（4d）
 
 - `place` 的 `(size …)` / `(at …)` / `(align …)`：需要"一个 section 一个段"才能让汇编器
-  把 section 放到任意地址。现在 section 在 region 内**紧排**，因此 `image-layout` 的
+  把 section 放到任意地址。现在 section 在 region 内**紧排**，因此 `layout` 的
   section base 与实际链接符号一致（`program-test` 断言了这一点）。

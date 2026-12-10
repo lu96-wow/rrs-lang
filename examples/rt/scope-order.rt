@@ -1,0 +1,12 @@
+(module scope-order rt
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  ;; 块顶层 define-var 可出现在表达式之后；声明前允许 set!。
+  ;; x 的 initializer 在声明位置执行，覆盖之前的写入。
+  (define-fun main () void
+    (begin
+      (set! x 65)                 ; 'A'
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 x))
+      (define-var (s64 x) 66)           ; 'B'
+      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 x)))
+    (return)))

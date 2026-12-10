@@ -27,7 +27,7 @@
           (cons name entry))
         (lambda (a b) (string<? (symbol->string (car a)) (symbol->string (car b))))))
 
-;; 纯数据形式：给 image-layout / .map 这类需要序列化的地方用（12 §3.3）
+;; 纯数据形式：给 layout / .map 这类需要序列化的地方用（12 §3.3）
 (define (signature->datum sig)
   (list 'module-signature
         (module-signature-path sig)

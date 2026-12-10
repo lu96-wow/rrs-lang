@@ -5,9 +5,9 @@
   (define-fun add ((s64 x) (s64 y)) s64
     (return (+ x y)))
 
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 i) 0))
       (while (< i 3)
-        (set! (s64 counter) (add counter i))
-        (set! (s64 i) (+ i 1)))
+        (set! counter (add counter i))
+        (set! i (+ i 1)))
       (return))))

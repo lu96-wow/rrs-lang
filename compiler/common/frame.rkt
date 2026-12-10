@@ -7,7 +7,7 @@
 
 (provide (struct-out slot)
          (struct-out frame-layout)
-         empty-layout
+         empty-frame-layout
          make-builder
          layout-add-slot!
          layout-add-param!
@@ -27,7 +27,7 @@
 ;; slots    : 全部槽（raw 按偏移，value 按偏移）；临时槽也在里面
 ;; slot-map : key -> slot，只含带 key 的局部/参数；临时槽没有 key，不进这张表
 
-(define (empty-layout)
+(define (empty-frame-layout)
   (frame-layout 24 8 24 0 24 0 24 0 0 '() 0 (hash) '()))
 
 (struct layout-builder (raw-cursor val-slots raw-slots params) #:mutable)

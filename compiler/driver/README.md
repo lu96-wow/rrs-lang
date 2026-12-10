@@ -7,7 +7,7 @@
 | `flow.rkt` | **前端 stage 表**：`(name requires provides run)`；`run-flow` 支持"跑到某层"或"从某层到某层"；rt 停在 lower |
 | `pipeline.rkt` / `main.rkt` | scheme profile 的流水线（01） |
 | `rt-compile.rkt` | rt profile 入口（`--emit` 前缀运行）+ `rt-compilation`；完整 emit 走 `program.rkt` |
-| `program.rkt` | **整程序**：graph → 逐模块 parse/typecheck/signature → lower → slot-regs → vasm → collect/measure → image-map/link → emit；多文件入口 |
+| `program.rkt` | **整程序**：graph → 逐模块 parse/typecheck/signature → lower → slot-regs → vasm → collect/measure → layout/link → emit；多文件入口 |
 | `cli-rt.rkt` | rt 命令行（`--emit read/parse/typecheck/lower/emit`） |
 | `cli.rkt` | scheme 命令行 |
 

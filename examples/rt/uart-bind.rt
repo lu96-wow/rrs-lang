@@ -1,11 +1,11 @@
 (module uart-bind rt
-  ;; layout-bind 把变量 uart 的存储钉到 image-map 的 mmio 符号：
-  ;; 不再需要 (image-addr uart) + b64->ptr，( & uart) 就是这个地址。
+  ;; layout-bind 把变量 uart 的存储钉到 layout 的 mmio 符号：
+  ;; 不再需要 (layout-addr uart) + b64->ptr，( & uart) 就是这个地址。
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
   (define-var (Uart uart))
   (layout-bind uart uart)
 
-  (define-fun main () unit
+  (define-fun main () void
     (set! (field-ref (& uart) Uart thr) (truncate b8 65))
     (return)))

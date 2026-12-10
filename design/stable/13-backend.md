@@ -16,7 +16,7 @@
 ```
 BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]──> 段字节
                         │                    layout / check / bind-labels / encode
-                        └── 度量结果 ──> image-map link（`11 §4.2`）
+                        └── 度量结果 ──> layout link（`11 §4.2`）
 ```
 
 | 层 | 负责 | 明确不负责 |
@@ -24,7 +24,7 @@ BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]─�
 | 前端（`01`/`07`/`08`） | 槽归属、帧布局、块与跳转形式、vasm 块、模块与类型 | 指令编码、字节序、重定位 |
 | **本文（后端）** | BIR→native 映射、帧寻址、scratch 分配、代码/数据布局与顺序、镜像落盘 | label 地址求解、编码 |
 | `riscv-compiler` | 指令编码、`instruction-size`、伪指令展开（`li`/`la-*`/`branch-*`/`jump-*`）、段内度量、label 绑定、数据项、`link-file` | 选择跳转形式、帧布局、段基址、产物格式 |
-| `image-map`（`11`） | 段（region）基址/大小/对齐、`place`、`layout-bind`、绝对地址 | 指令序列 |
+| `layout`（`11`） | 段（region）基址/大小/对齐、`place`、`layout-bind`、绝对地址 | 指令序列 |
 
 **E1** 两个 profile 共用同一条 BIR→native 与 code 发射路径，不按 profile 分叉；差异只在上游（类型系统与可用形式）。
 
@@ -42,7 +42,7 @@ BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]─�
 | code 段填充 | `nop` | `riscv-compiler/TARGET.md` |
 | data/hole 段填充 | `0` / 无字节 | `riscv-compiler/USAGE.md §6` |
 
-**E2** 相同 BIR + 相同 `image-layout` ⇒ 相同的指令序列、相同的 label 表、相同的字节。顺序只看 §6 的固定规则（模块拓扑序 → 源码序 → 区内首次使用序），不看 hash 遍历。
+**E2** 相同 BIR + 相同 `layout` ⇒ 相同的指令序列、相同的 label 表、相同的字节。顺序只看 §6 的固定规则（模块拓扑序 → 源码序 → 区内首次使用序），不看 hash 遍历。
 
 ---
 
@@ -84,7 +84,7 @@ BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]─�
 |---|---|---|
 | `b8..b64` / `s8..s64` / `ptr` / `val` / `bool` | 8 字节（`08 §4.1`） | **帧内一律 8 字节**（`ld`/`sd`） |
 | struct 字段 / array 元素 | 自然尺寸（`07 §4`） | 按字段/元素类型（`lb/lbu/lh/lhu/lw/lwu/ld`、`sb/sh/sw/sd`） |
-| `unit` / `never` | 不占槽 | — |
+| `void` / `never` | 不占槽 | — |
 
 - 帧内统一 8 字节的理由：raw 区不扫描、只按声明宽度读写，避免半个槽残留脏字节带来的不确定性。
 - `bool` 的机器表示 = 0/1 的 8 字节字；`branch` 以 `≠0` 为真。
@@ -96,7 +96,7 @@ BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]─�
 |---|---|
 | 常量 | `li rd imm`（任意 64 位，`li-size` 精确度量） |
 | 代码/数据符号地址 | `la-pcrel rd (chain)`（±2 GiB，**R2**） |
-| `(at …)` 区外地址 | `li rd imm`（image-map 已给出绝对数值） |
+| `(at …)` 区外地址 | `li rd imm`（layout 已给出绝对数值） |
 | 运行期重定位 | **不存在** |
 
 **E5** 绝对地址只以三种形态出现：`li` 立即数、`la-pcrel` 的结果、数据项里的 `(value 8 expr)`；不产生任何运行期重定位。
@@ -197,9 +197,9 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(at …)` 符号 | **不建段** | 纯常量，经 `li` / `externs` 使用 |
 | `layout-bind` 目标 | `(place …)` 到对应段 | 或被钉住后不计入普通 section 大小（`11 §4.2` 第 1 步） |
 
-- 只有 image-map 布局符号用“文本名作单节链”（`m/s`）；代码/描述符/常量池的 label 是普通拍平 chain（`(…path <name>)`），不进入 `image-layout` 的符号表。
-- `layout-spec` 的段基址/对齐直接取 `image-layout` 的 region；前端不再算一遍。
-- **E7** `image-layout` 是段与地址的唯一真值来源；`layout-spec` 只是它的投影，不引入第二套地址。
+- 只有 layout 布局符号用“文本名作单节链”（`m/s`）；代码/描述符/常量池的 label 是普通拍平 chain（`(…path <name>)`），不进入 `layout` 的符号表。
+- `layout-spec` 的段基址/对齐直接取 `layout` 的 region；前端不再算一遍。
+- **E7** `layout` 是段与地址的唯一真值来源；`layout-spec` 只是它的投影，不引入第二套地址。
 
 ---
 
@@ -209,7 +209,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 lower                     BIR
   -> select/emit          code + data-items（全部尺寸由形式决定，与地址无关）
   -> measure              riscv-compiler 'layout'（不需要 label 地址）
-  -> image-map link       size provider = 上一步的 section 度量（`11 §4.3`）
+  -> layout link       size provider = 上一步的 section 度量（`11 §4.3`）
   -> layout-spec          段/place 投影（§6.4）
   -> bind-labels          解析所有 label 与 `(value 8 expr)`
   -> encode               生成段字节
@@ -244,11 +244,11 @@ lower                     BIR
 ## 9. 不变量
 
 **E1** 两个 profile 共用同一条 BIR→native 与 code 发射路径，不按 profile 分叉。
-**E2** 相同 BIR + 相同 `image-layout` ⇒ 相同指令序列、label 表与字节；顺序只看 §6 规则。
+**E2** 相同 BIR + 相同 `layout` ⇒ 相同指令序列、label 表与字节；顺序只看 §6 规则。
 **E3** 选择器不分配 `s7–s11`/`sp`/`ra`；`asm` 的 `fixed-reg` 与 §3 表一致，冲突即编译错误。
 **E4** 帧访问只经 `sfp`（`s11`）+ `la-frame`，不经 `sp`。
 **E5** 绝对地址只以 `li`、`la-pcrel` 结果、数据项 `(value 8 …)` 出现；无运行期重定位。
 **E6** 需要“代码内某个位置”的地址时，一律给该位置一个 label，用 `la-pcrel` 取；`resume-addr` 与该 label 同源（等价于 **C10** 的 `code-desc.entry + offset`）。
-**E7** `image-layout` 是段与地址的唯一真值来源；`layout-spec` 只是投影。
+**E7** `layout` 是段与地址的唯一真值来源；`layout-spec` 只是投影。
 **E8** 度量先于 link、编码晚于 link；`bind-labels` 之后尺寸冻结。
 **E9** 镜像只由 `build` 的段字节 + `link` 表 + 入口地址组成，不存在第三种真值来源。

@@ -9,8 +9,8 @@
 
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  ;; base 是 UART 的绝对地址（由 _start 从 image-map 传入）
-  (define-fun put-char ((b64 base) (s64 ch)) unit
+  ;; base 是 UART 的绝对地址（由 _start 从 layout 传入）
+  (define-fun put-char ((b64 base) (s64 ch)) void
     (set! (field-ref (b64->ptr base) Uart thr) (truncate b8 ch))
     (return))
 

@@ -3,7 +3,7 @@
   ;; 该 temp 使用保留寄存器 s2-s6，块内不能有 call。
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 x) 0))
       (asm (bind ((temp t (s64))))
            (effects)

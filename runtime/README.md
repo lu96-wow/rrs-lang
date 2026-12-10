@@ -10,7 +10,7 @@
 
 | 符号 | 状态 |
 |---|---|
-| `rt.put-char` | ✔ 写 UART（参数是绝对地址，由 `_start` 从 image-map 传入） |
+| `rt.put-char` | ✔ 写 UART（参数是绝对地址，由 `_start` 从 layout 传入） |
 | `rt.exit` | ✔ 打印换行后自旋（`never`） |
 | `rt.trap` | ✔ 自旋（`never`，语言层已外置） |
 | `rt.underflow` | ✔ 自旋（`never`） |

@@ -58,7 +58,7 @@
 | # | 问题 | 当前状态 | 为什么必须改 |
 |---|---|---|---|
 | Q1 | 没有控制流图 | typecheck 用 AST 递归 + `check-da!`；lower 直接平铺 BIR；backend 直接扫指令列表 | 定值、返回路径、尾位置、不可达、safepoint/no-alloc 都缺少统一事实来源 |
-| Q2 | 返回语义不完整 | 只有显式 `return` 生效；函数体最后表达式被丢弃；非 `unit` 函数漏 `return` 不报错，静默 `(ret #f)` | 会生成错误代码，且“尾位置返回”无法成立 |
+| Q2 | 返回语义不完整 | 只有显式 `return` 生效；函数体最后表达式被丢弃；非 `void` 函数漏 `return` 不报错，静默 `(ret #f)` | 会生成错误代码，且“尾位置返回”无法成立 |
 | Q3 | 没有真正的 letrec 作用域 | module 第一遍登记顺序受 struct 顺序影响；局部 `let` 是并行的；`define-var` 初始化不能前向引用 | 用户要求顺序无关、同一局部 |
 | Q4 | `require` / `provide` 位置受限 | `12` 要求“可静态识别的顶层形式”；实现能扫任意位置，但没有明确语义 | 用户要求任意位置，且不能破坏依赖图 |
 | Q5 | `trap` / `memcpy` / `memset` 是编译器内置或半内置 | `trap` 同时是语言原语、BIR `i-trap`、`rt.trap`；`memcpy/memset` 只登记未实现 | 语言语义与运行时实现耦合；库无法替换/演进 |
@@ -66,7 +66,7 @@
 | Q7 | 声明语法上下文敏感 | 文档有裸 `(τ name)` / `(define (τ name) init)`；实现只认 `define-var`，且裸声明路径会报错 | parser、工具、未来宏都难处理 |
 | Q8 | `set!` 的类型被忽略 | `(set! (τ x) e)` 只取 `x`，不校验 `τ` | 静默接受错误类型 |
 | Q9 | 聚合 / `val` 限制没有前移 | struct 字段、array 元素、形参、返回值、整体赋值未在声明处拒绝 | 到 lower 才以 8 字节 `mov` 等方式失败 |
-| Q10 | `image-size` / `image-align` 实现错误 | parse 接受三种；lower 只取符号，全部当 `image-addr` | 布局常量错误 |
+| Q10 | `layout-size` / `layout-align` 实现错误 | parse 接受三种；lower 只取符号，全部当 `layout-addr` | 布局常量错误 |
 | Q11 | `asm` 是半成品 | parse 能进；typecheck 只取第一个 out；lower/emit 报未实现 | 语法承诺与实现不一致 |
 | Q12 | `return` 后的不可达代码 | 仍检查、仍生成，末尾可能再补 `ret #f` | 死代码、误导；与 CFG 冲突 |
 | Q13 | 模块类型顺序 | struct 类型按源码顺序进 `type-env`，前向类型引用会失败 | 与“模块 letrec/顺序无关”冲突 |
@@ -118,7 +118,7 @@ compiler/rt/core-cfg.rkt       ; core-expr -> core CFG + 高层分析
 
 1. **可达性 / 不可达代码**（Q12）。
 2. **定值数据流**：`IN[b] = ⋂ IN[pred]`；`while` 头定点；取代当前 `check-da!`（Q1/Q3）。
-3. **所有路径返回**：非 `unit` 函数从 entry 到 exit 的每条路径都必须经过 `return` / `trap` / `never` 调用（Q2）。
+3. **所有路径返回**：非 `void` 函数从 entry 到 exit 的每条路径都必须经过 `return` / `trap` / `never` 调用（Q2）。
 4. **尾位置标记**：给 `return` 的 call 或函数尾 call 打 `tail?`（Q2）。
 5. **`never` 传播**：返回类型 `never` 的调用是终止块（供 `rt.trap` / `rt.exit` 使用）。
 6. 将来可加：`with-no-alloc` 的 core 层检查、借用逃逸检查。
@@ -175,10 +175,10 @@ compiler/bir/bir-cfg.rkt       ; BIR -> BIR CFG + 低层分析
 
 1. **显式 `return` 保留**，类型为 `never`，是终止指令。
 2. **尾位置返回**：函数体最后一个表达式（以及 `begin`/`letrec` 的最后一个表达式、`if` 的两个分支）自动成为隐式 `return`。
-3. **非 `unit` 函数**：尾位置表达式类型必须等于返回类型，或是 `never`；否则报错。
-4. **`unit` 函数**：尾位置表达式按语句求值，值丢弃；隐式 `return` 无值。
+3. **非 `void` 函数**：尾位置表达式类型必须等于返回类型，或是 `never`；否则报错。
+4. **`void` 函数**：尾位置表达式按语句求值，值丢弃；隐式 `return` 无值。
 5. **`return` 的值位置**：如果值是 call，则该 call 是候选尾调用；`(return (f ...))` 与 `f` 在函数尾位置等价。
-6. **`while` 不传播尾位置**：`while` 的结果是 `unit`；非 `unit` 函数若以 `while` 结束且无其他返回路径，报“缺少返回”。
+6. **`while` 不传播尾位置**：`while` 的结果是 `void`；非 `void` 函数若以 `while` 结束且无其他返回路径，报“缺少返回”。
 7. **所有路径返回**：由 core CFG 判定；`return` / `trap` / `never` 调用终止路径。
 8. **不可达代码**：CFG 标记；保留语义，但**不生成**代码（已定）。
 
@@ -302,7 +302,9 @@ BIR 已有 `i-tailcall`，但当前 lower 从不生成、emit 未实现。
 局部定义区同样分两阶段：
 
 1. **绑定阶段**：该 `let` / `begin` / `while` body 的所有 `define-var` 名字先进入同一局部 scope；
-2. **初始化阶段**：所有 initializer 按**源码顺序**执行，slot 在绑定阶段已分配。
+2. **初始化阶段**：所有 initializer 按**源码顺序**在声明位置执行，slot 在绑定阶段已分配。
+
+声明前允许 `set!`（写未初始化的槽是合法的）；读取尚未初始化的绑定仍由 core CFG 的定值分析报错。
 
 因此：
 
@@ -478,7 +480,7 @@ runtime/alloc/
 
 - allocator 用 `asm` 读取/更新 `ap` / `lim`（固定寄存器 `s10` / `s9`），用 `load` / `store` 写对象内存；
 - 用户显式 `(require alloc)`；
-- 启动时由 `_start` / `rt.init` 设置 heap 起止；allocator 从固定寄存器或 image-map 符号读取；
+- 启动时由 `_start` / `rt.init` 设置 heap 起止；allocator 从固定寄存器或 layout 符号读取；
 - 本轮只做 bump 分配；慢路径/GC 由后续库扩展；
 - `i-alloc` 只保留给 `scheme` 的分配点（若仍需要），rt 不生成。
 
@@ -494,7 +496,7 @@ runtime/alloc/
 | `let` | 保持表面形式；局部符号表按 letrec 绑定语义处理（§4.3） |
 | `if` 语句位置 | 不强制 `join`；避免语句位置的 `if` 因分支类型不同报错 |
 | aggregate / `val` | 在声明/形参/返回值/整体赋值处拒绝 |
-| `image-size` / `image-align` | 修 lower，按 kind 取布局值 |
+| `layout-size` / `layout-align` | 修 lower，按 kind 取布局值 |
 | `trap` | 移出语言特殊形式，改库函数 |
 | `memcpy` / `memset` | 移出编译器，改库函数 |
 | `asm` | 本轮实现最小子集；完整功能/架构后补 |
@@ -517,7 +519,7 @@ runtime/alloc/
 | 6 | BIR CFG：结构校验 + 不可达 + no-alloc | BIR 测试 + no-alloc 测试 |
 | 7 | vasm：独立层、直线块校验、函数级 vreg liveness、图着色全局分配 | asm 块可发射；非法 b/j/label 报错 |
 | 8 | 运行时外置：`trap`/`memcpy`/`memset` 移库；`load`/`store` 原语；boot stub；`runtime/alloc/` | 不依赖编译器内置也能链接；alloc 由库提供 |
-| 9 | 语法收口：`set!`、声明糖、`image-*`、aggregate/val 检查 | 语法测试 |
+| 9 | 语法收口：`set!`、声明糖、`layout-*`、aggregate/val 检查 | 语法测试 |
 | 10 | 清理 `check-da!`、旧 `trap` 路径、旧 `i-alloc` 路径 | 删除死代码 |
 
 ---
@@ -581,7 +583,7 @@ runtime/alloc/
 (module m rt
   (define-var (s64 a) b)
   (define-var (s64 b) 1)
-  (define-fun main () unit (return)))
+  (define-fun main () void (return)))
 ```
 
 - 绑定阶段：`a`、`b` 都可见；
@@ -686,7 +688,7 @@ runtime/
 ```text
 common ← syntax ← rt ← modules ← driver
 common ← rt ← bir ← vasm ← backend ← driver
-common ← imagemap ← driver
+common ← layout ← driver
 ```
 
 - `vasm/` 只依赖 `common/` + `bir/`（读 BIR CFG）；不依赖 `backend/`。
@@ -741,7 +743,7 @@ local scope 的建立：
 - `rt/flow` 把函数体最后一个表达式转成隐式 `return`；
 - `return` 在 flow-core 中是终结语句，类型 `never`；
 - `rt/core-cfg` 检查：
-  - 非 `unit` 函数的每条路径都经过 `return` / `trap` / `never` 调用；
+  - 非 `void` 函数的每条路径都经过 `return` / `trap` / `never` 调用；
   - `if` 两分支继承尾位置；
   - `begin` / `let` / 局部定义区最后一个表达式继承尾位置；
   - `while` 不传播尾位置；
@@ -836,17 +838,17 @@ local scope 的建立：
 - 2026-12-10：vasm 函数级收口：同名 vreg 跨 asm 块共享颜色，干涉图/clobber/fixed 约束函数级合并；`temp` 跨块暂明确报错。`li`/`cmp`/`la` 的 native 映射修正（`li` 用原生 `li`，`cmp` 按 cc 展开，`la` 用 `la-pcrel`）。
 - 2026-12-10：asm bind 支持全局/导入/`layout-bind` 变量；全局访问在 lower 时落成 asm 前 load / asm 后 store。`la` 到 `layout-bind` 变量改用 image 地址常量槽。
 - 2026-12-10：支持同一 BIR 基本块内跨 asm 块的 `temp`（保留寄存器 s2–s6，块内禁止 call/tailcall）；跨 BIR 块仍报错。
-- 2026-12-10：删除 asm 的 `la`。设计原则：asm 只补 rt 做不到的机器操作；地址/全局访问用 `&` / `image-addr` / `layout-bind`。asm 属于 BIR 基本块；parse 只解析 bind/effects，指令保持原样。
+- 2026-12-10：删除 asm 的 `la`。设计原则：asm 只补 rt 做不到的机器操作；地址/全局访问用 `&` / `layout-addr` / `layout-bind`。asm 属于 BIR 基本块；parse 只解析 bind/effects，指令保持原样。
 - 2026-12-10：新增 `bir/slot-regs.rkt`：全函数 BIR 槽寄存器分配。所有 raw 8B 非取址槽/参数参与 CFG liveness + 干涉图 + 图着色；可分配 s0/s1/a1-a7/t4/t5；跨 call 的已分配槽用 `i-spill`/`i-reload`；参数在 prologue 从帧槽装入。vasm 把 asm bind 的 vreg 固定到槽 home，backend slot-load/store 支持寄存器 home，emit-asm 省略边界 move。
 - 2026-12-10：`lower-rt` 只消费 flow-core，删除回退到 core-expr 的 `simple->core`/`atom->core` 与旧控制流 lowering；统一 local/global 绑定解析、field/index 地址计算与 asm 结果槽（第一个 out/inout）。
 - 2026-12-10：`frame-layout` 拆成 `slot-map`（只含 keyed 槽）与 `slots`（全部槽，含 temp）；修复 temp 同名覆盖导致的 RA/`undefined` prologue 漏槽。
 - 2026-12-10：flow-core 取消 `f-fallthrough`，块必须显式终止；`core-check!` 增加结构校验（重复 id、目标存在、branch then 必须紧跟），并检查 tailcall 返回类型。
 - 2026-12-10：新增 `core-prune-unreachable`：不可达块在 lower 前裁剪（0011 Q9）；可达块相对顺序不变，branch 的 then 仍是 fallthrough。
-- 2026-12-10：`backend/emit` 收口：`emit-image` / `emit-program` 共用 `build-program`；ordered sections 只算一次并传入 `make-final-spec`；`ordered-sections` 双向校验 image-map 与 collected section（E7）；section 头插入、data section 构造、boot/start 去重。
+- 2026-12-10：`backend/emit` 收口：`emit-image` / `emit-program` 共用 `build-program`；ordered sections 只算一次并传入 `make-final-spec`；`ordered-sections` 双向校验 layout 与 collected section（E7）；section 头插入、data section 构造、boot/start 去重。
 - 2026-12-10：`vasm/elaborate` 收口：引入 `asm-entry(block raw vblock)` 显式状态；`collect-asm-entries` / `validate-entries` / `entry-by-raw` 分开；`coalesced-vregs` 用冲突哨兵，不再维护独立的 bad 表。
 - 2026-12-10：`driver/flow` 收口：stage 表明确定位为前端产物查看器，rt 停在 `lower`；完整 emit 只走 `compile-program`；`run-flow` 校验 `requires/provides`；`rt-compilation` 增加 `forms`，`module/checked` 在完整多模块编译时不再伪装成单模块。
 - 2026-12-10：`vasm/validate` + `analysis` 收口：`fixed-reg` 从伪指令变成 `vblock.fixed` 显式状态；`binds`/`instrs` 反序累加；`liveness.interference` 直接保存 `graph`，删除 graph↔hash 往返。
-- 2026-12-10：`imagemap` 状态收口：`mexpr` env 改用 `mexpr-value`；`auto-symbol-name(s-for)` 统一自动符号名；`datum->image-layout` 反序累加；`elaborate` 的 `sections`/`explicit-order` 反序定稿；开放 region 自动符号收尾不再静默覆盖显式符号。
+- 2026-12-10：`layout` 状态收口：`mexpr` env 改用 `mexpr-value`；`auto-symbol-name(s-for)` 统一自动符号名；`datum->layout` 反序累加；`elaborate` 的 `sections`/`explicit-order` 反序定稿；开放 region 自动符号收尾不再静默覆盖显式符号。
 - 2026-12-10：`modules` 状态收口：`require-spec` 改成 tagged union；新增 `require-group`；`signature-export-list` 提供确定性导出序；`graph` 每个 module 只 scan/解析一次并缓存 deps；scan/layout-bind/graph 的反序累加。
 - 2026-12-10：`rt/scope` + `parse` 收口：`module-scope.decls` 用 `module-var-decl` / `module-fun-decl` 保留源码交错序；删除冗余 `init-forms` 与两段式 global/fun 输出；`auto-layout-struct` 反序累加；provide 的 `all-defined` / `all-from` 导出序确定。
 - 2026-12-10：`provide` AST 收口：`provide-names` / `provide-all-defined` / `provide-all-from` / `provide-prefix` / `provide-except` tagged union；`build-exports` 按 struct match，`all-from-out` 路径比较改用 `member`。

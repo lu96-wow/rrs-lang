@@ -1,6 +1,6 @@
 (module app rt
   (require lib)
 
-  (define-fun main () unit
+  (define-fun main () void
     (put-byte (+ 65 (inc 1)))
     (return)))

@@ -35,7 +35,7 @@
     | s8 | s16 | s32 | s64
     | ptr                  ; 原始地址，槽类 raw
     | val                  ; tagged word，槽类 value（受 GC 扫描）
-    | bool | unit | never
+    | bool | void | never
     | (struct <label-chain>)
     | (array τ n)
 ```
@@ -80,13 +80,13 @@
 (define-var (τ name) [init])
 (define-fun name ((τ x) ...) τ body ...)
 (lambda ((τ x) ...) τ body ...)
-(set! (τ name) expr)
+(set! name expr)
 ```
 
-- `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块的定义区（连续声明序列的起始位置）。模块级名字生成 module-symbol，其 `type` 是 τ 对应的 `type` struct。
+- `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块顶层的任意位置；同一 block 内所有 `define-var` 名字先绑定，initializer 按源码顺序在声明位置执行。声明前允许 `set!`；读取未初始化仍报错。模块级名字生成 module-symbol，其 `type` 是 τ 对应的 `type` struct。
 - `define-fun`：静态函数，`name` 不是一等值，不能传递或存储。formals 与返回类型显式。模块级名字生成 `module-symbol`，其 `type.kind = 'procedure`，`params`/`result` 来自声明。
 - `lambda`：**只允许作为 `define-fun` 的 RHS**。不存在用户可见的 lambda 值，不逃逸、不捕获自由变量。
-- `set!`：左值必须是显式类型的变量，`expr` 类型必须等于 `τ`。
+- `set!`：左值必须是变量名、`field-ref` 或 `index-ref`；变量类型由声明决定，`expr` 类型必须等于声明类型。不再接受 `(set! (τ x) e)`。
 
 ### 3.1 糖
 
@@ -105,7 +105,7 @@
 ```
 
 - **类型名不占函数名命名空间**：`(τ name)` 只在**声明位置**是声明；表达式位置的 `(τ x)` 是普通两元素调用。
-- "是否声明位置"由 profile 的模块体/块定义区扫描判定，**不得**由宏的模式匹配判定（宏看不到上下文）。
+- "是否声明位置"由 profile 的模块体/块顶层扫描判定，**不得**由宏的模式匹配判定（宏看不到上下文）。
 - `(define (X ...) ...)`：第二个元素是 `(τ name)` 二元组即为变量定义，是 `(name (τ x) ...)` 即为函数定义；`τ` 必须是已声明的类型名，与类型名同名的函数定义必须报错。
 - `let` **不是** lambda 的糖：若它是 IIFE，body 必然引用外层帧槽，与"lambda 不得捕获自由变量"冲突。
 - 糖不得引入隐式转换。
@@ -113,12 +113,12 @@
 ### 3.2 控制与定值
 
 - `if`：`(if cond then else)`，三支必需；`type = join(then, else)`，两支类型必须一致。else-less 请用 `when`。
-- `when`：`(when cond body ...+)`，核心形式，不是宏；body 是块（至少一个 body），结果恒为 `unit`。
+- `when`：`(when cond body ...+)`，核心形式，不是宏；body 是块（至少一个 body），结果恒为 `void`。
 - `while`：`(while cond body ...)`，`cond` 必须是 `bool`。
 - `return`：从**最内层 `define-fun`** 返回；`if`/`when`/`begin`/`while` 不捕获它。
 - `trap`：不可恢复错误，类型 `never`；实现见 `04 §7.5`。
 - 定值检查：任何变量在读取前，必须在所有控制流路径上已由 `init` 或 `set!` 初始化。
-- `unit` 是无值类型（`when`/`set!`/`while`/`memcpy` 等语句类形式的结果）：不能存储、不能作操作数。
+- `void` 是无值类型（类似 C 的 `void`，不是 Racket 的 `#<void>` 值；`when`/`set!`/`while`/`memcpy` 等语句类形式的结果）：不能存储、不能作操作数。
 - `never` 吸收：`join(τ, never) = τ`；`begin` 的非末项为 `never` 时其后不可达但仍须类型正确；函数体为 `never` 时与声明返回类型无关。
 
 ---
@@ -204,7 +204,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
   - `(inout io-var asm-var)`：双向。
 - `in` / `out` / `inout` 只写 rt 变量名；vreg 类型从该变量的声明类型推断，不重复写 `(τ x)`。
 - `in` / `out` / `inout` 可以引用局部变量，也可以引用本模块全局 / `require` 导入的变量 / `layout-bind` 变量；全局访问在 lower 时变成 asm 前 load、asm 后 store。
-- asm **不提供 `la`**：取地址用 rt 的 `&`、`image-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
+- asm **不提供 `la`**：取地址用 rt 的 `&`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
 - asm 属于一个 BIR 基本块；解析器只解析 `bind` / `effects`，指令保持原样，不为指令做地址/名字解析。
 - `in` / `out` 是**操作数约束**，不是 asm 的局部变量：rt 变量与 vreg 可以复用同一个物理寄存器；asm 是所在基本块的一部分，不是单独的作用域。
 - 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7/t4/t5`，跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 vreg 固定到同一寄存器，边界 load/store 可省略。未着色/`value`/聚合/取址槽仍走帧内 load/store。

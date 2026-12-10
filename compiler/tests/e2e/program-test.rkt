@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; e2e：多模块 + image-map；app -> lib，UART 地址来自 (image-addr uart)。
+;; e2e：多模块 + layout；app -> lib，UART 地址来自 (layout-addr uart)。
 ;; 串口输出 'H' 'C' '\n'。
 
 (require rackunit

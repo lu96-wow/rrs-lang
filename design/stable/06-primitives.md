@@ -30,8 +30,8 @@ shl shr sar                        : (τ, b64) → τ
 land lor : (bool, bool) → bool      lnot : (bool) → bool
 ;; 内存
 load  : (size, ptr, off) → τ        ; size ∈ {1,2,4,8} 决定 τ
-store : (size, ptr, off, τ) → unit
-memset/memcpy : (ptr, …, b64) → unit
+store : (size, ptr, off, τ) → void
+memset/memcpy : (ptr, …, b64) → void
 ptr-add/ptr-sub : (ptr, b64) → ptr   ptr-diff : (ptr, ptr) → s64
 ptr-null : () → ptr                  ptr-null? : (ptr) → bool
 ;; struct / array / 地址
@@ -71,8 +71,8 @@ equal?                                               : (value, value) → bool  
 ```
 cons      : (value, value) → pair            A
 car cdr   : (pair) → value                   E（非 pair）
-set-car!  : (pair, value) → unit             E（非 pair / immutable）
-set-cdr!  : (pair, value) → unit             E
+set-car!  : (pair, value) → void             E（非 pair / immutable）
+set-cdr!  : (pair, value) → void             E
 list?     : (value) → bool                   不分配
 length    : (list) → fixnum                  E
 list-ref  : (list, fixnum) → value           E
@@ -142,8 +142,8 @@ symbol?   symbol->string   string->symbol   symbol=?     ; 符号表在运行时
 make-vector    : (fixnum [, value]) → vector        A         E（负长度）
 vector-length  : (vector) → fixnum
 vector-ref     : (vector, fixnum) → value           E（越界）
-vector-set!    : (vector, fixnum, value) → unit     E（越界 / immutable）
-vector-fill!   : (vector, value) → unit             E（immutable）
+vector-set!    : (vector, fixnum, value) → void     E（越界 / immutable）
+vector-fill!   : (vector, value) → void             E（immutable）
 vector->list list->vector : ↔                       A
 ```
 
@@ -154,7 +154,7 @@ vector->list list->vector : ↔                       A
 ```
 make-bytevector : (fixnum [, fixnum]) → bytevector  A
 bytevector-length bytevector-u8-ref : (…, …) → fixnum
-bytevector-u8-set! : (bytevector, fixnum, fixnum) → unit     E
+bytevector-u8-set! : (bytevector, fixnum, fixnum) → void     E
 bytevector=? : (bytevector, bytevector) → bool
 ```
 
@@ -163,7 +163,7 @@ bytevector=? : (bytevector, bytevector) → bool
 ```
 box : (value) → box        A
 unbox : (box) → value      E
-set-box! : (box, value) → unit   E
+set-box! : (box, value) → void   E
 ```
 
 box 是**可变位置**：`set-box!` 原地写（**M9**），不 COW。
@@ -203,9 +203,9 @@ values               : (value) → value                ; v1 仅单值
 
 ```
 error : (string) → never          ; v1 等同 trap（策略见 06 的 B2）
-write-char   : (char) → unit
-write-string : (string) → unit
-newline      : () → unit
+write-char   : (char) → void
+write-string : (string) → void
+newline      : () → void
 ```
 
 `write` / `display` 是 prelude 代码（需要类型分派），不是原语。I/O 由 rt 的 `syscall` 落地。

@@ -53,7 +53,7 @@
 
 ### 约束
 
-- **hash 只是索引**：规范身份仍是 `label-chain`；`type`/`module-symbol` 不存 hash；`image-layout` 不序列化 hash。
+- **hash 只是索引**：规范身份仍是 `label-chain`；`type`/`module-symbol` 不存 hash；`layout` 不序列化 hash。
 - **不得遍历 hash 生成输出**：顺序一律来自声明顺序、module 拓扑序或显式排序（**S10/L3**）。
 - `label-index` 可从声明重建，不进入纯数据契约。
 - 新增 **MO10**。

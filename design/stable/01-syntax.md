@@ -256,7 +256,7 @@ if  begin  lambda  set!
 
 ### 8.1 `module`
 
-1. 要求 `context = 'top`；读取 `path`（符号，不解析）与 `lang`（`rt`、`scheme` 或 `image-map`，未知 profile 报错）。`image-map` 是编译期 profile，见 `11 §2`；它只被展开，不进入 parse。
+1. 要求 `context = 'top`；读取 `path`（符号，不解析）与 `lang`（`rt`、`scheme` 或 `layout`，未知 profile 报错）。`layout` 是编译期 profile，见 `11 §2`；它只被展开，不进入 parse。
 2. 运行期 module 先按 `12 §2.1` 建依赖图：`require` 必须是字面顶层形式，provider 先展开；循环/未知 path 报错。
 3. `msc ← new-scope('module')`；对 `body ...` 整棵树 `add-scope(msc)`。
 4. `ctx' = ctx[context := 'module, module := (module-ctx path msc)]`。
@@ -267,7 +267,7 @@ if  begin  lambda  set!
 - 模块体内不得再出现 `module`（v1 不支持嵌套）。
 - `lang` 只选择 profile，不存在 language 提供的模块体协议。
 - `provide`/`require`/`layout-bind`/`override` 是模块协议形式，不是表达式 core form；`provide`/`require`/`override` 必须在模块顶层可静态识别（允许标准 `define/override` / `define-syntax/override` 糖），`layout-bind` 在展开后顶层。冲突项只有被 `override` 包住才允许替换（**MO11**）。
-- `image-map` profile 的 `region`/`place`/`symbol` 是 profile 专属 core form，参数不递归展开；它们不属于 `scheme` 的 13 个 core form（**S9**）。该 module 由 `11` 的 image-map 层消费，不产生 `core-expr`。
+- `layout` profile 的 `region`/`place`/`symbol` 是 profile 专属 core form，参数不递归展开；它们不属于 `scheme` 的 13 个 core form（**S9**）。该 module 由 `11` 的 layout 层消费，不产生 `core-expr`。
 
 ---
 
@@ -276,7 +276,7 @@ if  begin  lambda  set!
 ### 9.1 展开后语法
 
 ```
-unit := (module path lang form ...)
+program := (module path lang form ...)
 form := (#%define-values (id) expr) | (#%define-syntaxes (id ...) expr)
       | (begin-for-syntax form ...) | expr
 ;; provide / require / layout-bind / override 已在模块展开期消费，不进入 form**；

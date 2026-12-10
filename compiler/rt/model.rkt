@@ -22,7 +22,7 @@
          (struct-out asm-expr)
          (struct-out trap-expr)
          (struct-out var-ref-expr)
-         (struct-out unit-expr)
+         (struct-out void-expr)
          (struct-out literal-expr)
          (struct-out field-ref-expr)
          (struct-out index-ref-expr)
@@ -57,7 +57,7 @@
 (struct asm-expr (type bind effects instrs) #:transparent)
 (struct trap-expr (type code) #:transparent)
 (struct var-ref-expr (type key) #:transparent)
-(struct unit-expr (type) #:transparent)
+(struct void-expr (type) #:transparent)
 (struct literal-expr (type datum) #:transparent)
 (struct field-ref-expr (type base struct field addr?) #:transparent)
 (struct index-ref-expr (type base elem-type index addr?) #:transparent)
@@ -77,7 +77,7 @@
     [(asm-expr? e) (asm-expr-type e)]
     [(trap-expr? e) (trap-expr-type e)]
     [(var-ref-expr? e) (var-ref-expr-type e)]
-    [(unit-expr? e) (unit-expr-type e)]
+    [(void-expr? e) (void-expr-type e)]
     [(literal-expr? e) (literal-expr-type e)]
     [(field-ref-expr? e) (field-ref-expr-type e)]
     [(index-ref-expr? e) (index-ref-expr-type e)]
@@ -98,7 +98,7 @@
     [(asm-expr? e) (struct-copy asm-expr e [type t])]
     [(trap-expr? e) (struct-copy trap-expr e [type t])]
     [(var-ref-expr? e) (struct-copy var-ref-expr e [type t])]
-    [(unit-expr? e) (struct-copy unit-expr e [type t])]
+    [(void-expr? e) (struct-copy void-expr e [type t])]
     [(literal-expr? e) (struct-copy literal-expr e [type t])]
     [(field-ref-expr? e) (struct-copy field-ref-expr e [type t])]
     [(index-ref-expr? e) (struct-copy index-ref-expr e [type t])]

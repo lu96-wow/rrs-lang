@@ -41,29 +41,56 @@
 (check-exn exn:fail?
            (lambda () (check-src "(module m rt (define-fun f () s64 (return #t)))")))
 
-;; unit 函数不能返回值
+;; void 函数不能返回值
 (check-exn exn:fail?
-           (lambda () (check-src "(module m rt (define-fun f () unit (return 1)))")))
+           (lambda () (check-src "(module m rt (define-fun f () void (return 1)))")))
 
-;; when 是 unit；body 独立检查，不会把 + 和字面量统一成 unit
+;; when 是 void；body 独立检查，不会把 + 和字面量统一成 void
 (check-equal?
- (let* ([m (check-src "(module m rt (define-fun f ((bool c)) unit (when c (+ 1 2))))")]
+ (let* ([m (check-src "(module m rt (define-fun f ((bool c)) void (when c (+ 1 2))))")]
         [w (car (begin-expr-exprs (define-fun-expr-body (car (rt-module-defs m)))))])
    (list (int-type-name (expr-type w))
          (int-type-name (expr-type (car (when-expr-body w))))))
- '("unit" "s64"))
+ '("void" "s64"))
+
+;; 块顶层声明前允许写；initializer 仍在声明位置按源码顺序执行
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () s64
+     (begin
+       (set! x 1)
+       (define-var (s64 x) 2)
+       (return x))))"))
+
+;; 块顶层 define-var 可与表达式交错
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () s64
+     (begin
+       (define-var (s64 x) 1)
+       (set! x (+ x 1))
+       (define-var (s64 y) x)
+       (return y))))"))
+
+;; let initializer 写后面的 let 绑定：槽按需分配，initializer 顺序不变
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () s64
+     (let (((s64 a) (begin (set! b 1) 2))
+           ((s64 b) 2))
+       (return b))))"))
 
 ;; if 不再允许省略 else
 (check-exn exn:fail?
            (lambda ()
              (check-src "(module m rt (define-fun f ((bool c)) s64 (if c 1) (return 0)))")))
 
-;; 显式 if 两支类型必须一致：unit 不吸收非 unit
+;; 显式 if 两支类型必须一致：void 不吸收非 void
 (check-exn exn:fail?
            (lambda ()
              (check-src "(module m rt
                (define-fun f ((bool c) (s64 x)) s64
-                 (if c 1 (set! (s64 x) 2))
+                 (if c 1 (set! x 2))
                  (return x)))")))
 
 ;; if 两支 join；各自返回 different 类型
@@ -136,7 +163,7 @@
              (check-src "(module m rt
                (define-fun f ((bool c)) s64
                  (define-var (s64 y))
-                 (while c (set! (s64 y) 1))
+                 (while c (set! y 1))
                  (return y)))")))
 
 ;; 循环前已定值则可以用
@@ -144,7 +171,7 @@
  (check-src "(module m rt
    (define-fun f ((bool c)) s64
      (define-var (s64 y) 0)
-     (while c (set! (s64 y) 1))
+     (while c (set! y 1))
      (return y)))"))
 
 ;; 定值：when 只在 true 分支赋值，之后不成立
@@ -153,14 +180,14 @@
              (check-src "(module m rt
                (define-fun f ((bool c)) s64
                  (define-var (s64 x))
-                 (when c (set! (s64 x) 1))
+                 (when c (set! x 1))
                  (return x)))")))
 ;; 定值：if 两支都赋值才行
 (check-not-false
  (check-src "(module m rt
    (define-fun f ((bool c)) s64
      (define-var (s64 x))
-     (if c (set! (s64 x) 1) (set! (s64 x) 2))
+     (if c (set! x 1) (set! x 2))
      (return x)))"))
 
 ;; 全局变量不进定值检查
@@ -188,7 +215,7 @@
 (check-exn exn:fail?
            (lambda ()
              (check-src "(module m rt
-               (define-fun f ((ptr p)) unit
+               (define-fun f ((ptr p)) void
                  (store b64 p 0 #t)
                  (return)))")))
 

@@ -16,7 +16,7 @@
  type->string
  type-value?
  type-raw?
- type-unit?
+ type-void?
  type-never?
  type-bool?
  type-ptr?
@@ -30,7 +30,7 @@
  make-struct-type
  make-array-type
  mk-int-type
- ptr-type bool-type val-type unit-type never-type
+ ptr-type bool-type val-type void-type never-type
  int-type-by-name
  (struct-out type-env)
  make-type-env
@@ -61,7 +61,7 @@
 (define ptr-type   (builtin-type 'ptr 'scalar 8 8 'raw '(scalar ptr)))
 (define bool-type  (builtin-type 'bool 'scalar 1 1 'raw '(scalar bool)))
 (define val-type   (builtin-type 'val 'value 8 8 'value '(value)))
-(define unit-type  (builtin-type 'unit 'unit #f #f 'raw '(unit)))
+(define void-type  (builtin-type 'void 'void #f #f 'raw '(void)))
 (define never-type (builtin-type 'never 'never #f #f 'raw '(never)))
 
 (define int-type-names '(b8 b16 b32 b64 s8 s16 s32 s64))
@@ -86,7 +86,7 @@
 (define (type-ptr? t)  (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar ptr))))
 (define (type-scalar? t) (and (type? t) (eq? (type-kind t) 'scalar)))
 (define (type-value? t) (and (type? t) (eq? (type-kind t) 'value)))
-(define (type-unit? t)  (and (type? t) (eq? (type-kind t) 'unit)))
+(define (type-void? t)  (and (type? t) (eq? (type-kind t) 'void)))
 (define (type-never? t) (and (type? t) (eq? (type-kind t) 'never)))
 (define (type-struct? t) (and (type? t) (eq? (type-kind t) 'struct)))
 (define (type-array? t)  (and (type? t) (eq? (type-kind t) 'array)))
@@ -112,7 +112,7 @@
     [(type-ptr? t) "ptr"]
     [(type-bool? t) "bool"]
     [(type-value? t) "val"]
-    [(type-unit? t) "unit"]
+    [(type-void? t) "void"]
     [(type-never? t) "never"]
     [(type-struct? t)
      (define ls (label-chain-labels (type-labels t)))
@@ -147,8 +147,8 @@
 (define (make-type-env)
   (define h (make-hash))
   (for ([t (list b8-type b16-type b32-type b64-type s8-type s16-type s32-type s64-type
-                  ptr-type bool-type val-type unit-type never-type)]
-        [n '(b8 b16 b32 b64 s8 s16 s32 s64 ptr bool val unit never)])
+                  ptr-type bool-type val-type void-type never-type)]
+        [n '(b8 b16 b32 b64 s8 s16 s32 s64 ptr bool val void never)])
     (hash-set! h n t))
   (type-env h))
 

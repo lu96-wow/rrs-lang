@@ -15,7 +15,7 @@
 (check-true (hash-has-key? ctx-lower 'bir))
 (check-false (hash-has-key? ctx-lower 'image))
 
-;; stage 视图只用于看前端中间产物；完整流程（含 runtime/、image-map）走 compile-rt-source
+;; stage 视图只用于看前端中间产物；完整流程（含 runtime/、layout）走 compile-rt-source
 (define full (compile-rt-source src))
 (check-true (bytes? (rt-compilation-image full)))
 (check-equal? (rt-compilation-entry full) #x80000000)

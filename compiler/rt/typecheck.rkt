@@ -43,7 +43,7 @@
     (for/list ([d (rt-module-defs m)])
       (cond
         [(define-var-expr? d)
-         (define ctx (tctx (hash-copy globals) funs unit-type (box '()) (make-hash)))
+         (define ctx (tctx (hash-copy globals) funs void-type (box '()) (make-hash)))
          (define init (and (define-var-expr-init d) (check-expr ctx (define-var-expr-init d))))
          (default-ivars! ctx)
          (struct-copy define-var-expr d [init init])]
@@ -108,12 +108,16 @@
 ;; 语句
 
 (define (check-stmts ctx exprs)
+  ;; 0011 §4.3：块顶层 define-var 名字先进入类型环境；
+  ;; initializer / 表达式仍按源码顺序检查，读取未初始化由 core CFG 报错。
+  (for ([e (in-list exprs)] #:when (define-var-expr? e))
+    (hash-set! (tctx-keys ctx) (define-var-expr-key e) (define-var-expr-type e)))
   (cond
-    [(null? exprs) (list (unit-expr unit-type))]
+    [(null? exprs) (list (void-expr void-type))]
     [else (map (lambda (e) (check-expr ctx e)) exprs)]))
 
 (define (seq-type checked)
-  (if (null? checked) unit-type (expr-type (last checked))))
+  (if (null? checked) void-type (expr-type (last checked))))
 
 ;; ---------------------------------------------------------------------------
 ;; 表达式
@@ -124,14 +128,14 @@
      (cond
        [(exact-integer? (literal-expr-datum e)) (struct-copy literal-expr e [type (fresh-int ctx)])]
        [(boolean? (literal-expr-datum e)) (struct-copy literal-expr e [type bool-type])]
-       [(and (pair? (literal-expr-datum e)) (eq? (car (literal-expr-datum e)) 'image-ref))
+       [(and (pair? (literal-expr-datum e)) (eq? (car (literal-expr-datum e)) 'layout-ref))
         (struct-copy literal-expr e [type (int-type-by-name 'b64)])]
        [else (errorf "unsupported literal: ~a" (literal-expr-datum e))])]
     [(var-ref-expr? e)
      (define k (var-ref-expr-key e))
      (define t (hash-ref (tctx-keys ctx) k (lambda () (errorf "unbound key: ~a" k))))
      (struct-copy var-ref-expr e [type t])]
-    [(unit-expr? e) (struct-copy unit-expr e [type unit-type])]
+    [(void-expr? e) (struct-copy void-expr e [type void-type])]
     [(define-var-expr? e)
      (hash-set! (tctx-locals ctx) (define-var-expr-key e) #t)
      (define declared (define-var-expr-type e))
@@ -143,7 +147,7 @@
      (define tgt (check-lvalue ctx (assign-expr-target e)))
      (define rhs (check-expr ctx (assign-expr-rhs e)))
      (unify! ctx (expr-type tgt) (expr-type rhs) "assignment")
-     (assign-expr unit-type tgt rhs)]
+     (assign-expr void-type tgt rhs)]
     [(if-expr? e)
      (define test (check-expr ctx (if-expr-test e)))
      (expect! ctx (expr-type test) type-bool? "if test")
@@ -153,11 +157,11 @@
     [(when-expr? e)
      (define test (check-expr ctx (when-expr-test e)))
      (expect! ctx (expr-type test) type-bool? "when test")
-     (when-expr unit-type test (check-stmts ctx (when-expr-body e)))]
+     (when-expr void-type test (check-stmts ctx (when-expr-body e)))]
     [(while-expr? e)
      (define test (check-expr ctx (while-expr-test e)))
      (expect! ctx (expr-type test) type-bool? "while test")
-     (while-expr unit-type test (check-stmts ctx (while-expr-body e)))]
+     (while-expr void-type test (check-stmts ctx (while-expr-body e)))]
     [(begin-expr? e)
      (define checked (check-stmts ctx (begin-expr-exprs e)))
      (begin-expr (seq-type checked) checked)]
@@ -166,13 +170,13 @@
      (cond
        [(return-expr-value e)
         (define v (check-expr ctx (return-expr-value e)))
-        (when (type-unit? (ivar-resolved ret))
-          (errorf "a function returning unit cannot return a value"))
+        (when (type-void? (ivar-resolved ret))
+          (errorf "a function returning void cannot return a value"))
         (unify! ctx ret (expr-type v) "return")
         (return-expr ret v)]
        [else
-        (unless (type-unit? (ivar-resolved ret))
-          (errorf "unit return in a function returning ~a" (type->string (ivar-resolved ret))))
+        (unless (type-void? (ivar-resolved ret))
+          (errorf "return without a value in a function returning ~a" (type->string (ivar-resolved ret))))
         (return-expr ret #f)])]
     [(call-expr? e)
      (define k (call-expr-target e))
@@ -219,9 +223,9 @@
     [(type-never? ra) rb]
     [(type-never? rb) ra]
     [(type-equal? ra rb) ra]
-    ;; IntVar 只表示整数类型，不能与 unit 统一；显式 if 的两支必须是同一类型。
-    [(type-unit? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
-    [(type-unit? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
+    ;; IntVar 只表示整数类型，不能与 void 统一；显式 if 的两支必须是同一类型。
+    [(type-void? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
+    [(type-void? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [(and (ivar? ra) (ivar? rb)) (unify! ctx ra rb what)]
     [(ivar? ra) (unify! ctx ra rb what)]
     [(ivar? rb) (unify! ctx rb ra what)]
@@ -239,7 +243,7 @@
 
 (define (check-asm e)
   (define out (findf (lambda (b) (memq (cadr b) '(out inout))) (asm-expr-bind e)))
-  (asm-expr (if out (cadddr out) unit-type) (asm-expr-bind e) (asm-expr-effects e)
+  (asm-expr (if out (cadddr out) void-type) (asm-expr-bind e) (asm-expr-effects e)
             (asm-expr-instrs e)))
 
 ;; ---------------------------------------------------------------------------
@@ -356,6 +360,6 @@
      (unify! ctx (int-type-by-name 'b64) (expr-type off) "store offset")
      (define v (check-expr ctx (cadddr rands)))
      (unify! ctx target (expr-type v) "store value")
-     (prim-app-expr unit-type prim (list target p off v))]
+     (prim-app-expr void-type prim (list target p off v))]
     [else (errorf "unknown primitive: ~a" prim)]))
 

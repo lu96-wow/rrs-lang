@@ -10,7 +10,7 @@ emit-image         build               -> 段字节 + flat 镜像
 ```
 
 `emit-image` / `emit-program` 共用 `build-program`。`ordered-sections` 双向校验
-`image-layout` 与 `collect-sections` 的 section 集合：既不允许 image 放了没有内容的
+`layout` 与 `collect-sections` 的 section 集合：既不允许 image 放了没有内容的
 section，也不允许 collected section 没被 image 放置（**E7**）。
 
 `measure` 与 `emit` 用**同一份** section 内容，所以尺寸不会漂移；地址常量用固定 16B 的
@@ -24,7 +24,7 @@ label（`(app text)`），其它 section 的第一项是 `(label …)`；`labels
 
 ## 镜像
 
-段 = `image-layout` 的 region：
+段 = `layout` 的 region：
 
 | region | segment kind |
 |---|---|
@@ -32,7 +32,7 @@ label（`(app text)`），其它 section 的第一项是 `(label …)`；`labels
 | `rodata` / `data` | `data` |
 | `bss` | `hole`（不产字节，QEMU 里是 RAM） |
 
-section 按 `image-layout` 的 section 顺序紧排，`place` 规则把 section 头/所有 label
+section 按 `layout` 的 section 顺序紧排，`place` 规则把 section 头/所有 label
 放进对应 region 的段。`build->flat-image` 把有字节的段按 `start` 拷进一个 buffer。
 
 ## 已实现

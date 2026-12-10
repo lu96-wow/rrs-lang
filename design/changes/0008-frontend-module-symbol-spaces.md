@@ -48,7 +48,7 @@
 ## 未解决
 
 - module graph、`provide` / `require`、module-signature、label-index。
-- `layout-bind`、image-map link。
+- `layout-bind`、layout link。
 - 宏绑定目前仍在 phase 0；`12` 的“宏在 phase 1”是后续细化（需要 `resolve` 的 phase 语义与导入宏的 phase-1 安装）。
 - `type` space 尚未产生任何绑定（`rt` / `struct` 未实现）。
 - module-symbol 的 `type` 目前只区分 `value-type`/`macro-type`；`type.info` 暂用 symbol，`rt` 的 τ 类型、过程签名与 kind-specific info struct 待 08/12。

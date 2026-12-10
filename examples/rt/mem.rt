@@ -4,7 +4,7 @@
 
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  (define-fun main () unit
+  (define-fun main () void
     (define-var ((array b8 3) src))
     (define-var ((array b8 3) dst))
     (set! (index-ref (& src) (array b8 3) 0) (truncate b8 65))

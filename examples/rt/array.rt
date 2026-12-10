@@ -3,7 +3,7 @@
 
   (define-var ((array b8 3) buf))
 
-  (define-fun main () unit
+  (define-fun main () void
     (set! (index-ref (& buf) (array b8 3) 0) (truncate b8 97))
     (set! (index-ref (& buf) (array b8 3) 1) (truncate b8 98))
     (set! (index-ref (& buf) (array b8 3) 2) (truncate b8 99))
@@ -11,5 +11,5 @@
       (while (< i 3)
         (set! (field-ref (b64->ptr #x10000000) Uart thr)
               (index-ref (& buf) (array b8 3) (truncate b64 i)))
-        (set! (s64 i) (+ i 1)))
+        (set! i (+ i 1)))
       (return))))

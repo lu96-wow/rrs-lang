@@ -33,7 +33,7 @@
 | `08-pipeline.md` | `rt` 的 core-expr、类型检查、槽分类、**BIR**、lowering |
 | `09-host.md` | 符号、无重定位、镜像布局、初始化顺序、运行时状态全局 |
 | `10-multi-runtime.md` | **多运行时模型**：一实例一地址空间、实例内单线程、GC 每实例独立、实例可终止 |
-| `11-image-map.md` | **映像布局模块**：`region`/`place`/`symbol`、`layout-bind`、静态地址常量、纯数据 link 层 |
+| `11-layout.md` | **映像布局模块**：`region`/`place`/`symbol`、`layout-bind`、静态地址常量、纯数据 link 层 |
 | `12-modules.md` | **模块系统**：type struct、label chain、module symbol、provide/require、value/type/macro 命名空间、`layout-bind` |
 | `13-backend.md` | **后端**：分工（前端自布局）、固定寄存器、帧寻址、BIR→native、代码/数据布局、与 `riscv-compiler` 的度量→link→编码顺序、v1 脚手架 |
 | `14-engineering.md` | **工程结构**：目录边界（表示消失的边界）、层间契约、依赖 DAG 与架构测试、测试分层、迁移顺序 |
@@ -88,7 +88,7 @@
                    expander  parse       08
 ```
 
-BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ image-map link → `bind-labels` → `encode` → 镜像。
+BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout link → `bind-labels` → `encode` → 镜像。
 **度量先于 link，编码晚于 link**（**E8**）。
 
 | 阶段 | 输入 → 输出 | scope | key | 类型 | 槽类别 |
@@ -97,9 +97,9 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ image-
 | module graph | module syntax → 依赖图 / topo 序 | — | — | — | — |
 | module expand | syntax + imports → module（含 exports/layout-bind） | 有 | module symbol | — | — |
 | expander | syntax → syntax | 有 | — | — | — |
-| image-map elaborate | module syntax → image-spec | — | 布局符号 | — | — |
+| layout elaborate | module syntax → layout-plan | — | 布局符号 | — | — |
 | parse | syntax → core-expr | **消失** | 有（module symbol / local key） | — | — |
-| image-map link | image-spec × section 大小 × layout-bindings → image-layout | — | 布局符号 | — | — |
+| layout link | layout-plan × section 大小 × layout-bindings → layout | — | 布局符号 | — | — |
 | static / typecheck | core-expr → core-expr | — | 有 | `rt` 有 | — |
 | 槽分类 | core-expr → core-expr（填 `layout`） | — | 有 | — | **有** |
 | lower | core-expr → BIR | — | 有 | — | 有（槽偏移） |
@@ -108,9 +108,9 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ image-
 
 两条硬边界：**scope 在 parse 后消失**，**语法在 lower 后消失**。
 
-模块系统（`12`）在 expander 之前/周围运行：`require` 建立依赖图并安装导入，`provide` 生成导出签名；`layout-bind` 记录到 image-map link。`module symbol` 是模块级 key，`label chain` 是链接器键。
+模块系统（`12`）在 expander 之前/周围运行：`require` 建立依赖图并安装导入，`provide` 生成导出签名；`layout-bind` 记录到 layout link。`module symbol` 是模块级 key，`label chain` 是链接器键。
 
-`image-map` 是 expander 之后的独立层（`11`）：它消费展开后的声明，不进入 parse，不产生运行期 code/data。`image-ref` 常量在 link 后以字面量进入后续阶段。
+`layout` 是 expander 之后的独立层（`11`）：它消费展开后的声明，不进入 parse，不产生运行期 code/data。`layout-ref` 常量在 link 后以字面量进入后续阶段。
 
 | 词 | 含义 |
 |---|---|
@@ -233,38 +233,38 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ image-
 | MO6 | 同一本地名 + 同一 space 导入自不同 module symbol，或导入与本地定义同名同 space ⇒ 错误；不同 space 可同名；导出名在同一 space 冲突 ⇒ 错误。冲突只能由 `override` 显式替换，不得静默 last-wins |
 | MO7 | `layout-bind` 只接受当前 module 自己定义的 value/procedure；目标必须是显式布局符号；一对一；kind/flags/size/align 必须匹配；不参与 provide/require |
 | MO8 | `provide`/`require`/`layout-bind`/type/macro 绑定都是编译期擦除；不生成运行期模块表、动态加载或重定位 |
-| MO9 | v1 的 `require` 只允许同 profile；image-map 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
-| MO10 | `label-index` 是嵌套 hash/trie，仅用于查询；规范身份是 `label-chain`；不得遍历 hash 生成输出；hash 不进入 `type`/`module-symbol`/`image-layout`，可从声明重建 |
+| MO9 | v1 的 `require` 只允许同 profile；layout 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
+| MO10 | `label-index` 是嵌套 hash/trie，仅用于查询；规范身份是 `label-chain`；不得遍历 hash 生成输出；hash 不进入 `type`/`module-symbol`/`layout`，可从声明重建 |
 | MO11 | 显式覆盖：只有 `(override <binding-form>)` 可以替换同 phase/space/local name/scope set 的冲突项；不得隐式 last-wins；override 不影响 S3 的词法遮蔽与跨 space 共存 |
 
 ### 布局（`11`）
 
 | ID | 不变量 |
 |---|---|
-| L1 | 一个程序**恰好一个** image-map module；所有实例共享同一 VA 模板；`data`/`bss` 的 VA 每实例相同、物理页私有；不存在 per-instance 编译期布局 |
-| L2 | image-map 是编译期层：不生成运行期 code/data/对象，不进入 `core-expr`/BIR；link 后 map module 被移除，`image-ref` 无运行期表示 |
+| L1 | 一个程序**恰好一个** layout module；所有实例共享同一 VA 模板；`data`/`bss` 的 VA 每实例相同、物理页私有；不存在 per-instance 编译期布局 |
+| L2 | layout 是编译期层：不生成运行期 code/data/对象，不进入 `core-expr`/BIR；link 后 layout module 被移除，`layout-ref` 无运行期表示 |
 | L3 | 确定性：相同展开结果 + 相同 section 大小 ⇒ 相同地址；顺序只看源码声明/module/placement 顺序，不看 hash 遍历 |
 | L4 | 无重定位：所有布局符号在 link 时解析为绝对常量；不产生运行期重定位；镜像区域（`text`/`rodata`/`data`/`bss`）整体满足 **R2** 的 ±2 GiB 约束；`(at ...)` 符号可在此范围外，但只能通过绝对地址材料访问 |
 | L5 | 区域与对象不重叠：region 范围互不重叠；section/symbol 在所属 region 内且互不重叠；显式 `size` 不被超出 |
 | L6 | 对齐：所有 align 是 2 的幂；region 基址按 region align 对齐；section/symbol 按 `max(声明 align, 自然 align)` 对齐 |
 | L7 | 段归属：每个 `(module, section)` 至多一个 `place`；未显式 place 的 section 在全部显式声明之后按 module 源码顺序进入同名默认 region；`text`/`rodata` 只读共享，`data`/`bss` 每 module 独立 |
-| L8 | 符号封闭：所有 `image-ref` 在 link 后必须解析；布局符号唯一；`mexpr` 无前向引用；未解析标记不得进入 static/lower；`rt` typecheck 只允许把标记当类型已知的占位符 |
+| L8 | 符号封闭：所有 `layout-ref` 在 link 后必须解析；布局符号唯一；`mexpr` 无前向引用；未解析标记不得进入 static/lower；`rt` typecheck 只允许把标记当类型已知的占位符 |
 | L9 | 错误不可回退：越界、重叠、未知符号、size 不足、align 非法、flags 冲突都是编译错误；不得静默截断或退回默认地址 |
-| L10 | 阶段隔离：image-map module 只能包含宏定义与 map 声明；不能定义运行期值、捕获闭包、发射代码；`mexpr` 不执行 Scheme、不分配、不触碰 GC 值 |
+| L10 | 阶段隔离：layout module 只能包含宏定义与布局声明；不能定义运行期值、捕获闭包、发射代码；`mexpr` 不执行 Scheme、不分配、不触碰 GC 值 |
 | L11 | 绑定唯一：`layout-bind` 把一个 `module-symbol` 至多绑定到一个布局符号，一个布局符号至多接受一个 `module-symbol`；目标必须是显式 `symbol`；kind/flags/size/align 必须匹配；绑定后的定义不再计入普通 section |
-| L12 | 纯数据：`image-layout` 的规范形式只含 symbol/integer/boolean/list，不含 syntax/closure/AST/编译期对象；`type`/`module-symbol` 先经 `->datum` 序列化；`image-layout->datum` 可确定性序列化并往返 |
+| L12 | 纯数据：`layout` 的规范形式只含 symbol/integer/boolean/list，不含 syntax/closure/AST/编译期对象；`type`/`module-symbol` 先经 `->datum` 序列化；`layout->datum` 可确定性序列化并往返 |
 
 ### 后端与发射（`13`）
 
 | ID | 不变量 |
 |---|---|
 | E1 | 两个 profile 共用同一条 BIR→native 与 code 发射路径，不按 profile 分叉 |
-| E2 | 相同 BIR + 相同 `image-layout` ⇒ 相同指令序列、label 表与字节；顺序只看模块拓扑序 × 源码序 × 区内首次使用序 |
+| E2 | 相同 BIR + 相同 `layout` ⇒ 相同指令序列、label 表与字节；顺序只看模块拓扑序 × 源码序 × 区内首次使用序 |
 | E3 | 选择器不分配 `s7`–`s11`/`sp`/`ra`；`asm` 的 `fixed-reg` 与固定寄存器表一致，冲突即编译错误 |
 | E4 | 帧访问只经 `sfp`（`s11`）+ `la-frame`，不经 `sp` |
 | E5 | 绝对地址只以 `li`、`la-pcrel` 结果、数据项 `(value 8 …)` 出现；无运行期重定位 |
 | E6 | 需要代码内位置的地址一律给该位置一个 label，用 `la-pcrel` 取；`resume-addr` 与 label 同源（等价于 `code-desc.entry + offset`） |
-| E7 | `image-layout` 是段与地址的唯一真值来源；`layout-spec` 只是它的投影 |
+| E7 | `layout` 是段与地址的唯一真值来源；`layout-spec` 只是它的投影 |
 | E8 | 度量先于 link、编码晚于 link；`bind-labels` 之后 code/data 尺寸冻结 |
 | E9 | 镜像只由段字节 + `link` 表 + 入口地址组成，不存在第三种真值来源 |
 

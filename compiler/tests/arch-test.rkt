@@ -10,7 +10,7 @@
 ;;   bir      ← common rt scheme
 ;;   backend  ← common bir            （阶段 2 之前有一条已知债务）
 ;;   modules  ← common syntax
-;;   imagemap ← common syntax
+;;   layout ← common syntax
 ;;   driver   ← 任意
 ;;
 ;; 另外：backend 是唯一允许 require riscv-compiler 的层。
@@ -25,7 +25,7 @@
 (define-runtime-path here ".")
 (define compiler-root (simplify-path (path->complete-path (build-path here ".."))))
 
-(define layers '(common syntax scheme rt bir vasm backend modules imagemap driver))
+(define layers '(common syntax scheme rt bir vasm backend modules layout driver))
 
 (define allowed
   (hash 'common '()
@@ -34,9 +34,9 @@
         'rt '(common)
         'bir '(common rt scheme)
         'vasm '(common bir)
-        'backend '(common bir vasm imagemap)
+        'backend '(common bir vasm layout)
         'modules '(common syntax rt scheme)
-        'imagemap '(common)
+        'layout '(common)
         'driver layers))
 
 ;; 阶段 2（14 §6）之前的已知债务：backend 还需要 rt/model.rkt 里的
@@ -100,10 +100,10 @@
     (memq (layer-of (norm (build-path (path-only f) rel))) targets)))
 
 (check-false (layer-depends-on? 'backend '(driver modules))
-             "backend 不得依赖 driver/modules（image-layout 除外，14 §3）")
+             "backend 不得依赖 driver/modules（layout 除外，14 §3）")
 (check-false (layer-depends-on? 'rt '(backend))
              "rt 不得依赖 backend（编排在 driver）")
-(check-false (layer-depends-on? 'common '(syntax scheme rt bir backend modules imagemap driver))
+(check-false (layer-depends-on? 'common '(syntax scheme rt bir backend modules layout driver))
              "common 不得依赖任何其他层")
 
 (check-equal? internal-cross 0 "跨层 require 必须经对方 api.rkt（14 §1 P3）")

@@ -10,7 +10,7 @@
 ;;   racket compiler/tests/run.rkt --no-build unit  ; 不跑 raco make
 ;;
 ;; 类型：
-;;   unit         scheme / rt / modules / imagemap 的单元测试
+;;   unit         scheme / rt / modules / layout 的单元测试
 ;;   integration  driver 多模块编排
 ;;   arch         层间依赖 DAG
 ;;   e2e          QEMU 串口端到端（每个用例子进程独立、并行）
@@ -29,7 +29,7 @@
 
 ;; 路径相对 compiler/。
 (define group-paths
-  (hash 'unit '("tests/scheme" "tests/rt" "tests/modules" "tests/imagemap")
+  (hash 'unit '("tests/scheme" "tests/rt" "tests/modules" "tests/layout")
         'integration '("tests/driver")
         'arch '("tests/arch-test.rkt")
         'e2e '("tests/e2e")))

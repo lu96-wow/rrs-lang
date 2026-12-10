@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; 多模块 + image-map（14 §6 阶段 4）
+;; 多模块 + layout（14 §6 阶段 4）
 
 (require rackunit
          racket/list
@@ -8,7 +8,7 @@
          racket/runtime-path
          "../../driver/api.rkt"
          "../../modules/api.rkt"
-         "../../imagemap/api.rkt"
+         "../../layout/api.rkt"
          "../../common/api.rkt")
 
 (define-runtime-path app "../../../examples/rt/app.rt")
@@ -36,8 +36,8 @@
          (bir-module-codes (program-compilation-bir pc))))
 (check-true (ormap i-call? (bir-code-instrs main-code)))
 
-;; image-map：region 地址与 uart 符号
-(define layout (program-compilation-image-layout pc))
+;; layout：region 地址与 uart 符号
+(define layout (program-compilation-layout pc))
 (check-equal? (region-base (layout-region layout 'text)) #x80000000)
 (check-equal? (region-base (layout-region layout 'rodata)) #x80010000)
 (check-equal? (region-base (layout-region layout 'data)) #x80011000)
@@ -58,18 +58,18 @@
 (check-not-false (layout-section layout '(d boot) 'bss))
 ;; section 不重叠且顺序递增
 (define text-secs (filter (lambda (s) (eq? (section-kind s) 'text))
-                          (image-layout-sections layout)))
+                          (layout-sections layout)))
 (for ([a (in-list text-secs)] [b (in-list (cdr text-secs))])
   (check-true (<= (section-end a) (section-base b))))
 
-;; image-layout 的 section 地址与实际链接符号一致（section 头 label 被 place 过）
+;; layout 的 section 地址与实际链接符号一致（section 头 label 被 place 过）
 (define (link-addr pc chain)
   (define b (program-compilation-build pc))
   (define link (findf (lambda (x) (and (pair? x) (eq? (car x) 'link))) (cdr b)))
   (define rows (filter (lambda (e) (and (pair? e) (eq? (car e) 'symbol))) (cdr link)))
   (define hit (findf (lambda (e) (equal? (cadr e) chain)) rows))
   (and hit (caddr hit)))
-(for ([s (in-list (image-layout-sections layout))])
+(for ([s (in-list (layout-sections layout))])
   (define head (append (section-module s) (list (section-kind s))))
   (check-equal? (link-addr pc head) (section-base s)
                 (format "section ~a base" head)))
@@ -78,7 +78,7 @@
 (check-equal? (program-compilation-entry pc) #x80000000)
 (check-true (> (bytes-length (program-compilation-image pc)) 0))
 
-;; 缺 image-map 时 (image-addr …) 要报错
+;; 缺 layout 时 (layout-addr …) 要报错
 (check-exn exn:fail?
            (lambda ()
              (compile-program-files (list app lib) 'main)))
@@ -87,21 +87,21 @@
 (check-exn exn:fail?
            (lambda ()
              (compile-program
-              (list '(module a rt (require b) (define-fun fa () unit (return)))
-                    '(module b rt (require a) (define-fun fb () unit (return)))))))
+              (list '(module a rt (require b) (define-fun fa () void (return)))
+                    '(module b rt (require a) (define-fun fb () void (return)))))))
 
 ;; 重复 module path 报错
 (check-exn exn:fail?
            (lambda ()
              (compile-program
-              (list '(module a rt (define-fun fa () unit (return)))
-                    '(module a rt (define-fun fb () unit (return)))))))
+              (list '(module a rt (define-fun fa () void (return)))
+                    '(module a rt (define-fun fb () void (return)))))))
 
 ;; require 未知模块报错
 (check-exn exn:fail?
            (lambda ()
              (compile-program
-              (list '(module a rt (require nope) (define-fun fa () unit (return)))))))
+              (list '(module a rt (require nope) (define-fun fa () void (return)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; layout-bind（11 §3.7 / 12 §6）
@@ -109,11 +109,11 @@
 (define-runtime-path bind-map "../../../examples/rt/uart-bind-map.rt")
 (define-runtime-path bind-app "../../../examples/rt/uart-bind.rt")
 (define bpc (compile-program-files (list bind-app bind-map) 'main))
-(define blayout (program-compilation-image-layout bpc))
+(define blayout (program-compilation-layout bpc))
 
 ;; bind 记录：module-symbol 是 (uart-bind uart)，目标是 mmio 符号
-(check-equal? (length (image-layout-binds blayout)) 1)
-(define b (car (image-layout-binds blayout)))
+(check-equal? (length (layout-binds blayout)) 1)
+(define b (car (layout-binds blayout)))
 (check-equal? (label-chain-labels (module-symbol-labels (layout-binding-module-symbol b)))
               '(uart-bind uart))
 (check-equal? (layout-binding-symbol b) 'uart)
@@ -122,7 +122,7 @@
 (check-equal? (layout-binding-align b) 4)
 
 ;; bind 也参与纯数据往返（L12）
-(check-true (image-layout=? blayout (datum->image-layout (image-layout->datum blayout))))
+(check-true (layout=? blayout (datum->layout (layout->datum blayout))))
 
 ;; 被钉住的变量不进 data/bss
 (check-false (findf (lambda (g) (equal? (bir-global-label g) '(uart-bind uart)))
@@ -141,32 +141,32 @@
 (check-exn exn:fail?
            (lambda ()
              (compile-program
-              (list '(module m image-map
+              (list '(module m layout
                        (region data (base #x1000) (size #x1000))
                        (symbol x (at #x1000) (size 8) (align 8) (kind data) (flags r w)))
                     '(module a rt
                        (layout-struct T (size 8) (align 8) ((a s64 0)))
                        (define-var (T x))
                        (layout-bind x nope)
-                       (define-fun main () unit (return)))))))
+                       (define-fun main () void (return)))))))
 
 ;; 自动符号不能当 layout-bind 目标
 (check-exn exn:fail?
            (lambda ()
              (compile-program
-              (list '(module m image-map
+              (list '(module m layout
                        (region data (base #x1000) (size #x1000)))
                     '(module a rt
                        (layout-struct T (size 8) (align 8) ((a s64 0)))
                        (define-var (T x))
                        (layout-bind x data)
-                       (define-fun main () unit (return)))))))
+                       (define-fun main () void (return)))))))
 
 ;; 一个布局符号只能被绑定一次
 (check-exn exn:fail?
            (lambda ()
              (compile-program
-              (list '(module m image-map
+              (list '(module m layout
                        (region data (base #x1000) (size #x1000))
                        (symbol x (at #x1000) (size 8) (align 8) (kind data) (flags r w)))
                     '(module a rt
@@ -175,22 +175,22 @@
                        (define-var (T q))
                        (layout-bind p x)
                        (layout-bind q x)
-                       (define-fun main () unit (return)))))))
+                       (define-fun main () void (return)))))))
 
 ;; mmio 目标必须是 raw、可写、无 init
 (check-exn exn:fail?
            (lambda ()
              (compile-program
-              (list '(module m image-map
+              (list '(module m layout
                        (region data (base #x1000) (size #x1000))
                        (symbol x (at #x1000) (size 8) (align 8) (kind mmio) (flags r)))
                     '(module a rt
                        (layout-struct T (size 8) (align 8) ((f s64 0)))
                        (define-var (T p))
                        (layout-bind p x)
-                       (define-fun main () unit (return)))))))
+                       (define-fun main () void (return)))))))
 
-;; 声明了 layout-bind 但没有 image-map
+;; 声明了 layout-bind 但没有 layout
 (check-exn exn:fail?
            (lambda ()
              (compile-program
@@ -198,6 +198,6 @@
                        (layout-struct T (size 8) (align 8) ((f s64 0)))
                        (define-var (T p))
                        (layout-bind p x)
-                       (define-fun main () unit (return)))))))
+                       (define-fun main () void (return)))))))
 
 (printf "program-test: ok\n")

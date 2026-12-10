@@ -192,13 +192,7 @@
     [(f-tailcall _ _ rands) (append* (map atom-uses rands))]
     [_ '()]))
 
-(define (local-keys code)
-  (append
-   (map cadr (flow-code-formals code))
-   (append* (for/list ([b (in-list (flow-code-blocks code))])
-              (for/list ([s (in-list (f-block-stmts b))]
-                         #:when (f-define? s))
-                (f-define-key s))))))
+(define (local-keys code) (flow-code-locals code))
 
 (define (hash-intersect a b) (hash-keep-keys a b))
 
@@ -263,7 +257,7 @@
 ;; 所有路径返回 + return / tailcall 类型
 
 (define (atom-type a)
-  (cond [(f-var? a) (f-var-type a)] [(f-lit? a) (f-lit-type a)] [(f-unit? a) unit-type] [else #f]))
+  (cond [(f-var? a) (f-var-type a)] [(f-lit? a) (f-lit-type a)] [(f-void? a) void-type] [else #f]))
 
 (define (core-return! code)
   (define ret (ivar-resolved (flow-code-ret code)))
@@ -273,10 +267,10 @@
       (match (f-block-term b)
         [(f-return v)
          (cond
-           [(type-unit? ret)
-            (when v (errorf "unit function returns a value"))]
+           [(type-void? ret)
+            (when v (errorf "void function returns a value"))]
            [else
-            (unless v (errorf "non-unit function returns without a value"))
+            (unless v (errorf "non-void function returns without a value"))
             (define vt (atom-type v))
             (unless (and vt (type-equal? (ivar-resolved vt) ret))
               (errorf "return type mismatch: expected ~a, got ~a"
@@ -284,8 +278,8 @@
                       (if vt (type->string (ivar-resolved vt)) "?")))])]
         [(f-tailcall t _ _)
          (define rt (ivar-resolved t))
-         ;; unit 函数的尾表达式值被丢弃；其余情况 tailcall 类型必须是返回类型（never 可吸收）。
-         (unless (or (type-unit? ret)
+         ;; void 函数的尾表达式值被丢弃；其余情况 tailcall 类型必须是返回类型（never 可吸收）。
+         (unless (or (type-void? ret)
                      (type-never? rt)
                      (type-equal? rt ret))
            (errorf "tailcall return type mismatch: expected ~a, got ~a"

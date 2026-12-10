@@ -3,7 +3,7 @@
 ;; rt 的编译编排（14 §3）：syntax → rt-module → BIR → 镜像。
 ;;
 ;; 两种入口：
-;;   compile-rt-source / compile-program：完整 rt 程序（runtime + image-map + emit）
+;;   compile-rt-source / compile-program：完整 rt 程序（runtime + layout + emit）
 ;;   compile-rt-until：前端产物查看器，停在任一层；emit 仍走完整流程
 ;;
 ;; `rt-compilation` 同时承载两种结果：
@@ -45,7 +45,7 @@
                   (hash-ref ctx 'build #f)))
 
 ;; until : 'read | 'parse | 'typecheck | 'lower | 'emit
-;; 'emit 不是前端 stage：它走完整 compile-program（链接 runtime 与 image-map）。
+;; 'emit 不是前端 stage：它走完整 compile-program（链接 runtime 与 layout）。
 (define (compile-rt-until text [until 'emit]
                           [source '<string>]
                           [params (default-image-params)]

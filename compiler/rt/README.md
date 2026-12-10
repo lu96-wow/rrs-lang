@@ -54,7 +54,7 @@ BIR + 已分配 asm
 | BIR CFG | ✔ block/目标/fallthrough 校验、可达性 |
 | vasm | ✔ 静态直线块、函数级 vreg、图着色、`fixed-reg` |
 | 模块系统 | ✔ graph / provide / require / signature / layout-bind |
-| image-map | ✔ region / symbol / place / size provider / link |
+| layout | ✔ region / symbol / place / size provider / link |
 | 后端 | ✔ 固定寄存器、大偏移、块切分、code-desc/layout、flat 镜像 |
 | 运行时库 | ✔ `rt` + `rt.mem` 自动链接；`alloc` 按需；`trap`/`memcpy`/`memset` 已外置 |
 | GC / boot / syscall | ✘ 见 `design/todo/T2`/`T3` |
@@ -92,7 +92,7 @@ BIR + 已分配 asm
 - asm 是静态直线块：不允许 label/branch/call。
 - asm 属于一个 BIR 基本块；`temp` 可在同一基本块内多个 asm 块之间携带，
   跨 BIR 块报错。
-- asm 不提供 `la`：取地址用 `&` / `image-addr` / `layout-bind`。
+- asm 不提供 `la`：取地址用 `&` / `layout-addr` / `layout-bind`。
 - asm bind 支持局部、全局、导入、`layout-bind` 变量；全局访问在 asm 前后
   落成 load/store。
 

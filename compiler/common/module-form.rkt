@@ -2,8 +2,8 @@
 
 ;; module 形式的数据访问（12 §2）
 ;;
-;; 只认 datum：`(module <path> <lang> <form> ...)`。展开器、graph、imagemap、driver
-;; 都从这里取 header，避免模块层与 image-map 互相依赖。
+;; 只认 datum：`(module <path> <lang> <form> ...)`。展开器、graph、layout、driver
+;; 都从这里取 header，避免模块层与 layout 互相依赖。
 
 (provide module-form?
          module-form-path

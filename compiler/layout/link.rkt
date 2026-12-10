@@ -2,13 +2,13 @@
 
 ;; layout-bind 的链接侧（11 §3.7、L11）
 ;;
-;; 输入：image-layout（地址已定）+ 模块侧检查过的记录
-;; 输出：绑定了 `bind` 的 image-layout + pinned 表（key -> 地址），给 lower 用。
+;; 输入：layout（地址已定）+ 模块侧检查过的记录
+;; 输出：绑定了 `bind` 的 layout + pinned 表（key -> 地址），给 lower 用。
 
 (provide (struct-out pinned)
          (struct-out layout-bind-request)
          resolve-layout-bindings
-         image-layout-with-binds)
+         layout-with-binds)
 
 (require racket/list
          racket/match
@@ -20,13 +20,13 @@
 ;; driver 把模块侧检查过的 layout-bind 交给链接侧时使用的纯数据请求。
 (struct layout-bind-request (path name key kind type symbol) #:transparent)
 
-(define (err fmt . args) (apply error 'imagemap (string-append "image-map: " fmt) args))
+(define (err fmt . args) (apply error 'layout (string-append "layout: " fmt) args))
 
-(define (image-layout-with-binds l binds)
-  (struct-copy image-layout l [binds binds]))
+(define (layout-with-binds l binds)
+  (struct-copy layout l [binds binds]))
 
 ;; records : (listof layout-bind-request)
-;; 返回 (values image-layout' pinned-hash)
+;; 返回 (values layout' pinned-hash)
 (define (resolve-layout-bindings layout records)
   (define used-symbols (make-hash))
   (define pinned (make-hash))
@@ -74,6 +74,6 @@
                                      'value 'variable type))
       (hash-set! pinned key (vector addr tsize talign))
       (layout-binding ms sym-name addr tsize talign)))
-  (values (image-layout-with-binds layout binds) pinned))
+  (values (layout-with-binds layout binds) pinned))
 
 (define (path-list p) (if (symbol? p) (list p) p))

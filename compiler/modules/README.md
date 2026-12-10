@@ -23,4 +23,4 @@ key，不复制 code 或全局槽。`install-imports` 只做合并与 MO6 冲突
 `signature-export-list` 是导出名到 entry 的**确定性排序**列表；导入解析与
 `signature->datum` 都从它取，避免 hash 遍历顺序影响输出。
 
-`layout-bind` 的链接侧（符号是否存在、kind/flags/size/align）在 `imagemap/link.rkt`。
+`layout-bind` 的链接侧（符号是否存在、kind/flags/size/align）在 `layout/link.rkt`。

@@ -22,7 +22,7 @@
 (require racket/list
          racket/match
          (file "/home/lu96/work/racket-s-compiler/riscv/riscv-compiler/api.rkt")
-         "../imagemap/api.rkt"
+         "../layout/api.rkt"
          "../common/api.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-emit fmt args))
@@ -380,22 +380,22 @@
   (define text (and image (layout-region image 'text)))
   (if text (region-base text) (image-params-code-base params)))
 
-;; image 存在时按 image-layout 的 section 顺序（= 地址分配顺序）；否则用 collect 顺序。
+;; image 存在时按 layout 的 section 顺序（= 地址分配顺序）；否则用 collect 顺序。
 (define (ordered-sections sections image)
   (cond
     [(not image) sections]
     [else
-     (define order (for/list ([s (in-list (image-layout-sections image))])
+     (define order (for/list ([s (in-list (layout-sections image))])
                      (module->key (path-list (section-module s)) (section-kind s))))
      (define order-set (for/hash ([k (in-list order)]) (values k #t)))
      (define by-key (for/hash ([s (in-list sections)]) (values (b-section-key s) s)))
-     ;; E7：image-layout 是 section 顺序的唯一真值来源；双向都必须一致。
+     ;; E7：layout 是 section 顺序的唯一真值来源；双向都必须一致。
      (for ([s (in-list sections)])
        (unless (hash-has-key? order-set (b-section-key s))
-         (errorf "collected section is not placed by image-map: ~a" (b-section-key s))))
+         (errorf "collected section is not placed by layout: ~a" (b-section-key s))))
      (for/list ([k (in-list order)])
        (or (hash-ref by-key k #f)
-           (errorf "image-map places a section with no items: ~a" k)))]))
+           (errorf "layout places a section with no items: ~a" k)))]))
 
 ;; ---------------------------------------------------------------------------
 ;; 块切分：跳转目标必须是块头
@@ -464,7 +464,7 @@
                [(eq? (car op) 'image)
                 ;; 固定宽度（16B）：地址值不影响尺寸，measure 与 encode 一致
                 (unless has-image?
-                  (errorf "layout symbol ~a used without an image-map module" (cdr op)))
+                  (errorf "layout symbol ~a used without an layout module" (cdr op)))
                 (define addr (if image
                                  (or (layout-symbol-address image (cdr op))
                                      (errorf "layout symbol not found: ~a" (cdr op)))
@@ -733,7 +733,7 @@
 (define (make-final-spec params image sections)
   (cond
     [image
-     (define regions (for/list ([n (in-list (image-layout-region-order image))])
+     (define regions (for/list ([n (in-list (layout-region-order image))])
                        (layout-region image n)))
      (define segs
        (for/list ([r (in-list regions)])
@@ -758,7 +758,7 @@
        (segments ,@segs)
        ,@places)]
     [else
-     ;; 没有 image-map：按 section 的度量结果顺序排 text / data / bss
+     ;; 没有 layout：按 section 的度量结果顺序排 text / data / bss
      (define m (measure-sections sections params (image-params-target params)))
      (define (bytes-of kind)
        (for/fold ([n 0]) ([s (in-list sections)] #:when (eq? (cadr (b-section-key s)) kind))
@@ -787,7 +787,7 @@
 (define (section->region-name s image)
   (define sec (layout-section image (path-list (car (b-section-key s))) (cadr (b-section-key s))))
   (unless sec
-    (errorf "image-map has no section for ~a" (b-section-key s)))
+    (errorf "layout has no section for ~a" (b-section-key s)))
   (section-region sec))
 
 (define (build->flat-image build)

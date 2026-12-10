@@ -17,10 +17,10 @@
   (define-var (s64 g) 7)
   (define-fun add ((s64 x) (s64 y)) s64
     (return (+ x y)))
-  (define-fun main () unit
+  (define-fun main () void
     (let (((s64 i) 0) ((Pair p) 0))
       (while (< i 3)
-        (set! (s64 i) (add i 1)))
+        (set! i (add i 1)))
       (return))))
 SRC
 )
@@ -67,7 +67,7 @@ SRC
 (check-true
  (let* ([b (lower-src "(module m rt
      (struct P ((a s64)))
-     (define-fun f ((ptr p) (b64 i)) unit
+     (define-fun f ((ptr p) (b64 i)) void
        (set! (field-ref p P a) (sext s64 i))
        (set! (index-ref p (array b32 4) i) 1)
        (return)))")]
@@ -94,7 +94,7 @@ SRC
 ;; load/store 直接映射为 i-load / i-store
 (check-true
  (let* ([b (lower-src "(module m rt
-     (define-fun f ((ptr p) (ptr q)) unit
+     (define-fun f ((ptr p) (ptr q)) void
        (store b64 p 0 (load b64 q 8))
        (return)))")]
         [is (bir-code-instrs (car (bir-module-codes b)))])
@@ -144,5 +144,24 @@ SRC
          (return 3))))")]
        [f (car (bir-module-codes b))])
   (check-equal? (length (bir-code-blocks f)) 3))
+
+;; 声明前写：set! 先于 define-var 时为局部槽按需分配
+(check-not-false
+ (lower-src "(module m rt
+   (define-fun f () s64
+     (begin
+       (set! x 1)
+       (define-var (s64 x) 2)
+       (return x)))
+   (define-fun main () void (return)))"))
+
+;; let initializer 写后面的 let 绑定：槽按需分配
+(check-not-false
+ (lower-src "(module m rt
+   (define-fun f () s64
+     (let (((s64 a) (begin (set! b 1) 2))
+           ((s64 b) 2))
+       (return b)))
+   (define-fun main () void (return)))"))
 
 (printf "lower-test: ok\n")
