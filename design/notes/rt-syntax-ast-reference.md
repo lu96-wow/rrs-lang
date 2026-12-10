@@ -908,8 +908,8 @@ out/inout: slot-store slot preg
 | 15 | asm 多 `out` 的结果类型 | 取第一个 out/inout；多个 out 类型不同未定义 | 语义不明 |
 | 16 | layout module 宏/begin | 文档允许；elaborate 只扫三种声明 | 宏生成布局声明不可用 |
 | 17 | 无 layout module | 文档要求恰好一个；实现允许 0 个 | 单模块切片与目标不一致 |
-| 18 | 无符号比较 | 文档要求 `b*` 无符号、`s*` 有符号；`bir/lower-rt` 与 `backend/emit` 的 `< <= > >=` 一律发 `slt/sle/sgt/sge` | `b*` 的大值比较结果错误 |
-| 19 | `truncate/zext/sext` | lower 只按目标类型是否 signed 选 `sar/shr`，没有严格区分 `zext` 与 `sext` | 有符号目标上的 `zext` 行为未定 |
+| 18 | 无符号比较 | 已由 `0015` 修复：`b*`/`ptr` 发 `sltu/leu/gtu/geu`，`s*` 发有符号比较 | 已修（BIR/后端骨架） |
+| 19 | `truncate/zext/sext` | 已由 `0015` 修复：按 source/target width 和 `zext`/`sext` 语义展开，再用 `i-norm` 收口目标属性 | 已修（BIR/后端骨架） |
 
 ### 12.2 需要明确的语义
 

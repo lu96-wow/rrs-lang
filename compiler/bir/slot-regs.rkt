@@ -145,6 +145,7 @@
     [(? i-const?) (values (make-hash) (one-def (i-const-dst i)))]
     [(? i-mov?) (values (uses (i-mov-src i)) (one-def (i-mov-dst i)))]
     [(? i-binop?) (values (uses (i-binop-a i) (i-binop-b i)) (one-def (i-binop-dst i)))]
+    [(? i-norm?) (values (uses (i-norm-src i)) (one-def (i-norm-dst i)))]
     [(? i-cmp?) (values (uses (i-cmp-a i) (i-cmp-b i)) (one-def (i-cmp-dst i)))]
     [(? i-load?) (values (uses (i-load-addr i) (i-load-off i)) (one-def (i-load-dst i)))]
     [(? i-store?) (values (uses (i-store-addr i) (i-store-off i) (i-store-src i)) (make-hash))]

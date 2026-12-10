@@ -117,7 +117,8 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(load size dst addr off)` | `la-frame` + `ld/lw/lh/lb`（有符号）或 `lwu/lhu/lbu`（无符号），`off=0` | `size` 与类型符号性决定助记符 |
 | `(store size addr off src)` | `la-frame` + `sd/sw/sh/sb` | |
 | `(binop add/sub/and/or/xor)` | 同名 native | 回绕（`07 §2.1`；**R16 不适用于 `rt`**） |
-| `(binop mul/div/rem)` | `mul` / `div` / `rem` | `div`/`rem` 前插零检查 + `(call rt.trap 0)`；RV64 硬件在除零与 `INT_MIN/-1` 上不 trap |
+| `(binop mul/div/rem/divu/remu)` | `mul` / `div` / `rem` / `divu` / `remu` | 直接发 native；除零/`INT_MIN/-1`/溢出按机器结果，不插入 `rt.trap`（`0016`） |
+| `(norm dst src type)` | `slli` + `srli`/`srai` | 按 `bnum` 的 width/signedness 规范化；width=64 为 no-op |
 | `(binop shl/shr/sar)` | `sll/srl/sra` | 移位量按机器 6 位掩码（§8 P6） |
 | `(cmp eq dst a b)` | `sub t a b; sltiu dst t 1` | |
 | `(cmp ne …)` | `sub t a b; sltu dst x0 t` | |
@@ -234,7 +235,7 @@ lower                     BIR
 | P2 | 不发射压缩指令 | 尺寸可预测，确定性简单 | 与 P1 一起做 |
 | P3 | 每个调用点/capture 点一个 label | `la-pcrel` 只接受 chain | 若 `SFP[0]` 改存段内偏移则省 label，但那动 `C6`，不在 v1 |
 | P4 | 镜像 = 段字节 + link 表 + 入口地址（flat），不做 ELF | 最小可启动面 | 需要加载器/GDB/多段权限时写 ELF 头 |
-| P5 | 除零/`INT_MIN/-1` 用显式检查 + `rt.trap` | RV64 不 trap | 保持（这是语义要求，不是简化） |
+| P5 | 除零/`INT_MIN/-1`/溢出不插入检查，按 RV64 机器结果 | 控制权交给 rt 使用者（`0016`） | 已定；需要检查时用户自己写 helper |
 | P6 | 移位量不检查范围，直接用机器 6 位掩码 | 少一条检查 | 语言层若要求 `trap`，加检查 |
 | P7 | 帧内标量统一 8 字节读写 | 避免半槽脏字节 | 大帧/小标量成为瓶颈时按宽度拆 |
 | P8 | 无独立寄存器分配：scratch 在指令选择内部固定轮转 | BIR 无虚拟寄存器（**R13**） | 引入 vreg 层或需要跨块分配时 |

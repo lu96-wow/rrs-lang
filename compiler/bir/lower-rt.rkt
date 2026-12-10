@@ -424,14 +424,86 @@
 (define (lower-prim ctx result-type prim rands)
   (define (lower-rands)
     (lower-atoms ctx (for/list ([r (in-list rands)] #:unless (or (type? r) (symbol? r))) r)))
-  (define (emit-binop op t)
+  (define (int-with-signed t signed?)
+    (if (int-type? t)
+        (int-type-by-name
+         (string->symbol (format "~a~a" (if signed? "s" "b") (bnum-width t))))
+        t))
+  ;; 规范化到新临时槽，避免改写源变量/参数槽。
+  (define (norm-to-temp s t)
+    (if (and (int-type? t) (< (bnum-width t) 64))
+        (let ([tmp (temp! ctx t "norm")])
+          (values (list (i-norm tmp s t)) tmp))
+        (values '() s)))
+  (define (norm-result d t)
+    (if (and (int-type? t) (< (bnum-width t) 64))
+        (list (i-norm d d t))
+        '()))
+  (define (emit-binop op t0 [operand-t0 t0])
+    (define t (resolved t0))
+    (define ot (resolved operand-t0))
+    (define-values (is vs) (lower-rands))
+    (define op* (cond
+                  [(and (int-type? t) (not (bnum-signed? t)) (eq? op 'div)) 'divu]
+                  [(and (int-type? t) (not (bnum-signed? t)) (eq? op 'rem)) 'remu]
+                  [else op]))
+    (define d (temp! ctx t (symbol->string op)))
+    (define-values (nis a) (norm-to-temp (car vs) ot))
+    (define-values (n2is b) (norm-to-temp (cadr vs) ot))
+    (values (append is nis n2is
+                    (list (i-binop op* d a b))
+                    (norm-result d t))
+            d))
+  (define (emit-shift op t0)
+    (define t (resolved t0))
+    ;; shr 按位逻辑右移：源先按 unsigned 规范化；sar 按 signed 规范化。
+    (define src-t (case op
+                    [(shr) (int-with-signed t #f)]
+                    [(sar) (int-with-signed t #t)]
+                    [else t]))
     (define-values (is vs) (lower-rands))
     (define d (temp! ctx t (symbol->string op)))
-    (values (append is (list (i-binop op d (car vs) (cadr vs)))) d))
-  (define (emit-cmp cc)
+    (define-values (nis a) (norm-to-temp (car vs) src-t))
+    (values (append is nis
+                    (list (i-binop op d a (cadr vs)))
+                    (norm-result d t))
+            d))
+  (define (emit-neg t0)
+    (define t (resolved t0))
+    (define-values (is vs) (lower-rands))
+    (define d (temp! ctx t "neg"))
+    (define-values (nis a) (norm-to-temp (car vs) t))
+    (values (append is nis
+                    (list (i-binop 'sub d 0 a))
+                    (norm-result d t))
+            d))
+  (define (emit-bnot t0)
+    (define t (resolved t0))
+    (define-values (is vs) (lower-rands))
+    (define d (temp! ctx t "bnot"))
+    (define-values (nis a) (norm-to-temp (car vs) t))
+    (values (append is nis
+                    (list (i-binop 'xor d a -1))
+                    (norm-result d t))
+            d))
+  (define (unsigned-order? t)
+    (or (type-ptr? t)
+        (and (int-type? t) (not (bnum-signed? t)))))
+  (define (emit-cmp prim)
+    (define t (resolved (atom-type* (car rands))))
     (define-values (is vs) (lower-rands))
     (define d (temp! ctx bool-type "cmp"))
-    (values (append is (list (i-cmp cc d (car vs) (cadr vs)))) d))
+    (define-values (nis a) (norm-to-temp (car vs) t))
+    (define-values (n2is b) (norm-to-temp (cadr vs) t))
+    (define cc
+      (case prim
+        [(=) 'eq] [(!=) 'ne]
+        [(<) (if (unsigned-order? t) 'ltu 'lt)]
+        [(<=) (if (unsigned-order? t) 'leu 'le)]
+        [(>) (if (unsigned-order? t) 'gtu 'gt)]
+        [(>=) (if (unsigned-order? t) 'geu 'ge)]
+        [else (errorf "bad comparison primitive ~a" prim)]))
+    (values (append is nis n2is (list (i-cmp cc d a b))) d))
   (define (const t n)
     (define d (temp! ctx t "const"))
     (values (list (i-const d n)) d))
@@ -444,29 +516,23 @@
     [(band) (emit-binop 'and (resolved result-type))]
     [(bor) (emit-binop 'or (resolved result-type))]
     [(bxor) (emit-binop 'xor (resolved result-type))]
-    [(shl) (emit-binop 'shl (resolved result-type))]
-    [(shr) (emit-binop 'shr (resolved result-type))]
-    [(sar) (emit-binop 'sar (resolved result-type))]
-    [(neg)
-     (define-values (is vs) (lower-rands))
-     (define d (temp! ctx (resolved result-type) "neg"))
-     (values (append is (list (i-binop 'sub d 0 (car vs)))) d)]
-    [(bnot)
-     (define-values (is vs) (lower-rands))
-     (define d (temp! ctx (resolved result-type) "bnot"))
-     (values (append is (list (i-binop 'xor d (car vs) -1))) d)]
-    [(=) (emit-cmp 'eq)] [(!=) (emit-cmp 'ne)]
-    [(<) (emit-cmp 'lt)] [(<=) (emit-cmp 'le)]
-    [(>) (emit-cmp 'gt)] [(>=) (emit-cmp 'ge)]
-    [(land) (emit-binop 'and bool-type)]
-    [(lor) (emit-binop 'or bool-type)]
+    [(shl) (emit-shift 'shl (resolved result-type))]
+    [(shr) (emit-shift 'shr (resolved result-type))]
+    [(sar) (emit-shift 'sar (resolved result-type))]
+    [(neg) (emit-neg (resolved result-type))]
+    [(bnot) (emit-bnot (resolved result-type))]
+    [(=) (emit-cmp '=)] [(!=) (emit-cmp '!=)]
+    [(<) (emit-cmp '<)] [(<=) (emit-cmp '<=)]
+    [(>) (emit-cmp '>)] [(>=) (emit-cmp '>=)]
+    [(land) (emit-binop 'and bool-type bool-type)]
+    [(lor) (emit-binop 'or bool-type bool-type)]
     [(lnot)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx bool-type "lnot"))
      (values (append is (list (i-binop 'xor d (car vs) 1))) d)]
-    [(ptr-add) (emit-binop 'add ptr-type)]
-    [(ptr-sub) (emit-binop 'sub ptr-type)]
-    [(ptr-diff) (emit-binop 'sub (int-type-by-name 's64))]
+    [(ptr-add) (emit-binop 'add ptr-type ptr-type)]
+    [(ptr-sub) (emit-binop 'sub ptr-type ptr-type)]
+    [(ptr-diff) (emit-binop 'sub (int-type-by-name 's64) ptr-type)]
     [(ptr-null) (const ptr-type 0)]
     [(ptr-null?)
      (define-values (is vs) (lower-rands))
@@ -485,15 +551,34 @@
      (unless f (errorf "offsetof: unknown field ~a" (cadr rands)))
      (const (int-type-by-name 'b64) (caddr f))]
     [(truncate zext sext)
-     (define target (car rands))
-     (define w (* 8 (type-size target)))
+     (define target (resolved (car rands)))
+     (define src-t (resolved (atom-type* (cadr rands))))
+     (define tw (bnum-width target))
+     (define sw (bnum-width src-t))
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx target (symbol->string prim)))
-     (define rev (if (or (eq? prim 'sext) (signed-type? target)) 'sar 'shr))
-     (values (append is (list (i-binop 'shl d (car vs) (- 64 w))
-                              (i-binop rev d d (- 64 w))))
+     (define-values (nis s*) (norm-to-temp (car vs) src-t))
+     (define sh (case prim
+                  [(truncate) (- 64 tw)]
+                  [else (- 64 sw)]))
+     (define rev (case prim
+                   [(truncate) (if (bnum-signed? target) 'sar 'shr)]
+                   [(zext) 'shr]
+                   [(sext) 'sar]))
+     (values (append is nis
+                     (list (i-binop 'shl d s* sh)
+                           (i-binop rev d d sh))
+                     (if (eq? prim 'truncate) '() (norm-result d target)))
              d)]
-    [(bitcast ptr->b64 b64->ptr unsafe-borrow object-as-layout layout-as-object)
+    [(bitcast)
+     (define target (resolved (car rands)))
+     (define-values (is vs) (lower-rands))
+     (define d (temp! ctx target "bitcast"))
+     (values (append is
+                     (list (i-mov d (car vs)))
+                     (norm-result d target))
+             d)]
+    [(ptr->b64 b64->ptr unsafe-borrow object-as-layout layout-as-object)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx (resolved result-type) "cast"))
      (values (append is (list (i-mov d (car vs)))) d)]

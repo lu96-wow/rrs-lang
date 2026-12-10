@@ -189,4 +189,65 @@ SRC
                                     (eq? (car (i-const-op i)) 'lambda-desc)))
                    (bir-code-instrs lp-call)))
 
+;; ---------------------------------------------------------------------------
+;; 整数属性 -> BIR codegen 骨架（0015）
+
+(define (first-code-instrs src)
+  (bir-code-instrs (car (bir-module-codes (lower-src src)))))
+
+(define (first-binop-op src)
+  (i-binop-op (findf i-binop? (first-code-instrs src))))
+
+(define (first-cmp-cc src)
+  (i-cmp-cc (findf i-cmp? (first-code-instrs src))))
+
+;; 窄整数算术插入 i-norm
+(check-true (ormap i-norm? (first-code-instrs
+  "(module m rt
+     (define-fun f ((b8 a) (b8 b)) b8 (return (+ a b))))")))
+
+;; rt 不插入除零/INT_MIN/-1 运行时检查（0016）：/ 只产生 binop，不产生 i-trap
+(check-false (ormap i-trap? (first-code-instrs
+  "(module m rt
+     (define-fun f ((s64 a) (s64 b)) s64 (return (/ a b))))")))
+(check-false (ormap i-trap? (first-code-instrs
+  "(module m rt
+     (define-fun f ((s64 a) (s64 b)) s64 (return (rem a b))))")))
+
+;; unsigned / signed 除法
+(check-equal? (first-binop-op
+  "(module m rt
+     (define-fun f ((b64 a) (b64 b)) b64 (return (/ a b))))")
+              'divu)
+(check-equal? (first-binop-op
+  "(module m rt
+     (define-fun f ((s64 a) (s64 b)) s64 (return (/ a b))))")
+              'div)
+(check-equal? (first-binop-op
+  "(module m rt
+     (define-fun f ((b32 a) (b32 b)) b32 (return (rem a b))))")
+              'remu)
+
+;; unsigned / signed 比较
+(check-equal? (first-cmp-cc
+  "(module m rt
+     (define-fun f ((b64 a) (b64 b)) bool (return (< a b))))")
+              'ltu)
+(check-equal? (first-cmp-cc
+  "(module m rt
+     (define-fun f ((s64 a) (s64 b)) bool (return (< a b))))")
+              'lt)
+
+;; 指针比较按无符号地址序
+(check-equal? (first-cmp-cc
+  "(module m rt
+     (define-fun f ((ptr a) (ptr b)) bool (return (< a b))))")
+              'ltu)
+
+;; bitcast 换符号后要按目标属性规范化
+(check-true (ormap i-norm? (first-code-instrs
+  "(module m rt
+     (define-fun f ((b8 x)) s8 (return (bitcast s8 x))))")))
+
+
 (printf "lower-test: ok\n")

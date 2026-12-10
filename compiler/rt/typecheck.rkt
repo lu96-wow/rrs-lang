@@ -286,7 +286,17 @@
     (define t (unify! ctx (expr-type (car rs)) (expr-type (cadr rs)) what))
     (prim-app-expr (expect-int! ctx t what) prim rs))
   (case prim
-    [(+ - * / rem band bor bxor) (same-int prim)]
+    [(+ - * band bor bxor) (same-int prim)]
+    [(/ rem)
+     (define rs (checked))
+     (define t (unify! ctx (expr-type (car rs)) (expr-type (cadr rs)) prim))
+     (define rt (expect-int! ctx t prim))
+     ;; 编译器只做静态可判定的事：literal 0 除数直接报错；
+     ;; 其它除零/INT_MIN/-1 交给运行期（0016）。
+     (when (and (literal-expr? (cadr rs))
+                (eqv? (literal-expr-datum (cadr rs)) 0))
+       (errorf "~a: division by zero is statically determined" prim))
+     (prim-app-expr rt prim rs)]
     [(neg bnot)
      (define rs (checked))
      (prim-app-expr (expect-int! ctx (expr-type (car rs)) prim) prim rs)]

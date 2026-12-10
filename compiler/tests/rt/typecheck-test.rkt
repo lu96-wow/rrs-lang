@@ -337,6 +337,19 @@
              (check-src "(module m rt
                (define-fun f () b8 (return -1)))")))
 
+;; 编译器只拒绝静态可判定的除零（0016）；运行期除零/溢出交给用户
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () s64 (return (/ 1 0))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () s64 (return (rem 1 0))))")))
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((s64 a) (s64 b)) s64 (return (/ a b))))"))
+
 ;; 显式 truncate 仍可截断大 literal
 (check-not-false
  (check-src "(module m rt

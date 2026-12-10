@@ -197,7 +197,8 @@ operand    := slot | imm | global-sym | code-sym | label
 | `(const dst op)` | 立即数 / 符号 / label | 两方 |
 | `(mov dst src)` | | 两方 |
 | `(load size dst addr off)` / `(store size addr off src)` | `off : imm \| slot` | 两方 |
-| `(binop op dst a b)` / `(cmp cc dst a b)` | | 两方 |
+| `(binop op dst a b)` / `(cmp cc dst a b)` | `op` 含 `divu`/`remu`；`cc` 含 `ltu/leu/gtu/geu` | 两方 |
+| `(norm dst src type)` | 按 `type` 的 width/signedness 规范化窄整数 | 两方（`0015`） |
 | `(jump l)` / `(br cc l)` / `(label l)` | | 两方 |
 | `(call sym new-frame)` / `(tailcall sym new-frame)` | 调用者已建好帧 | 两方 |
 | `(call-ptr target new-frame)` / `(tailcall-ptr target new-frame)` | `target : lambda-ptr`；间接调用/尾调用 | 两方 |
@@ -244,7 +245,7 @@ operand    := slot | imm | global-sym | code-sym | label
 | `call` | 建帧 6 步（`04 §3`）后 `(jump entry)`；尾位置 → `(tailcall …)`（`04 §5`） |
 | `lambda-ptr` | 产出 `code-desc` 地址常量（`(const dst (lambda-desc . label))`） |
 | `call-ptr` | 从 `lambda-ptr` 读 `code-desc`，用运行期 `layout` 的 `param-slot[i]` 建帧；尾位置 → `(tailcall-ptr …)` |
-| `prim-app` | 按签名展开为 `binop`/`load`/`store`/`call rt.*` |
+| `prim-app` | 按签名展开为 `binop`/`load`/`store`/`call rt.*`；整数按 `0014` 属性选 `divu/remu`、`ltu/leu/gtu/geu`，窄整数插入 `norm`（`0015`） |
 | `asm` | 直插 `(asm …)`，`fixed-reg` 绑定 `s7`–`s11` |
 | `trap` | `(trap code)` |
 | `begin` | 顺序展开 |

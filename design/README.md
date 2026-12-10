@@ -209,7 +209,7 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout
 | R13 | BIR 是两 profile 的唯一共同目标（槽级 + label/branch，无虚拟寄存器） |
 | R14 | `asm` 块不是 safepoint（v1 vasm 无 `call` / `alloc`） |
 | R15 | 每个原语都有 `code` 块实现（boot 层），因此天然一等；内联是优化，不得改变语义 |
-| R16 | 数值域只有 fixnum；算术溢出与除零一律 `trap`；无 bignum / flonum |
+| R16 | `scheme` 数值域只有 fixnum；算术溢出与除零一律 `trap`；`rt` 标量按机器语义、不做运行时检查（`0016`）；无 bignum / flonum |
 
 ### 多运行时（`10`）
 

@@ -474,6 +474,7 @@
              (slot-store (i-const-dst i) 't0))]
     [(i-mov? i) (append (slot-load 't0 (i-mov-src i)) (slot-store (i-mov-dst i) 't0))]
     [(i-binop? i) (emit-binop i)]
+    [(i-norm? i) (emit-norm i)]
     [(i-cmp? i) (emit-cmp i)]
     [(i-load? i) (emit-load i)]
     [(i-store? i) (emit-store i)]
@@ -527,15 +528,13 @@
     (case op
       [(add) 'add] [(sub) 'sub] [(*) 'mul]
       [(div) 'div] [(rem) 'rem]
+      [(divu) 'divu] [(remu) 'remu]
       [(and) 'and] [(or) 'or] [(xor) 'xor]
       [(shl) 'sll] [(shr) 'srl] [(sar) 'sra]
       [else (errorf "unknown binop ~a" op)]))
   (append
    (if (exact-integer? a) (li-or-addi 't0 a) (slot-load 't0 a))
    (if (exact-integer? b) (li-or-addi 't1 b) (slot-load 't1 b))
-   (if (memq op '(div rem))
-       (list (list 'branch-auipc-jalr 't6 'beq 't1 'x0 '(rt trap)))
-       '())
    (list (list mneu 't2 't0 't1))
    (slot-store (i-binop-dst i) 't2)))
 
@@ -551,12 +550,32 @@
       [(ge) '((slt t2 t0 t1) (xori t2 t2 1))]
       [(gt) '((slt t2 t1 t0))]
       [(le) '((slt t2 t1 t0) (xori t2 t2 1))]
+      [(ltu) '((sltu t2 t0 t1))]
+      [(geu) '((sltu t2 t0 t1) (xori t2 t2 1))]
+      [(gtu) '((sltu t2 t1 t0))]
+      [(leu) '((sltu t2 t1 t0) (xori t2 t2 1))]
       [else (errorf "unknown cmp ~a" cc)]))
   (append
    (if (exact-integer? a) (li-or-addi 't0 a) (slot-load 't0 a))
    (if (exact-integer? b) (li-or-addi 't1 b) (slot-load 't1 b))
    seq
    (slot-store (i-cmp-dst i) 't2)))
+
+;; 把 src 的低 width 位按 signed? 规范化到 64 位寄存器，再存回 dst。
+;; width = 64 时是 no-op；backend 不解释 type 的其它属性。
+(define (emit-norm i)
+  (define t (i-norm-type i))
+  (define w (bnum-width t))
+  (unless (and w (memq w '(8 16 32 64)))
+    (errorf "i-norm: expected a bnum type, got ~a" t))
+  (define sh (- 64 w))
+  (append
+   (slot-load 't0 (i-norm-src i))
+   (if (zero? sh)
+       '()
+       (list (list 'slli 't0 't0 sh)
+             (list (if (bnum-signed? t) 'srai 'srli) 't0 't0 sh)))
+   (slot-store (i-norm-dst i) 't0)))
 
 (define (emit-load i)
   (define t (i-load-type i))

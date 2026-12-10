@@ -15,7 +15,7 @@
  (struct-out bir-code)
  (struct-out bir-block)
  bir-code-instrs
- (struct-out i-const) (struct-out i-mov) (struct-out i-binop) (struct-out i-cmp)
+ (struct-out i-const) (struct-out i-mov) (struct-out i-binop) (struct-out i-norm) (struct-out i-cmp)
  (struct-out i-load) (struct-out i-store) (struct-out i-addrof) (struct-out i-addr)
  (struct-out i-label) (struct-out i-jump) (struct-out i-brz) (struct-out i-brnz)
  (struct-out i-call) (struct-out i-call-ptr) (struct-out i-tailcall) (struct-out i-tailcall-ptr) (struct-out i-ret)
@@ -23,7 +23,7 @@
  (struct-out i-trap) (struct-out i-asm)
  (struct-out i-spill) (struct-out i-reload)
  bir-code? i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-call-ptr? i-tailcall? i-tailcall-ptr?
- i-trap? i-const? i-mov? i-binop? i-cmp? i-load? i-store? i-addrof? i-addr?
+ i-trap? i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
  i-alloc? i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id)
 
 
@@ -53,6 +53,8 @@
 (struct i-const (dst op) #:transparent)              ; op : integer | label | (lambda-desc . chain) | (image …)
 (struct i-mov (dst src) #:transparent)
 (struct i-binop (op dst a b) #:transparent)          ; a/b : slot | integer
+;; 按 bnum 属性把 src 规范化到 dst：width<64 时做 shl+shr/sar。
+(struct i-norm (dst src type) #:transparent)
 (struct i-cmp (cc dst a b) #:transparent)
 (struct i-load (type dst addr off) #:transparent)    ; addr : slot（ptr）; off : integer | slot
 (struct i-store (type addr off src) #:transparent)
