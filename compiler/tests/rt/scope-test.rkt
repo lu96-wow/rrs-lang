@@ -152,4 +152,75 @@
                    (rt-module-defs m))])
   (check-equal? names '(a f b)))
 
+
+;; ---------------------------------------------------------------------------
+;; 表面 define：自动归一为 core define-var / define-fun（07 §3.1）
+
+(define surface-m
+  (parse-src
+   "(module m rt
+      (define (s64 x) 1)
+      (define ((array b8 4) buf))
+      (define (add (s64 a) (s64 b)) -> s64
+        (return (+ a b)))
+      (define id (lambda ((s64 a)) s64 (return a)))
+      (define-fun main () void
+        (begin
+          (define (s64 y) (add 1 2))
+          (define (s64 z) (id 3))
+          (set! y (+ y z))
+          (return))))"))
+(define surface-defs (rt-module-defs surface-m))
+(define (def-name d)
+  (cond [(define-var-expr? d) (key-name (define-var-expr-key d))]
+        [(define-fun-expr? d) (key-name (define-fun-expr-key d))]
+        [else '?]))
+(check-equal? (map def-name surface-defs) '(x buf add id main))
+(check-true (define-var-expr? (car surface-defs)))
+(check-equal? (type->string (define-var-expr-type (car surface-defs))) "s64")
+(check-equal? (define-var-expr-init (car surface-defs)) (literal-expr #f 1))
+(check-equal? (type->string (define-var-expr-type (cadr surface-defs))) "(array b8 4)")
+(check-false (define-var-expr-init (cadr surface-defs)) "省略 init 的全局变量")
+(check-true (define-fun-expr? (caddr surface-defs)))
+(check-true (define-fun-expr? (cadddr surface-defs)))
+(check-not-false (typecheck-module surface-m) "表面 define 的块内变量同样参与定值检查")
+
+;; 块顶层 define 也是 letrec：后面的初始值可以引用后面的名字
+(check-not-false
+ (parse-src
+  "(module m rt
+     (define-fun f () s64
+       (begin
+         (define (s64 a) b)
+         (define (s64 b) 1)
+         (return a))))")
+ "块顶层表面 define 的 letrec 绑定")
+
+;; 块内只能定义变量；函数只在模块级
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src
+              "(module m rt
+                 (define-fun f () void
+                   (define (local (s64 x)) -> s64 (return x))
+                   (return)))")))
+
+;; 未知类型名：提示不是已声明类型
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (define (nope x) 1))")))
+
+;; 变量定义最多一个 initializer
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (define (s64 x) 1 2))")))
+
+;; 函数名与类型名同名仍然报错
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src
+              "(module m rt
+                 (struct S ((x s64)))
+                 (define (S (s64 x)) -> s64 (return x)))")))
+
 (printf "scope-test: ok\n")

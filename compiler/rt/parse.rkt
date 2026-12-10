@@ -17,6 +17,7 @@
          "../common/api.rkt"
          "./model.rkt"
          "./prims.rkt"
+         "./desugar.rkt"
          "./scope.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-parse fmt args))
@@ -195,22 +196,35 @@
 (struct local-decl (name binding init-form) #:transparent)
 
 (define (decl-form? f)
-  (eq? (and (pair? f) (car f)) 'define-var))
+  (and (pair? f) (memq (car f) '(define define-var define-fun))))
+
+;; 块顶层的表面 define 只允许归一成 define-var；函数只在模块级（08 §2.1）。
+(define (block-decl-core types f)
+  (define core (normalize-declaration-form
+                f
+                (lambda (t) (parse-type-expr types t))))
+  (unless (eq? (car core) 'define-var)
+    (errorf "function definitions are only allowed at module level: ~a" f))
+  core)
 
 (define (parse-block types funs globals scopes forms fun-ret)
   (define scopes* (local-scope-push scopes))
-  ;; 0011 §4.3：块顶层所有 define-var 名字先绑定（letrec），
+  ;; 0011 §4.3：块顶层所有定义名字先绑定（letrec），
   ;; 但 initializer / 表达式仍按源码顺序处理。
+  (define decl-cores (make-hasheq))
   (define decl-bindings (make-hasheq))
   (for ([f (in-list forms)] #:when (decl-form? f))
-    (define b (parse-define-var types f))
+    (define core (block-decl-core types f))
+    (define b (parse-define-var types core))
     (local-scope-add! scopes* (key-name (var-binding-key b)) b)
+    (hash-set! decl-cores f core)
     (hash-set! decl-bindings f b))
   (for/list ([f (in-list forms)])
+    (define core (hash-ref decl-cores f #f))
     (cond
-      [(decl-form? f)
+      [core
        (define b (hash-ref decl-bindings f))
-       (define init-form (match f [(list _ _ i) i] [_ #f]))
+       (define init-form (match core [(list _ _ i) i] [_ #f]))
        (define init (and init-form (parse-expr types funs globals scopes* init-form fun-ret)))
        (define-var-expr (var-binding-type b) (var-binding-key b) init)]
       [else (parse-expr types funs globals scopes* f fun-ret)])))
@@ -281,6 +295,8 @@
                        (for/list ([a (in-list arg)]) (parse-expr types funs globals scopes a fun-ret)))]
        [_ (errorf "bad lambda-ptr-call: ~a" form)])]
     [(let) (parse-let types funs globals scopes form fun-ret)]
+    [(define define-var define-fun)
+     (errorf "definition is only allowed at module/block top level: ~a" form)]
     [(asm) (parse-asm types funs globals scopes form fun-ret)]
     [(get-addr)
      (match form

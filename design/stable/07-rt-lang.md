@@ -110,23 +110,29 @@
 
 ### 3.1 糖
 
+core 只有 `define-var` / `define-fun`；表面 `define` 在**声明位置**归一成它们
+（`0017`）：
+
 ```scheme
-(b64 counter)                        ; 仅在声明位置
-  ══> (define-var (b64 counter))
+(define (b64 counter) [init])        ; 变量；init 可省略
+  ══> (define-var (b64 counter) [init])
 
-(define (b64 counter) 0)
-  ══> (define-var (b64 counter) 0)
+(define (f (b64 x)) -> b64 body ...) ; 函数
+  ══> (define-fun f ((b64 x)) b64 body ...)
 
-(define (f (b64 x)) -> b64 body ...)
+(define f (lambda ((b64 x)) b64 body ...))  ; 函数的 lambda 写法
   ══> (define-fun f ((b64 x)) b64 body ...)
 
 (let (((b64 x) e) ...) body ...)     ; 独立表面形式，**不**展开为 lambda
   ══> 当前帧新增局部槽 + 依次写 init + body
 ```
 
-- **类型名不占函数名命名空间**：`(τ name)` 只在**声明位置**是声明；表达式位置的 `(τ x)` 是普通两元素调用。
+- **类型名不占函数名命名空间**：`(τ name)` 不再作为裸声明；`define` 的第二个元素是
+  `(τ name)` 二元组即为变量定义，是 `(name (τ x) ...) -> τ ...` 即为函数定义；
+  `τ` 必须是已声明的类型名，与类型名同名的函数定义必须报错。
 - "是否声明位置"由 profile 的模块体/块顶层扫描判定，**不得**由宏的模式匹配判定（宏看不到上下文）。
-- `(define (X ...) ...)`：第二个元素是 `(τ name)` 二元组即为变量定义，是 `(name (τ x) ...)` 即为函数定义；`τ` 必须是已声明的类型名，与类型名同名的函数定义必须报错。
+  模块体的 `define` 可归一成变量或函数；块顶层的 `define` 只能是变量，函数只在模块级。
+- 表面 `define` 只在声明位置识别；表达式位置的 `(τ x)` 仍是普通两元素调用。
 - `let` **不是** lambda 的糖：若它是 IIFE，body 必然引用外层帧槽，与"lambda 不得捕获自由变量"冲突。
 - 糖不得引入隐式转换。
 

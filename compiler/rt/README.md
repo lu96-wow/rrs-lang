@@ -45,8 +45,8 @@ BIR + 已分配 asm
 |---|---|
 | reader | ✔ 复用 `compiler/syntax/reader.rkt` |
 | 模块协议 | ✔ 顶层任意位置 `require`/`provide`/`layout-bind`；module 顶层 `begin` 展平 |
-| scope | ✔ module/local letrec 绑定；类型前向引用；初始化源码序 |
-| parse | ✔ `define-var` / `define-fun`、struct/layout-struct、array、`let`、`asm` bind（类型从 rt 变量推断） |
+| scope | ✔ module/local letrec 绑定；类型前向引用；初始化源码序；表面 `define` 归一 |
+| parse | ✔ `define`（自动归一为 `define-var` / `define-fun`）、struct/layout-struct、array、`let`、`asm` bind（类型从 rt 变量推断） |
 | typecheck | ✔ IntVar、join、return/调用/字段/下标；定值交给 core CFG |
 | flow / core CFG | ✔ ANF、结构校验、可达性、定值、全路径返回、尾位置、`never` 传播、tailcall 类型 |
 | lower → BIR | ✔ 显式 blocks；参数/局部/临时槽；全局 init；尾调用 |
@@ -66,6 +66,7 @@ BIR + 已分配 asm
 |---|---|
 | `model.rkt` | core-expr 节点（类型/key/frame 在 `common/`） |
 | `prims.rkt` | 原语名表与 arity |
+| `desugar.rkt` | 表面 `define` → core `define-var` / `define-fun` 的纯语法归一 |
 | `scope.rkt` | module/local scope、类型解析、导入、decls 源码序（var/fun 交错保留） |
 | `parse.rkt` | 表面语法 → core-expr；provide spec 是 tagged union |
 | `typecheck.rkt` | 类型检查；定值由 core CFG 完成 |

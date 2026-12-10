@@ -64,12 +64,15 @@
 
 `begin` 是一个块：
 
+- 表面 `define` 在声明位置先归一成 `define-var` / `define-fun`（`07 §3.1`、`0017`）；
+  core-expr 与以下各层只认识后两者。
 - 该 block 顶层出现的所有 `define-var` 构成**定义区**，不要求连续；
 - 定义区名字先全部绑定（letrec 绑定语义），initializer 按源码顺序在声明位置执行；
 - 允许在声明前 `set!`；读取尚未初始化的变量仍由 core CFG 的定值分析报错；
 - `let` 是它的糖：`(let (((τ x) e) ...) body)` → `(begin (define-var (τ x) e) ... body)`，`x` 由卫生机制产生新 `key`。
 
-**`define-fun` 只在模块级**，块内不能定义函数。这与"函数静态、无闭包"一致。
+**`define-fun` 只在模块级**，块内不能定义函数；块顶层的表面 `define` 只能归一成
+`define-var`，否则报错。这与"函数静态、无闭包"一致。
 
 ---
 

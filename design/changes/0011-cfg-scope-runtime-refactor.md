@@ -32,6 +32,9 @@
 | Q9 | `return` 后不可达代码保留语义，但不生成 |
 | Q10 | 删除裸 `(τ name)` / `(define (τ name) init)`，只保留 `define-var` / `define-fun` |
 
+> 2026-12-10 追加：`0017` 在 core 之上恢复了表面 `define` 归一；Q10 的 core 结论不变
+> （`define-var` / `define-fun` 仍是唯一 core 声明形式）。
+
 ### 0.2 当前落地状态（2026-12-10）
 
 | 项 | 状态 |

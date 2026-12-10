@@ -26,6 +26,7 @@
 
 (require racket/list
          racket/match
+         (prefix-in desugar: "./desugar.rkt")
          "../common/api.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -120,15 +121,20 @@
     (define head (and (pair? form) (car form)))
     (cond
       [(memq head '(struct layout-struct)) (void)]
-      [(eq? head 'define-fun)
-       (define-values (info fbody) (register-define-fun! types funs globals form))
-       (set! decls-rev (cons (module-fun-decl form info fbody) decls-rev))]
-      [(eq? head 'define)
-       (define-values (info fbody) (register-define-form! types funs globals form))
-       (set! decls-rev (cons (module-fun-decl form info fbody) decls-rev))]
-      [(eq? head 'define-var)
-       (define b (register-global! types funs globals form))
-       (set! decls-rev (cons (module-var-decl form b (define-var-init-form form)) decls-rev))]
+      [(memq head '(define define-fun define-var))
+       ;; 表面 define 在这里归一成 core define-var/define-fun；
+       ;; 进入 parse 之后不再出现 surface define。
+       (define core (desugar:normalize-declaration-form
+                     form
+                     (lambda (t) (parse-type-expr types t))))
+       (case (car core)
+         [(define-fun)
+          (define-values (info fbody) (register-define-fun! types funs globals core))
+          (set! decls-rev (cons (module-fun-decl form info fbody) decls-rev))]
+         [(define-var)
+          (define b (register-global! types funs globals core))
+          (set! decls-rev (cons (module-var-decl form b (define-var-init-form core)) decls-rev))]
+         [else (errorf "internal: bad declaration form: ~a" core)])]
       [(memq head '(provide require layout-bind override)) (void)]
       [else (errorf "v1 slice: unsupported module-level form: ~a" form)]))
 
@@ -321,19 +327,6 @@
     [(list 'define-fun name formals ret body ...)
      (values (register-fun! types funs globals name formals ret body) body)]
     [_ (errorf "bad define-fun: ~a" form)]))
-
-(define (register-define-form! types funs globals form)
-  (match form
-    ;; (define (f (τ x) ...) -> τ body ...)
-    [(list 'define (list name formals ...) '-> ret body ...)
-     (values (register-fun! types funs globals name formals ret body) body)]
-    ;; (define (τ name) init) —— 0011 §6：删除变量 define 糖
-    [(list 'define (list tname var) _ ...)
-     (errorf "v1: variable definitions must use define-var: ~a" form)]
-    ;; (define name (lambda (formals) ret body ...))
-    [(list 'define name (list 'lambda formals ret body ...))
-     (values (register-fun! types funs globals name formals ret body) body)]
-    [_ (errorf "bad define: ~a" form)]))
 
 (define (register-fun! types funs globals name formals ret body)
   (unless (symbol? name) (errorf "function name must be a symbol: ~a" name))
