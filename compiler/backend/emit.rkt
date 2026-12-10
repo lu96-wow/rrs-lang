@@ -27,9 +27,8 @@
 
 (define (errorf fmt . args) (apply error 'rt-emit fmt args))
 
-(struct image-params (code-base data-base bss-base bss-size heap-size target) #:transparent)
-;; bss-size 现在作为静态 boot arena 大小，heap-size 作为 boot heap 大小；
-;; 两者都由 (d boot) data 生成（名字待后续 API 整理）。
+(struct image-params (code-base data-base bss-base arena-size heap-size target) #:transparent)
+;; arena-size / heap-size 是静态 boot data 里的 arena/heap 容量。
 
 (define (default-image-params)
   (image-params #x80000000    ; text
@@ -197,7 +196,7 @@
 ;; boot：段头和首帧是静态 data，asm 只负责把地址装进 s7-s11。
 (define (make-boot-data params rt-entry-code)
   (define head '(d boot data))
-  (define arena-size (image-params-bss-size params))
+  (define arena-size (image-params-arena-size params))
   (define heap-size (image-params-heap-size params))
   (define entry-layout (bir-code-layout rt-entry-code))
   (define frame-size (frame-layout-size entry-layout))
@@ -844,16 +843,17 @@
      (define data-base text-end)
      (define data-end (+ data-base (align-up (+ (bytes-of 'rodata) (bytes-of 'data)) 16)))
      (define bss-base data-end)
-     (define bss-size (max (+ (bytes-of 'bss) (image-params-bss-size params)
-                              (image-params-heap-size params))
-                           16))
+     (define bss-bytes (max (+ (bytes-of 'bss)
+                               (image-params-arena-size params)
+                               (image-params-heap-size params))
+                            16))
      (define (place-labels segname labels)
        (and (pair? labels) (cons 'place (cons segname labels))))
      `((origin ,code-base)
        (segments
         (segment (name text) (kind code) (start ,code-base) (end ,text-end) (align 16))
         (segment (name data) (kind data) (start ,data-base) (end ,data-end) (align 16))
-        (segment (name bss) (kind hole) (start ,bss-base) (size ,bss-size) (align 16)))
+        (segment (name bss) (kind hole) (start ,bss-base) (size ,bss-bytes) (align 16)))
        ,@(filter values
                  (list
                   (place-labels 'text (text-heads sections))
