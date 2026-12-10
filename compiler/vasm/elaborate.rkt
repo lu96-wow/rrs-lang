@@ -202,12 +202,6 @@
      (liveness (liveness-live-in lv) (liveness-live-out lv)
                (liveness-interference lv) forbidden (liveness-fixed lv))]))
 
-(define (hash-copy* h)
-  (for/fold ([m (make-hash)]) ([(k v) (in-hash h)]) (hash-set! m k v) m))
-
-(define (hash-union a b)
-  (for/fold ([h (hash-copy* a)]) ([(k v) (in-hash b)]) (hash-set! h k v) h))
-
 (define (elaborate-block b layout entries colors #:native native-fn)
   (struct-copy bir-block b
                [instrs (for/list ([i (in-list (bir-block-instrs b))])

@@ -125,23 +125,8 @@
 ;; ---------------------------------------------------------------------------
 ;; liveness
 
-(define (hash-copy* h)
-  (for/fold ([m (make-hash)]) ([(k v) (in-hash h)]) (hash-set! m k v) m))
-
-(define (hash-union! a b)
-  (for ([(k v) (in-hash b)]) (hash-set! a k v))
-  a)
-
-(define (hash-union a b) (hash-union! (hash-copy* a) b))
-
-(define (hash-minus a b)
-  (for/hash ([(k v) (in-hash a)] #:unless (hash-has-key? b k)) (values k v)))
-
 (define (candidate? candidates x)
   (and (slot? x) (hash-has-key? candidates x)))
-
-(define (hash-keep-keys h keep)
-  (for/hash ([(k v) (in-hash h)] #:when (hash-has-key? keep k)) (values k v)))
 
 (define (candidate-set candidates xs)
   (for/fold ([h (make-hash)])
@@ -203,13 +188,9 @@
 ;; ---------------------------------------------------------------------------
 ;; 干涉图
 
-(define (add-edge! g a b)
-  (unless (equal? a b)
-    (hash-set! (hash-ref g a) b #t)
-    (hash-set! (hash-ref g b) a #t)))
-
 (define (interference-graph c live-in live-out candidates)
-  (define g (for/hash ([s (in-hash-keys candidates)]) (values s (make-hash))))
+  (define g (make-graph))
+  (for ([s (in-hash-keys candidates)]) (graph-add-vertex! g s))
   (for ([b (in-list (bir-code-blocks c))])
     (define live (hash-copy* (hash-ref live-out (bir-block-label b))))
     (for ([i (in-list (reverse (bir-block-instrs b)))])
@@ -219,7 +200,7 @@
       (define interf (hash-union (hash-union u d*) live))
       (define names (hash-keys interf))
       (for* ([a (in-list names)] [b (in-list names)] #:unless (equal? a b))
-        (add-edge! g a b))
+        (graph-add-edge! g a b))
       (set! live (hash-union u (hash-minus live d)))))
   g)
 
@@ -227,24 +208,9 @@
 ;; 着色
 
 (define (color-candidates candidates g available)
-  (define colors (make-hash))
-  (define (degree s) (hash-count (hash-ref g s (make-hash))))
-  (define ordered
-    (sort (hash-keys candidates)
-          (lambda (a b)
-            (define da (degree a))
-            (define db (degree b))
-            (if (= da db)
-                (string<? (format "~a" a) (format "~a" b))
-                (> da db)))))
-  (for ([s (in-list ordered)])
-    (define bad
-      (for/hash ([n (in-hash-keys (hash-ref g s (make-hash)))]
-                 #:when (hash-has-key? colors n))
-        (values (hash-ref colors n) #t)))
-    (define pick (findf (lambda (p) (not (hash-has-key? bad p))) available))
-    (when pick (hash-set! colors s pick)))
-  colors)
+  (greedy-color g available
+                #:vertices (hash-keys candidates)
+                #:vertex-key (lambda (s) (format "~a" s))))
 
 ;; ---------------------------------------------------------------------------
 ;; call spill/reload

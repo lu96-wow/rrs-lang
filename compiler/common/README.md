@@ -12,5 +12,7 @@
 | `frame.rkt` | 槽、帧布局、`layout` 字段（`03 §1`、`08 §4`） |
 | `bir.rkt` | BIR 结构体、显式 blocks、`i-spill`/`i-reload`、`bir-code.regs`（`08 §5`） |
 | `module-form.rkt` | `(module path lang body …)` 的 datum 访问（`12 §2`） |
+| `hash.rkt` | hash/set 小工具（union/minus/keep/set->hash）；CFG 与 liveness 共用 |
+| `graph.rkt` | 通用无向图、可达性、度序、贪心着色；BIR/vasm 分配器共用 |
 
 阶段 2 已完成：`rt/model.rkt` 只剩 core-expr，`backend/` 只依赖 `common/` + `bir/`。

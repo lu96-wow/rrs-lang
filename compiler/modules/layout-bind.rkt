@@ -10,13 +10,18 @@
 ;; 链接侧（符号存在、kind/flags/size/align）在 imagemap/link.rkt（11 §3.7）。
 
 (provide (struct-out layout-bind-spec)
+         (struct-out module-def)
          parse-layout-binds
          check-layout-bind-targets)
 
 (require racket/list
          racket/match)
 
-;; records: (list (list path name kind type init?))，由 driver 从 rt-module 提取
+;; 一个模块自己定义的 value/procedure。driver 从 rt-module 提取，
+;; 供 layout-bind 检查使用；不要再用位置向量传 kind/type/init?/key。
+(struct module-def (kind type init? key) #:transparent)
+
+;; records: (list (cons name symbol))，由 driver 从 rt-module 提取
 (struct layout-bind-spec (name symbol kind type init?) #:transparent)
 
 (define (parse-layout-binds body)
@@ -33,7 +38,7 @@
       [_ (err "bad layout-bind form: ~a" d)]))
   out)
 
-;; defs : hash 本地名 -> (vector kind type init?)
+;; defs : hash 本地名 -> module-def
 ;; 只认本模块的定义；import 进来的名字不在 defs 里（rt parse 的 defs 只含本模块）。
 (define (check-layout-bind-targets binds defs)
   (for/list ([b (in-list binds)])
@@ -41,11 +46,8 @@
     (define d (hash-ref defs name #f))
     (unless d
       (err "layout-bind ~a: must name a value defined in this module (not an import or local)" name))
-    (define kind (vector-ref d 0))
-    (define type (vector-ref d 1))
-    (define init? (vector-ref d 2))
-    (when (eq? kind 'procedure)
+    (when (eq? (module-def-kind d) 'procedure)
       (err "v1 slice: layout-bind of a procedure is not implemented yet (~a)" name))
-    (layout-bind-spec name sym kind type init?)))
+    (layout-bind-spec name sym (module-def-kind d) (module-def-type d) (module-def-init? d))))
 
 (define (err fmt . args) (apply error 'modules (string-append "modules: " fmt) args))

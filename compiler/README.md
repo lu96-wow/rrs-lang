@@ -18,6 +18,7 @@ text --reader--> syntax --expander--> syntax --parse--> core-expr
 | `common/syntax.rkt` | `syntax` / `srcloc`、属性、整树 scope 操作 |
 | `common/scope.rkt` | 降序 scope set、`phase × space` 绑定表、最大子集 `resolve`、标识符相等、`datum->syntax` |
 | `common/module-symbol.rkt` | `label-chain` / `type` / `module-symbol` 纯数据结构与序列化 |
+| `common/hash.rkt` / `common/graph.rkt` | hash 工具、通用图/可达性/度序/贪心着色（BIR 与 vasm 共用） |
 | `syntax/reader.rkt` | 文本 → syntax（proper/improper list、vector、bytevector、quote 糖、注释、精确 srcloc） |
 | `syntax/env.rkt` | 13 个 core form、scheme 侧原语目录、P1 名称、纯原语白名单 |
 | `syntax/expand.rkt` | 调度、双重 flip 卫生、`local-expand`、module 两遍扫描、13 core form |
@@ -36,7 +37,7 @@ text --reader--> syntax --expander--> syntax --parse--> core-expr
 | `modules/` | module graph、provide/require、signature、layout-bind |
 | `imagemap/` | region/symbol/place、link、layout datum |
 | `bir/` | BIR、BIR CFG、全函数槽寄存器分配 |
-| `vasm/` | asm 校验/liveness/图着色 |
+| `vasm/` | asm 校验/liveness/图着色（与 BIR RA 共用 `common/graph.rkt`） |
 | `tests/` | 全部测试入口 `compiler/tests/run.rkt` |
 
 ## 代码组织

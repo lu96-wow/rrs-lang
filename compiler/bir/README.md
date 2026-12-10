@@ -7,7 +7,7 @@
 | `common/bir.rkt` | BIR 结构体：显式 `bir-block`、`i-spill` / `i-reload`、`bir-code.regs` |
 | `lower-rt.rkt` | rt：flow-core → BIR blocks；参数/局部/临时槽、全局 init、尾调用 |
 | `bir-cfg.rkt` | block/目标/fallthrough 校验、successors、可达性/不可达 |
-| `slot-regs.rkt` | **全函数槽寄存器分配**：CFG liveness、干涉图、图着色、call spill/reload |
+| `slot-regs.rkt` | **全函数槽寄存器分配**：CFG liveness、干涉图、图着色（`common/graph.rkt`）、call spill/reload |
 | `api.rkt` | `lower-module` / `lower-program` / BIR CFG / `assign-slot-registers` |
 
 ## 槽寄存器分配

@@ -48,7 +48,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 | 目录 | 归属文档 | 内容 | 现在 |
 |---|---|---|---|
-| `compiler/common/` | `02`/`12` | syntax、scope、label chain/index、type、key、module-symbol、frame/slot、BIR 结构体、纯数据往返 | ✔ |
+| `compiler/common/` | `02`/`12` | syntax、scope、label chain/index、type、key、module-symbol、frame/slot、BIR 结构体、纯数据往返、通用 hash/图算法 | ✔ |
 | `compiler/syntax/` | `01` | reader、scope 表、expander、13 core form、phase-1 解释器、boot 宿主层 | ✔（移动即可） |
 | `compiler/scheme/` | `01 §9`、`02 §2.2` | parse、static、槽分类、lower（scheme 列） | parse/static ✔；槽分类/lower 待建 |
 | `compiler/rt/` | `07`/`08` | scope、parse、typecheck、flow/core CFG | ✔ |

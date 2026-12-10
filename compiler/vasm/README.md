@@ -7,7 +7,7 @@
 | `model.rkt` | `vreg` / `vbind` / `vinstr` / `vblock` |
 | `validate.rkt` | 禁止控制流、vreg 定值、out/inout 写出、fixed-reg 唯一 |
 | `analysis.rkt` | 块内后向 liveness、干涉图、物理 clobber；`merge-liveness` 合并到函数级 |
-| `regalloc.rkt` | 函数级图着色；`fixed-reg` 硬约束；暂不 spill |
+| `regalloc.rkt` | 函数级图着色（`common/graph.rkt`）；`fixed-reg` 硬约束；暂不 spill |
 | `elaborate.rkt` | `i-asm` raw block → 校验 → 函数级分配 → native 指令 |
 
 寄存器读写的事实来源在 `backend/effects.rkt`：

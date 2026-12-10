@@ -11,6 +11,7 @@
 
 (require racket/list
          racket/match
+         "../common/api.rkt"
          "model.rkt"
          "analysis.rkt")
 
@@ -26,21 +27,6 @@
 ;; 常规 BIR 发射不使用这些寄存器，所以同一基本块内可以安全携带。
 (define cross-asm-registers '(x18 x19 x20 x21 x22))
 
-(define (degree g v) (hash-count (hash-ref g v (make-hash))))
-
-(define (sorted-vregs vs g)
-  (sort (hash-keys vs)
-        (lambda (a b)
-          (define da (degree g a))
-          (define db (degree g b))
-          (if (= da db) (string<? (symbol->string a) (symbol->string b)) (> da db)))))
-
-(define (hash-copy* h)
-  (for/fold ([m (make-hash)]) ([(k v) (in-hash h)]) (hash-set! m k v) m))
-
-(define (hash-union a b)
-  (for/fold ([h (hash-copy* a)]) ([(k v) (in-hash b)]) (hash-set! h k v) h))
-
 (define (allocate-block vb #:available [available allocatable-registers]
                             #:normalize-preg [normalize values])
   (allocate-liveness (vblock-vregs vb)
@@ -51,25 +37,23 @@
 ;; 函数级分配：vregs 是函数内全部 vreg；lv 是 merge-liveness 的结果。
 (define (allocate-liveness vregs lv #:available [available allocatable-registers]
                             #:normalize-preg [normalize values])
-  (define g (liveness-interference lv))
+  (define g (liveness-graph lv))
   (define forbidden (liveness-forbidden lv))
   (define fixed (liveness-fixed lv))
-  (define colors (make-hash))
-  (define used-fixed (for/hash ([(v p) (in-hash fixed)]) (values p #t)))
+  (define order (degree-order g #:vertices (hash-keys vregs) #:vertex-key symbol->string))
+  ;; fixed-reg 是硬约束：两个相邻 vreg 不能固定到同一物理寄存器。
   (for ([(v p) (in-hash fixed)])
-    (for ([n (in-hash-keys (hash-ref g v (make-hash)))])
+    (for ([n (in-hash-keys (graph-neighbors g v))])
       (when (equal? p (hash-ref fixed n #f))
-        (errorf "fixed-reg conflict: ~a and ~a both on ~a" v n p)))
-    (hash-set! colors v p))
-  (for ([v (in-list (sorted-vregs vregs g))])
+        (errorf "fixed-reg conflict: ~a and ~a both on ~a" v n p))))
+  (define colors
+    (greedy-color g available
+                  #:fixed fixed
+                  #:forbidden forbidden
+                  #:reserved (hash-keys fixed)
+                  #:order order
+                  #:vertex-key symbol->string))
+  (for ([v (in-list order)])
     (unless (hash-has-key? colors v)
-      (define neighbor-colors
-        (for/hash ([n (in-hash-keys (hash-ref g v (make-hash)))]
-                   #:when (hash-has-key? colors n))
-          (values (hash-ref colors n) #t)))
-      (define bad (hash-union (hash-ref forbidden v (make-hash)) used-fixed))
-      (define bad* (hash-union bad neighbor-colors))
-      (define pick (findf (lambda (p) (not (hash-has-key? bad* p))) available))
-      (unless pick (errorf "no register for vreg ~a" v))
-      (hash-set! colors v pick)))
+      (errorf "no register for vreg ~a" v)))
   colors)

@@ -6,6 +6,7 @@
 ;; 输出：绑定了 `bind` 的 image-layout + pinned 表（key -> 地址），给 lower 用。
 
 (provide (struct-out pinned)
+         (struct-out layout-bind-request)
          resolve-layout-bindings
          image-layout-with-binds)
 
@@ -16,19 +17,27 @@
 
 (struct pinned (addr size align) #:transparent)
 
+;; driver 把模块侧检查过的 layout-bind 交给链接侧时使用的纯数据请求。
+(struct layout-bind-request (path name key kind type symbol) #:transparent)
+
 (define (err fmt . args) (apply error 'imagemap (string-append "image-map: " fmt) args))
 
 (define (image-layout-with-binds l binds)
   (struct-copy image-layout l [binds binds]))
 
-;; records : (list (list path name key kind type symbol-name))
+;; records : (listof layout-bind-request)
 ;; 返回 (values image-layout' pinned-hash)
 (define (resolve-layout-bindings layout records)
   (define used-symbols (make-hash))
   (define pinned (make-hash))
   (define binds
     (for/list ([r (in-list records)])
-      (match-define (list path name key kind type sym-name) r)
+      (define path (layout-bind-request-path r))
+      (define name (layout-bind-request-name r))
+      (define key (layout-bind-request-key r))
+      (define kind (layout-bind-request-kind r))
+      (define type (layout-bind-request-type r))
+      (define sym-name (layout-bind-request-symbol r))
       (define s (lookup-symbol layout sym-name))
       (unless s (err "layout-bind ~a: unknown layout symbol ~a" name sym-name))
       (when (auto-symbol-name? layout sym-name)

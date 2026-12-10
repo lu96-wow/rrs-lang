@@ -58,19 +58,13 @@
 
 (define (core-reachable code)
   (define by-id (block-map code))
-  (define seen (make-hash))
-  (define (walk id)
-    (unless (hash-has-key? seen id)
-      (hash-set! seen id #t)
-      (define b (hash-ref by-id id #f))
-      (when b (for ([s (in-list (successors code b))]) (walk s)))))
-  (walk (flow-code-entry code))
-  seen)
+  (graph-reachable (flow-code-entry code)
+                   (lambda (id)
+                     (define b (hash-ref by-id id #f))
+                     (if b (successors code b) '()))))
 
 (define (core-unreachable code)
-  (define reachable (core-reachable code))
-  (for/list ([id (in-list (block-order code))] #:unless (hash-has-key? reachable id))
-    id))
+  (graph-unreachable (block-order code) (core-reachable code)))
 
 ;; ---------------------------------------------------------------------------
 ;; 定值
@@ -142,16 +136,7 @@
                          #:when (f-define? s))
                 (f-define-key s))))))
 
-(define (mutable-copy h)
-  (for/fold ([m (make-hash)]) ([(k v) (in-hash h)]) (hash-set! m k v) m))
-
-(define (hash-intersect a b)
-  (for/hash ([(k v) (in-hash a)] #:when (hash-has-key? b k)) (values k v)))
-
-(define (hash-union a b)
-  (for/fold ([h (mutable-copy a)]) ([(k v) (in-hash b)]) (hash-set! h k v) h))
-
-(define (set->hash ks) (for/hash ([k (in-list ks)]) (values k #t)))
+(define (hash-intersect a b) (hash-keep-keys a b))
 
 (define (block-defs b)
   (set->hash (append* (for/list ([s (in-list (f-block-stmts b))]) (stmt-defs s)))))
@@ -201,7 +186,7 @@
   (for ([b (in-list (flow-code-blocks code))])
     (define id (f-block-id b))
     (when (hash-has-key? reachable id)
-      (define cur (mutable-copy (hash-ref in id)))
+      (define cur (hash-copy* (hash-ref in id)))
       (for ([s (in-list (f-block-stmts b))])
         (check-uses! b cur locals (stmt-uses s) (format "block ~a" id))
         (for ([k (in-list (stmt-defs s))]) (hash-set! cur k #t)))
