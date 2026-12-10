@@ -96,14 +96,12 @@
   ;; flow block id 与 call 返回 label 共用一个计数器：先把计数器推到 flow id 之后。
   (define max-id (apply max 0 (map f-block-id (flow-code-blocks fc))))
   (set-box! (lctx-labels ctx) (add1 max-id))
-  (define instrs (lower-flow-code ctx fc))
-  (define instrs* (if (and (pair? instrs) (or (i-ret? (last instrs)) (i-trap? (last instrs))))
-                      instrs
-                      (append instrs (list (i-ret #f)))))
+  (define blocks (lower-flow-code ctx fc))
   (bir-code (chain (rt-module-path m) (key-name (define-fun-expr-key d)))
             (define-fun-expr-key d) params
             (layout-finish! (lctx-layout ctx))
-            instrs*))
+            (flow-code-entry fc)
+            blocks))
 
 ;; ---------------------------------------------------------------------------
 ;; flow-core lowering
@@ -157,15 +155,13 @@
     [else (errorf "flow: bad simple expr ~a" e)]))
 
 (define (lower-flow-code ctx fc)
-  (append*
-   (for/list ([b (in-list (flow-code-blocks fc))])
-     (append (list (i-label (f-block-id b)))
-             (lower-fblock ctx b)))))
+  (for/list ([b (in-list (flow-code-blocks fc))])
+    (lower-fblock ctx b)))
 
 (define (lower-fblock ctx b)
-  (append
-   (append* (for/list ([s (in-list (f-block-stmts b))]) (lower-fstmt ctx s)))
-   (lower-fterm ctx (f-block-term b))))
+  (define stmt-is (append* (for/list ([s (in-list (f-block-stmts b))]) (lower-fstmt ctx s))))
+  (define-values (term-is term) (lower-fterm ctx (f-block-term b)))
+  (bir-block (f-block-id b) (append stmt-is term-is) term))
 
 (define (lower-fstmt ctx s)
   (match s
@@ -216,21 +212,40 @@
 
 (define (lower-fterm ctx t)
   (match t
-    [(f-jump id) (list (i-jump id))]
-    [(f-branch c then else)
+    [(f-jump id) (values '() (i-jump id))]
+    [(f-branch c _then else)
+     ;; block 顺序保证 fallthrough 到 then；conditional term 只需指向 else。
      (let-values ([(is v) (atom->slot ctx c "cond")])
-       (append is (list (i-brz v else) (i-jump then))))]
+       (values is (i-brz v else)))]
     [(f-return v)
      (if v
          (let-values ([(is s) (atom->slot ctx v "ret")])
-           (append is (list (i-ret s))))
-         (list (i-ret #f)))]
+           (values is (i-ret s)))
+         (values '() (i-ret #f)))]
     [(f-trap c)
      (define code
        (cond [(and (f-lit? c) (exact-integer? (f-lit-datum c))) (f-lit-datum c)]
              [else (errorf "flow: trap code must be a literal integer")]))
-     (list (i-trap code))]
-    [(f-fallthrough) '()]))
+     (values '() (i-trap code))]
+    [(f-tailcall _ target rands)
+     (let-values ([(is vs) (stage-tail-args ctx rands)])
+       (values is (i-tailcall target vs)))]
+    [(f-fallthrough) (values '() #f)]))
+
+(define (atom-type* a)
+  (cond [(f-var? a) (f-var-type a)]
+        [(f-lit? a) (f-lit-type a)]
+        [(f-unit? a) unit-type]
+        [else (errorf "flow: bad atom ~a" a)]))
+
+;; 尾调用参数先落到新的高位临时槽，避免覆盖 callee 参数槽。
+(define (stage-tail-args ctx rands)
+  (for/fold ([is '()] [vs '()]) ([r (in-list rands)])
+    (let-values ([(i v) (atom->slot ctx r "tailarg")])
+      (define t (resolved (atom-type* r)))
+      (define s (temp! ctx t "tailarg"))
+      (values (append is i (list (i-mov s v)))
+              (append vs (list s))))))
 
 ;; ---------------------------------------------------------------------------
 ;; 语句
@@ -265,7 +280,7 @@
          (list (i-ret #f)))]
     [(begin-expr? e) (lower-stmts ctx (begin-expr-exprs e))]
     [(trap-expr? e) (list (i-trap (trap-code ctx (trap-expr-code e))))]
-    [(asm-expr? e) (errorf "v1 slice: asm is not lowered yet")]
+    [(asm-expr? e) (let-values ([(is _v) (lower-asm ctx e)]) is)]
     [else (let-values ([(is _v) (lower-value ctx e)]) is)]))
 
 ;; 语句或表达式，统一返回 (values instrs slot)
@@ -424,8 +439,21 @@
     [(unit-expr? e) (values '() (temp! ctx unit-type "unit"))]
     [(trap-expr? e) (values (list (i-trap (trap-code ctx (trap-expr-code e))))
                             (temp! ctx never-type "never"))]
-    [(asm-expr? e) (errorf "v1 slice: asm is not lowered yet")]
+    [(asm-expr? e) (lower-asm ctx e)]
     [else (errorf "cannot lower: ~a" e)]))
+
+
+(define (lower-asm ctx e)
+  (define bind (asm-expr-bind e))
+  (define out (findf (lambda (b) (and (memq (cadr b) '(out inout)) (caddr b))) bind))
+  (define result
+    (if out
+        (let ([k (caddr out)])
+          (cond
+            [(hash-ref (lctx-keys ctx) k #f) => values]
+            [else (errorf "asm out bind must be a local variable: ~a" (key-name k))]))
+        (temp! ctx unit-type "asm")))
+  (values (list (i-asm bind (asm-expr-effects e) (asm-expr-instrs e))) result))
 
 ;; ---------------------------------------------------------------------------
 ;; 原语

@@ -51,6 +51,9 @@ SRC
 (check-true (ormap i-jump? instrs))
 (check-true (ormap i-call? instrs))
 (check-true (i-ret? (last instrs)))
+(check-true (pair? (bir-code-blocks main)))
+(check-equal? (bir-code-entry main) 0)
+(check-true (i-ret? (bir-block-term (last (bir-code-blocks main)))))
 
 ;; 全局变量：有 bir-global，label 是 (m g)
 (check-equal? (map bir-global-label (bir-module-globals bir)) '((m g)))
@@ -78,5 +81,14 @@ SRC
    (and (= 1 (frame-layout-val-n l))
         (= 0 (frame-layout-ptr-n l))
         (= 0 (frame-layout-raw-n l)))))   ; 只有 value 区
+
+;; 尾调用：return 中的直接 call 生成 i-tailcall
+(check-true
+ (let* ([b (lower-src "(module m rt
+     (define-fun g ((s64 x)) s64 (return x))
+     (define-fun f ((s64 x)) s64 (return (g x))))")]
+        [f (findf (lambda (c) (eq? (key-name (bir-code-sym c)) 'f))
+                  (bir-module-codes b))])
+   (ormap i-tailcall? (bir-code-instrs f))))
 
 (printf "lower-test: ok\n")

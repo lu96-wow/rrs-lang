@@ -103,11 +103,15 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `compiler/tests/rt/` | parse / typecheck / slot / lower（含切片 e2e） | 每次改动 |
 | `compiler/tests/backend/` | 指令选择、数据项、确定性（E2） | 每次改动 |
 | `compiler/tests/arch-test.rkt` | `require` 依赖 DAG、层外只 require `api.rkt` | 每次改动 |
+| `compiler/tests/e2e/` | QEMU 程序 + 期望串口输出（一个用例一个文件） | CI（有 qemu 时） |
 | `tests/conformance/` | 按不变量编号：`M.md`+`M-test.rkt`、`C`、`R`、`E`、`L`、`MO` | CI |
 | `tests/golden/` | 固定输入的 `bir` / `image-layout` / 字节摘要（S10/L3/E2） | CI |
 | `tests/e2e/` | QEMU 程序 + 期望串口输出 | CI（有 qemu 时） |
 
 `conformance` 是文档 §5 不变量表的**可执行版本**：每个 ID 至少一个断言，测试文件顶部写它覆盖的 ID。
+
+测试统一入口 `compiler/tests/run.rkt`：按 `unit` / `integration` / `arch` / `e2e` 分组，
+先 `raco make -j` 预编译，再 `raco test --process -j` 多进程并行；`--fast` 跳过 QEMU。
 
 ---
 

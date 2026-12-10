@@ -29,6 +29,7 @@
          (struct-out f-branch)
          (struct-out f-return)
          (struct-out f-trap)
+         (struct-out f-tailcall)
          (struct-out f-fallthrough)
          flow-function
          atom?)
@@ -68,6 +69,7 @@
 (struct f-branch (cond then else) #:transparent)
 (struct f-return (value) #:transparent)              ; value : atom | #f
 (struct f-trap (code) #:transparent)
+(struct f-tailcall (type target rands) #:transparent)
 (struct f-fallthrough () #:transparent)
 
 (define (atom? a) (or (f-var? a) (f-lit? a) (f-unit? a)))
@@ -135,16 +137,60 @@
 (define (flow-function d)
   (define b (make-fb))
   (define body (define-fun-expr-body d))
-  (define last (flow-expr b body))
-  (unless (fb-term b)
-    (define ret (resolved-type (define-fun-expr-ret d)))
-    (terminate! b (if (type-unit? ret) (f-return #f) (f-return last))))
+  (define ret (resolved-type (define-fun-expr-ret d)))
+  (flow-tail b body ret)
   (flow-code (list 'flow (key-name (define-fun-expr-key d)))
              (define-fun-expr-key d)
              (define-fun-expr-formals d)
              (define-fun-expr-ret d)
              (finish! b)
              0))
+
+;; ---------------------------------------------------------------------------
+;; 尾位置
+
+(define (flow-tail b e ret)
+  (cond
+    [(if-expr? e)
+     (define test (flow-expr b (if-expr-test e)))
+     (define then-id (new-id! b))
+     (define else-id (new-id! b))
+     (terminate! b (f-branch test then-id else-id))
+     (start-block! b then-id)
+     (flow-tail b (if-expr-then e) ret)
+     (start-block! b else-id)
+     (flow-tail b (if-expr-else e) ret)
+     (f-unit)]
+    [(begin-expr? e)
+     (flow-tail-exprs b (begin-expr-exprs e) ret)]
+    [(return-expr? e) (flow-return b e)]
+    [(trap-expr? e) (flow-trap b e)]
+    [(call-expr? e) (flow-tailcall b e)]
+    [(while-expr? e)
+     (define v (flow-expr b e))
+     (flow-tail-value b ret v)]
+    [else
+     (define v (flow-expr b e))
+     (flow-tail-value b ret v)]))
+
+(define (flow-tail-exprs b es ret)
+  (cond
+    [(null? es) (flow-tail-value b ret (f-unit))]
+    [(fb-term b) (f-unit)]
+    [(null? (cdr es))
+     (flow-tail b (car es) ret)]
+    [else
+     (flow-expr b (car es))
+     (flow-tail-exprs b (cdr es) ret)]))
+
+(define (flow-tail-value b ret v)
+  (terminate! b (f-return (if (type-unit? ret) #f v)))
+  (f-unit))
+
+(define (flow-tailcall b e)
+  (define rands (for/list ([r (call-expr-rands e)]) (flow-expr b r)))
+  (terminate! b (f-tailcall (expr-type* e) (call-expr-target e) rands))
+  (f-unit))
 
 ;; ---------------------------------------------------------------------------
 ;; 表达式
@@ -250,9 +296,13 @@
   (f-unit))
 
 (define (flow-return b e)
-  (define v (and (return-expr-value e) (flow-expr b (return-expr-value e))))
-  (terminate! b (f-return v))
-  (f-unit))
+  (define rv (return-expr-value e))
+  (cond
+    [(call-expr? rv) (flow-tailcall b rv)]
+    [else
+     (define v (and rv (flow-expr b rv)))
+     (terminate! b (f-return v))
+     (f-unit)]))
 
 (define (flow-trap b e)
   (define code (flow-expr b (trap-expr-code e)))

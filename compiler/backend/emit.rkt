@@ -439,7 +439,7 @@
      (append (slot-load 't1 (i-global-set-src i))
              (list (list 'la-pcrel 't0 (i-global-set-label i)) (list 'sd 0 't0 't1)))]
     [(i-call? i) (emit-call i size by-sym desc-of label-chain)]
-    [(i-tailcall? i) (errorf "v1 slice: tailcall is not emitted yet")]
+    [(i-tailcall? i) (emit-tailcall i size by-sym)]
     [(i-ret? i)
      (append (if (i-ret-value i) (slot-load 'a0 (i-ret-value i)) '())
              (list (list 'ld 't1 's11 0)
@@ -453,7 +453,7 @@
              (slot-store (i-alloc-dst i) 't0)
              (list (list 'addi 's10 't0 0)))]
     [(i-trap? i) (list (list 'jump-auipc-jalr 'x0 't6 '(rt trap)))]
-    [(i-asm? i) (errorf "v1 slice: asm is not emitted yet")]
+    [(i-asm? i) (emit-asm i)]
     [else (errorf "cannot emit: ~a" i)]))
 
 (define (emit-binop i)
@@ -541,6 +541,44 @@
    (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))
    (list (i-label ret-id))
    (if (i-call-dst i) (slot-store (i-call-dst i) 'a0) '())))
+
+
+(define (emit-asm i)
+  (define binds (i-asm-bind i))
+  (append
+   (append*
+    (for/list ([b (in-list binds)] #:when (memq (cadr b) '(in inout)))
+      (define preg (car b))
+      (define slot (caddr b))
+      (if slot (slot-load preg slot) '())))
+   (append*
+    (for/list ([ins (in-list (i-asm-instrs i))])
+      (if (and (pair? ins) (eq? (car ins) 'fixed-reg)) '() (list ins))))
+   (append*
+    (for/list ([b (in-list binds)] #:when (memq (cadr b) '(out inout)))
+      (define preg (car b))
+      (define slot (caddr b))
+      (if slot (slot-store slot preg) '())))))
+
+(define (emit-tailcall i size by-sym)
+  (define callee (hash-ref by-sym (i-tailcall-sym i)
+                           (lambda () (errorf "tailcall to unknown code ~a" (i-tailcall-sym i)))))
+  (define target-layout (bir-code-layout callee))
+  (define target-size (frame-layout-size target-layout))
+  (when (> target-size size)
+    (errorf "tailcall target frame ~a > caller frame ~a" target-size size))
+  (append
+   ;; 覆盖本帧 layout；返回地址与父帧偏移属于目标帧，保持不变。
+   (list (list 'la-pcrel 't1 (append (bir-code-label callee) '(layout)))
+         (list 'sd 8 's11 't1))
+   ;; 参数已由 lower 搬到高位临时槽；升序写入 callee 参数槽。
+   (append*
+    (for/list ([r (in-list (i-tailcall-rands i))]
+               [p (in-list (bir-code-params callee))])
+      (append (slot-load 't1 r)
+              (plus 't2 's11 (slot-off p))
+              (list (list 'sd 0 't2 't1)))))
+   (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))))
 
 ;; ---------------------------------------------------------------------------
 ;; _start（boot glue；阶段 5 已尽量交给 runtime/）

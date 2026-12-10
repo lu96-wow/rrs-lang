@@ -77,8 +77,10 @@ racket compiler/driver/cli.rkt program.scm --core
 # 默认：静态折叠后的 core-expr
 racket compiler/driver/cli.rkt program.scm
 
-# 测试
-raco test compiler/tests/scheme
+# 测试（全部类型；--fast 跳过 QEMU）
+racket compiler/tests/run.rkt
+racket compiler/tests/run.rkt --fast
+racket compiler/tests/run.rkt unit integration arch
 ```
 
 程序必须是一个 `module`：

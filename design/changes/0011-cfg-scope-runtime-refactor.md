@@ -803,3 +803,8 @@ local scope 的建立：
 - 2026-12-10：`rt/scope.rkt` 增加 local-scope API，parse 改用 local-scope 链。
 - 2026-12-10：新增 `rt/flow.rkt`（core-expr → ANF + 基本块）与 `rt/core-cfg.rkt`（可达性、定值、全路径返回、return 类型），并加入 `rt/api.rkt`。新增 `flow-test` / `core-cfg-test`。
 - 2026-12-10：typecheck 删除旧 `check-da!`，改为在填完类型后调用 `core-check!`；lower-rt 改为消费 flow-core，不再重新遍历 core-expr。修复 flow block id 与 call 返回 label 共用计数器导致的 label 冲突。
+- 2026-12-10：实现尾位置返回与尾调用：flow-tail 标记尾位置，`f-tailcall` 进入 flow-core；lower 生成 `i-tailcall`，backend 按 `04 §5` 覆盖 layout、复制参数、跳转；新增 `examples/rt/tail.rt` 的 QEMU 尾递归测试。
+- 2026-12-10：BIR 改成显式 blocks：`bir-code` 带 `entry`/`blocks`，`bir-block` 带 `instrs`/`term`；lower 直接产出 blocks；backend/测试通过 `bir-code-instrs` 展平。
+- 2026-12-10：新增 `bir/bir-cfg.rkt`：block/目标/fallthrough 校验、successors、可达性/不可达；新增 `bir-cfg-test`。
+- 2026-12-10：新增 `backend/effects.rkt`：vasm 指令 → native → `instruction-read/write-registers`；新增 `compiler/vasm/`（model/validate/analysis/regalloc/elaborate）与 `vasm-test`。
+- 2026-12-10：asm 接入主编译链：lower 生成 raw `i-asm`；driver 在 lower 后调用 `elaborate-vasm` 做校验/图着色/native 化；backend 发射已分配的 asm block（in/out 绑定自动 load/store）。新增 `examples/rt/asm.rt` 的 QEMU 测试。

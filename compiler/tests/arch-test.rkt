@@ -25,7 +25,7 @@
 (define-runtime-path here ".")
 (define compiler-root (simplify-path (path->complete-path (build-path here ".."))))
 
-(define layers '(common syntax scheme rt bir backend modules imagemap driver))
+(define layers '(common syntax scheme rt bir vasm backend modules imagemap driver))
 
 (define allowed
   (hash 'common '()
@@ -33,7 +33,8 @@
         'scheme '(common syntax)
         'rt '(common)
         'bir '(common rt scheme)
-        'backend '(common bir imagemap)
+        'vasm '(common bir)
+        'backend '(common bir vasm imagemap)
         'modules '(common syntax rt scheme)
         'imagemap '(common)
         'driver layers))

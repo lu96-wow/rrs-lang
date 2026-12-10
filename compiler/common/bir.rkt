@@ -1,15 +1,20 @@
 #lang racket/base
 
+(require racket/list)
+
 ;; BIR（08 §5）：两个 profile 的共同目标。
 ;;
-;; v1 切片：槽级 + label/branch，没有虚拟寄存器；一个 code 是**一列**指令，
-;; 内部用 `i-label` 表示跳转目标（riscv-compiler 的 block 内允许非块头 label）。
+;; v1 切片：槽级 + 显式基本块，没有虚拟寄存器。
+;; bir-code.blocks 是基本块序列；block 的 term 是 jump/branch/return/tailcall/trap
+;; 或 #f（fallthrough）。backend/测试通过 bir-code-instrs 展平成带 label 的指令列。
 ;; 所有寄存器只在 emit 内部作短生命期 scratch（13 §3）。
 
 (provide
  (struct-out bir-module)
  (struct-out bir-global)
  (struct-out bir-code)
+ (struct-out bir-block)
+ bir-code-instrs
  (struct-out i-const) (struct-out i-mov) (struct-out i-binop) (struct-out i-cmp)
  (struct-out i-load) (struct-out i-store) (struct-out i-addrof) (struct-out i-addr)
  (struct-out i-label) (struct-out i-jump) (struct-out i-brz) (struct-out i-brnz)
@@ -26,7 +31,19 @@
 (struct bir-global (label type init) #:transparent)
 
 ;; params = (list slot)，与 formals 一一对应（顺序即 C8 的参数槽）
-(struct bir-code (label sym params layout instrs) #:transparent)
+;; blocks = (listof bir-block)，entry 是入口 block label。
+;; term 为 i-jump / i-brz / i-brnz / i-ret / i-tailcall / i-trap，或 #f（fallthrough）。
+(struct bir-code (label sym params layout entry blocks) #:transparent)
+(struct bir-block (label instrs term) #:transparent)
+
+;; 兼容层：backend/测试仍可把 blocks 展平成带 label 的指令列。
+;; 条件分支用 i-brz/i-brnz；fallthrough 由 block 顺序决定。
+(define (bir-code-instrs c)
+  (append*
+   (for/list ([b (in-list (bir-code-blocks c))])
+     (append (list (i-label (bir-block-label b)))
+             (bir-block-instrs b)
+             (if (bir-block-term b) (list (bir-block-term b)) '())))))
 
 (struct bir-module (path globals codes) #:transparent)
 

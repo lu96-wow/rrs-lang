@@ -4,8 +4,10 @@
 ;;
 ;; 现在只有 rt 的 lower；阶段 6 加 lower-scheme。
 (provide (all-from-out "../common/api.rkt")
+         (all-from-out "bir-cfg.rkt")
          lower-module
          lower-program)
 
 (require "../common/api.rkt"
+         "bir-cfg.rkt"
          "lower-rt.rkt")

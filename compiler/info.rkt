@@ -2,4 +2,4 @@
 
 (define collection 'multi)
 (define deps '("base"))
-(define test-command "raco test tests")
+(define test-command "racket tests/run.rkt")

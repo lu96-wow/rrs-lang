@@ -1,0 +1,12 @@
+(module asm rt
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-fun main () unit
+    (let (((s64 x) 0))
+      ;; asm 块是静态直线块；out 绑定写回 x。
+      (asm (bind ((t out (s64 x))))
+           (effects)
+           (li t 65))
+      (set! (field-ref (b64->ptr #x10000000) Uart thr)
+            (truncate b8 x))
+      (return))))

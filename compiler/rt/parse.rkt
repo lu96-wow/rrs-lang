@@ -385,7 +385,7 @@
     [(list 'asm bind-form effects-form instr ...)
      (define bind
        (match bind-form
-         [(list 'bind entries ...)
+         [(list 'bind (list entries ...))
           (for/list ([e entries])
             (match e
               [(list v mode (list tname var))

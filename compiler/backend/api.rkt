@@ -7,6 +7,8 @@
          measure-sections
          default-image-params
          (struct-out image-params)
-         (struct-out b-section))
+         (struct-out b-section)
+         (all-from-out "effects.rkt"))
 
-(require "emit.rkt")
+(require "emit.rkt"
+         "effects.rkt")

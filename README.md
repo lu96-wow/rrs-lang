@@ -54,9 +54,20 @@ racket compiler/driver/cli-rt.rkt --emit lower examples/rt/hello.rt
 # scheme 前端：展开 / core-expr
 racket compiler/driver/cli.rkt compiler/examples/demo.scm --expand --datum
 
-# 单元 + 架构测试
-for f in compiler/tests/scheme/*.rkt compiler/tests/rt/*.rkt compiler/tests/arch-test.rkt; do racket "$f"; done
+# 单元 + 架构 + 集成测试（按类型分组，多进程并行）
+racket compiler/tests/run.rkt
+
+# 跳过 QEMU e2e，用于快速迭代
+racket compiler/tests/run.rkt --fast
+
+# 只跑某一类，或指定进程数
+racket compiler/tests/run.rkt unit integration arch
+racket compiler/tests/run.rkt -j 8 e2e
 ```
+
+测试类型：`unit`（scheme/rt/modules/imagemap）、`integration`（driver）、`arch`（层间依赖）、
+`e2e`（QEMU 串口，每个用例独立进程）。`run.rkt` 先 `raco make -j` 预编译，再用
+`raco test --process -j` 多进程跑；默认全部类型。
 
 外部依赖：`../racket-s-compiler/riscv/riscv-compiler`（含 `riscv-asm`、`riscv-help`、`tools/instruction-effects`）。
 只有 `compiler/backend/` 直接依赖它。

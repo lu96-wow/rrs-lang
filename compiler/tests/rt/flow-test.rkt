@@ -13,6 +13,14 @@
              (parse-rt-program (stx->datum (car (read-syntax-string s))))))
   (flow-function (car (filter define-fun-expr? (rt-module-defs m)))))
 
+(define (flow-src-fun s name)
+  (define m (typecheck-module
+             (parse-rt-program (stx->datum (car (read-syntax-string s))))))
+  (define d (findf (lambda (d) (and (define-fun-expr? d)
+                                   (eq? (key-name (define-fun-expr-key d)) name)))
+                   (rt-module-defs m)))
+  (flow-function d))
+
 (define f1 (flow-src "(module m rt
   (define-fun f ((s64 x)) s64
     (+ x 1)))"))
@@ -24,9 +32,9 @@
 (define f2 (flow-src "(module m rt
   (define-fun f ((bool c) (s64 a) (s64 b)) s64
     (if c a b)))"))
-(check-equal? (length (flow-code-blocks f2)) 4) ; entry / then / else / join
+(check-equal? (length (flow-code-blocks f2)) 3) ; entry / then / else；尾 if 不需要 join
 (check-true (ormap (lambda (b) (f-branch? (f-block-term b))) (flow-code-blocks f2)))
-(check-true (ormap (lambda (b) (f-jump? (f-block-term b))) (flow-code-blocks f2)))
+(check-equal? (length (filter (lambda (b) (f-return? (f-block-term b))) (flow-code-blocks f2))) 2)
 
 (define f3 (flow-src "(module m rt
   (define-fun f ((s64 n)) s64
@@ -44,5 +52,18 @@
     (return x)
     (+ x 1)))"))
 (check-equal? (length (flow-code-blocks f4)) 1)
+
+;; 尾调用：显式 return 中的直接 call
+(define f5 (flow-src-fun "(module m rt
+  (define-fun g ((s64 x)) s64 (return x))
+  (define-fun f ((s64 x)) s64 (return (g x))))" 'f))
+(check-true (ormap (lambda (b) (f-tailcall? (f-block-term b))) (flow-code-blocks f5)))
+
+;; 尾 if 的分支各自成为尾调用
+(define f6 (flow-src-fun "(module m rt
+  (define-fun g ((s64 x)) s64 (return x))
+  (define-fun h ((s64 x)) s64 (return x))
+  (define-fun f ((bool c) (s64 x)) s64 (if c (g x) (h x))))" 'f))
+(check-true (ormap (lambda (b) (f-tailcall? (f-block-term b))) (flow-code-blocks f6)))
 
 (printf "flow-test: ok\n")

@@ -41,6 +41,7 @@
     [(f-branch _ t e) (list t e)]
     [(f-return _) '()]
     [(f-trap _) '()]
+    [(f-tailcall _ _ _) '()]
     [(f-fallthrough) (let ([n (next-id (f-block-id b))]) (if n (list n) '()))]
     [_ '()]))
 
@@ -126,6 +127,7 @@
     [(f-branch c _ _) (atom-uses c)]
     [(f-return v) (if v (atom-uses v) '())]
     [(f-trap c) (atom-uses c)]
+    [(f-tailcall _ _ rands) (append* (map atom-uses rands))]
     [_ '()]))
 
 (define (local-keys code)

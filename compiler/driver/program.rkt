@@ -28,6 +28,7 @@
          "../imagemap/api.rkt"
          "../rt/api.rkt"
          "../bir/api.rkt"
+         "../vasm/api.rkt"
          "../backend/api.rkt")
 
 (struct program-compilation
@@ -95,7 +96,11 @@
   (define pinned-names
     (for/hash ([r (in-list bind-records)])
       (values (list-ref r 2) (list-ref r 5))))
-  (define bir (lower-program checked #:pinned pinned-names))
+  (define bir0 (lower-program checked #:pinned pinned-names))
+  (define bir (elaborate-vasm bir0
+                              #:effects vasm-instr-effects
+                              #:native vasm-instr->native
+                              #:normalize-preg normalize-physical-register))
 
   (define-values (sections collect-order)
     (collect-sections bir params entry (and map-form #t)))
