@@ -842,3 +842,6 @@ local scope 的建立：
 - 2026-12-10：flow-core 取消 `f-fallthrough`，块必须显式终止；`core-check!` 增加结构校验（重复 id、目标存在、branch then 必须紧跟），并检查 tailcall 返回类型。
 - 2026-12-10：新增 `core-prune-unreachable`：不可达块在 lower 前裁剪（0011 Q9）；可达块相对顺序不变，branch 的 then 仍是 fallthrough。
 - 2026-12-10：`backend/emit` 收口：`emit-image` / `emit-program` 共用 `build-program`；ordered sections 只算一次并传入 `make-final-spec`；`ordered-sections` 双向校验 image-map 与 collected section（E7）；section 头插入、data section 构造、boot/start 去重。
+- 2026-12-10：`vasm/elaborate` 收口：引入 `asm-entry(block raw vblock)` 显式状态；`collect-asm-entries` / `validate-entries` / `entry-by-raw` 分开；`coalesced-vregs` 用冲突哨兵，不再维护独立的 bad 表。
+- 2026-12-10：`driver/flow` 收口：stage 表明确定位为前端产物查看器，rt 停在 `lower`；完整 emit 只走 `compile-program`；`run-flow` 校验 `requires/provides`；`rt-compilation` 增加 `forms`，`module/checked` 在完整多模块编译时不再伪装成单模块。
+- 2026-12-10：`vasm/validate` + `analysis` 收口：`fixed-reg` 从伪指令变成 `vblock.fixed` 显式状态；`binds`/`instrs` 反序累加；`liveness.interference` 直接保存 `graph`，删除 graph↔hash 往返。

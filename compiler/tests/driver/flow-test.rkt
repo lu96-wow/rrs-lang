@@ -15,10 +15,11 @@
 (check-true (hash-has-key? ctx-lower 'bir))
 (check-false (hash-has-key? ctx-lower 'image))
 
-;; stage 视图只用于看中间产物；完整流程（含 runtime/、image-map）走 compile-rt-source
+;; stage 视图只用于看前端中间产物；完整流程（含 runtime/、image-map）走 compile-rt-source
 (define full (compile-rt-source src))
 (check-true (bytes? (rt-compilation-image full)))
 (check-equal? (rt-compilation-entry full) #x80000000)
+(check-true (pair? (rt-compilation-forms full)))
 
 ;; scheme 的 stage 表：跑到 static
 (define scheme-src "(module m scheme (define (f x) (+ x 1)))")
@@ -30,6 +31,10 @@
 
 ;; 未知 stage
 (check-exn exn:fail? (lambda () (run-flow 'rt (hash 'source src) 'nope)))
+;; rt 前端 stage 不提供 emit；完整 emit 由 compile-rt-source / compile-rt-until 'emit 负责
+(check-exn exn:fail? (lambda () (run-flow 'rt (hash 'source src) 'emit)))
+;; requires 契约：stage 缺输入键直接报错
+(check-exn exn:fail? (lambda () (run-flow 'rt (hash) 'parse)))
 
 ;; compile-rt-until：在 typecheck 停下时没有 image
 (define c (compile-rt-until src 'typecheck))
@@ -38,7 +43,7 @@
 (check-exn exn:fail? (lambda () (write-image! c "/tmp/should-not-exist.bin")))
 
 ;; stage 名表
-(check-equal? (map stage-name rt-stages) '(read parse typecheck lower emit))
+(check-equal? (map stage-name rt-stages) '(read parse typecheck lower))
 (check-equal? (map stage-name scheme-stages) '(read expand parse static))
 
 (printf "flow-test: ok\n")

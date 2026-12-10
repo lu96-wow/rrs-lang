@@ -15,5 +15,7 @@
 ;; mode   : 'in | 'out | 'inout | 'temp
 ;; source : BIR key（in/out/inout）或 #f（temp）
 (struct vinstr (instr reads writes) #:transparent)
-(struct vblock (vregs binds effects instrs) #:transparent)
-;; vregs : hash name -> vreg
+(struct vblock (vregs binds effects instrs fixed) #:transparent)
+;; vregs  : hash name -> vreg
+;; instrs : 已校验的直线指令（不含 fixed-reg 伪指令）
+;; fixed  : hash vreg-name -> physical-reg

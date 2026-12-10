@@ -26,6 +26,10 @@
 
 (define (errorf fmt . args) (apply error 'vasm-elaborate fmt args))
 
+;; 一个 asm 块从原始 i-asm 到校验后的 vblock 的显式状态。
+;; vblock 为 #f 表示尚未校验。
+(struct asm-entry (block raw vblock) #:transparent)
+
 (define (elaborate-vasm m #:effects effect-fn #:native native-fn
                           #:normalize-preg [normalize values])
   (struct-copy bir-module m
@@ -36,33 +40,40 @@
 (define (elaborate-code c #:effects effect-fn #:native native-fn #:normalize-preg normalize)
   (define c* (coalesce-asm-regs c))
   (define layout (bir-code-layout c*))
-  ;; raw-entries : (list block-label i-asm)
-  (define raw-entries
-    (for*/list ([b (in-list (bir-code-blocks c*))]
-                [i (in-list (bir-block-instrs b))]
-                #:when (i-asm? i))
-      (list (bir-block-label b) i)))
-  ;; 先确定跨 asm temp 的名字，再校验；它们在后续块入口视为已定义。
-  (define cross (check-temp-scope! c raw-entries))
-  (define cross-names (hash-keys cross))
-  ;; entries : (list block-label i-asm vblock)
-  (define entries
-    (for/list ([e (in-list raw-entries)])
-      (define i (cadr e))
-      (list (car e) i
-            (validate-asm-block (i-asm-bind i) (i-asm-effects i) (i-asm-instrs i)
-                                #:effects effect-fn
-                                #:normalize-preg normalize
-                                #:initial-defined cross-names))))
+  (define raw-entries (collect-asm-entries c*))
+  ;; 先确定跨 asm temp 的名字，再校验；它们在后续 asm 块入口视为已定义。
+  (define cross (check-temp-scope! c* raw-entries))
+  (define entries (validate-entries raw-entries cross effect-fn normalize))
   (define vregs (merge-vregs entries))
-  (define lvs (for/list ([e (in-list entries)])
-                (block-liveness (caddr e) #:normalize-preg normalize)))
+  (define lvs
+    (for/list ([e (in-list entries)])
+      (block-liveness (asm-entry-vblock e) #:normalize-preg normalize)))
   (define lv (restrict-cross-registers! (merge-liveness lvs) vregs cross))
   (define colors (allocate-liveness vregs lv #:normalize-preg normalize))
+  (define entry-by-raw
+    (for/hasheq ([e (in-list entries)])
+      (values (asm-entry-raw e) e)))
   (struct-copy bir-code c*
                [blocks (for/list ([b (in-list (bir-code-blocks c*))])
-                         (elaborate-block b layout entries colors
+                         (elaborate-block b layout entry-by-raw colors
                                           #:native native-fn))]))
+
+;; raw i-asm 按源码/块顺序收集；此时尚未校验。
+(define (collect-asm-entries c)
+  (for*/list ([b (in-list (bir-code-blocks c))]
+              [i (in-list (bir-block-instrs b))]
+              #:when (i-asm? i))
+    (asm-entry (bir-block-label b) i #f)))
+
+(define (validate-entries entries cross effect-fn normalize)
+  (define cross-names (hash-keys cross))
+  (for/list ([e (in-list entries)])
+    (define raw (asm-entry-raw e))
+    (asm-entry (asm-entry-block e) raw
+               (validate-asm-block (i-asm-bind raw) (i-asm-effects raw) (i-asm-instrs raw)
+                                   #:effects effect-fn
+                                   #:normalize-preg normalize
+                                   #:initial-defined cross-names))))
 
 ;; BIR 槽分配给了 s0/s1：把对应的 asm vreg 固定到同一个寄存器，
 ;; 这样 emit-asm 可以省略边界 load/store。
@@ -83,7 +94,7 @@
 
 (define (coalesced-vregs c slot-regs)
   (define m (make-hash))
-  (define bad (make-hash))
+  (define explicit (make-hash))
   (for* ([b (in-list (bir-code-blocks c))]
          [i (in-list (bir-block-instrs b))]
          #:when (i-asm? i))
@@ -94,28 +105,24 @@
         (define old (hash-ref m v #f))
         (cond
           [(not old) (hash-set! m v preg)]
-          [(not (equal? old preg))
-           (hash-set! bad v #t)
-           (hash-remove! m v)]))))
-  (for ([v (in-hash-keys bad)]) (hash-remove! m v))
-  ;; 用户显式 fixed-reg 的 vreg 不覆盖
-  (for* ([b (in-list (bir-code-blocks c))]
-         [i (in-list (bir-block-instrs b))]
-         #:when (i-asm? i))
-    (for ([ins (in-list (i-asm-instrs i))])
-      (match ins
-        [(list 'fixed-reg v _p) (hash-remove! m v)]
-        [_ (void)])))
-  m)
+          [(not (equal? old preg)) (hash-set! m v 'conflict)])))
+    (for ([v (in-hash-keys (fixed-reg-names (i-asm-instrs i)))])
+      (hash-set! explicit v #t)))
+  ;; 冲突的 vreg 不 coalesce；用户显式 fixed-reg 的 vreg 也不覆盖。
+  (for ([v (in-hash-keys explicit)]) (hash-remove! m v))
+  (for/hash ([(v p) (in-hash m)] #:unless (eq? p 'conflict))
+    (values v p)))
+
+(define (fixed-reg-names instrs)
+  (for/fold ([h (make-hash)]) ([ins (in-list instrs)])
+    (match ins
+      [(list 'fixed-reg v _preg) (hash-set! h v #t) h]
+      [_ h])))
 
 (define (coalesce-instr i vreg->preg)
   (cond
     [(i-asm? i)
-     (define existing
-       (for/hash ([ins (in-list (i-asm-instrs i))])
-         (match ins
-           [(list 'fixed-reg v _p) (values v #t)]
-           [_ (values #f #f)])))
+     (define existing (fixed-reg-names (i-asm-instrs i)))
      ;; 同一个 asm 块里同一个物理寄存器只固定一个 vreg；
      ;; 其余绑定退回边界 load/store，避免 validate 的 fixed-reg 冲突。
      (define used-pregs (make-hash))
@@ -124,7 +131,7 @@
          (define v (car bind))
          (define p (hash-ref vreg->preg v #f))
          (and p
-              (not (hash-ref existing v #f))
+              (not (hash-has-key? existing v))
               (not (hash-has-key? used-pregs p))
               (begin (hash-set! used-pregs p #t)
                      (list 'fixed-reg v p)))))
@@ -134,14 +141,10 @@
          (struct-copy i-asm i [instrs (append fixed* (i-asm-instrs i))]))]
     [else i]))
 
-(define (entry-for entries i)
-  (or (findf (lambda (e) (eq? (cadr e) i)) entries)
-      (errorf "internal: missing asm entry")))
-
 (define (merge-vregs entries)
   (define h (make-hash))
   (for ([e (in-list entries)])
-    (for ([(name v) (in-hash (vblock-vregs (caddr e)))])
+    (for ([(name v) (in-hash (vblock-vregs (asm-entry-vblock e)))])
       (define old (hash-ref h name #f))
       (when (and old (not (type-equal? (vreg-type old) (vreg-type v))))
         (errorf "vreg ~a has inconsistent types across asm blocks: ~a vs ~a"
@@ -150,16 +153,16 @@
   h)
 
 ;; 返回“跨 asm 块 temp”的 vreg 名集合。
-;; entries : (list block-label i-asm)
+;; entries : (listof asm-entry)，vblock 可为 #f
 (define (check-temp-scope! c entries)
   (define blocks (for/hash ([b (in-list (bir-code-blocks c))])
                    (values (bir-block-label b) b)))
   (define by-name (make-hash))   ; name -> (list block-label ...)
   (for ([e (in-list entries)])
-    (for ([b (in-list (i-asm-bind (cadr e)))]
+    (for ([b (in-list (i-asm-bind (asm-entry-raw e)))]
           #:when (eq? (cadr b) 'temp))
       (define n (car b))
-      (hash-update! by-name n (lambda (xs) (cons (car e) xs)) '())))
+      (hash-update! by-name n (lambda (xs) (cons (asm-entry-block e) xs)) '())))
   (define cross (make-hash))
   (for ([(n ids) (in-hash by-name)])
     (define bs (remove-duplicates ids))
@@ -202,15 +205,17 @@
      (liveness (liveness-live-in lv) (liveness-live-out lv)
                (liveness-interference lv) forbidden (liveness-fixed lv))]))
 
-(define (elaborate-block b layout entries colors #:native native-fn)
+(define (elaborate-block b layout entry-by-raw colors #:native native-fn)
   (struct-copy bir-block b
                [instrs (for/list ([i (in-list (bir-block-instrs b))])
-                         (elaborate-instr i layout entries colors #:native native-fn))]))
+                         (elaborate-instr i layout entry-by-raw colors #:native native-fn))]))
 
-(define (elaborate-instr i layout entries colors #:native native-fn)
+(define (elaborate-instr i layout entry-by-raw colors #:native native-fn)
   (cond
     [(i-asm? i)
-     (define vb (caddr (entry-for entries i)))
+     (define entry (hash-ref entry-by-raw i
+                             (lambda () (errorf "internal: missing asm entry"))))
+     (define vb (asm-entry-vblock entry))
      (define bind* (for/list ([b (in-list (vblock-binds vb))])
                      (define v (vreg-name (vbind-vreg b)))
                      (define preg (hash-ref colors v (lambda () (errorf "unallocated vreg ~a" v))))

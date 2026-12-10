@@ -2,8 +2,16 @@
 
 ;; rt 的编译编排（14 §3）：syntax → rt-module → BIR → 镜像。
 ;;
-;; 具体顺序由 driver/flow.rkt 的 stage 表决定；这里只是把流程结果包成
-;; `rt-compilation`，并提供 `#:until` 以便在任一层停下。
+;; 两种入口：
+;;   compile-rt-source / compile-program：完整 rt 程序（runtime + image-map + emit）
+;;   compile-rt-until：前端产物查看器，停在任一层；emit 仍走完整流程
+;;
+;; `rt-compilation` 同时承载两种结果：
+;;   - forms/form/syntax 来自 read；
+;;   - module/checked/bir 是单模块前端阶段产物；
+;;   - image/entry/build 只在真正 emit 后存在；
+;;   - 完整多模块编译没有“单模块 module”，因此 module = #f；
+;;     checked 保留最后一个模块，仅作 v1 查看便利。
 
 (provide (struct-out rt-compilation)
          compile-rt-source
@@ -21,10 +29,14 @@
          "program.rkt"
          "../backend/api.rkt")
 
-(struct rt-compilation (source syntax module checked bir image entry build) #:transparent)
+(struct rt-compilation
+  (source forms form module checked bir image entry build)
+  #:transparent)
 
-(define (context->compilation source form ctx)
-  (rt-compilation source form
+(define (context->compilation source ctx)
+  (rt-compilation source
+                  (hash-ref ctx 'syntax #f)
+                  (hash-ref ctx 'form #f)
                   (hash-ref ctx 'module #f)
                   (hash-ref ctx 'checked #f)
                   (hash-ref ctx 'bir #f)
@@ -33,26 +45,28 @@
                   (hash-ref ctx 'build #f)))
 
 ;; until : 'read | 'parse | 'typecheck | 'lower | 'emit
+;; 'emit 不是前端 stage：它走完整 compile-program（链接 runtime 与 image-map）。
 (define (compile-rt-until text [until 'emit]
                           [source '<string>]
                           [params (default-image-params)]
                           [entry 'main])
   (cond
-    ;; 完整流程走 compile-program（会链接 runtime/ 与 image-map）
     [(eq? until 'emit) (compile-rt-source text source params entry)]
     [else
      (define ctx (run-flow 'rt (hash 'source text 'params params 'entry entry) until))
-     (context->compilation source (hash-ref ctx 'form #f) ctx)]))
+     (context->compilation source ctx)]))
 
 (define (compile-rt-source text [source '<string>] [params (default-image-params)] [entry 'main])
   (define forms (read-syntax-string text source))
   (unless (pair? forms) (error 'compile-rt "empty input"))
-  (define pc (compile-program (map stx->datum forms) entry params))
-  (rt-compilation source (car (map stx->datum forms))
-                  (and (pair? (program-compilation-checked pc))
-                       (last (program-compilation-checked pc)))
-                  (and (pair? (program-compilation-checked pc))
-                       (last (program-compilation-checked pc)))
+  (define datums (map stx->datum forms))
+  (define pc (compile-program datums entry params))
+  (define checked (program-compilation-checked pc))
+  (rt-compilation source
+                  forms
+                  (car datums)
+                  #f
+                  (and (pair? checked) (last checked))
                   (program-compilation-bir pc)
                   (program-compilation-image pc)
                   (program-compilation-entry pc)
@@ -65,9 +79,12 @@
 
 (define (compile-rt-form form [params (default-image-params)] [entry 'main])
   (define pc (compile-program (list form) entry params))
-  (rt-compilation '<form> form
-                  (last (program-compilation-checked pc))
-                  (last (program-compilation-checked pc))
+  (define checked (program-compilation-checked pc))
+  (rt-compilation '<form>
+                  #f
+                  form
+                  #f
+                  (and (pair? checked) (last checked))
                   (program-compilation-bir pc)
                   (program-compilation-image pc)
                   (program-compilation-entry pc)

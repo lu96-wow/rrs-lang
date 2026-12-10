@@ -44,7 +44,8 @@
 ;; liveness：a,b,t 互相干涉
 (define lv (block-liveness v1 #:normalize-preg normalize-physical-register))
 (for ([a '(a b t)])
-  (check-true (pair? (hash-keys (hash-ref (liveness-interference lv) a)))))
+  (check-true (pair? (hash-keys (graph-neighbors (liveness-interference lv) a)))))
+(check-equal? (hash-count (vblock-fixed v1)) 0)
 
 ;; 图着色：三者不同色
 (define colors (allocate-block v1 #:normalize-preg normalize-physical-register))
@@ -64,6 +65,12 @@
 (check-equal? (hash-ref c2 'a) 'x26) ; s10 -> x26
 (check-true (not (equal? (hash-ref c2 'b) 'x26)))
 (check-true (not (equal? (hash-ref c2 't) 'x26)))
+;; fixed-reg 不再是 vblock 里的伪指令，而是显式 vreg -> preg 状态。
+(check-equal? (hash-ref (vblock-fixed v2) 'a) 'x26)
+(check-false (ormap (lambda (i)
+                      (define ins (vinstr-instr i))
+                      (and (pair? ins) (eq? (car ins) 'fixed-reg)))
+                    (vblock-instrs v2)))
 
 ;; 禁止控制流
 (check-exn exn:fail? (lambda () (vb (list) '((j 0)))))

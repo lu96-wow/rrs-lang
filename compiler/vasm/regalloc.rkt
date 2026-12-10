@@ -37,7 +37,7 @@
 ;; 函数级分配：vregs 是函数内全部 vreg；lv 是 merge-liveness 的结果。
 (define (allocate-liveness vregs lv #:available [available allocatable-registers]
                             #:normalize-preg [normalize values])
-  (define g (liveness-graph lv))
+  (define g (liveness-interference lv))
   (define forbidden (liveness-forbidden lv))
   (define fixed (liveness-fixed lv))
   (define order (degree-order g #:vertices (hash-keys vregs) #:vertex-key symbol->string))

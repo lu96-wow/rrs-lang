@@ -44,7 +44,7 @@
       (if multi?
           (error 'cli "--emit is only supported for single-module compiles")
           (let ([artifact (case emit
-                            [(read) (rt-compilation-syntax c)]
+                            [(read) (rt-compilation-forms c)]
                             [(parse) (rt-compilation-module c)]
                             [(typecheck) (rt-compilation-checked c)]
                             [(lower) (rt-compilation-bir c)]

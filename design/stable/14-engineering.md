@@ -177,8 +177,8 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 阶段 3 已完成（stage 表 + 前缀运行）：
 
 - `driver/flow.rkt`：每层一个 `stage`（name/requires/provides/run）；`run-flow` 支持
-  "跑到某层"与"从某层到某层"；rt 的 stage 是 `read → parse → typecheck → lower → emit`，
-  scheme 的是 `read → expand → parse → static`。
+  "跑到某层"与"从某层到某层"；rt 的前端 stage 是 `read → parse → typecheck → lower`，
+  完整 emit 由 `program.rkt` 的整程序流程负责；`requires/provides` 在运行时校验。
 - `compile-rt-until` 与 `cli-rt --emit <stage>` 可以把编译器停在任意一层并打印产物；
   `compiler/tests/driver/flow-test.rkt` 覆盖前缀与错误。
 - 统一的 `compile`（一条入口跑两个 profile）等 `scheme` 有槽分类/lower/后端（阶段 6）。

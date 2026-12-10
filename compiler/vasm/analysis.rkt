@@ -7,8 +7,7 @@
 
 (provide (struct-out liveness)
          block-liveness
-         merge-liveness
-         liveness-graph)
+         merge-liveness)
 
 (require racket/list
          racket/match
@@ -19,13 +18,9 @@
 
 (struct liveness (live-in live-out interference forbidden fixed) #:transparent)
 ;; live-in/out : vector of hash vreg -> #t
-;; interference: hash vreg -> hash vreg -> #t
+;; interference: graph<vreg>（common/graph.rkt）
 ;; forbidden   : hash vreg -> hash physical-reg -> #t
 ;; fixed       : hash vreg -> physical-reg
-
-(define (graph->interference g)
-  (for/hash ([v (in-list (graph-vertices g))])
-    (values v (graph-neighbors g v))))
 
 (define (block-liveness vb #:normalize-preg [normalize values])
   (define vs (vblock-vregs vb))
@@ -40,11 +35,7 @@
   (define live-in (for/vector ([_ (in-range n)]) (make-hash)))
   (define live-out (for/vector ([_ (in-range n)]) (make-hash)))
   (define forbidden (for/hash ([name (in-hash-keys vs)]) (values name (make-hash))))
-  (define fixed (make-hash))
-  (for ([i (in-vector instrs)])
-    (match (vinstr-instr i)
-      [(list 'fixed-reg v preg) (hash-set! fixed v (normalize preg))]
-      [_ (void)]))
+  (define fixed (vblock-fixed vb))
   (for ([i (in-range (sub1 n) -1 -1)])
     (define ins (vector-ref instrs i))
     (define outs (if (= i (sub1 n)) exit-live (vector-ref live-in (add1 i))))
@@ -67,16 +58,7 @@
     (define names (hash-keys live))
     (for* ([a (in-list names)] [b (in-list names)] #:unless (equal? a b))
       (graph-add-edge! g a b)))
-  (liveness live-in live-out (graph->interference g) forbidden fixed))
-
-;; 把 liveness 的干涉边转成图，供贪心着色使用。
-(define (liveness-graph lv)
-  (define g (make-graph))
-  (for ([(v edges) (in-hash (liveness-interference lv))])
-    (graph-add-vertex! g v)
-    (for ([n (in-hash-keys edges)])
-      (graph-add-edge! g v n)))
-  g)
+  (liveness live-in live-out g forbidden fixed))
 
 ;; 函数级合并：同名的 vreg 在多个 asm 块里是同一个身份；
 ;; 干涉边、物理 clobber、fixed-reg 约束按并集合并。
@@ -85,9 +67,10 @@
   (define forbidden (make-hash))
   (define fixed (make-hash))
   (for ([lv (in-list lvs)])
-    (for ([(v edges) (in-hash (liveness-interference lv))])
+    (define lv-g (liveness-interference lv))
+    (for ([v (in-list (graph-vertices lv-g))])
       (graph-add-vertex! g v)
-      (for ([n (in-hash-keys edges)])
+      (for ([n (in-hash-keys (graph-neighbors lv-g v))])
         (graph-add-edge! g v n)))
     (for ([(v ps) (in-hash (liveness-forbidden lv))])
       (unless (hash-has-key? forbidden v) (hash-set! forbidden v (make-hash)))
@@ -98,4 +81,4 @@
       (when (and old (not (equal? old p)))
         (errorf "fixed-reg conflict for vreg ~a: ~a vs ~a" v old p))
       (hash-set! fixed v p)))
-  (liveness (vector) (vector) (graph->interference g) forbidden fixed))
+  (liveness (vector) (vector) g forbidden fixed))
