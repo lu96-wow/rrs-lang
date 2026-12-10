@@ -17,7 +17,8 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
-         "require-spec.rkt")
+         "require-spec.rkt"
+         "scan.rkt")
 
 (struct module-graph (image-map modules order) #:transparent)
 ;; image-map : module 形式或 #f
@@ -25,7 +26,7 @@
 ;; order     : 运行期 module 的 path（拓扑序，同层按源码序）
 
 (define (require-paths form)
-  (append* (for/list ([spec (in-list (module-form-require-specs form))])
+  (append* (for/list ([spec (in-list (module-scan-requires (scan-module form)))])
              (require-spec-paths spec))))
 
 (define (build-graph forms)

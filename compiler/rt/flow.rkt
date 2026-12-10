@@ -1,0 +1,303 @@
+#lang racket/base
+
+;; core-expr → flow-core（ANF + 基本块）（0011 §10.1）
+;;
+;; 目标：
+;;   - 控制形式（if/while/begin/return/trap）显式化成块和终结指令；
+;;   - 子表达式先求值到 atom（var/lit/unit），再进入语句；
+;;   - 函数体最后的表达式按隐式 return 收口。
+;;
+;; 本层不做类型检查、不做定值分析、不做尾调用标记。
+
+(provide (struct-out flow-code)
+         (struct-out f-block)
+         (struct-out f-define)
+         (struct-out f-set)
+         (struct-out f-eval)
+         (struct-out f-lvar)
+         (struct-out f-lfield)
+         (struct-out f-lindex)
+         (struct-out f-call)
+         (struct-out f-prim)
+         (struct-out f-field)
+         (struct-out f-index)
+         (struct-out f-asm)
+         (struct-out f-var)
+         (struct-out f-lit)
+         (struct-out f-unit)
+         (struct-out f-jump)
+         (struct-out f-branch)
+         (struct-out f-return)
+         (struct-out f-trap)
+         (struct-out f-fallthrough)
+         flow-function
+         atom?)
+
+(require racket/list
+         racket/match
+         "../common/api.rkt"
+         "./model.rkt")
+
+(define (errorf fmt . args) (apply error 'rt-flow fmt args))
+
+;; ---------------------------------------------------------------------------
+;; flow-core 数据
+
+(struct flow-code (label sym formals ret blocks entry) #:transparent)
+(struct f-block (id stmts term) #:transparent)
+
+(struct f-define (key type init) #:transparent)      ; init : atom | #f
+(struct f-set (target value) #:transparent)
+(struct f-eval (expr dst) #:transparent) ; dst : f-var | #f
+
+(struct f-lvar (key type) #:transparent)
+(struct f-lfield (base struct field addr?) #:transparent)
+(struct f-lindex (base array idx addr?) #:transparent)
+
+(struct f-call (type target rands) #:transparent)
+(struct f-prim (type prim rands) #:transparent)
+(struct f-field (type base struct field addr?) #:transparent)
+(struct f-index (type base array idx addr?) #:transparent)
+(struct f-asm (type bind effects instrs) #:transparent)
+
+(struct f-var (key type) #:transparent)
+(struct f-lit (datum type) #:transparent)
+(struct f-unit () #:transparent)
+
+(struct f-jump (id) #:transparent)
+(struct f-branch (cond then else) #:transparent)
+(struct f-return (value) #:transparent)              ; value : atom | #f
+(struct f-trap (code) #:transparent)
+(struct f-fallthrough () #:transparent)
+
+(define (atom? a) (or (f-var? a) (f-lit? a) (f-unit? a)))
+
+;; ---------------------------------------------------------------------------
+;; builder
+
+(struct fb (id stmts term blocks next) #:mutable)
+
+(define (make-fb) (fb 0 '() #f '() 1))
+
+(define (new-id! b)
+  (begin0 (fb-next b) (set-fb-next! b (add1 (fb-next b)))))
+
+(define (emit! b s)
+  (when (fb-term b) (errorf "emit after terminator"))
+  (set-fb-stmts! b (append (fb-stmts b) (list s))))
+
+(define (terminate! b t)
+  (when (fb-term b) (errorf "duplicate terminator"))
+  (set-fb-term! b t))
+
+(define (push-current! b)
+  (define term (or (fb-term b) (f-fallthrough)))
+  (set-fb-blocks! b (append (fb-blocks b)
+                            (list (f-block (fb-id b) (fb-stmts b) term)))))
+
+(define (start-block! b id)
+  (unless (fb-term b) (errorf "starting block before terminator"))
+  (push-current! b)
+  (set-fb-id! b id)
+  (set-fb-stmts! b '())
+  (set-fb-term! b #f))
+
+(define (finish! b)
+  (unless (fb-term b) (errorf "unterminated block"))
+  (push-current! b)
+  (fb-blocks b))
+
+;; ---------------------------------------------------------------------------
+;; 小工具
+
+(define (resolved-type t)
+  (define r (ivar-resolved t))
+  (if (ivar? r) (int-type-by-name 's64) r))
+
+(define (expr-type* e) (resolved-type (expr-type e)))
+
+(define (temp! b type name)
+  (f-var (make-key name) (resolved-type type)))
+
+(define (unit-temp) (f-unit))
+
+(define (value-temp! b type name)
+  (define t (resolved-type type))
+  (if (or (type-unit? t) (type-never? t))
+      (unit-temp)
+      (temp! b t name)))
+
+(define (dst-of a) (and (f-var? a) a))
+
+;; ---------------------------------------------------------------------------
+;; 入口
+
+(define (flow-function d)
+  (define b (make-fb))
+  (define body (define-fun-expr-body d))
+  (define last (flow-expr b body))
+  (unless (fb-term b)
+    (define ret (resolved-type (define-fun-expr-ret d)))
+    (terminate! b (if (type-unit? ret) (f-return #f) (f-return last))))
+  (flow-code (list 'flow (key-name (define-fun-expr-key d)))
+             (define-fun-expr-key d)
+             (define-fun-expr-formals d)
+             (define-fun-expr-ret d)
+             (finish! b)
+             0))
+
+;; ---------------------------------------------------------------------------
+;; 表达式
+
+(define (flow-expr b e)
+  (cond
+    [(literal-expr? e) (f-lit (literal-expr-datum e) (expr-type* e))]
+    [(var-ref-expr? e) (f-var (var-ref-expr-key e) (expr-type* e))]
+    [(unit-expr? e) (f-unit)]
+    [(define-var-expr? e) (flow-define b e)]
+    [(assign-expr? e) (flow-assign b e)]
+    [(if-expr? e) (flow-if b e)]
+    [(while-expr? e) (flow-while b e)]
+    [(begin-expr? e) (flow-exprs b (begin-expr-exprs e))]
+    [(return-expr? e) (flow-return b e)]
+    [(trap-expr? e) (flow-trap b e)]
+    [(call-expr? e) (flow-call b e)]
+    [(prim-app-expr? e) (flow-prim b e)]
+    [(field-ref-expr? e) (flow-field b e)]
+    [(index-ref-expr? e) (flow-index b e)]
+    [(asm-expr? e) (flow-asm b e)]
+    [else (errorf "cannot flow: ~a" e)]))
+
+(define (flow-exprs b es)
+  (cond
+    [(null? es) (f-unit)]
+    [(fb-term b) (f-unit)]
+    [else
+     (define v (flow-expr b (car es)))
+     (if (null? (cdr es)) v (flow-exprs b (cdr es)))]))
+
+(define (flow-define b e)
+  (define init (and (define-var-expr-init e)
+                    (flow-expr b (define-var-expr-init e))))
+  (emit! b (f-define (define-var-expr-key e)
+                     (resolved-type (define-var-expr-type e))
+                     init))
+  (f-unit))
+
+(define (flow-assign b e)
+  (define rhs (flow-expr b (assign-expr-rhs e)))
+  (define target (assign-expr-target e))
+  (define lv
+    (cond
+      [(var-ref-expr? target)
+       (f-lvar (var-ref-expr-key target) (expr-type* target))]
+      [(field-ref-expr? target)
+       (define base (flow-expr b (field-ref-expr-base target)))
+       (f-lfield base
+                 (field-ref-expr-struct target)
+                 (field-ref-expr-field target)
+                 (field-ref-expr-addr? target))]
+      [(index-ref-expr? target)
+       (define base (flow-expr b (index-ref-expr-base target)))
+       (define idx (flow-expr b (index-ref-expr-index target)))
+       (f-lindex base (index-ref-expr-elem-type target) idx
+                 (index-ref-expr-addr? target))]
+      [else (errorf "bad assign target: ~a" target)]))
+  (emit! b (f-set lv rhs))
+  (f-unit))
+
+(define (flow-if b e)
+  (define test (flow-expr b (if-expr-test e)))
+  (define result-type (expr-type* e))
+  (define result (value-temp! b result-type "if"))
+  (when (f-var? result)
+    (emit! b (f-define (f-var-key result) (f-var-type result) #f)))
+  (define then-id (new-id! b))
+  (define else-id (new-id! b))
+  (define join-id (new-id! b))
+  (terminate! b (f-branch test then-id else-id))
+
+  (start-block! b then-id)
+  (define tv (flow-expr b (if-expr-then e)))
+  (unless (fb-term b)
+    (when (f-var? result) (emit! b (f-set (f-lvar (f-var-key result) (f-var-type result)) tv)))
+    (terminate! b (f-jump join-id)))
+
+  (start-block! b else-id)
+  (define ev (flow-expr b (if-expr-else e)))
+  (unless (fb-term b)
+    (when (f-var? result) (emit! b (f-set (f-lvar (f-var-key result) (f-var-type result)) ev)))
+    (terminate! b (f-jump join-id)))
+
+  (start-block! b join-id)
+  result)
+
+(define (flow-while b e)
+  (define head-id (new-id! b))
+  (define body-id (new-id! b))
+  (define exit-id (new-id! b))
+  (terminate! b (f-jump head-id))
+
+  (start-block! b head-id)
+  (define test (flow-expr b (while-expr-test e)))
+  (terminate! b (f-branch test body-id exit-id))
+
+  (start-block! b body-id)
+  (flow-exprs b (while-expr-body e))
+  (unless (fb-term b) (terminate! b (f-jump head-id)))
+
+  (start-block! b exit-id)
+  (f-unit))
+
+(define (flow-return b e)
+  (define v (and (return-expr-value e) (flow-expr b (return-expr-value e))))
+  (terminate! b (f-return v))
+  (f-unit))
+
+(define (flow-trap b e)
+  (define code (flow-expr b (trap-expr-code e)))
+  (terminate! b (f-trap code))
+  (f-unit))
+
+(define (flow-call b e)
+  (define rands (for/list ([r (call-expr-rands e)]) (flow-expr b r)))
+  (define result (value-temp! b (expr-type* e) "call"))
+  (emit! b (f-eval (f-call (expr-type* e) (call-expr-target e) rands) (dst-of result)))
+  result)
+
+(define (flow-prim b e)
+  (define rands
+    (for/list ([r (prim-app-expr-rands e)])
+      (if (or (type? r) (symbol? r)) r (flow-expr b r))))
+  (define result (value-temp! b (expr-type* e) "prim"))
+  (emit! b (f-eval (f-prim (expr-type* e) (prim-app-expr-prim e) rands) (dst-of result)))
+  result)
+
+(define (flow-field b e)
+  (define base (flow-expr b (field-ref-expr-base e)))
+  (define result (value-temp! b (expr-type* e) "field"))
+  (emit! b (f-eval (f-field (expr-type* e) base
+                            (field-ref-expr-struct e)
+                            (field-ref-expr-field e)
+                            (field-ref-expr-addr? e))
+                   (dst-of result)))
+  result)
+
+(define (flow-index b e)
+  (define base (flow-expr b (index-ref-expr-base e)))
+  (define idx (flow-expr b (index-ref-expr-index e)))
+  (define result (value-temp! b (expr-type* e) "index"))
+  (emit! b (f-eval (f-index (expr-type* e) base
+                            (index-ref-expr-elem-type e) idx
+                            (index-ref-expr-addr? e))
+                   (dst-of result)))
+  result)
+
+(define (flow-asm b e)
+  (define result (value-temp! b (expr-type* e) "asm"))
+  (emit! b (f-eval (f-asm (expr-type* e)
+                          (asm-expr-bind e)
+                          (asm-expr-effects e)
+                          (asm-expr-instrs e))
+                   (dst-of result)))
+  result)

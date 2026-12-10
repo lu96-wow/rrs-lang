@@ -154,16 +154,25 @@
   (stx (cons qid tail) (stx-scopes d) loc '()))
 
 (define (read-list-datum st start)
-  (r-next! st) ; opening bracket
+  (define open-ch (r-next! st)) ; opening bracket
+  (define close-ch
+    (case open-ch
+      [(#\() #\)]
+      [(#\[) #\]]
+      [(#\{) #\}]
+      [else (reader-fail st start "expected opening bracket, got ~a" open-ch)]))
   (let loop ([rev '()] [last-loc start])
     (skip-space! st)
     (define c (r-peek st))
     (cond
       [(not c) (reader-fail st start "unterminated list")]
-      [(or (eqv? c #\)) (eqv? c #\]) (eqv? c #\})) ; close
+      [(eqv? c close-ch)
        (r-next! st)
        (define loc (r-loc st start))
        (build-list-syntax rev (stx '() empty-scope-set loc '()) loc)]
+      [(or (eqv? c #\)) (eqv? c #\]) (eqv? c #\})) ; wrong closer
+       (reader-fail st (rstate-pos st) "mismatched closing bracket: expected ~a, got ~a"
+                    close-ch c)]
       [else
        (define d (read-datum st))
        (cond
@@ -172,9 +181,11 @@
           (skip-space! st)
           (define tail (read-datum st))
           (skip-space! st)
-          (define close (r-peek st))
-          (unless (or (eqv? close #\)) (eqv? close #\]) (eqv? close #\}))
-            (reader-fail st start "expected closing bracket after dotted tail"))
+          (define tail-close (r-peek st))
+          (unless (eqv? tail-close close-ch)
+            (reader-fail st (rstate-pos st)
+                         "expected ~a after dotted tail, got ~a"
+                         close-ch (if tail-close tail-close 'eof)))
           (r-next! st)
           (define loc (r-loc st start))
           (build-list-syntax rev tail loc)]

@@ -91,8 +91,12 @@
       (define s (layout-add-param! (lctx-layout ctx) k t (key-name k)))
       (hash-set! (lctx-keys ctx) k s)
       s))
-  (define body (define-fun-expr-body d))
-  (define instrs (lower-stmts ctx (begin-expr-exprs body)))
+  ;; 0011 §10.1：lower 消费 flow-core/core CFG，而不是重新遍历 core-expr。
+  (define fc (flow-function d))
+  ;; flow block id 与 call 返回 label 共用一个计数器：先把计数器推到 flow id 之后。
+  (define max-id (apply max 0 (map f-block-id (flow-code-blocks fc))))
+  (set-box! (lctx-labels ctx) (add1 max-id))
+  (define instrs (lower-flow-code ctx fc))
   (define instrs* (if (and (pair? instrs) (or (i-ret? (last instrs)) (i-trap? (last instrs))))
                       instrs
                       (append instrs (list (i-ret #f)))))
@@ -100,6 +104,133 @@
             (define-fun-expr-key d) params
             (layout-finish! (lctx-layout ctx))
             instrs*))
+
+;; ---------------------------------------------------------------------------
+;; flow-core lowering
+
+(define (slot-for-key! ctx key type name)
+  (or (hash-ref (lctx-keys ctx) key #f)
+      (let ([s (layout-add-slot! (lctx-layout ctx) key (resolved type) name #f)])
+        (hash-set! (lctx-keys ctx) key s)
+        s)))
+
+(define (atom->slot ctx a name)
+  (cond
+    [(f-var? a)
+     (define k (f-var-key a))
+     (cond
+       [(hash-ref (lctx-keys ctx) k #f) => (lambda (s) (values '() s))]
+       [(hash-ref (lctx-globals ctx) k #f)
+        => (lambda (g)
+             (lower-expr ctx (var-ref-expr (f-var-type a) k)))]
+       [else (errorf "flow: unbound local ~a" (key-name k))])]
+    [(f-lit? a)
+     (lower-expr ctx (literal-expr (f-lit-type a) (f-lit-datum a)))]
+    [(f-unit? a) (values '() (temp! ctx unit-type "unit"))]
+    [else (errorf "flow: bad atom ~a" a)]))
+
+(define (atom->core a)
+  (cond
+    [(f-var? a) (var-ref-expr (f-var-type a) (f-var-key a))]
+    [(f-lit? a) (literal-expr (f-lit-type a) (f-lit-datum a))]
+    [(f-unit? a) (unit-expr unit-type)]
+    [else (errorf "flow: bad atom ~a" a)]))
+
+(define (simple->core e)
+  (cond
+    [(f-call? e)
+     (call-expr (f-call-type e) (f-call-target e)
+                (map atom->core (f-call-rands e)))]
+    [(f-prim? e)
+     (prim-app-expr (f-prim-type e) (f-prim-prim e)
+                    (for/list ([r (f-prim-rands e)])
+                      (cond [(type? r) r] [(symbol? r) r] [else (atom->core r)])))]
+    [(f-field? e)
+     (field-ref-expr (f-field-type e) (atom->core (f-field-base e))
+                     (f-field-struct e) (f-field-field e) (f-field-addr? e))]
+    [(f-index? e)
+     (index-ref-expr (f-index-type e) (atom->core (f-index-base e))
+                     (f-index-array e) (atom->core (f-index-idx e))
+                     (f-index-addr? e))]
+    [(f-asm? e)
+     (asm-expr (f-asm-type e) (f-asm-bind e) (f-asm-effects e) (f-asm-instrs e))]
+    [else (errorf "flow: bad simple expr ~a" e)]))
+
+(define (lower-flow-code ctx fc)
+  (append*
+   (for/list ([b (in-list (flow-code-blocks fc))])
+     (append (list (i-label (f-block-id b)))
+             (lower-fblock ctx b)))))
+
+(define (lower-fblock ctx b)
+  (append
+   (append* (for/list ([s (in-list (f-block-stmts b))]) (lower-fstmt ctx s)))
+   (lower-fterm ctx (f-block-term b))))
+
+(define (lower-fstmt ctx s)
+  (match s
+    [(f-define k t init)
+     (define slot (slot-for-key! ctx k t (key-name k)))
+     (if init
+         (let-values ([(is v) (atom->slot ctx init "init")])
+           (append is (list (i-mov slot v))))
+         '())]
+    [(f-set lv v)
+     (let-values ([(vis vs) (atom->slot ctx v "set")])
+       (append vis (lower-fset ctx lv vs)))]
+    [(f-eval e dst)
+     (let-values ([(is v) (lower-expr ctx (simple->core e))])
+       (if dst
+           (let ([slot (slot-for-key! ctx (f-var-key dst) (f-var-type dst) (key-name (f-var-key dst)))])
+             (append is (list (i-mov slot v))))
+           is))]))
+
+(define (lower-fset ctx lv value)
+  (match lv
+    [(f-lvar k t)
+     (cond
+       [(hash-ref (lctx-keys ctx) k #f) => (lambda (s) (list (i-mov s value)))]
+       [(hash-ref (lctx-globals ctx) k #f)
+        => (lambda (g)
+             (case (car g)
+               [(label) (list (i-global-set (cdr g) value))]
+               [(image)
+                (define a (temp! ctx ptr-type "pinned"))
+                (list (i-const a (cons 'image (cdr g))) (i-store (resolved t) a 0 value))]))]
+       [else (errorf "flow: assign to unknown local ~a" (key-name k))])]
+    [(f-lfield base st fld _)
+     (let-values ([(bis b) (atom->slot ctx base "base")])
+       (define field (struct-field st fld))
+       (append bis (list (i-store (cadr field) b (caddr field) value))))]
+    [(f-lindex base at idx _)
+     (let-values ([(bis b) (atom->slot ctx base "base")]
+                  [(iis i) (atom->slot ctx idx "idx")])
+       (define et (array-elem at))
+       (define stride (align-up (type-size et) (max 1 (type-align et))))
+       (define os (temp! ctx (int-type-by-name 'b64) "idx"))
+       (define as (temp! ctx ptr-type "addr"))
+       (append bis iis
+               (if (zero? stride) '() (list (i-binop '* os i stride)))
+               (list (i-addr as b (if (zero? stride) 0 os))
+                     (i-store et as 0 value))))]))
+
+(define (lower-fterm ctx t)
+  (match t
+    [(f-jump id) (list (i-jump id))]
+    [(f-branch c then else)
+     (let-values ([(is v) (atom->slot ctx c "cond")])
+       (append is (list (i-brz v else) (i-jump then))))]
+    [(f-return v)
+     (if v
+         (let-values ([(is s) (atom->slot ctx v "ret")])
+           (append is (list (i-ret s))))
+         (list (i-ret #f)))]
+    [(f-trap c)
+     (define code
+       (cond [(and (f-lit? c) (exact-integer? (f-lit-datum c))) (f-lit-datum c)]
+             [else (errorf "flow: trap code must be a literal integer")]))
+     (list (i-trap code))]
+    [(f-fallthrough) '()]))
 
 ;; ---------------------------------------------------------------------------
 ;; 语句

@@ -28,7 +28,7 @@
 | Q7 | `load`/`store` 采用 `(load τ p off)` / `(store τ p off v)` |
 | Q8 | 本轮实现最小 `asm`；完整功能与架构后补 |
 | Q8a | `alloc` 移出编译器：独立库目录 `runtime/alloc/`，用 `asm` + `load/store` 实现；rt 不生成 `i-alloc` |
-| Q8b | `asm` 用独立分析层 `compiler/vasm/`；vreg 参与 CFG/寄存器分配；禁止 `b`/`j` 等控制转移，先做静态直线块 |
+| Q8b | `asm` 用独立分析层 `compiler/vasm/`；vreg 是函数级的，参与全局 liveness/寄存器分配；asm 本身不参与基本块分析（BIR CFG 视为单节点）；禁止 `b`/`j` 等控制转移 |
 | Q9 | `return` 后不可达代码保留语义，但不生成 |
 | Q10 | 删除裸 `(τ name)` / `(define (τ name) init)`，只保留 `define-var` / `define-fun` |
 
@@ -134,7 +134,7 @@ compiler/bir/bir-cfg.rkt       ; BIR -> BIR CFG + 低层分析
 4. **GC 栈映射**：每个 safepoint 的 value 槽 live 集合（future）。
 5. **尾调用合法性**：目标帧大小 ≤ 源帧大小、参数复制安全（`04 §5`）。
 6. **块顺序 / fallthrough**：给 backend 的块布局提供稳定顺序。
-7. **asm 边界**：`i-asm` 是单个 CFG 节点；`in/out/inout` 贡献边界 use/def，块内 `temp` 不产生 BIR 边；具体摘要由 `vasm/api` 提供。
+7. **asm 边界**：BIR CFG 把 `i-asm` 当成单个节点；asm 内不建基本块、不产生 CFG 边。`in/out/inout` 贡献边界 use/def；`vasm` 在 BIR CFG 上叠加函数级 vreg liveness/regalloc，`temp` 可跨 BIR 块。
 8. 分支松弛、循环识别（后续）。
 
 **BIR 仍是规范数据**：CFG 是派生分析，不进入 `bir-module` 的序列化契约；需要 dump 时给 `cfg->datum`，但跨层只传 BIR。
@@ -389,9 +389,9 @@ BIR 已有 `i-tailcall`，但当前 lower 从不生成、emit 未实现。
 
 **已定：采用第一种**；`memcpy` 用 `(load b8 p i)` / `(store b8 p i v)`。
 
-### 5.6 vasm：独立分析层
+### 5.6 vasm：独立的全局分析层
 
-**位置**：vasm block 在 lower 时嵌入 `i-asm`；vasm 的校验、liveness、寄存器分配在 BIR CFG 与 emit 之间执行。`asm` 不再由 parser/backend 各自解释，而是进入独立的 `vasm` 表示与分析层。
+**位置**：BIR 之后、emit 之前。`i-asm` 在 BIR 里只是持有原始 asm block；`vasm` 在 BIR CFG 之上叠加 vreg 的全局 liveness 与寄存器分配。
 
 建议目录：
 
@@ -400,25 +400,36 @@ compiler/vasm/
   api.rkt          ; 层门面
   model.rkt        ; vreg、指令、effects、bind
   validate.rkt     ; 直线块校验；禁止 b/j/label；vreg 定值；fixed-reg 唯一
-  analysis.rkt     ; use/def、边界摘要、线性 liveness、clobber
-  regalloc.rkt     ; vreg -> physical reg；fixed-reg 约束
+  analysis.rkt     ; 全局 use/def、边界摘要、liveness、clobber
+  regalloc.rkt     ; 函数级全局寄存器分配；fixed-reg 约束
 ```
 
 依赖方向：
 
 ```text
-common ← vasm ← bir ← backend
+common ← bir ← vasm ← backend
 ```
 
-- `bir/` 的 `i-asm` 持有一个 vasm block；`bir-cfg` 通过 `vasm/api` 取边界 use/def 与 clobber。
-- `backend/` 通过 `vasm/api` 做 asm 块的寄存器分配与物理发射。
+- `bir/` 的 `i-asm` 持有原始 asm block；BIR CFG 把它当成单个节点，边界 use/def 来自 `bind`。
+- `vasm/` 复用 BIR CFG 的块和边，建立函数级 vreg liveness，并做全局寄存器分配。
+- `backend/` 通过 `vasm/api` 取已分配物理寄存器的 asm block，再负责物理发射。
 
-**vreg 的作用域与 CFG 参与方式**：
+**asm 与基本块分析的关系**：
 
+- asm 内禁止 `b`/`j`/label/call ⇒ asm **不参与基本块分析**，不产生内部 CFG 节点或边；
+- BIR CFG 把整个 `i-asm` 当成一个节点；
+- asm 内部按直线指令序列做 vreg 定值/使用检查；
+- “全局分配”使用 BIR CFG 的边和跨节点 liveness，但不需要在 asm 内部建 CFG；
+- 如果 `temp` 跨 BIR 块，它的 liveness 由 BIR CFG 计算，asm 自身仍然只是直线块。
+
+**vreg 的作用域与全局分配**：
+
+- vreg 是**函数级**的，不按 asm block 各自独立分配；
 - `in` / `inout`：在块入口读 BIR 槽，参与 BIR CFG 的 use 集；
 - `out` / `inout`：在块出口写 BIR 槽，参与 BIR CFG 的 def 集；
-- `temp`：只在当前 asm block 内活跃，参与 vasm 的线性 liveness 与寄存器分配；
-- **vreg 不跨 BIR 基本块**；需要跨块虚拟寄存器时另做完整的 vreg BIR 层，不在本轮。
+- `temp`：函数级 vreg，进入全局 liveness/干涉图；它的 live range 由 BIR CFG 决定，可以跨 BIR 基本块；
+- asm 块内部仍然是**静态直线块**：没有 `b`/`j`/label/call，不引入块内控制流；控制流只来自 BIR CFG；
+- `vasm` 的全局分配必须与 backend 现有固定寄存器/scratch 约定协同；asm 边界之外的 BIR 代码对寄存器的 clobber 由 `instruction-effects` 提供。
 
 **静态块约束（本轮）**：
 
@@ -428,7 +439,8 @@ common ← vasm ← bir ← backend
 - 允许 `move`、`li`、`la`、算术/位运算/移位、`cmp`、`load`、`store`、`fence`、`ecall`、`ebreak`、`fixed-reg`；
 - `effects` 必须覆盖实际内存/trap 效果；
 - 每个 vreg 首次使用前必须已定义；`out` / `inout` 在块尾必须已赋值；
-- `fixed-reg` 同一物理寄存器不得绑定两个 vreg。
+- `fixed-reg` 同一物理寄存器不得绑定两个 vreg；
+- 跨 asm 块携带 `temp` vreg 的命名/绑定规则待定（见 §9 待定）。
 
 ### 5.7 allocator 库：`runtime/alloc/`
 
@@ -482,7 +494,7 @@ runtime/alloc/
 | 4 | 返回/尾位置：隐式尾返回、所有路径返回、`return` 类型 `never`、不可达 | 三类例子通过 |
 | 5 | 尾调用：core 标记 `tail?`；lower 生成 `i-tailcall`；backend 实现 `04 §5` | 递归尾调用栈不增长 |
 | 6 | BIR CFG：结构校验 + 不可达 + no-alloc | BIR 测试 + no-alloc 测试 |
-| 7 | vasm：独立层、直线块校验、vreg liveness、寄存器分配 | asm 块可发射；非法 b/j/label 报错 |
+| 7 | vasm：独立层、直线块校验、函数级 vreg liveness、图着色全局分配 | asm 块可发射；非法 b/j/label 报错 |
 | 8 | 运行时外置：`trap`/`memcpy`/`memset` 移库；`load`/`store` 原语；boot stub；`runtime/alloc/` | 不依赖编译器内置也能链接；alloc 由库提供 |
 | 9 | 语法收口：`set!`、声明糖、`image-*`、aggregate/val 检查 | 语法测试 |
 | 10 | 清理 `check-da!`、旧 `trap` 路径、旧 `i-alloc` 路径 | 删除死代码 |
@@ -517,12 +529,14 @@ runtime/alloc/
 8. `return` 后不可达代码 **保留语义但不生成**。
 9. 删除裸 `(τ name)` / `(define (τ name) init)`，只保留 `define-var` / `define-fun`。
 10. `alloc` **移出编译器**，放在独立目录 `runtime/alloc/`，用 `asm` + `load/store` 实现；rt 不生成 `i-alloc`。
-11. `asm` 有独立分析层 `compiler/vasm/`；vreg 参与 BIR CFG 边界 use/def 与 vasm 寄存器分配；先做静态直线块，禁止 `b`/`j`/label/call。
+11. `asm` 有独立分析层 `compiler/vasm/`；vreg 是函数级的，参与 BIR CFG 的全局 liveness 与全局寄存器分配；asm 本身不参与基本块分析（BIR CFG 视为单节点）；asm block 内部仍是静态直线块，禁止 `b`/`j`/label/call。
+12. 最小 asm 指令集先定为 `move/li/la`、整数算术/位运算/移位、`cmp`、`load/store`、`fence`、`ecall`、`ebreak`、`fixed-reg`；CSR、块内 call 后补。
+13. 全局寄存器分配采用**图着色**；先不做 spill，寄存器不足报错。
+14. BIR 改成**显式 blocks**；typecheck 保持在 ANF 之前；`rt/scope` 独立成 pass。
 
 ### 待定
 
-1. **最小 `asm` 指令集的具体边界**（`ecall` / `ebreak` / CSR / `fixed-reg` 先做哪些）。
-2. **vasm 寄存器分配算法**（线性扫描 / 简单图着色 / 固定轮转）及其与现有 scratch 约定的关系。
+1. **跨 asm 块携带 `temp` vreg 的命名/绑定规则**（函数级 vreg 如何在不同 `asm` block 的 `bind` 中声明为同一个 vreg）。
 
 ### 9.1 Q3 的最终语义：绑定与初始化分开
 
@@ -569,9 +583,223 @@ runtime/alloc/
 
 ---
 
-## 10. 讨论记录（待填）
+## 10. 目标架构
+
+### 10.1 管道
+
+```text
+text
+  │ reader
+  ▼
+syntax（含 srcloc）
+  │ modules/scan      顶层任意位置的 require/provide/layout-bind；module graph
+  ▼
+module protocol + body
+  │ rt/scope          类型名 → 函数签名 → 变量/导入；module/local letrec 绑定
+  ▼
+scope tables（名字全部可见；初始化顺序单独记录）
+  │ rt/parse          syntax + scope → core-expr
+  ▼
+core-expr
+  │ rt/typecheck      填类型；不做定值/返回分析
+  ▼
+typed core-expr
+  │ rt/flow           core-expr → flow-core（ANF；控制形式显式化）
+  ▼
+flow-core
+  │ rt/core-cfg       flow-core → core CFG + 可达性/定值/返回/尾位置
+  ▼
+core CFG（带分析结果）
+  │ bir/lower-rt      槽分配 + BIR blocks；模块初始化代码
+  ▼
+BIR（显式 blocks）
+  │ bir/bir-cfg       BIR CFG + 结构/不可达/no-alloc/safepoint/liveness
+  ▼
+BIR CFG
+  │ vasm              asm 校验；函数级 vreg liveness/全局寄存器分配
+  ▼
+BIR + 已分配 asm blocks
+  │ backend           选择/度量/link/编码
+  ▼
+image
+```
+
+### 10.2 目录与依赖
+
+```text
+compiler/
+  common/
+    cfg.rkt             通用 CFG 结构/算法（worklist、可达性、支配）
+  modules/
+    scan.rkt            顶层协议预扫描；module graph 输入
+  rt/
+    scope.rkt           module/local 作用域；letrec 绑定；初始化顺序表
+    parse.rkt           syntax + scope → core-expr
+    typecheck.rkt       类型检查；不做定值/返回
+    flow.rkt            core-expr → flow-core（ANF）
+    core-cfg.rkt        flow-core → core CFG + 高层分析
+  bir/
+    bir.rkt             BIR 数据（显式 blocks）
+    lower-rt.rkt        core/flow → BIR + 槽/帧
+    bir-cfg.rkt         BIR → CFG + 低层分析
+  vasm/
+    model.rkt           vreg、指令、effects、bind
+    validate.rkt        直线块校验；禁止 b/j/label/call
+    analysis.rkt        函数级 use/def、liveness、clobber
+    regalloc.rkt        全局寄存器分配；fixed-reg 约束
+  backend/
+    emit.rkt            物理发射；消费已分配的 asm blocks
+runtime/
+  rt/
+    rt.rt               trap / put-char / exit / underflow
+    mem.rt              memcpy / memset
+    boot.rt             rt.init / rt.boot
+  alloc/
+    alloc.rt            module alloc；bump allocator
+    gc.rt               后续 GC
+```
+
+依赖方向：
+
+```text
+common ← syntax ← rt ← modules ← driver
+common ← rt ← bir ← vasm ← backend ← driver
+common ← imagemap ← driver
+```
+
+- `vasm/` 只依赖 `common/` + `bir/`（读 BIR CFG）；不依赖 `backend/`。
+- `backend/` 是唯一依赖 `riscv-compiler` 的层；vasm 的 effects/clobber 通过自己的指令表或 `backend` 提供的接口校验。
+- 如果 vasm 需要 `instruction-effects`，由 `backend/` 注入摘要，不在 vasm 里直接 require `riscv-compiler`。
+
+### 10.3 数据契约
+
+| 层 | 产出 | 消费者 | 约束 |
+|---|---|---|---|
+| `modules/scan` | `module-protocol` + body | `driver`、`rt/scope` | 纯 datum；不展开宏 |
+| `rt/scope` | `module-scope` / `local-scope` | `rt/parse` | key 已分配；初始化顺序单独列表 |
+| `rt/parse` | core-expr | `rt/typecheck` | 无 scope；引用已是 key |
+| `rt/typecheck` | typed core-expr | `rt/flow` | 每个节点有 type；不做 DA |
+| `rt/flow` | flow-core | `rt/core-cfg` | ANF；控制形式只在语句/终结位置 |
+| `rt/core-cfg` | core CFG + 分析 | `bir/lower-rt` | 可达性、DA、全路径返回、tail?、never |
+| `bir/lower-rt` | BIR（显式 blocks） | `bir/bir-cfg`、`backend` | 槽级；无 vreg；含 `rt.__init` code |
+| `bir/bir-cfg` | BIR CFG + 分析 | `vasm`、`backend` | 结构、no-alloc、safepoint、槽 liveness |
+| `vasm` | 已分配 asm blocks | `backend` | vreg→preg；fixed-reg；clobber |
+| `backend` | 段字节 + image | `driver` | 度量 → link → encode |
+
+### 10.4 作用域与初始化
+
+module scope 的建立顺序：
+
+1. `modules/scan` 收集所有 `require` / `provide` / `layout-bind`；
+2. `rt/scope` 收集所有类型名（struct/layout-struct）；
+3. 解析所有 struct 布局（禁止按值递归）；
+4. 收集所有 `define-fun` 签名与 `define-var` 类型；
+5. 安装 `require` 导入；
+6. 建立 module scope；
+7. 记录模块级 initializer 的**源码顺序**；
+8. 解析 `provide` / `layout-bind`（允许前向引用）。
+
+local scope 的建立：
+
+1. 进入 `let` / `begin` / `while` body；
+2. 先扫描该定义区所有 `define-var` 名字并绑定；
+3. 再解析所有 initializer 和 body；
+4. initializer 的执行顺序 = 源码顺序；
+5. 读取尚未初始化的绑定由 core CFG 的 DA 报错。
+
+模块初始化：
+
+- 每个模块可生成一个 `__init` code，按源码顺序执行 `define-var` initializer；
+- 模块之间按拓扑序调用；同一模块内按源码序；
+- 所有 `__init` 在 `main` 之前完成；
+- 函数体不参与初始化顺序；函数可在初始化期间被调用，跨函数读取未初始化全局按 C 语义由程序员负责。
+
+### 10.5 返回与尾位置
+
+- `rt/flow` 把函数体最后一个表达式转成隐式 `return`；
+- `return` 在 flow-core 中是终结语句，类型 `never`；
+- `rt/core-cfg` 检查：
+  - 非 `unit` 函数的每条路径都经过 `return` / `trap` / `never` 调用；
+  - `if` 两分支继承尾位置；
+  - `begin` / `let` / 局部定义区最后一个表达式继承尾位置；
+  - `while` 不传播尾位置；
+  - 不可达块标记后不生成；
+- 尾位置 call 标记 `tail?`；
+- `bir/lower-rt` 对 `tail?` call 生成 `i-tailcall`；
+- `backend` 按 `04 §5` 实现：覆盖本帧 layout、复制参数、`jmp` 目标入口，`sfp` 不变；
+- `bir/bir-cfg` 校验目标帧大小 ≤ 源帧大小、参数复制安全、无 safepoint 夹在建帧与跳转之间。
+
+### 10.6 两层 CFG 的边界
+
+**core CFG**：
+
+- 输入是 flow-core（ANF），不是原始 core-expr；
+- 节点是基本块，边是 `jump` / `branch` / `fallthrough`；
+- 用于 DA、全路径返回、尾位置、可达性、`never` 传播；
+- 不涉及槽、寄存器、asm。
+
+**BIR CFG**：
+
+- 输入是显式 blocks 的 BIR；
+- 节点是基本块，边是 label/条件分支/fallthrough；
+- 用于结构校验、不可达、safepoint/no-alloc、槽 liveness、尾调用合法性；
+- 不涉及 vreg；asm 是单个节点。
+
+**vasm 不是第三层 CFG**：
+
+- 它复用 BIR CFG；
+- asm 内部是静态直线块，不建基本块、不产生边；
+- vreg 的全局 liveness/regalloc 使用 BIR CFG 的边与 asm 边界 use/def；
+- 因此仍是“两层 CFG + 一个寄存器分配分析层”。
+
+### 10.7 BIR 形状调整
+
+**已定：BIR 从“平铺 instrs + label”改成显式 blocks。**
+
+```racket
+(struct bir-code (label sym params layout entry blocks) #:transparent)
+(struct bir-block (label instrs term) #:transparent)
+```
+
+- `term`：`jump` / `branch` / `return` / `tailcall` / `trap` / `fallthrough`；
+- CFG 不再从平铺列表重建；backend 直接按 blocks 顺序与 `falls` 发射；
+- BIR 仍是纯数据/可序列化；
+- `i-asm` 持有一个静态 vasm block；
+- rt 不再生成 `i-alloc`；allocator 用 `runtime/alloc/` 的 asm 实现。
+
+### 10.8 vasm 全局分配
+
+- vreg 函数级；
+- `in/out/inout` 映射 BIR 槽，贡献边界 use/def；
+- `temp` 是函数级 vreg，live range 由 BIR CFG 计算，可跨块；
+- asm 内部无 CFG；只在直线序列内做 vreg 定值/使用检查；
+- `fixed-reg` 是硬约束；
+- 全局分配先不 spill：寄存器不足直接报错；
+- 采用函数级图着色；先不 spill，寄存器不足直接报错；
+- `effects` / clobber 由 backend 注入的指令效果摘要校验。
+
+### 10.9 运行时库
+
+- `runtime/rt/rt.rt`：`trap` / `put-char` / `exit` / `underflow`；
+- `runtime/rt/mem.rt`：`memcpy` / `memset`；
+- `runtime/rt/boot.rt`：`rt.init` / `rt.boot`；
+- `runtime/alloc/alloc.rt`：module `alloc`，bump allocator；
+- `runtime/alloc/gc.rt`：后续；
+- 用户显式 `(require rt)` / `(require alloc)`；
+- 编译器内部检查直接引用 `rt.trap` 符号；
+- `_start` 只保留最小 stub：建初始帧、设置 `seg/sfp/ap/lim`、调用 `rt.init`，再按拓扑序调用模块 `__init`，最后调用 `main`。
+
+---
+
+## 11. 讨论记录（待填）
 
 - 2026-12-10：初稿，列出问题与建议。
 - 2026-12-10：确认 Q1/Q2/Q4–Q10；局部 letrec 明确为编译器符号表语义，不是语言形式。
 - 2026-12-10：确认 Q3——绑定与初始化分开；绑定顺序无关，初始化严格按源码顺序（模块间按拓扑序），不做依赖拓扑排序。
-- 2026-12-10：确认 `alloc` 放独立库目录 `runtime/alloc/`；`asm` 建独立分析层 `compiler/vasm/`，vreg 参与 CFG/寄存器分配；先做静态直线块，禁止 b/j/label/call。
+- 2026-12-10：确认 `alloc` 放独立库目录 `runtime/alloc/`；`asm` 建独立分析层 `compiler/vasm/`；vreg 参与函数级全局 liveness/寄存器分配；asm 本身不参与基本块分析（BIR CFG 视为单节点），asm block 内部禁止 b/j/label/call。
+- 2026-12-10：确认 BIR 改显式 blocks；typecheck 保持在 ANF 之前；`rt/scope` 独立；全局寄存器分配用图着色。
+- 2026-12-10：落地第一阶段切片：`modules/scan.rkt`（协议任意顶层位置/展平 begin）并接入 graph/program；`rt/parse.rkt` 的 block/let 改为先绑定全部名字（letrec 绑定语义），新增 `scan-test` / `scope-test`。
+- 2026-12-10：抽出 `rt/scope.rkt`：module 类型/签名/变量/导入的独立收集；类型前向引用按依赖解析；module-scope 记录 init 源码序；parse 只消费 scope。
+- 2026-12-10：`rt/scope.rkt` 增加 local-scope API，parse 改用 local-scope 链。
+- 2026-12-10：新增 `rt/flow.rkt`（core-expr → ANF + 基本块）与 `rt/core-cfg.rkt`（可达性、定值、全路径返回、return 类型），并加入 `rt/api.rkt`。新增 `flow-test` / `core-cfg-test`。
+- 2026-12-10：typecheck 删除旧 `check-da!`，改为在填完类型后调用 `core-check!`；lower-rt 改为消费 flow-core，不再重新遍历 core-expr。修复 flow block id 与 call 返回 label 共用计数器导致的 label 冲突。

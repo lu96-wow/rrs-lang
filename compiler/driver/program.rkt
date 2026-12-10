@@ -53,7 +53,8 @@
 
   (for ([path (in-list (module-graph-order graph))])
     (define form (hash-ref (module-graph-modules graph) path))
-    (define specs (module-form-require-specs form))
+    (define scan (scan-module form))
+    (define specs (module-scan-requires scan))
     (define resolved
       (for/list ([spec (in-list specs)])
         (cons (car (require-spec-paths spec))
@@ -63,9 +64,10 @@
       (for*/hash ([g (in-list resolved)] [e (in-list (cdr g))])
         (values (car e) (car g))))
     (define m (parse-rt-module (if (symbol? path) (list path) path)
-                               (module-form-body form)
+                               (module-scan-body scan)
                                #:imports imports
-                               #:import-origins import-origins))
+                               #:import-origins import-origins
+                               #:provides (parse-provide-specs (module-scan-provides scan))))
     (define imported-funs
       (for/hash ([(name entry) (in-hash imports)] #:when (eq? (car entry) 'procedure))
         (values (fun-info-key (cdr entry)) (cdr entry))))
@@ -73,7 +75,7 @@
     (hash-set! sigs path (make-signature path (rt-module-exports tc)))
     ;; layout-bind（12 §6）：只认本模块自己定义的变量；链接侧稍后做
     (define defs (module-local-defs tc))
-    (define binds (check-layout-bind-targets (parse-layout-binds (module-form-body form)) defs))
+    (define binds (check-layout-bind-targets (parse-layout-binds (module-scan-layout-binds scan)) defs))
     (for ([b (in-list binds)])
       (define name (layout-bind-spec-name b))
       (define def (hash-ref defs name))

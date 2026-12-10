@@ -12,7 +12,9 @@
 (require racket/list
          racket/match
          "./model.rkt"
-         "./parse.rkt")
+         "./parse.rkt"
+         "./flow.rkt"
+         "./core-cfg.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-typecheck fmt args))
 
@@ -55,9 +57,11 @@
          (define ctx (tctx keys funs (define-fun-expr-ret d) (box '()) locals))
          (define body (define-fun-expr-body d))
          (define checked (check-stmts ctx (begin-expr-exprs body)))
-         (check-da! ctx checked (map cadr (define-fun-expr-formals d)))
          (default-ivars! ctx)
-         (struct-copy define-fun-expr d [body (begin-expr #f checked)])]
+         (define checked-fn (struct-copy define-fun-expr d [body (begin-expr #f checked)]))
+         ;; 0011 §10.6：定值/全路径返回改由 core CFG 负责。
+         (core-check! (flow-function checked-fn))
+         checked-fn]
         [else d])))
   (struct-copy rt-module m [defs new-defs]))
 
@@ -332,69 +336,3 @@
      (errorf "v1 slice: ~a is not implemented yet" prim)]
     [else (errorf "unknown primitive: ~a" prim)]))
 
-;; ---------------------------------------------------------------------------
-;; 定值检查（08 §3.3）
-;;
-;; 返回 (values 已定值集合 是否可达)。
-
-(define (intersect-keys a b)
-  (for/hash ([(k v) (in-hash a)] #:when (hash-has-key? b k)) (values k v)))
-
-(define (check-da! ctx exprs init-keys)
-  (define (use! in k)
-    (when (and (hash-has-key? (tctx-locals ctx) k) (not (hash-ref in k #f)))
-      (errorf "variable ~a may be used before it is initialized" (key-name k))))
-
-  (define (walk e in)                       ; 纯表达式：检查读，返回 in
-    (cond
-      [(var-ref-expr? e) (use! in (var-ref-expr-key e)) in]
-      [(call-expr? e) (for/fold ([i in]) ([r (call-expr-rands e)]) (walk r i))]
-      [(prim-app-expr? e)
-       (for/fold ([i in]) ([r (prim-app-expr-rands e)] #:when (not (type? r))) (walk r i))]
-      [(field-ref-expr? e) (walk (field-ref-expr-base e) in)]
-      [(index-ref-expr? e) (walk (index-ref-expr-index e) (walk (index-ref-expr-base e) in))]
-      [(assign-expr? e) (walk (assign-expr-rhs e) in)]
-      [(if-expr? e) (walk (if-expr-test e) in)]
-      [(while-expr? e) (walk (while-expr-test e) in)]
-      [(return-expr? e) (if (return-expr-value e) (walk (return-expr-value e) in) in)]
-      [(begin-expr? e) (let-values ([(i _) (stmts (begin-expr-exprs e) in)]) i)]
-      [else in]))
-
-  (define (branch e in)
-    (if (begin-expr? e) (stmts (begin-expr-exprs e) in) (stmt e in)))
-
-  (define (stmt e in)
-    (cond
-      [(define-var-expr? e)
-       (define in* (if (define-var-expr-init e) (walk (define-var-expr-init e) in) in))
-       (values (if (define-var-expr-init e) (hash-set in* (define-var-expr-key e) #t) in*) #t)]
-      [(assign-expr? e)
-       (define in* (walk (assign-expr-rhs e) in))
-       (cond
-         [(var-ref-expr? (assign-expr-target e))
-          (values (hash-set in* (var-ref-expr-key (assign-expr-target e)) #t) #t)]
-         [else (values in* #t)])]
-      [(return-expr? e) (values (walk e in) #f)]
-      [(trap-expr? e) (values (walk e in) #f)]
-      [(if-expr? e)
-       (define in1 (walk (if-expr-test e) in))
-       (define-values (i2 r2) (branch (if-expr-then e) in1))
-       (define-values (i3 r3) (branch (if-expr-else e) in1))
-       (define out (cond [(and r2 r3) (intersect-keys i2 i3)]
-                         [r2 i2] [r3 i3] [else in1]))
-       (values out (or r2 r3))]
-      [(while-expr? e)
-       (walk (while-expr-test e) in)
-       (stmts (while-expr-body e) in)       ; IN[body] = IN[while]
-       (values in #t)]
-      [(begin-expr? e) (stmts (begin-expr-exprs e) in)]
-      [else (values (walk e in) #t)]))
-
-  (define (stmts es in)
-    (cond
-      [(null? es) (values in #t)]
-      [else
-       (define-values (i r) (stmt (car es) in))
-       (if r (stmts (cdr es) i) (values i #f))]))
-
-  (stmts exprs (for/hash ([k (in-list init-keys)]) (values k #t))))

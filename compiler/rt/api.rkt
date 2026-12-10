@@ -6,10 +6,14 @@
 
 (provide (all-from-out "parse.rkt")
          (all-from-out "typecheck.rkt")
+         (all-from-out "flow.rkt")
+         (all-from-out "core-cfg.rkt")
          (all-from-out "model.rkt")
          (all-from-out "../common/api.rkt"))
 
 (require "parse.rkt"
          "typecheck.rkt"
+         "flow.rkt"
+         "core-cfg.rkt"
          "model.rkt"
          "../common/api.rkt")

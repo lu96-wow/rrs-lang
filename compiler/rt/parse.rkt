@@ -9,21 +9,15 @@
 
 (provide parse-rt-module
          parse-rt-program
-         parse-type-expr
-         (struct-out fun-info)
-         (struct-out var-binding))
+         parse-provide-specs
+         (all-from-out "./scope.rkt"))
 
 (require racket/list
          racket/match
          "../common/api.rkt"
          "./model.rkt"
-         "./prims.rkt")
-
-;; ---------------------------------------------------------------------------
-;; 绑定 / 错误
-
-(struct var-binding (key type) #:transparent)
-(struct fun-info (key formals ret) #:transparent)   ; formals : (list (type key name))
+         "./prims.rkt"
+         "./scope.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-parse fmt args))
 
@@ -131,20 +125,13 @@
                           #:imports [imports (hash)]
                           #:import-origins [import-origins (hash)]
                           #:provides [provides #f])
-  (define types (make-type-env))
-  (define funs (make-hash))
-  (define globals (make-hash))
-  (define structs '())
-  (define global-bindings (box '()))    ; (listof (cons form binding))，源码序
+  (define sc (build-module-scope path body #:imports imports))
+  (define types (module-scope-types sc))
+  (define funs (module-scope-funs sc))
+  (define globals (module-scope-globals sc))
 
-  ;; 导入名先占位：引用解析到提供者的 key（别名，不复制 code/槽）
-  (for ([(name entry) (in-hash imports)])
-    (case (car entry)
-      [(variable) (hash-set! globals name (cdr entry))]
-      [(procedure) (hash-set! funs name (cdr entry))]
-      [else (errorf "bad import entry for ~a" name)]))
-
-  ;; provide 的 spec：显式参数优先，其次模块体里的 (provide ...) 形式
+  ;; provide 的 spec：显式参数优先，其次模块体里的 (provide ...) 形式。
+  ;; scan 之后的 body 通常已移除协议形式；这里保留直接 parse 的兼容路径。
   (define provided
     (or provides
         (append*
@@ -152,25 +139,8 @@
                     #:when (and (pair? form) (eq? (car form) 'provide)))
            (parse-provide-specs (cdr form))))))
 
-  ;; 第一遍：按序登记 struct 类型 / 函数头 / 全局变量
-  (for ([form body])
-    (define head (and (pair? form) (car form)))
-    (cond
-      [(memq head '(struct layout-struct))
-       (set! structs (append structs (list (parse-struct-decl types form))))]
-      [(eq? head 'define-fun) (register-define-fun! types funs globals form)]
-      [(eq? head 'define) (register-define-form! types funs globals form)]
-      [(eq? head 'define-var)
-       (register-global! types globals global-bindings form)]
-      [(and (symbol? head) (type-env-has? types head)
-            (pair? (cdr form)) (symbol? (cadr form)) (<= (length form) 3))
-       (register-global! types globals global-bindings form)]
-      [(memq head '(provide require layout-bind override)) (void)]
-      [else (errorf "v1 slice: unsupported module-level form: ~a" form)]))
-
-  ;; 第二遍：全局初值 + 函数体
   (define global-defs
-    (for/list ([gb (in-list (unbox global-bindings))])
+    (for/list ([gb (in-list (module-scope-global-bindings sc))])
       (parse-global-init types (car gb) (cdr gb))))
   (define fun-defs
     (filter values
@@ -180,117 +150,12 @@
                 [(eq? head 'define-fun) (parse-define-fun-body types funs globals form)]
                 [(eq? head 'define) (parse-define-form-body types funs globals form)]
                 [else #f]))))
-  (rt-module path types structs '()
+  (rt-module path types (module-scope-structs sc) '()
              (append global-defs fun-defs)
              (build-exports path provided globals funs import-origins)))
 
 ;; ---------------------------------------------------------------------------
-;; struct / layout-struct（07 §4.1）
-
-(define (parse-struct-decl types form)
-  (match form
-    [(list 'struct name fields)
-     (unless (symbol? name) (errorf "struct name must be a symbol: ~a" name))
-     (when (type-env-has? types name) (errorf "duplicate type ~a" name))
-     (define parsed
-       (for/list ([f fields])
-         (match f
-           [(list fname ftype)
-            (unless (symbol? fname) (errorf "field name must be a symbol: ~a" fname))
-            (list fname (parse-type-expr types ftype))]
-           [_ (errorf "struct field must be (name type): ~a" f)])))
-     (define t (auto-layout-struct name parsed))
-     (type-env-add! types name t)
-     t]
-    [(list 'layout-struct name opts ...)
-     (unless (symbol? name) (errorf "struct name must be a symbol: ~a" name))
-     (when (type-env-has? types name) (errorf "duplicate type ~a" name))
-     (define size-opt (findf (lambda (o) (and (pair? o) (eq? (car o) 'size))) opts))
-     (define align-opt (findf (lambda (o) (and (pair? o) (eq? (car o) 'align))) opts))
-     (define fields-form
-       (findf (lambda (o) (and (list? o) (or (null? o) (list? (car o)))))
-              (filter (lambda (o) (not (and (pair? o) (memq (car o) '(size align))))) opts)))
-     (unless (and size-opt align-opt fields-form)
-       (errorf "layout-struct needs (size n) (align n) and a field list: ~a" form))
-     (define size (cadr size-opt))
-     (define align (cadr align-opt))
-     (define parsed
-       (for/list ([f fields-form])
-         (match f
-           [(list fname ftype off)
-            (list fname (parse-type-expr types ftype) off)]
-           [_ (errorf "layout-struct field must be (name type offset): ~a" f)])))
-     (check-explicit-layout! name size align parsed)
-     (define t (type (make-label-chain (list 'path name)) 'struct size align 'raw
-                     (list 'struct parsed)))
-     (type-env-add! types name t)
-     t]
-    [_ (errorf "bad struct form: ~a" form)]))
-
-(define (auto-layout-struct name fields)     ; fields : (list (name type))
-  (define-values (out _cur _align)
-    (for/fold ([out '()] [cur 0] [align 1]) ([f fields])
-      (match-define (list fname ft) f)
-      (define a (max 1 (type-align ft)))
-      (define off (align-up cur a))
-      (values (append out (list (list fname ft off))) (+ off (type-size ft)) (max align a))))
-  (make-struct-type name out))
-
-(define (check-explicit-layout! name size align fields)
-  (define natural-align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields)))
-  (when (< align natural-align)
-    (errorf "layout-struct ~a: align ~a < natural align ~a" name align natural-align))
-  (when (not (exact-positive-integer? size))
-    (errorf "layout-struct ~a: size must be a positive integer" name))
-  (define end 0)
-  (for ([f fields])
-    (match-define (list fname ft off) f)
-    (define a (max 1 (type-align ft)))
-    (unless (zero? (modulo off a))
-      (errorf "layout-struct ~a: field ~a offset ~a not aligned to ~a" name fname off a))
-    (when (< off end)
-      (errorf "layout-struct ~a: field ~a overlaps previous field" name fname))
-    (set! end (+ off (type-size ft))))
-  (when (> end size)
-    (errorf "layout-struct ~a: fields need ~a bytes > declared size ~a" name end size)))
-
-;; ---------------------------------------------------------------------------
-;; 类型表达式
-
-(define (parse-type-expr types form)
-  (cond
-    [(symbol? form)
-     (or (type-env-lookup types form) (errorf "unknown type: ~a" form))]
-    [(and (pair? form) (eq? (car form) 'struct))
-     (match form
-       [(list 'struct name)
-        (or (type-env-lookup types name) (errorf "unknown struct type: ~a" name))]
-       [_ (errorf "bad struct type: ~a" form)])]
-    [(and (pair? form) (eq? (car form) 'array))
-     (match form
-       [(list 'array elem n)
-        (unless (exact-nonnegative-integer? n)
-          (errorf "array length must be a literal nonnegative integer: ~a" n))
-        (make-array-type (parse-type-expr types elem) n)]
-       [_ (errorf "bad array type: ~a" form)])]
-    [else (errorf "bad type expression: ~a" form)]))
-
-;; ---------------------------------------------------------------------------
 ;; 全局变量与函数头
-
-(define (register-global! types globals acc form)
-  (define b (parse-define-var types form))
-  (define name (key-name (var-binding-key b)))
-  (when (hash-has-key? globals name) (errorf "duplicate global ~a" name))
-  (hash-set! globals name b)
-  (set-box! acc (append (unbox acc) (list (cons form b)))))
-
-(define (parse-define-var types form)
-  (match form
-    [(list 'define-var (list tname var) _ ...)
-     (unless (symbol? var) (errorf "variable name must be a symbol: ~a" var))
-     (var-binding (make-key var) (parse-type-expr types tname))]
-    [_ (errorf "bad define-var: ~a" form)]))
 
 ;; 全局初值：v1 只接受字面量（整数/布尔）
 (define (parse-global-init types form b)
@@ -306,44 +171,6 @@
            [(boolean? init-form) (literal-expr #f init-form)]
            [else (errorf "v1 slice: global initializer must be a literal: ~a" init-form)])))
   (define-var-expr t (var-binding-key b) init))
-
-(define (register-define-fun! types funs globals form)
-  (match form
-    [(list 'define-fun name formals ret body ...)
-     (register-fun! types funs globals name formals ret body)]
-    [_ (errorf "bad define-fun: ~a" form)]))
-
-(define (register-define-form! types funs globals form)
-  (match form
-    ;; (define (f (τ x) ...) -> τ body ...)
-    [(list 'define (list name formals ...) '-> ret body ...)
-     (register-fun! types funs globals name formals ret body)]
-    ;; (define (τ name) init) —— 变量定义
-    [(list 'define (list tname var) _ ...)
-     (unless (and (symbol? tname) (symbol? var))
-       (errorf "bad define: ~a" form))
-     (when (hash-has-key? globals var) (errorf "duplicate global ~a" var))
-     (define b (var-binding (make-key var) (parse-type-expr types tname)))
-     (hash-set! globals var b)
-     (errorf "v1 slice: module-level (define (τ name) init) must use define-var")]
-    ;; (define name (lambda (formals) ret body ...))
-    [(list 'define name (list 'lambda formals ret body ...))
-     (register-fun! types funs globals name formals ret body)]
-    [_ (errorf "bad define: ~a" form)]))
-
-(define (register-fun! types funs globals name formals ret body)
-  (unless (symbol? name) (errorf "function name must be a symbol: ~a" name))
-  (when (hash-has-key? funs name) (errorf "duplicate function ~a" name))
-  (define fmls
-    (for/list ([f formals])
-      (match f
-        [(list tname vname)
-         (unless (symbol? vname) (errorf "formal name must be a symbol: ~a" vname))
-         (list (parse-type-expr types tname) (make-key vname) vname)]
-        [_ (errorf "bad formal: ~a" f)])))
-  (define ret-t (parse-type-expr types ret))
-  (void body)
-  (hash-set! funs name (fun-info (make-key name) fmls ret-t)))
 
 ;; ---------------------------------------------------------------------------
 ;; 函数体
@@ -364,11 +191,11 @@
     [_ (errorf "bad define: ~a" form)]))
 
 (define (parse-fun-body types funs globals info body)
-  (define scope (make-hash))
+  (define scopes (local-scope-push (empty-local-scope)))
   (for ([f (fun-info-formals info)])
     (match-define (list t k n) f)
-    (hash-set! scope n (var-binding k t)))
-  (define exprs (parse-block types funs globals (list scope) body (fun-info-ret info)))
+    (local-scope-add! scopes n (var-binding k t)))
+  (define exprs (parse-block types funs globals scopes body (fun-info-ret info)))
   (define-fun-expr (fun-info-ret info) (fun-info-key info) (fun-info-formals info)
                    (fun-info-ret info) (begin-expr #f exprs)))
 
@@ -376,32 +203,29 @@
 ;; 块与语句（08 §2.1：前导 define-var 构成定义区）
 
 (define (decl-form? types f)
-  (define h (and (pair? f) (car f)))
-  (or (eq? h 'define-var)
-      (and (symbol? h) (type-env-has? types h)
-           (pair? (cdr f)) (symbol? (cadr f)) (<= (length f) 3))))
+  (eq? (and (pair? f) (car f)) 'define-var))
 
 (define (parse-block types funs globals scopes forms fun-ret)
-  (define scope (make-hash))
-  (define scopes* (cons scope scopes))
+  (define scopes* (local-scope-push scopes))
   (define-values (decls rest) (splitf-at forms (lambda (f) (decl-form? types f))))
-  (define decl-exprs
+  ;; 0011 §4.3：局部定义区先绑定全部名字（letrec 绑定），再解析 initializer/body。
+  (define bindings
     (for/list ([f decls])
       (define b (parse-define-var types f))
       (define name (key-name (var-binding-key b)))
-      (when (hash-has-key? scope name) (errorf "duplicate local ~a" name))
-      (hash-set! scope name b)
+      (local-scope-add! scopes* name b)
+      b))
+  (define decl-exprs
+    (for/list ([f decls] [b bindings])
       (define init-form (match f [(list _ _ i) i] [_ #f]))
       (define init (and init-form (parse-expr types funs globals scopes* init-form fun-ret)))
       (define-var-expr (var-binding-type b) (var-binding-key b) init)))
   (append decl-exprs
           (for/list ([f rest]) (parse-expr types funs globals scopes* f fun-ret))))
 
-(define (env-lookup scopes name)
-  (for/fold ([found #f]) ([s scopes]) (or found (hash-ref s name #f))))
 (define (env-global globals name) (hash-ref globals name #f))
 (define (lookup types scopes globals name)
-  (or (env-lookup scopes name) (env-global globals name)))
+  (or (local-scope-lookup scopes name) (env-global globals name)))
 
 ;; ---------------------------------------------------------------------------
 ;; 表达式
@@ -538,18 +362,21 @@
          (match b
            [(list (list tname name) init)
             (unless (symbol? name) (errorf "let name must be a symbol: ~a" name))
-            (list name (parse-type-expr types tname)
-                  (parse-expr types funs globals scopes init fun-ret))]
+            (list name (parse-type-expr types tname) init)]
            [_ (errorf "bad let binding: ~a" b)])))
-     (define scope (make-hash))
-     (define defs
+     ;; 0011 §4.3：let 的绑定是 letrec 语义；initializer 仍按源码顺序执行。
+     (define scopes* (local-scope-push scopes))
+     (define bs
        (for/list ([p parsed])
          (match-define (list name t init) p)
-         (when (hash-has-key? scope name) (errorf "duplicate let binding ~a" name))
          (define b (var-binding (make-key name) t))
-         (hash-set! scope name b)
-         (define-var-expr t (var-binding-key b) init)))
-     (define scopes* (cons scope scopes))
+         (local-scope-add! scopes* name b)
+         (cons b init)))
+     (define defs
+       (for/list ([pr bs])
+         (match-define (cons b init-form) pr)
+         (define init (parse-expr types funs globals scopes* init-form fun-ret))
+         (define-var-expr (var-binding-type b) (var-binding-key b) init)))
      (begin-expr #f (append defs (parse-block types funs globals scopes* body fun-ret)))]
     [_ (errorf "bad let: ~a" form)]))
 

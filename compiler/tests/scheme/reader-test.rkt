@@ -46,5 +46,13 @@
 (check-exn exn:fail? (lambda () (read1 "(a . b c)")))
 (check-exn exn:fail? (lambda () (read1 "(a")))
 
+;; 括号类型必须匹配："count 一样多" 不够。(a] 在读入阶段就必须报错。
+(check-equal? (d "[a b]") '(a b))
+(check-equal? (d "{a b}") '(a b))
+(check-exn exn:fail? (lambda () (read1 "(a]")))
+(check-exn exn:fail? (lambda () (read1 "[a)")))
+(check-exn exn:fail? (lambda () (read1 "(a . b]")))
+(check-exn exn:fail? (lambda () (read1 "(a))))")))
+
 ;; Fresh reader values have no scopes.
 (check-true (scope-set-empty? (stx-scopes (read1 "x"))))
