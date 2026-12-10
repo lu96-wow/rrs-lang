@@ -282,4 +282,113 @@
                  (store b64 p 0 #t)
                  (return)))")))
 
+
+;; ---------------------------------------------------------------------------
+;; bnum 属性层（0014）
+;;
+;; width + signed? 是唯一身份；不允许隐式宽度/符号转换。
+
+;; 同属性：允许
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((b8 a) (b8 b)) b8 (return (+ a b))))"))
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((s64 a) (s64 b)) s64 (return (+ a b))))"))
+
+;; literal 可以由上下文推断为 b8
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((b8 a)) b8 (return (+ a 1))))"))
+
+;; 宽度/符号不一致：拒绝
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((b8 a) (s8 b)) b8 (return (+ a b))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((b8 a) (b16 b)) b8 (return (+ a b))))")))
+
+;; literal 不能变成 bool/struct/ptr
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((bool c)) bool (return (if c #t 1))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (struct P ((a s64)))
+               (define-fun f ((bool c) (P p)) void
+                 (if c p 1)
+                 (return)))")))
+
+;; literal 范围：上下文推断出的 b8 必须放得下
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () b8 (return 255)))"))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () b8 (return 300)))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () b8 (return -1)))")))
+
+;; 显式 truncate 仍可截断大 literal
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () b8 (return (truncate b8 300))))"))
+
+;; 转换关系
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((s64 x)) b8 (return (truncate b8 x))))"))
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((b8 x)) b64 (return (zext b64 x))))"))
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((s8 x)) s64 (return (sext s64 x))))"))
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((b8 x)) s8 (return (bitcast s8 x))))"))
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () b64 (return (zext b64 (truncate b8 1)))))"))
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () s64 (return (sext s64 (truncate s8 -1)))))"))
+
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((b8 x)) b64 (return (truncate b64 x))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((s64 x)) b64 (return (zext b64 x))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((b8 x)) s64 (return (sext s64 x))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((b8 x)) s16 (return (bitcast s16 x))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((b8 x)) ptr (return (truncate ptr x))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () b64 (return (zext b64 1))))")))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f () b8 (return (bitcast b8 300)))")))
+
 (printf "typecheck-test: ok\n")

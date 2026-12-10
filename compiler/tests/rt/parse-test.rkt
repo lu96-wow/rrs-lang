@@ -129,6 +129,11 @@ SRC
            (lambda ()
              (parse-src "(module m rt (define-fun f () void (set! (foo x) 1) (return)))")))
 
+;; 明确不做：rt 不接受 case-lambda / 多 arity 函数（changes/0013）
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (define-fun f (case-lambda (((s64 x)) s64 (return x)))))")))
+
 ;; 错误：未绑定标识符
 (check-exn exn:fail?
            (lambda () (parse-src "(module m rt (define-fun f () void (return nope)))")))

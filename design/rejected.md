@@ -46,6 +46,7 @@
 | `(define (f x) ...)` 作为编译器内置形状 | 语法糖一律在库里；编译器只认 13 个 core form。 |
 | `syntax` 的 `e` 用 `(listof syntax)` 作为唯一复合形态 | 无法表示 `'(1 . 2)` 与 `(quote #(1 2))`；且与 `syntax->list` 对非 proper list 返回 `#f` 的契约矛盾。改用 pair / vector / bytes。 |
 | `let` 作为"立即调用的 lambda"的糖 | IIFE 的 body 必然引用外层帧槽，与"lambda 不得捕获自由变量"直接冲突。`let` 是独立表面形式。 |
+| `rt` 的 `case-lambda` / 多 arity 函数 | `rt` 没有一等函数 / 闭包；`lambda-ptr` 只带单一精确签名。静态直接调用用不同函数名或 wrapper 即可；经 `lambda-ptr` 多 arity 需改 code-desc / frame ABI，收益不足。`case-lambda` 属于 `scheme` profile。 |
 | 用宏模式匹配判定"声明位置" | 宏看不到 `ectx.context`，会把表达式位置的 `(τ x)` 也变成声明。由 profile 的模块体/块定义区扫描判定。 |
 | scope 的 lazy propagation（Racket 的做法） | 排除它是**有意识的取舍**：v1 接受"宏展开 O(树大小 × 嵌套深度)、每次 flip 全树复制"，以换取表示简单。这不是"已否决"，而是已知代价。 |
 
@@ -77,5 +78,6 @@
 
 ## v1 明确不做
 
-内部定义、`letrec-values`、`case-lambda`、`with-continuation-mark`、多 phase、变参、`apply`、浮点（待定）、`let-syntax`（待定）。`provide`/`require` 已由 `12` 确定为模块协议形式，不属于此列。
+内部定义、`letrec-values`、`rt` 的 `case-lambda`、`with-continuation-mark`、多 phase、变参、`apply`、浮点（待定）、`let-syntax`（待定）。`provide`/`require` 已由 `12` 确定为模块协议形式，不属于此列。
+`case-lambda` 在 `scheme` profile 中属于后续语言能力；不得以它为由扩大 `rt` 的函数 ABI（`0013`）。
 一律**不得**通过临时增加 core form 实现。

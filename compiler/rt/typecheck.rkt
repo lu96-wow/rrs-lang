@@ -63,6 +63,7 @@
          (core-check! (flow-function checked-fn))
          checked-fn]
         [else d])))
+  (for ([d (in-list new-defs)]) (check-literal-ranges! d))
   (struct-copy rt-module m [defs new-defs]))
 
 ;; ---------------------------------------------------------------------------
@@ -73,13 +74,23 @@
   (define rb (ivar-resolved b))
   (cond
     [(eq? ra rb) ra]
-    [(and (ivar? ra) (type-lambda-ptr? rb))
-     (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb))]
-    [(and (ivar? rb) (type-lambda-ptr? ra))
+    [(type-never? ra) rb]
+    [(type-never? rb) ra]
+    [(type-void? ra)
+     (if (type-void? rb)
+         ra
+         (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb)))]
+    [(type-void? rb)
      (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb))]
     [(and (ivar? ra) (ivar? rb)) (ivar-set! ra rb) rb]
-    [(ivar? ra) (ivar-set! ra rb) rb]
-    [(ivar? rb) (ivar-set! rb ra) ra]
+    [(ivar? ra)
+     (unless (int-type? rb)
+       (errorf "~a: integer literal cannot be used as ~a" what (type->string rb)))
+     (ivar-set! ra rb) rb]
+    [(ivar? rb)
+     (unless (int-type? ra)
+       (errorf "~a: integer literal cannot be used as ~a" what (type->string ra)))
+     (ivar-set! rb ra) ra]
     [(type-equal? ra rb) ra]
     [else (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb))]))
 
@@ -244,17 +255,9 @@
     [(type-never? ra) rb]
     [(type-never? rb) ra]
     [(type-equal? ra rb) ra]
-    ;; IntVar 只表示整数类型，不能与 void 统一；显式 if 的两支必须是同一类型。
     [(type-void? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [(type-void? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
-    [(and (ivar? ra) (type-lambda-ptr? rb))
-     (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
-    [(and (ivar? rb) (type-lambda-ptr? ra))
-     (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
-    [(and (ivar? ra) (ivar? rb)) (unify! ctx ra rb what)]
-    [(ivar? ra) (unify! ctx ra rb what)]
-    [(ivar? rb) (unify! ctx rb ra what)]
-    [else (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]))
+    [else (unify! ctx ra rb what)]))
 
 (define (check-lvalue ctx e)
   (cond
@@ -328,11 +331,52 @@
     [(offsetof)
      (prim-app-expr (int-type-by-name 'b64) prim rands)]
     [(truncate zext sext bitcast)
+     ;; 第一参数是目标类型；转换的宽度/符号关系由属性层检查。
      (define target (car rands))
-     (unless (type? target) (errorf "~a: first argument must be a type" prim))
+     (unless (and (type? target) (int-type? target))
+       (errorf "~a: target must be an integer type, got ~a"
+               prim (if (type? target) (type->string target) target)))
      (define v (check-expr ctx (cadr rands)))
-     (define vt (ivar-resolved (expr-type v)))
-     (unless (or (ivar? vt) (int-type? vt)) (errorf "~a: source must be an integer" prim))
+     (define vt0 (ivar-resolved (expr-type v)))
+     (define vt
+       (cond
+         [(ivar? vt0)
+          (case prim
+            [(truncate)
+             (define t (int-type-by-name 's64))
+             (ivar-set! vt0 t)
+             t]
+            [(bitcast)
+             ;; 同宽重解释：literal 可以直接成为目标类型。
+             (ivar-set! vt0 target)
+             target]
+            [else
+             (errorf "~a: source type must be explicit (unconstrained literal)" prim)])]
+         [(int-type? vt0) vt0]
+         [else (errorf "~a: source must be an integer, got ~a" prim (type->string vt0))]))
+     (define tw (bnum-width target))
+     (define sw (bnum-width vt))
+     (case prim
+       [(truncate)
+        (unless (<= tw sw)
+          (errorf "truncate: target ~a is wider than source ~a"
+                  (type->string target) (type->string vt)))]
+       [(zext)
+        (when (bnum-signed? vt)
+          (errorf "zext: source must be unsigned, got ~a" (type->string vt)))
+        (unless (> tw sw)
+          (errorf "zext: target ~a must be wider than source ~a"
+                  (type->string target) (type->string vt)))]
+       [(sext)
+        (unless (bnum-signed? vt)
+          (errorf "sext: source must be signed, got ~a" (type->string vt)))
+        (unless (> tw sw)
+          (errorf "sext: target ~a must be wider than source ~a"
+                  (type->string target) (type->string vt)))]
+       [(bitcast)
+        (unless (= tw sw)
+          (errorf "bitcast: target ~a and source ~a must have the same width"
+                  (type->string target) (type->string vt)))])
      (prim-app-expr target prim (list target v))]
     [(ptr->b64)
      (define rs (checked))
@@ -388,3 +432,64 @@
      (prim-app-expr void-type prim (list target p off v))]
     [else (errorf "unknown primitive: ~a" prim)]))
 
+
+;; ---------------------------------------------------------------------------
+;; 属性收口后的 literal 范围检查
+;;
+;; literal 先由上下文推断成某个 bnum；这里再检查它的值是否真的能放进该
+;; width + signedness。显式 truncate/bitcast 仍可用于“故意截断”。
+
+(define (literal-fits? v t)
+  (define w (bnum-width t))
+  (if (bnum-signed? t)
+      (let ([half (expt 2 (sub1 w))])
+        (and (>= v (- half)) (< v half)))
+      (and (>= v 0) (< v (expt 2 w)))))
+
+(define (check-literal-ranges! e)
+  (cond
+    [(literal-expr? e)
+     (define d (literal-expr-datum e))
+     (define t (ivar-resolved (expr-type e)))
+     (when (and (exact-integer? d)
+                (int-type? t)
+                (not (literal-fits? d t)))
+       (errorf "literal ~a does not fit ~a" d (type->string t)))]
+    [(define-var-expr? e)
+     (define init (define-var-expr-init e))
+     (when init (check-literal-ranges! init))]
+    [(define-fun-expr? e)
+     (check-literal-ranges! (define-fun-expr-body e))]
+    [(assign-expr? e)
+     (check-literal-ranges! (assign-expr-target e))
+     (check-literal-ranges! (assign-expr-rhs e))]
+    [(if-expr? e)
+     (check-literal-ranges! (if-expr-test e))
+     (check-literal-ranges! (if-expr-then e))
+     (check-literal-ranges! (if-expr-else e))]
+    [(when-expr? e)
+     (check-literal-ranges! (when-expr-test e))
+     (for-each check-literal-ranges! (when-expr-body e))]
+    [(while-expr? e)
+     (check-literal-ranges! (while-expr-test e))
+     (for-each check-literal-ranges! (while-expr-body e))]
+    [(return-expr? e)
+     (define v (return-expr-value e))
+     (when v (check-literal-ranges! v))]
+    [(begin-expr? e)
+     (for-each check-literal-ranges! (begin-expr-exprs e))]
+    [(call-expr? e)
+     (for-each check-literal-ranges! (call-expr-rands e))]
+    [(call-ptr-expr? e)
+     (check-literal-ranges! (call-ptr-expr-target e))
+     (for-each check-literal-ranges! (call-ptr-expr-rands e))]
+    [(prim-app-expr? e)
+     ;; rands 里可能混有类型实参；expr-type 返回 #f 的跳过。
+     (for-each (lambda (r) (when (expr-type r) (check-literal-ranges! r)))
+               (prim-app-expr-rands e))]
+    [(field-ref-expr? e)
+     (check-literal-ranges! (field-ref-expr-base e))]
+    [(index-ref-expr? e)
+     (check-literal-ranges! (index-ref-expr-base e))
+     (check-literal-ranges! (index-ref-expr-index e))]
+    [else (void)]))

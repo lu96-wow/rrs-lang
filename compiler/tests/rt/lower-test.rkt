@@ -18,7 +18,8 @@
   (define-fun add ((s64 x) (s64 y)) s64
     (return (+ x y)))
   (define-fun main () void
-    (let (((s64 i) 0) ((Pair p) 0))
+    (define-var (Pair p))
+    (let (((s64 i) 0))
       (while (< i 3)
         (set! i (add i 1)))
       (return))))
@@ -68,7 +69,7 @@ SRC
  (let* ([b (lower-src "(module m rt
      (struct P ((a s64)))
      (define-fun f ((ptr p) (b64 i)) void
-       (set! (field-ref p P a) (sext s64 i))
+       (set! (field-ref p P a) (sext s64 (truncate s32 i)))
        (set! (index-ref p (array b32 4) i) 1)
        (return)))")]
         [is (bir-code-instrs (car (bir-module-codes b)))])

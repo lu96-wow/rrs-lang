@@ -77,7 +77,7 @@
   (builtin-type 'value 'value 8 8 'value 'value))
 
 (define s64-type
-  (builtin-type 's64 'scalar 8 8 'raw 's64))
+  (builtin-type 's64 'scalar 8 8 'raw (list 'bnum 64 #t)))
 
 ;; Macro types are label-less (12 §3.2) and carry only the phase in `info`.
 (define macro-type

@@ -11,6 +11,11 @@
  align-up
  int-type-names
  int-type?
+ type-bnum?
+ (struct-out bnum-attr)
+ type-bnum-attr
+ bnum-width
+ bnum-signed?
  signed-type?
  type-equal?
  type->string
@@ -50,17 +55,22 @@
 
 (define (align-up n a) (* a (quotient (+ n (sub1 a)) a)))
 
-(define (mk-int-type name size)
-  (builtin-type name 'scalar size size 'raw (list 'scalar name)))
+;; bnum 是整数属性族：width + signed? 是唯一身份。
+;; 表面类型 b8/s8/... 只是它的规范实例；`bnum` 不是可写的表面类型。
+(struct bnum-attr (width signed?) #:transparent)
 
-(define b8-type  (mk-int-type 'b8 1))
-(define b16-type (mk-int-type 'b16 2))
-(define b32-type (mk-int-type 'b32 4))
-(define b64-type (mk-int-type 'b64 8))
-(define s8-type  (mk-int-type 's8 1))
-(define s16-type (mk-int-type 's16 2))
-(define s32-type (mk-int-type 's32 4))
-(define s64-type (mk-int-type 's64 8))
+(define (mk-int-type name width signed?)
+  (define bytes (quotient width 8))
+  (builtin-type name 'scalar bytes bytes 'raw (list 'bnum width signed?)))
+
+(define b8-type  (mk-int-type 'b8 8 #f))
+(define b16-type (mk-int-type 'b16 16 #f))
+(define b32-type (mk-int-type 'b32 32 #f))
+(define b64-type (mk-int-type 'b64 64 #f))
+(define s8-type  (mk-int-type 's8 8 #t))
+(define s16-type (mk-int-type 's16 16 #t))
+(define s32-type (mk-int-type 's32 32 #t))
+(define s64-type (mk-int-type 's64 64 #t))
 
 (define ptr-type   (builtin-type 'ptr 'scalar 8 8 'raw '(scalar ptr)))
 (define bool-type  (builtin-type 'bool 'scalar 1 1 'raw '(scalar bool)))
@@ -80,11 +90,27 @@
   (and (type? t)
        (eq? (type-kind t) 'scalar)
        (match (type-info t)
-         [(list 'scalar name) (and (memq name int-type-names) #t)]
+         [(list 'bnum width signed?)
+          (and (memq width '(8 16 32 64)) (boolean? signed?) #t)]
          [_ #f])))
 
-(define (signed-type? t)
-  (and (int-type? t) (eq? (string-ref (symbol->string (cadr (type-info t))) 0) #\s)))
+(define type-bnum? int-type?)
+
+(define (type-bnum-attr t)
+  (and (int-type? t)
+       (match (type-info t)
+         [(list 'bnum width signed?) (bnum-attr width signed?)]
+         [_ #f])))
+
+(define (bnum-width t)
+  (define a (type-bnum-attr t))
+  (and a (bnum-attr-width a)))
+
+(define (bnum-signed? t)
+  (define a (type-bnum-attr t))
+  (and a (bnum-attr-signed? a)))
+
+(define (signed-type? t) (and (int-type? t) (bnum-signed? t)))
 
 (define (type-bool? t) (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar bool))))
 (define (type-ptr? t)  (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar ptr))))
@@ -125,7 +151,7 @@
   (cond
     [(ivar? t) (let ([r (ivar-resolved t)]) (if (ivar? r) "?" (type->string r)))]
     [(not (type? t)) (format "~a" t)]
-    [(int-type? t) (symbol->string (cadr (type-info t)))]
+    [(int-type? t) (format "~a~a" (if (bnum-signed? t) "s" "b") (bnum-width t))]
     [(type-ptr? t) "ptr"]
     [(type-bool? t) "bool"]
     [(type-value? t) "val"]

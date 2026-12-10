@@ -148,6 +148,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
    info))      ; kind-specific struct
 
 (struct scalar-info (name))
+(struct bnum-info  (width signed?))
 (struct struct-info (fields))
 (struct field       (name offset type))       ; offset 相对对象/存储起点
 (struct array-info  (elem count))
@@ -158,7 +159,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 - `labels` 是类型身份；`kind` + `info` 是结构/语义信息；`size`/`align`/`gc` 是存储信息。
 - 内置类型也是 `type` struct，例如：
   ```scheme
-  s64   = (type (builtin s64) 'scalar 8 8 'raw (scalar-info s64))
+  s64   = (type (builtin s64) 'scalar 8 8 'raw (bnum-info 64 #t))
   value = (type (builtin value) 'value 8 8 'value (scalar-info value))
   ptr   = (type (builtin ptr) 'ptr 8 8 'raw (scalar-info ptr))
   ```
@@ -174,7 +175,8 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 
 | kind | 相等判定 |
 |---|---|
-| scalar / ptr / val / value / bool / void / never | `labels` 相等 |
+| bnum（`kind = 'scalar`） | `width` 与 `signed?` 相等（`labels` 同源） |
+| 其他 scalar / ptr / val / value / bool / void / never | `labels` 相等 |
 | struct | `labels` 相等（nominal）；`info` 布局必须与定义一致 |
 | array | `elem` 与 `count` 相等（结构相等） |
 | lambda-ptr | `params` / `result` 相等（结构相等） |
@@ -186,6 +188,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 ```scheme
 type-datum := (type <labels> <kind> <size> <align> <gc> <info-datum>)
 info-datum := (scalar <name>)
+            | (bnum <width> <signed?>)
             | (struct (<field-datum> ...))
             | (array <type-datum> <count>)
             | (procedure (<type-datum> ...) <result-datum>)

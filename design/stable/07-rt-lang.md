@@ -43,6 +43,9 @@
 
 **内部表示**：所有 `τ` 都是 `12 §3.2` 的 `type` struct（labels + kind + size/align/gc + info），不是符号标签。上面的语法只是表面写法；解析后 `b64` 等内置类型变成 interned `type` struct，`(struct S)` 变成带 `(path S)` label chain 的 nominal `type`。
 
+- 整数类型内部统一写成 `bnum(width, signed?)`：`width ∈ {8,16,32,64}`，`signed? ∈ {#t,#f}`；`b8/s8/...` 只是规范实例。`bnum` 是内部族名，不是表面类型。
+- 两个整数“本质相同”当且仅当 `width` 和 `signed?` 都相同；不做隐式提升、不混合宽度、不混合符号（`0014`）。
+
 - 表面类型写 `(struct S)`；模块解析后，用户类型用 type label chain 表示，即 `(struct (path S))`，避免不同模块的同名 `S` 碰撞（`12 §3.2`）。内置类型名（`b64` 等）仍在 `initial-env`，不是 module symbol。
 
 - 没有 `any`：不可动态分派、不可对 `val` 做算术。
@@ -64,6 +67,7 @@
 - 无类型后缀。整数字面量的类型是一个**整数类型变量**，由上下文（目标类型 / 同应用内其它操作数 / 字段类型）统一求解。
 - **未被约束时默认 `s64`**。因此 `(< 1 2)`、`(+ 1 2)` 合法。
 - 同一变量被约束为两种不同整数类型 → 类型错误，不做隐式提升。
+- 字面量最终绑定的 `bnum` 必须能容纳该值；超出范围要求显式 `truncate`/`bitcast`（`0014`）。
 
 ### 2.3 显式转换
 
@@ -72,7 +76,14 @@
 | 宽度截断 / 零扩展 / 符号扩展 / 同宽重解释 | `truncate` / `zext` / `sext` / `bitcast` |
 | 整数 ↔ 指针 | `ptr->b64` / `b64->ptr` |
 
+- `truncate τ e`：`e`、`τ` 都是 bnum；`τ.width <= e.width`。
+- `zext τ e`：`e` 是 unsigned bnum；`τ` 是 bnum；`τ.width > e.width`。
+- `sext τ e`：`e` 是 signed bnum；`τ` 是 bnum；`τ.width > e.width`。
+- `bitcast τ e`：`e`、`τ` 都是 bnum；`τ.width = e.width`。
+
 编译器不做任何自动插入。
+
+> `0014` 只覆盖类型层；无符号比较/`divu`/`remu` 与 `b8..b32` 的宽度回绕属于 backend 阶段 B（`T5 §6`）。
 
 ---
 
@@ -90,6 +101,7 @@
 - `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块顶层的任意位置；同一 block 内所有 `define-var` 名字先绑定，initializer 按源码顺序在声明位置执行。声明前允许 `set!`；读取未初始化仍报错。模块级名字生成 module-symbol，其 `type` 是 τ 对应的 `type` struct。
 - `define-fun`：静态函数，`name` 不是一等值，不能传递或存储。formals 与返回类型显式。模块级名字生成 `module-symbol`，其 `type.kind = 'procedure`，`params`/`result` 来自声明。
 - `lambda`：**只允许作为 `define-fun` 的 RHS**。不存在用户可见的 lambda 值，不逃逸、不捕获自由变量。
+- `case-lambda` / 多 arity 函数：**不做**。`rt` 没有一等函数，直接调用在编译期已知 arity；多入口用不同 `define-fun` 名字或显式 wrapper。`lambda-ptr` 仍只携带单一签名；`scheme` profile 的 `case-lambda` 不进入 `rt`（`0013`）。
 - `set!`：左值必须是变量名、`field-ref` 或 `index-ref`；变量类型由声明决定，`expr` 类型必须等于声明类型。不再接受 `(set! (τ x) e)`。
 - `(lambda-ptr f)`：`f` 必须是静态 `define-fun`；结果类型是 `(lambda-ptr (τarg ...) τret)`，值是被调 `code-desc` 的地址（b64，raw 8B）。没有捕获环境。
 - `(lambda-ptr-call fp arg ...)`：`fp` 必须是 `lambda-ptr`；实参和返回值按签名检查。调用时从 `fp` 读 `code-desc`，用其中的 `frame-size`/`layout-ptr`/`entry` 建帧；`layout` 里的 `param-slot[i]` 给出参数槽偏移。

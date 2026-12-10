@@ -75,13 +75,13 @@
 
 ## 3. 类型检查
 
-**R9** `typecheck : rt-module → rt-module`，位于 parse 之后、槽分类之前，填满每个节点的 `type`，并检查定值。除 `IntVar` 的统一外不做任何推断。导入的类型/值带原始 module-symbol 的 `type` struct（`12 §3`）；跨模块类型相等按 type struct（nominal label chain / 结构），不按文本名。类型引用 `(struct (base Point))` 通过 `label-index-lookup-type` 查表（`12 §3.1`）。
+**R9** `typecheck : rt-module → rt-module`，位于 parse 之后、槽分类之前，填满每个节点的 `type`，并检查定值。除受限 `bnum` 属性变量的统一外不做任何推断（`0014`）。导入的类型/值带原始 module-symbol 的 `type` struct（`12 §3`）；跨模块类型相等按 type struct（nominal label chain / 结构），不按文本名。类型引用 `(struct (base Point))` 通过 `label-index-lookup-type` 查表（`12 §3.1`）。
 
 ### 3.1 规则
 
 | 形式 | 规则 |
 |---|---|
-| 字面量整数 | `IntVar`；由上下文统一求解，未约束时默认 `s64`（`07 §2.2`） |
+| 字面量整数 | 受限 `bnum` 属性变量；由上下文统一求解，未约束时默认 `s64`；收口后检查值是否落在 `(width, signed?)` 范围内（`07 §2.2`、`0014`） |
 | `#t`/`#f` | `bool` |
 | `var-ref` | 绑定处声明的类型 |
 | `assign` | `rhs` 类型必须等于 `key` 声明类型；结果 `void` |
@@ -94,10 +94,11 @@
 | `lambda-ptr` | `target` 是静态 `define-fun`；结果类型 = `(lambda-ptr (τformals ...) τret)` |
 | `call-ptr` | `target : (lambda-ptr (τarg ...) τret)`；实参逐一相等；结果 = `τret` |
 | `prim-app` | 按 `06 §1.2` 的签名表 |
+| `truncate`/`zext`/`sext`/`bitcast` | 目标/源都是 bnum；宽度/符号关系按 `07 §2.3`（`0014`） |
 | `trap` | `never` |
 | `asm` | 由 `bind` 的 vreg 类型决定；`out` 变量类型必须与结果类型匹配 |
 
-`join`：`join(τ, τ) = τ`；`join(τ, never) = τ`；`join(never, never) = never`；否则类型错误。`never` 是每个类型的子类型（吸收规则见 `07 §3.2`）。
+`join`：`join(τ, τ) = τ`；`join(τ, never) = τ`；`join(never, never) = never`；否则走 `unify`。整数属性变量只能绑定 `bnum`，因此 literal 不能在 `if`/`join` 中静默变成 `bool`/`ptr`/`struct`（`0014`）。`never` 是每个类型的子类型（吸收规则见 `07 §3.2`）。
 
 ### 3.2 `val` 的限制（**R4**）
 
@@ -275,7 +276,7 @@ operand    := slot | imm | global-sym | code-sym | label
 
 | ID | 不变量 |
 |---|---|
-| R9 | 类型检查在 parse 之后、槽分类之前；每个表达式有确定静态类型；除 `IntVar` 统一外不做推断 |
+| R9 | 类型检查在 parse 之后、槽分类之前；每个表达式有确定静态类型；除受限 `bnum` 属性变量统一外不做推断（`0014`） |
 | R10 | 局部定值按前向数据流精确检查（含 `while` 定点）；模块级定值只做顺序检查，不跨函数 |
 | R11 | 聚合类型（struct/array）只占 raw 区、按 `align` 对齐；内含 `val` 为类型错误 |
 | R12 | `rt` 的 `code` 与 `scheme` 的 `code` 同构（同一 `code-desc`/`layout`/帧约定） |
