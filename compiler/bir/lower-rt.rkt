@@ -232,7 +232,7 @@
      (list (i-const a (cons 'image target))
            (i-store (resolved t) a 0 value))]))
 
-;; (& x)：局部取帧地址；全局 label/image 直接取符号地址。
+;; (get-addr x)：局部取帧地址；全局 label/image 直接取符号地址。
 (define (lower-address-ref ctx k)
   (define d (temp! ctx ptr-type "addr-of"))
   (match (ref-of ctx k "address")
@@ -472,10 +472,10 @@
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx bool-type "null?"))
      (values (append is (list (i-cmp 'eq d (car vs) 0))) d)]
-    [(&)
-     ;; (& x)：局部取帧地址，全局直接取符号地址（07 §4.2）
+    [(get-addr)
+     ;; (get-addr x)：局部取帧地址，全局直接取符号地址（07 §4.2）
      (define r (car rands))
-     (unless (f-var? r) (errorf "(& x) needs a variable"))
+     (unless (f-var? r) (errorf "(get-addr x) needs a variable"))
      (lower-address-ref ctx (f-var-key r))]
     [(sizeof) (const (int-type-by-name 'b64) (type-size (car rands)))]
     [(alignof) (const (int-type-by-name 'b64) (type-align (car rands)))]

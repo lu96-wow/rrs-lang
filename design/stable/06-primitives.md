@@ -36,7 +36,7 @@ ptr-add/ptr-sub : (ptr, b64) → ptr   ptr-diff : (ptr, ptr) → s64
 ptr-null : () → ptr                  ptr-null? : (ptr) → bool
 ;; struct / array / 地址
 field-ref/field-addr/index-ref/index-addr      sizeof/alignof/offsetof/array-bytes
-(& x) : (τ) → ptr
+(get-addr x) : (τ) → ptr
 ;; 转换与归属
 truncate zext sext bitcast ptr->b64 b64->ptr  (the τ expr)
 ;; 跨界（编译期内联的极小操作，见 §2）

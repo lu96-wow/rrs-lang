@@ -320,7 +320,7 @@
      (define rs (checked))
      (expect! ctx (expr-type (car rs)) type-ptr? prim)
      (prim-app-expr bool-type prim rs)]
-    [(&)
+    [(get-addr)
      (define rs (checked))
      (prim-app-expr ptr-type prim rs)]
     [(sizeof alignof array-bytes)

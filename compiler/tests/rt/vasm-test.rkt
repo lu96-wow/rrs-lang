@@ -105,7 +105,7 @@
              (allocate-block v1 #:available '(x5)
                              #:normalize-preg normalize-physical-register)))
 
-;; asm 不提供 la：地址用 rt 的 & / layout-addr / layout-bind。
+;; asm 不提供 la：地址用 rt 的 get-addr / layout-addr / layout-bind。
 (check-exn exn:fail?
            (lambda () (vasm-instr-effects '(la t (m a)))))
 

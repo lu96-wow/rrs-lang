@@ -217,7 +217,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
   `modules/layout-bind.rkt`：模块侧只认本模块自己定义的变量（12 §6）。
   `provide` 侧支持 `rename-out` / `prefix-out` / `except-out` / `all-defined-out` / `all-from-out`。
 - `driver/program.rkt`：layout-bind 记录 → 链接检查 → `lower-program #:pinned`；
-  被钉住的变量不进 `data`/`bss`，读写走绝对地址常量（`(& uart)` 就是符号地址）。
+  被钉住的变量不进 `data`/`bss`，读写走绝对地址常量（`(get-addr uart)` 就是符号地址）。
 - 例子：`examples/rt/uart-bind.rt` + `uart-bind-map.rt`，QEMU 输出 `HA\n`；
   `compiler/tests/{layout,driver}` 覆盖分配/自动符号/往返/别名导入/layout-bind 错误面。
 

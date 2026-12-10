@@ -114,6 +114,11 @@ SRC
 (check-true (return-expr? lp-ret))
 (check-true (call-ptr-expr? (return-expr-value lp-ret)))
 
+;; 错误：旧 (& x) 语法不再接受，改用 (get-addr x)
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (define-fun f ((s64 x)) ptr (return (& x))))")))
+
 ;; 错误：旧 (set! (τ x) e) 语法不再接受
 (check-exn exn:fail?
            (lambda ()

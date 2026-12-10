@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; e2e：layout-bind 把变量存储钉到 mmio 符号，(& uart) 就是符号地址。
+;; e2e：layout-bind 把变量存储钉到 mmio 符号，(get-addr uart) 就是符号地址。
 ;; 串口输出 'H' 'A' '\n'。
 
 (require rackunit

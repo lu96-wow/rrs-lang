@@ -175,12 +175,12 @@
 (field-ref  p S name)            ; p : ptr；结果只能是标量或 ptr
 (field-addr p S name)            ; 嵌套 struct / array 字段：取地址
 (set! (field-ref p S name) v)
-(& x)                            ; 变量地址，: ptr
+(get-addr x)                            ; 变量地址，: ptr
 (sizeof S) (alignof S) (offsetof S name)   ; 编译期常量
 ```
 
 - `field-ref` **不返回** struct / array：§4.3 禁止按值传/返 struct，若它返回 struct 值就会同时产生"按值读"与"无法赋值"两种矛盾。嵌套字段一律用 `field-addr` 继续深入。
-- 类型检查边界：`field-ref`/`field-addr` 需要在使用点重写 `S`，而 `(& x)` 与 `ptr` 抹掉了 struct 类型，因此**不做基址类型的交叉校验**。`struct` 的价值在布局与类型闭包，不在访问校验。
+- 类型检查边界：`field-ref`/`field-addr` 需要在使用点重写 `S`，而 `(get-addr x)` 与 `ptr` 抹掉了 struct 类型，因此**不做基址类型的交叉校验**。`struct` 的价值在布局与类型闭包，不在访问校验。
 
 ### 4.3 传参与返回
 
@@ -193,14 +193,14 @@
 
 ```scheme
 (define-var ((array b8 16) buf))
-(set! (index-ref (& buf) (array b8 16) i) 42)
-(define-var (b8 v) (index-ref (& buf) (array b8 16) i))
+(set! (index-ref (get-addr buf) (array b8 16) i) 42)
+(define-var (b8 v) (index-ref (get-addr buf) (array b8 16) i))
 ```
 
 - 元素类型只能是标量或 `ptr`；元素为 struct / array 时必须用 `index-addr` 取地址。
 - `stride = align(τ, sizeof(τ))`；`sizeof = stride * n`；`align = alignof(τ)`。
 - 下标是 `b64`，**不做边界检查**（越界为未定义行为）。
-- 无隐式退化（array → ptr）：取址必须显式 `(& x)` / `field-addr` / `index-addr`。
+- 无隐式退化（array → ptr）：取址必须显式 `(get-addr x)` / `field-addr` / `index-addr`。
 
 ### 4.5 与 Scheme struct 的边界
 
@@ -237,7 +237,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
   - `(inout io-var asm-var)`：双向。
 - `in` / `out` / `inout` 只写 rt 变量名；vreg 类型从该变量的声明类型推断，不重复写 `(τ x)`。
 - `in` / `out` / `inout` 可以引用局部变量，也可以引用本模块全局 / `require` 导入的变量 / `layout-bind` 变量；全局访问在 lower 时变成 asm 前 load、asm 后 store。
-- asm **不提供 `la`**：取地址用 rt 的 `&`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
+- asm **不提供 `la`**：取地址用 rt 的 `get-addr`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
 - asm 属于一个 BIR 基本块；解析器只解析 `bind` / `effects`，指令保持原样，不为指令做地址/名字解析。
 - `in` / `out` 是**操作数约束**，不是 asm 的局部变量：rt 变量与 vreg 可以复用同一个物理寄存器；asm 是所在基本块的一部分，不是单独的作用域。
 - 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7/t4/t5`，跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 vreg 固定到同一寄存器，边界 load/store 可省略。未着色/`value`/聚合/取址槽仍走帧内 load/store。

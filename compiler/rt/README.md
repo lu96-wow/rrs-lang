@@ -93,7 +93,7 @@ BIR + 已分配 asm
 - asm 是静态直线块：不允许 label/branch/call。
 - asm 属于一个 BIR 基本块；`temp` 可在同一基本块内多个 asm 块之间携带，
   跨 BIR 块报错。
-- asm 不提供 `la`：取地址用 `&` / `layout-addr` / `layout-bind`。
+- asm 不提供 `la`：取地址用 `get-addr` / `layout-addr` / `layout-bind`。
 - asm bind 支持局部、全局、导入、`layout-bind` 变量；全局访问在 asm 前后
   落成 load/store。
 
@@ -152,4 +152,4 @@ racket compiler/tests/run.rkt -j 8 e2e
   `emit-asm` 省略同寄存器的边界 move。
 - **`riscv-compiler` native 顺序**：load `(ld rd rs1 imm)`，store `(sd imm rs1 rs2)`，
   `beq` 为 `(beq (l) rs1 rs2)`。
-- **`layout-bind`**：pinned 变量不进 `data`/`bss`；`(& uart)` 就是符号地址。
+- **`layout-bind`**：pinned 变量不进 `data`/`bss`；`(get-addr uart)` 就是符号地址。

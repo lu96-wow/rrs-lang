@@ -47,7 +47,7 @@ refs/      本机资料（不入库）
 | layout | ✔ region / symbol / place、默认放置、layout-bind link；✘ place 的 at/size/align |
 | asm | ✔ 静态直线块、函数级 vreg、图着色、BIR 槽 coalescing；✘ 跨 BIR 基本块 |
 | 运行时库 | ✔ `rt` / `rt.mem` / `alloc`；✘ `rt.init` / `__init` / GC / syscall |
-| 测试 | ✔ 601 unit/integration/arch + 13 QEMU e2e |
+| 测试 | ✔ 602 unit/integration/arch + 13 QEMU e2e |
 
 ## 跑
 

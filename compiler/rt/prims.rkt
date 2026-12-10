@@ -26,7 +26,7 @@
     ;; struct / array / 地址
     field-ref field-addr index-ref index-addr
     sizeof alignof offsetof array-bytes
-    & ;; 在 parse 里特判为 (& x)
+    get-addr ;; 在 parse 里特判为 (get-addr x)
     ;; 转换
     truncate zext sext bitcast ptr->b64 b64->ptr
     ;; 跨界

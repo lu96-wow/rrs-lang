@@ -143,8 +143,8 @@
     [(f-call-ptr? e) (append (atom-uses (f-call-ptr-target e))
                              (append* (map atom-uses (f-call-ptr-rands e))))]
     [(f-prim? e)
-     ;; (& x) 只取地址，不读取 x 的存储值；未初始化变量也可以取址。
-     (if (eq? (f-prim-prim e) '&)
+     ;; (get-addr x) 只取地址，不读取 x 的存储值；未初始化变量也可以取址。
+     (if (eq? (f-prim-prim e) 'get-addr)
          '()
          (append* (for/list ([r (f-prim-rands e)]
                             #:unless (or (type? r) (symbol? r)))

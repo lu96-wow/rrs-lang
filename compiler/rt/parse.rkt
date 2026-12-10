@@ -282,13 +282,13 @@
        [_ (errorf "bad lambda-ptr-call: ~a" form)])]
     [(let) (parse-let types funs globals scopes form fun-ret)]
     [(asm) (parse-asm types funs globals scopes form fun-ret)]
-    [(&)
+    [(get-addr)
      (match form
-       [(list '& e)
+       [(list 'get-addr e)
         (define v (parse-expr types funs globals scopes e fun-ret))
-        (unless (var-ref-expr? v) (errorf "(& x) needs a variable: ~a" e))
-        (prim-app-expr #f '& (list v))]
-       [_ (errorf "bad &: ~a" form)])]
+        (unless (var-ref-expr? v) (errorf "(get-addr x) needs a variable: ~a" e))
+        (prim-app-expr #f 'get-addr (list v))]
+       [_ (errorf "bad get-addr: ~a" form)])]
     [(field-ref field-addr)
      (match form
        [(list h base tname fld)
@@ -458,6 +458,6 @@
        (map asm-bind-spec->raw (parse-asm-bind types globals scopes bind-form)))
      (define effects (parse-asm-effects effects-form))
      ;; asm 指令保持原样；不在这里为任何指令做名字解析。
-     ;; asm 只补 rt 做不到的机器操作，地址/全局访问用 rt 的 & / 变量。
+     ;; asm 只补 rt 做不到的机器操作，地址/全局访问用 rt 的 get-addr / 变量。
      (asm-expr #f binds effects instr)]
     [_ (errorf "bad asm: ~a" form)]))

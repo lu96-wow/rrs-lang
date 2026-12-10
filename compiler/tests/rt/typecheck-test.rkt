@@ -137,10 +137,10 @@
  (check-src "(module m rt
    (define-fun f ((ptr p) (b64 i)) b8 (return (index-ref p (array b8 8) i))))"))
 
-;; & 之后指针算加减
+;; get-addr 之后指针算加减
 (check-not-false
  (check-src "(module m rt
-   (define-fun f () ptr (let (((s64 x) 0)) (return (ptr-add (& x) 8)))))"))
+   (define-fun f () ptr (let (((s64 x) 0)) (return (ptr-add (get-addr x) 8)))))"))
 
 ;; val 不能参与算术（R4）
 (check-exn exn:fail?
