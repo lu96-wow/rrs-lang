@@ -22,11 +22,13 @@
 (struct slot (region off size key/type temp? name) #:mutable #:transparent)
 
 (struct frame-layout (size align ptr-base ptr-n raw-base raw-n val-base val-n
-                      n-param param-slots flags slot-map)
+                      n-param param-slots flags slot-map slots)
   #:transparent)
+;; slots    : 全部槽（raw 按偏移，value 按偏移）；临时槽也在里面
+;; slot-map : key -> slot，只含带 key 的局部/参数；临时槽没有 key，不进这张表
 
 (define (empty-layout)
-  (frame-layout 24 8 24 0 24 0 24 0 0 '() 0 (hash)))
+  (frame-layout 24 8 24 0 24 0 24 0 0 '() 0 (hash) '()))
 
 (struct layout-builder (raw-cursor val-slots raw-slots params) #:mutable)
 
@@ -66,9 +68,9 @@
   (define val-slots (layout-builder-val-slots b))
   (define params (layout-builder-params b))
   (define all (append raw-slots val-slots))
-  (define smap (for/hash ([s (in-list all)])
-                 (values (or (slot-key/type s) (slot-name s)) s)))
+  (define smap (for/hash ([s (in-list all)] #:when (slot-key/type s))
+                 (values (slot-key/type s) s)))
   (frame-layout (+ val-base (* 8 val-n)) 8 24 0 24 (quotient raw-size 8)
-                val-base val-n (length params) (map slot-off params) 0 smap))
+                val-base val-n (length params) (map slot-off params) 0 smap all))
 
 (define (layout-slot l k) (hash-ref (frame-layout-slot-map l) k #f))

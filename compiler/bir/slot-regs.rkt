@@ -93,7 +93,7 @@
 
 (define (candidate-slots c layout addr-taken)
   (for/fold ([h (make-hash)])
-            ([s (in-hash-values (frame-layout-slot-map layout))])
+            ([s (in-list (frame-layout-slots layout))])
     (when (and (eq? (slot-region s) 'raw)
                (not (hash-has-key? addr-taken s))
                (= (or (slot-size s) 0) 8))

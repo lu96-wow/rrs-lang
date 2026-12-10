@@ -95,7 +95,8 @@ compiler/rt/core-cfg.rkt       ; core-expr -> core CFG + 高层分析
 (struct cblock (id stmts term) #:transparent)
 ;; stmts : (listof cstmt)
 ;; term  : (jump id) | (branch expr id id) | (return expr|#f)
-;;       | (trap expr) | (fallthrough) | (tailcall expr)
+;;       | (trap expr) | (tailcall expr)
+;; 注：当前实现 flow-core 不产生 fallthrough term；BIR 的 fallthrough 由块顺序表达。
 
 (struct cstmt (kind ...) #:transparent)
 ;; kind : define | assign | eval | ...
@@ -836,3 +837,8 @@ local scope 的建立：
 - 2026-12-10：支持同一 BIR 基本块内跨 asm 块的 `temp`（保留寄存器 s2–s6，块内禁止 call/tailcall）；跨 BIR 块仍报错。
 - 2026-12-10：删除 asm 的 `la`。设计原则：asm 只补 rt 做不到的机器操作；地址/全局访问用 `&` / `image-addr` / `layout-bind`。asm 属于 BIR 基本块；parse 只解析 bind/effects，指令保持原样。
 - 2026-12-10：新增 `bir/slot-regs.rkt`：全函数 BIR 槽寄存器分配。所有 raw 8B 非取址槽/参数参与 CFG liveness + 干涉图 + 图着色；可分配 s0/s1/a1-a7/t4/t5；跨 call 的已分配槽用 `i-spill`/`i-reload`；参数在 prologue 从帧槽装入。vasm 把 asm bind 的 vreg 固定到槽 home，backend slot-load/store 支持寄存器 home，emit-asm 省略边界 move。
+- 2026-12-10：`lower-rt` 只消费 flow-core，删除回退到 core-expr 的 `simple->core`/`atom->core` 与旧控制流 lowering；统一 local/global 绑定解析、field/index 地址计算与 asm 结果槽（第一个 out/inout）。
+- 2026-12-10：`frame-layout` 拆成 `slot-map`（只含 keyed 槽）与 `slots`（全部槽，含 temp）；修复 temp 同名覆盖导致的 RA/`undefined` prologue 漏槽。
+- 2026-12-10：flow-core 取消 `f-fallthrough`，块必须显式终止；`core-check!` 增加结构校验（重复 id、目标存在、branch then 必须紧跟），并检查 tailcall 返回类型。
+- 2026-12-10：新增 `core-prune-unreachable`：不可达块在 lower 前裁剪（0011 Q9）；可达块相对顺序不变，branch 的 then 仍是 fallthrough。
+- 2026-12-10：`backend/emit` 收口：`emit-image` / `emit-program` 共用 `build-program`；ordered sections 只算一次并传入 `make-final-spec`；`ordered-sections` 双向校验 image-map 与 collected section（E7）；section 头插入、data section 构造、boot/start 去重。

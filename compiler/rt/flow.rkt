@@ -30,7 +30,6 @@
          (struct-out f-return)
          (struct-out f-trap)
          (struct-out f-tailcall)
-         (struct-out f-fallthrough)
          flow-function
          atom?)
 
@@ -44,7 +43,7 @@
 ;; ---------------------------------------------------------------------------
 ;; flow-core 数据
 
-(struct flow-code (label sym formals ret blocks entry) #:transparent)
+(struct flow-code (formals ret blocks entry) #:transparent)
 (struct f-block (id stmts term) #:transparent)
 
 (struct f-define (key type init) #:transparent)      ; init : atom | #f
@@ -52,8 +51,8 @@
 (struct f-eval (expr dst) #:transparent) ; dst : f-var | #f
 
 (struct f-lvar (key type) #:transparent)
-(struct f-lfield (base struct field addr?) #:transparent)
-(struct f-lindex (base array idx addr?) #:transparent)
+(struct f-lfield (base struct field) #:transparent)
+(struct f-lindex (base array idx) #:transparent)
 
 (struct f-call (type target rands) #:transparent)
 (struct f-prim (type prim rands) #:transparent)
@@ -70,14 +69,12 @@
 (struct f-return (value) #:transparent)              ; value : atom | #f
 (struct f-trap (code) #:transparent)
 (struct f-tailcall (type target rands) #:transparent)
-(struct f-fallthrough () #:transparent)
 
 (define (atom? a) (or (f-var? a) (f-lit? a) (f-unit? a)))
 
 ;; ---------------------------------------------------------------------------
-;; builder
-
-(struct fb (id stmts term blocks next) #:mutable)
+;; builder 内部用反序累加，push/finish 时再 reverse；避免每条指令 append。
+(struct fb (id stmts-rev term blocks-rev next) #:mutable)
 
 (define (make-fb) (fb 0 '() #f '() 1))
 
@@ -86,28 +83,30 @@
 
 (define (emit! b s)
   (when (fb-term b) (errorf "emit after terminator"))
-  (set-fb-stmts! b (append (fb-stmts b) (list s))))
+  (set-fb-stmts-rev! b (cons s (fb-stmts-rev b))))
 
 (define (terminate! b t)
   (when (fb-term b) (errorf "duplicate terminator"))
   (set-fb-term! b t))
 
 (define (push-current! b)
-  (define term (or (fb-term b) (f-fallthrough)))
-  (set-fb-blocks! b (append (fb-blocks b)
-                            (list (f-block (fb-id b) (fb-stmts b) term)))))
+  (define term (fb-term b))
+  (unless term (errorf "unterminated block"))
+  (set-fb-blocks-rev!
+   b (cons (f-block (fb-id b) (reverse (fb-stmts-rev b)) term)
+           (fb-blocks-rev b))))
 
 (define (start-block! b id)
   (unless (fb-term b) (errorf "starting block before terminator"))
   (push-current! b)
   (set-fb-id! b id)
-  (set-fb-stmts! b '())
+  (set-fb-stmts-rev! b '())
   (set-fb-term! b #f))
 
 (define (finish! b)
   (unless (fb-term b) (errorf "unterminated block"))
   (push-current! b)
-  (fb-blocks b))
+  (reverse (fb-blocks-rev b)))
 
 ;; ---------------------------------------------------------------------------
 ;; 小工具
@@ -118,16 +117,16 @@
 
 (define (expr-type* e) (resolved-type (expr-type e)))
 
-(define (temp! b type name)
+(define (temp! type name)
   (f-var (make-key name) (resolved-type type)))
 
 (define (unit-temp) (f-unit))
 
-(define (value-temp! b type name)
+(define (value-temp! type name)
   (define t (resolved-type type))
   (if (or (type-unit? t) (type-never? t))
       (unit-temp)
-      (temp! b t name)))
+      (temp! t name)))
 
 (define (dst-of a) (and (f-var? a) a))
 
@@ -139,12 +138,11 @@
   (define body (define-fun-expr-body d))
   (define ret (resolved-type (define-fun-expr-ret d)))
   (flow-tail b body ret)
-  (flow-code (list 'flow (key-name (define-fun-expr-key d)))
-             (define-fun-expr-key d)
-             (define-fun-expr-formals d)
+  (define blocks (finish! b))
+  (flow-code (define-fun-expr-formals d)
              (define-fun-expr-ret d)
-             (finish! b)
-             0))
+             blocks
+             (f-block-id (car blocks))))
 
 ;; ---------------------------------------------------------------------------
 ;; 尾位置
@@ -248,13 +246,11 @@
        (define base (flow-expr b (field-ref-expr-base target)))
        (f-lfield base
                  (field-ref-expr-struct target)
-                 (field-ref-expr-field target)
-                 (field-ref-expr-addr? target))]
+                 (field-ref-expr-field target))]
       [(index-ref-expr? target)
        (define base (flow-expr b (index-ref-expr-base target)))
        (define idx (flow-expr b (index-ref-expr-index target)))
-       (f-lindex base (index-ref-expr-elem-type target) idx
-                 (index-ref-expr-addr? target))]
+       (f-lindex base (index-ref-expr-elem-type target) idx)]
       [else (errorf "bad assign target: ~a" target)]))
   (emit! b (f-set lv rhs))
   (f-unit))
@@ -262,7 +258,7 @@
 (define (flow-if b e)
   (define test (flow-expr b (if-expr-test e)))
   (define result-type (expr-type* e))
-  (define result (value-temp! b result-type "if"))
+  (define result (value-temp! result-type "if"))
   (when (f-var? result)
     (emit! b (f-define (f-var-key result) (f-var-type result) #f)))
   (define then-id (new-id! b))
@@ -318,7 +314,7 @@
 
 (define (flow-call b e)
   (define rands (for/list ([r (call-expr-rands e)]) (flow-expr b r)))
-  (define result (value-temp! b (expr-type* e) "call"))
+  (define result (value-temp! (expr-type* e) "call"))
   (emit! b (f-eval (f-call (expr-type* e) (call-expr-target e) rands) (dst-of result)))
   result)
 
@@ -326,13 +322,13 @@
   (define rands
     (for/list ([r (prim-app-expr-rands e)])
       (if (or (type? r) (symbol? r)) r (flow-expr b r))))
-  (define result (value-temp! b (expr-type* e) "prim"))
+  (define result (value-temp! (expr-type* e) "prim"))
   (emit! b (f-eval (f-prim (expr-type* e) (prim-app-expr-prim e) rands) (dst-of result)))
   result)
 
 (define (flow-field b e)
   (define base (flow-expr b (field-ref-expr-base e)))
-  (define result (value-temp! b (expr-type* e) "field"))
+  (define result (value-temp! (expr-type* e) "field"))
   (emit! b (f-eval (f-field (expr-type* e) base
                             (field-ref-expr-struct e)
                             (field-ref-expr-field e)
@@ -343,7 +339,7 @@
 (define (flow-index b e)
   (define base (flow-expr b (index-ref-expr-base e)))
   (define idx (flow-expr b (index-ref-expr-index e)))
-  (define result (value-temp! b (expr-type* e) "index"))
+  (define result (value-temp! (expr-type* e) "index"))
   (emit! b (f-eval (f-index (expr-type* e) base
                             (index-ref-expr-elem-type e) idx
                             (index-ref-expr-addr? e))
@@ -351,7 +347,7 @@
   result)
 
 (define (flow-asm b e)
-  (define result (value-temp! b (expr-type* e) "asm"))
+  (define result (value-temp! (expr-type* e) "asm"))
   (emit! b (f-eval (f-asm (expr-type* e)
                           (asm-expr-bind e)
                           (asm-expr-effects e)

@@ -34,7 +34,7 @@ SRC
   (define l (bir-code-layout c))
   (check-equal? (modulo (frame-layout-size l) 8) 0)
   (check-true (>= (frame-layout-size l) 24))
-  (for ([s (in-hash-values (frame-layout-slot-map l))])
+  (for ([s (in-list (frame-layout-slots l))])
     (check-true (<= (+ (slot-off s) (slot-size s)) (frame-layout-size l))))
   (for ([off (in-list (frame-layout-param-slots l))])
     (check-true (and (>= off 24) (< off (frame-layout-size l))))))
@@ -99,5 +99,50 @@ SRC
        (return)))")]
         [is (bir-code-instrs (car (bir-module-codes b)))])
    (and (ormap i-load? is) (ormap i-store? is))))
+
+;; frame-layout.slots 含全部槽；slot-map 只含带 key 的局部/参数。
+;; 多次调用同一函数的 value 结果临时槽不能互相覆盖。
+(let* ([b (lower-src "(module m rt
+     (define-fun g ((val x)) val (return x))
+     (define-fun f ((val a)) val
+       (return (g (g (g a))))))")]
+       [f (findf (lambda (c) (eq? (key-name (bir-code-sym c)) 'f))
+                 (bir-module-codes b))]
+       [l (bir-code-layout f)]
+       [slots (frame-layout-slots l)]
+       [value-slots (filter (lambda (s) (eq? (slot-region s) 'value)) slots)]
+       [value-keyed
+        (filter (lambda (s) (eq? (slot-region s) 'value))
+                (hash-values (frame-layout-slot-map l)))])
+  (check-equal? (length value-slots) (frame-layout-val-n l))
+  (check-true (> (length value-slots) (length value-keyed)))
+  (for ([(k s) (in-hash (frame-layout-slot-map l))])
+    (check-true (not (eq? (slot-key/type s) #f)))))
+
+;; asm 表达式结果取第一个 out/inout，与 typecheck 一致。
+(let* ([b (lower-src "(module m rt
+     (define-fun f ((s64 a) (s64 b)) s64
+       (return
+         (asm (bind ((inout a x) (out b y)))
+              (effects)
+              (li x 10)
+              (li y 20)))))")]
+       [f (car (bir-module-codes b))]
+       [is (bir-code-instrs f)]
+       [asm-index (index-of is (findf i-asm? is))]
+       [asm (list-ref is asm-index)]
+       [first-out (car (i-asm-bind asm))]
+       [next-mov (findf i-mov? (drop is (add1 asm-index)))])
+  (check-equal? (cadr first-out) 'inout)
+  (check-equal? (i-mov-src next-mov) (caddr first-out)))
+
+;; 不可达的 join 块不进入 BIR。
+(let* ([b (lower-src "(module m rt
+     (define-fun f ((bool c)) s64
+       (begin
+         (if c (return 1) (return 2))
+         (return 3))))")]
+       [f (car (bir-module-codes b))])
+  (check-equal? (length (bir-code-blocks f)) 3))
 
 (printf "lower-test: ok\n")

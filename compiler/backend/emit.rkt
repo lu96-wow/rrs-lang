@@ -123,6 +123,9 @@
 ;; ---------------------------------------------------------------------------
 ;; collect：BIR -> sections（无地址）
 
+(define (code-module c) (drop-right (bir-code-label c) 1))
+(define (global-module g) (drop-right (bir-global-label g) 1))
+
 (define (collect-sections m params entry-name [has-image? #t] [image #f])
   (define codes (bir-module-codes m))
   (define globals (bir-module-globals m))
@@ -131,10 +134,24 @@
   (unless (null? (bir-code-params entry))
     (errorf "v1 slice: entry function must take no parameters"))
 
-  (define module-order '())
-  (define (note! p) (unless (member p module-order) (set! module-order (append module-order (list p)))))
-  (for ([c (in-list codes)]) (note! (drop-right (bir-code-label c) 1)))
-  (for ([g (in-list globals)]) (note! (drop-right (bir-global-label g) 1)))
+  ;; 模块顺序：先 code，再只有全局槽的模块；去重并保持首次出现序。
+  (define module-order
+    (let ([seen (make-hash)] [out '()])
+      (for ([p (in-list (append (map code-module codes)
+                                (map global-module globals)))])
+        (unless (hash-has-key? seen p)
+          (hash-set! seen p #t)
+          (set! out (cons p out))))
+      (reverse out)))
+
+  (define codes-by-module
+    (for/fold ([h (make-hash)]) ([c (in-list codes)])
+      (hash-update! h (code-module c) (lambda (xs) (cons c xs)) '())
+      h))
+  (define globals-by-module
+    (for/fold ([h (make-hash)]) ([g (in-list globals)])
+      (hash-update! h (global-module g) (lambda (xs) (cons g xs)) '())
+      h))
 
   (define by-sym (for/hash ([c (in-list codes)]) (values (bir-code-sym c) c)))
   (define by-label (for/hash ([c (in-list codes)]) (values (bir-code-label c) c)))
@@ -144,23 +161,32 @@
 
   (define sections
     (append
-     (list (make-boot-text entry desc-of params by-label))
+     (list (make-boot-text entry params by-label))
      (append* (for/list ([p (in-list module-order)])
                 (module-sections p
-                                 (filter (lambda (c) (equal? (drop-right (bir-code-label c) 1) p)) codes)
-                                 (filter (lambda (g) (equal? (drop-right (bir-global-label g) 1) p)) globals)
+                                 (reverse (hash-ref codes-by-module p '()))
+                                 (reverse (hash-ref globals-by-module p '()))
                                  by-sym desc-of has-image? image)))
      (list (make-boot-bss params))))
   (values sections (cons '(d boot) module-order)))
 
 ;; ---- 每类 section 的构造（保持扁平，避免深嵌套）
 
-(define (make-boot-text entry desc-of params by-label)
-  (define blocks (emit-start entry desc-of params by-label))
+;; 把 section 头加在第一个 code block 的 label 列表上。
+(define (add-section-head head blocks)
+  (match blocks
+    [(cons (cons 'block (cons labels instrs)) rest)
+     (cons (cons 'block (cons (cons head labels) instrs)) rest)]
+    [_ (errorf "section has no code block for head ~a" head)]))
+
+(define (make-boot-text entry params by-label)
   (define head '(d boot text))
-  (define first (car blocks))
-  (define blocks* (cons (cons 'block (cons (cons head (cadr first)) (cddr first))) (cdr blocks)))
-  (b-section (list '(d boot) 'text) blocks* '() (list head)))
+  (b-section (list '(d boot) 'text)
+             (add-section-head head (emit-start entry params by-label))
+             '() (list head)))
+
+(define (make-data-b-section key head items)
+  (b-section key '() items (cons head (data-item-labels items))))
 
 (define (make-boot-bss params)
   (define head '(d boot bss))
@@ -170,7 +196,7 @@
           (list 'reserve (image-params-bss-size params))
           (cons 'label '(d heap)) (list 'align 16)
           (list 'reserve (image-params-heap-size params))))
-  (b-section (list '(d boot) 'bss) '() items (cons head (data-item-labels items))))
+  (make-data-b-section (list '(d boot) 'bss) head items))
 
 (define (module-sections p codes globals by-sym desc-of has-image? image)
   (filter values
@@ -184,10 +210,8 @@
        (let* ([head (append p '(text))]
               [blocks (append* (for/list ([c (in-list codes)])
                                  (segments->blocks (bir-code-label c)
-                                                   (emit-bir-code c by-sym desc-of image has-image?))))]
-              [first (car blocks)]
-              [blocks* (cons (cons 'block (cons (cons head (cadr first)) (cddr first))) (cdr blocks))])
-         (b-section (list p 'text) blocks* '() (list head)))))
+                                                   (emit-bir-code c by-sym desc-of image has-image?))))])
+         (b-section (list p 'text) (add-section-head head blocks) '() (list head)))))
 
 (define (make-rodata-section p codes desc-of)
   (and (pair? codes)
@@ -195,7 +219,7 @@
               [items (append (list (cons 'label head))
                              (append* (for/list ([c (in-list codes)])
                                         (code-desc-items c desc-of))))])
-         (b-section (list p 'rodata) '() items (cons head (data-item-labels items))))))
+         (make-data-b-section (list p 'rodata) head items))))
 
 (define (code-desc-items c desc-of)
   (define d (hash-ref desc-of (bir-code-sym c)))
@@ -231,7 +255,7 @@
                                         (list (list 'align 8)
                                               (cons 'label (bir-global-label g))
                                               (list 'value 8 (bir-global-init g))))))])
-         (b-section (list p 'data) '() items (cons head (data-item-labels items))))))
+         (make-data-b-section (list p 'data) head items))))
 
 (define (make-bss-section p globals)
   (define gs (filter (lambda (g) (not (bir-global-init g))) globals))
@@ -242,7 +266,7 @@
                                         (list (list 'align 8)
                                               (cons 'label (bir-global-label g))
                                               (list 'reserve 8)))))])
-         (b-section (list p 'bss) '() items (cons head (data-item-labels items))))))
+         (make-data-b-section (list p 'bss) head items))))
 
 ;; data item 中的全部 label（用于 place）
 (define (data-item-labels items)
@@ -318,63 +342,60 @@
 ;; ---------------------------------------------------------------------------
 ;; emit
 
-(define (emit-image m [params (default-image-params)] [entry-name 'main] #:image [image #f]
-                    #:sections [sections #f])
-  (define-values (secs module-order)
-    (if sections (values sections '()) (collect-sections m params entry-name (and image #t) image)))
-  (define spec (make-final-spec params image secs))
-  (define code (code-form (append* (for/list ([s (in-list (ordered-sections secs image))]
-                                        #:when (eq? (cadr (b-section-key s)) 'text))
-                               (b-section-blocks s)))))
-  (define data-items (append* (for/list ([s (in-list (ordered-sections secs image))]
-                                      #:when (not (eq? (cadr (b-section-key s)) 'text)))
-                               (b-section-items s))))
-  (define build (compile (image-params-target params)
-                         (list (cons 'code code)
-                               (cons 'data-items data-items)
-                               (cons 'layout-spec spec))
-                         core-flow))
-  (values (build->flat-image params image build)
-          (entry-address params image)
-          build))
-
-(define (emit-program m [params (default-image-params)] [entry-name 'main] #:image [image #f]
-                      #:sections [sections #f])
-  (define-values (secs module-order)
-    (if sections (values sections '()) (collect-sections m params entry-name (and image #t) image)))
-  (define spec (make-final-spec params image secs))
-  (define code (code-form (append* (for/list ([s (in-list (ordered-sections secs image))]
-                                        #:when (eq? (cadr (b-section-key s)) 'text))
-                               (b-section-blocks s)))))
-  (define data-items (append* (for/list ([s (in-list (ordered-sections secs image))]
-                                      #:when (not (eq? (cadr (b-section-key s)) 'text)))
-                               (b-section-items s))))
+(define (build-program m params entry-name image sections)
+  (define secs
+    (cond
+      [sections sections]
+      [else (let-values ([(collected _order)
+                         (collect-sections m params entry-name (and image #t) image)])
+              collected)]))
+  (define ordered (ordered-sections secs image))
+  (define spec (make-final-spec params image ordered))
+  (define code
+    (code-form (append* (for/list ([s (in-list ordered)]
+                                   #:when (eq? (cadr (b-section-key s)) 'text))
+                          (b-section-blocks s)))))
+  (define data-items
+    (append* (for/list ([s (in-list ordered)]
+                        #:when (not (eq? (cadr (b-section-key s)) 'text)))
+               (b-section-items s))))
   (compile (image-params-target params)
            (list (cons 'code code)
                  (cons 'data-items data-items)
                  (cons 'layout-spec spec))
            core-flow))
 
+(define (emit-image m [params (default-image-params)] [entry-name 'main] #:image [image #f]
+                    #:sections [sections #f])
+  (define build (build-program m params entry-name image sections))
+  (values (build->flat-image build)
+          (entry-address params image)
+          build))
+
+(define (emit-program m [params (default-image-params)] [entry-name 'main] #:image [image #f]
+                      #:sections [sections #f])
+  (build-program m params entry-name image sections))
+
 (define (entry-address params image)
   (define text (and image (layout-region image 'text)))
   (if text (region-base text) (image-params-code-base params)))
 
-;; image 存在时按 image-layout 的 section 顺序（= 地址分配顺序）；否则用 collect 顺序
+;; image 存在时按 image-layout 的 section 顺序（= 地址分配顺序）；否则用 collect 顺序。
 (define (ordered-sections sections image)
   (cond
     [(not image) sections]
     [else
      (define order (for/list ([s (in-list (image-layout-sections image))])
                      (module->key (path-list (section-module s)) (section-kind s))))
+     (define order-set (for/hash ([k (in-list order)]) (values k #t)))
      (define by-key (for/hash ([s (in-list sections)]) (values (b-section-key s) s)))
-     (append
-      (for/list ([k (in-list order)])
-        (or (hash-ref by-key (list (path-list (car k)) (cadr k)) #f)
-            (errorf "image-map places a section with no items: ~a" k)))
-      ;; 兜底：collect 里有、但 image 没放的 section（正常不应出现）
-      (filter values
-              (for/list ([s (in-list sections)])
-                (and (not (member (b-section-key s) order)) s))))]))
+     ;; E7：image-layout 是 section 顺序的唯一真值来源；双向都必须一致。
+     (for ([s (in-list sections)])
+       (unless (hash-has-key? order-set (b-section-key s))
+         (errorf "collected section is not placed by image-map: ~a" (b-section-key s))))
+     (for/list ([k (in-list order)])
+       (or (hash-ref by-key k #f)
+           (errorf "image-map places a section with no items: ~a" k)))]))
 
 ;; ---------------------------------------------------------------------------
 ;; 块切分：跳转目标必须是块头
@@ -400,10 +421,10 @@
 (define (emit-bir-code c by-sym desc-of image has-image?)
   (define layout (bir-code-layout c))
   (define size (frame-layout-size layout))
+  (define all-slots (frame-layout-slots layout))
   (define (label-chain id) (append (bir-code-label c) (list 'l id)))
   (define val-slots
-    (sort (filter (lambda (s) (eq? (slot-region s) 'value))
-                  (hash-values (frame-layout-slot-map layout)))
+    (sort (filter (lambda (s) (eq? (slot-region s) 'value)) all-slots)
           < #:key slot-off))
   (parameterize ([current-slot-regs (bir-code-regs c)])
     (define val-prologue
@@ -413,9 +434,7 @@
     (define param-prologue
       (append*
        (for/list ([off (in-list (frame-layout-param-slots layout))])
-         (define s
-           (findf (lambda (sl) (= (slot-off sl) off))
-                  (hash-values (frame-layout-slot-map layout))))
+         (define s (findf (lambda (sl) (= (slot-off sl) off)) all-slots))
          (define p (and s (slot-home s)))
          (if p (slot-load-mem p s) '()))))
     (define body
@@ -625,7 +644,7 @@
 ;; ---------------------------------------------------------------------------
 ;; _start（boot glue；阶段 5 已尽量交给 runtime/）
 
-(define (emit-start entry desc-of params by-label)
+(define (emit-start entry params by-label)
   (define echain (bir-code-label entry))
   (define elayout (append echain '(layout)))
   (define uart #x10000000)              ; boot glue：QEMU virt 16550；阶段 5b 移进 runtime/
@@ -706,6 +725,11 @@
     [(eq? (region-name r) 'bss) 'hole]
     [else 'data]))
 
+(define (section-place-labels s)
+  (if (eq? (cadr (b-section-key s)) 'text)
+      (list (car (b-section-labels s)))
+      (b-section-labels s)))
+
 (define (make-final-spec params image sections)
   (cond
     [image
@@ -713,10 +737,11 @@
                        (layout-region image n)))
      (define segs
        (for/list ([r (in-list regions)])
+         (define kind (region->segment-kind r))
          (list 'segment (list 'name (region-name r))
-               (list 'kind (region->segment-kind r))
+               (list 'kind kind)
                (list 'start (region-base r))
-               (if (eq? (region->segment-kind r) 'hole)
+               (if (eq? kind 'hole)
                    (list 'size (region-size r))
                    (list 'end (region-end r)))
                (list 'align (region-align r)))))
@@ -725,11 +750,9 @@
                (for/list ([r (in-list regions)])
                  (define labels
                    (append*
-                    (for/list ([s (in-list (ordered-sections sections image))]
+                    (for/list ([s (in-list sections)]
                                #:when (equal? (section->region-name s image) (region-name r)))
-                      (if (eq? (cadr (b-section-key s)) 'text)
-                          (list (car (b-section-labels s)))
-                          (b-section-labels s)))))
+                      (section-place-labels s))))
                  (and (pair? labels) (cons 'place (cons (region-name r) labels))))))
      `((origin ,(region-base (car regions)))
        (segments ,@segs)
@@ -760,13 +783,18 @@
        (place bss ,@(append* (for/list ([s (in-list sections)]
                                         #:when (eq? (cadr (b-section-key s)) 'bss))
                                (b-section-labels s)))))]))
+
 (define (section->region-name s image)
   (define sec (layout-section image (path-list (car (b-section-key s))) (cadr (b-section-key s))))
-  (and sec (section-region sec)))
+  (unless sec
+    (errorf "image-map has no section for ~a" (b-section-key s)))
+  (section-region sec))
 
-(define (build->flat-image params image build)
+(define (build->flat-image build)
   (define segs (filter (lambda (x) (and (pair? x) (eq? (car x) 'segment))) (cdr build)))
   (define with-bytes (filter (lambda (s) (bytes? (cadr (assq 'bytes (cdr s))))) segs))
+  (unless (pair? with-bytes)
+    (errorf "image has no bytes to emit"))
   (define base (apply min (map (lambda (s) (cadr (assq 'start (cdr s)))) with-bytes)))
   (define end (apply max (map (lambda (s)
                                 (define st (cadr (assq 'start (cdr s))))

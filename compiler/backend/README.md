@@ -5,8 +5,13 @@
 ```
 collect-sections   BIR + params        -> sections（无地址）
 measure-sections   sections            -> (module, kind) -> 字节数
-emit-image         sections + image    -> 段字节 + flat 镜像
+build-program      sections + image    -> build（ordered sections / layout-spec / compile）
+emit-image         build               -> 段字节 + flat 镜像
 ```
+
+`emit-image` / `emit-program` 共用 `build-program`。`ordered-sections` 双向校验
+`image-layout` 与 `collect-sections` 的 section 集合：既不允许 image 放了没有内容的
+section，也不允许 collected section 没被 image 放置（**E7**）。
 
 `measure` 与 `emit` 用**同一份** section 内容，所以尺寸不会漂移；地址常量用固定 16B 的
 `li`+`nop` 序列，使 `li` 的长度与地址值无关（`13 §8`、`E2/E8`）。
@@ -14,8 +19,8 @@ emit-image         sections + image    -> 段字节 + flat 镜像
 ## section
 
 `b-section` = `(key blocks items labels)`；`key = (module-path kind)`，kind ∈
-`text | rodata | data | bss`。text section 的第一个 block 头加一个 section label
-（`(app text)`），其它 section 的第一项是 `(label …)`；`labels` 用于 `place`。
+`text | rodata | data | bss`。text section 的第一个 block 的 label 列表加一个 section
+label（`(app text)`），其它 section 的第一项是 `(label …)`；`labels` 用于 `place`。
 
 ## 镜像
 
@@ -39,7 +44,9 @@ section 按 `image-layout` 的 section 顺序紧排，`place` 规则把 section 
 - 参数 home 的 prologue 装入；
 - asm：`emit-asm` 发射已分配的 native 指令，in/out/inout 边界 load/store
   在同一 home 寄存器时省略；
-- `effects.rkt`：vasm 表面指令 → native + 指令读写集合。
+- `effects.rkt`：vasm 表面指令 → native + 指令读写集合；
+- `collect-sections` 按 module 一次分组，section 头插入与 data section 构造共用辅助函数；
+- `build-program` 统一 `emit-image` / `emit-program` 的编排，ordered sections 只算一次。
 
 ## 没做
 

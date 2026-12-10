@@ -48,7 +48,7 @@ BIR + 已分配 asm
 | scope | ✔ module/local letrec 绑定；类型前向引用；初始化源码序 |
 | parse | ✔ `define-var` / `define-fun`、struct/layout-struct、array、`let`、`asm` bind（类型从 rt 变量推断） |
 | typecheck | ✔ IntVar、join、return/调用/字段/下标；定值交给 core CFG |
-| flow / core CFG | ✔ ANF、可达性、定值、全路径返回、尾位置、`never` 传播 |
+| flow / core CFG | ✔ ANF、结构校验、可达性、定值、全路径返回、尾位置、`never` 传播、tailcall 类型 |
 | lower → BIR | ✔ 显式 blocks；参数/局部/临时槽；全局 init；尾调用 |
 | 全函数 RA | ✔ raw 8B 非取址槽/参数；s0/s1/a1–a7/t4/t5；call spill/reload |
 | BIR CFG | ✔ block/目标/fallthrough 校验、可达性 |
@@ -68,8 +68,8 @@ BIR + 已分配 asm
 | `scope.rkt` | module/local scope、类型解析、导入、初始化顺序 |
 | `parse.rkt` | 表面语法 → core-expr |
 | `typecheck.rkt` | 类型检查；定值由 core CFG 完成 |
-| `flow.rkt` | core-expr → ANF/flow-core |
-| `core-cfg.rkt` | flow-core 的 CFG、定值、全路径返回 |
+| `flow.rkt` | core-expr → ANF/flow-core；块永远显式终止 |
+| `core-cfg.rkt` | flow-core 的结构校验、CFG、定值、全路径返回、不可达块裁剪 |
 | `api.rkt` | 层门面 |
 
 `core-expr → BIR` 在 `compiler/bir/lower-rt.rkt`；槽寄存器分配在
@@ -137,6 +137,7 @@ racket compiler/tests/run.rkt -j 8 e2e
 
 ## 关键实现约定
 
+- **flow-core 块**：每个块都有显式 `jump/branch/return/trap/tailcall` 终结指令；不存在 fallthrough term。BIR 里 branch 的 then 由“紧接在后的 block”表达，core CFG 与 lower 都会校验这个物理顺序。
 - **槽**：raw 区 = 8B 固定槽 ‖ 聚合（按 `align`）；value 区在 raw 之后，每槽 8B。
 - **帧头**：`SFP[0]` 返回地址、`SFP[1]` layout、`SFP[2]` 父帧段内偏移。
 - **调用**：调用者建帧、复制参数、推进 `sfp`，然后 `jump-auipc-jalr`。

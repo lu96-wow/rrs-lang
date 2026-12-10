@@ -31,7 +31,7 @@
 
 (define yslot
   (findf (lambda (s) (eq? (slot-name s) 'y))
-         (hash-values (frame-layout-slot-map (bir-code-layout c)))))
+         (frame-layout-slots (bir-code-layout c))))
 (check-not-false yslot)
 (check-equal? (hash-ref regs yslot) 'x8)
 

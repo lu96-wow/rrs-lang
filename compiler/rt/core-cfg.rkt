@@ -4,13 +4,15 @@
 ;;
 ;; 输入：flow-code（已是基本块 + 终结指令）。
 ;; 提供：
+;;   - 结构校验（块 id / 目标 / branch-then fallthrough）
 ;;   - successors / reachability / unreachable
 ;;   - 定值数据流（must analysis）
-;;   - 所有路径返回 + return 值类型检查
+;;   - 所有路径返回 + return / tailcall 类型检查
 
 (provide core-reachable
          core-unreachable
          core-successors
+         core-prune-unreachable
          core-check!)
 
 (require racket/list
@@ -30,8 +32,12 @@
 (define (block-order code)
   (map f-block-id (flow-code-blocks code)))
 
+;; 块顺序是 CFG 的一部分：branch 的 then 必须紧接在本块之后，
+;; 这样 BIR 才能用 fallthrough 表示 then。
+(define (next-block-ids code)
+  (append (map f-block-id (cdr (flow-code-blocks code))) (list #f)))
+
 (define (successors code b)
-  (define blocks (flow-code-blocks code))
   (define ids (block-order code))
   (define (next-id id)
     (define rest (memq id ids))
@@ -42,8 +48,8 @@
     [(f-return _) '()]
     [(f-trap _) '()]
     [(f-tailcall _ _ _) '()]
-    [(f-fallthrough) (let ([n (next-id (f-block-id b))]) (if n (list n) '()))]
-    [_ '()]))
+    [_ (errorf "block ~a: bad terminator ~a"
+               (f-block-id b) (f-block-term b))]))
 
 (define (core-successors code b) (successors code b))
 
@@ -66,6 +72,62 @@
 (define (core-unreachable code)
   (graph-unreachable (block-order code) (core-reachable code)))
 
+;; 0011 Q9：不可达块保留语义分析，但不进入 lower/BIR。
+;; 裁剪只删除不可达块；可达块的相对顺序不变，因此 branch 的 then 仍紧跟在
+;; branch 块之后（可达分支的 then 必然是原序列中的下一个块）。
+(define (core-prune-unreachable code)
+  (core-check-structure! code)
+  (define reachable (core-reachable code))
+  (define blocks
+    (for/list ([b (in-list (flow-code-blocks code))]
+               #:when (hash-has-key? reachable (f-block-id b)))
+      b))
+  (define pruned (struct-copy flow-code code [blocks blocks]))
+  ;; 裁剪后仍须满足 branch-then fallthrough。
+  (core-check-structure! pruned)
+  pruned)
+
+;; ---------------------------------------------------------------------------
+;; 结构校验
+
+(define (duplicate? xs)
+  (define seen (make-hash))
+  (for/or ([x (in-list xs)])
+    (if (hash-has-key? seen x)
+        #t
+        (begin (hash-set! seen x #t) #f))))
+
+(define (check-target! ids target b)
+  (unless (hash-has-key? ids target)
+    (errorf "block ~a branches to missing label ~a" (f-block-id b) target)))
+
+(define (core-check-structure! code)
+  (define blocks (flow-code-blocks code))
+  (unless (pair? blocks)
+    (errorf "flow code has no blocks"))
+  (define order (block-order code))
+  (define ids (set->hash order))
+  (when (duplicate? order)
+    (errorf "duplicate flow block label"))
+  (unless (hash-has-key? ids (flow-code-entry code))
+    (errorf "flow entry block ~a does not exist" (flow-code-entry code)))
+  (for ([b (in-list blocks)]
+        [next (in-list (next-block-ids code))])
+    (match (f-block-term b)
+      [(f-jump id) (check-target! ids id b)]
+      [(f-branch _ then else)
+       (check-target! ids then b)
+       (check-target! ids else b)
+       ;; BIR 用 fallthrough 表示 then；flow 必须保持这个物理顺序。
+       (unless (equal? then next)
+         (errorf "block ~a: branch then block ~a is not the fallthrough block ~a"
+                 (f-block-id b) then next))]
+      [(f-return _) (void)]
+      [(f-trap _) (void)]
+      [(f-tailcall _ _ _) (void)]
+      [term (errorf "block ~a: bad terminator ~a" (f-block-id b) term)]))
+  (void))
+
 ;; ---------------------------------------------------------------------------
 ;; 定值
 
@@ -79,7 +141,9 @@
      ;; (& x) 只取地址，不读取 x 的存储值；未初始化变量也可以取址。
      (if (eq? (f-prim-prim e) '&)
          '()
-         (append* (for/list ([r (f-prim-rands e)] #:unless (type? r)) (atom-uses r))))]
+         (append* (for/list ([r (f-prim-rands e)]
+                            #:unless (or (type? r) (symbol? r)))
+                    (atom-uses r))))]
     [(f-field? e) (atom-uses (f-field-base e))]
     [(f-index? e) (append (atom-uses (f-index-base e)) (atom-uses (f-index-idx e)))]
     [(f-asm? e)
@@ -99,8 +163,8 @@
 (define (lvalue-uses lv)
   (match lv
     [(f-lvar _ _) '()]
-    [(f-lfield base _ _ _) (atom-uses base)]
-    [(f-lindex base _ idx _) (append (atom-uses base) (atom-uses idx))]))
+    [(f-lfield base _ _) (atom-uses base)]
+    [(f-lindex base _ idx) (append (atom-uses base) (atom-uses idx))]))
 
 (define (lvalue-defs lv)
   (match lv
@@ -141,7 +205,7 @@
 (define (block-defs b)
   (set->hash (append* (for/list ([s (in-list (f-block-stmts b))]) (stmt-defs s)))))
 
-(define (check-uses! b cur locals uses phase)
+(define (check-uses! cur locals uses phase)
   (for ([k (in-list uses)])
     ;; 非局部 key 是全局变量：定值由模块初始化顺序负责，不在函数内检查。
     (when (and (hash-has-key? locals k)
@@ -150,22 +214,25 @@
               phase (key-name k)))))
 
 (define (core-da! code)
-  (define by-id (block-map code))
+  (define blocks (flow-code-blocks code))
   (define reachable (core-reachable code))
   (define locals (set->hash (local-keys code)))
   (define all locals)
   (define init (set->hash (map cadr (flow-code-formals code))))
+  (define defs
+    (for/hash ([b (in-list blocks)])
+      (values (f-block-id b) (block-defs b))))
   (define in (make-hash))
   (define out (make-hash))
-  (for ([b (in-list (flow-code-blocks code))])
+  (for ([b (in-list blocks)])
     (define id (f-block-id b))
     (hash-set! in id (if (= id (flow-code-entry code)) init all))
-    (hash-set! out id (hash-union (hash-ref in id) (block-defs b))))
+    (hash-set! out id (hash-union (hash-ref in id) (hash-ref defs id))))
   (define preds (predecessors code))
   (let loop ([changed? #t])
     (when changed?
       (define now? #f)
-      (for ([b (in-list (flow-code-blocks code))])
+      (for ([b (in-list blocks)])
         (define id (f-block-id b))
         (unless (= id (flow-code-entry code))
           (define ps (filter (lambda (p) (hash-has-key? reachable p))
@@ -175,7 +242,7 @@
               [(null? ps) all]
               [else (foldl hash-intersect all
                            (for/list ([p (in-list ps)]) (hash-ref out p)))]))
-          (define new-out (hash-union new-in (block-defs b)))
+          (define new-out (hash-union new-in (hash-ref defs id)))
           (unless (and (equal? new-in (hash-ref in id))
                        (equal? new-out (hash-ref out id)))
             (set! now? #t)
@@ -183,19 +250,17 @@
             (hash-set! out id new-out))))
       (loop now?)))
   ;; 顺序验证
-  (for ([b (in-list (flow-code-blocks code))])
+  (for ([b (in-list blocks)])
     (define id (f-block-id b))
     (when (hash-has-key? reachable id)
       (define cur (hash-copy* (hash-ref in id)))
       (for ([s (in-list (f-block-stmts b))])
-        (check-uses! b cur locals (stmt-uses s) (format "block ~a" id))
+        (check-uses! cur locals (stmt-uses s) (format "block ~a" id))
         (for ([k (in-list (stmt-defs s))]) (hash-set! cur k #t)))
-      (check-uses! b cur locals (term-uses (f-block-term b)) (format "block ~a" id)))))
+      (check-uses! cur locals (term-uses (f-block-term b)) (format "block ~a" id)))))
 
 ;; ---------------------------------------------------------------------------
-;; 所有路径返回 + return 类型
-
-(define (type-name t) (type->string t))
+;; 所有路径返回 + return / tailcall 类型
 
 (define (atom-type a)
   (cond [(f-var? a) (f-var-type a)] [(f-lit? a) (f-lit-type a)] [(f-unit? a) unit-type] [else #f]))
@@ -203,13 +268,6 @@
 (define (core-return! code)
   (define ret (ivar-resolved (flow-code-ret code)))
   (define reachable (core-reachable code))
-  ;; “不落空”检查：flow-core 的块都以 jump/branch/return/trap 结束；
-  ;; 只有显式 fallthrough 才算落空。无限循环不视为落空。
-  (for ([b (in-list (flow-code-blocks code))])
-    (when (hash-has-key? reachable (f-block-id b))
-      (when (f-fallthrough? (f-block-term b))
-        (errorf "block ~a falls through without returning" (f-block-id b)))))
-  ;; 可达 return 的值类型
   (for ([b (in-list (flow-code-blocks code))])
     (when (hash-has-key? reachable (f-block-id b))
       (match (f-block-term b)
@@ -222,10 +280,20 @@
             (define vt (atom-type v))
             (unless (and vt (type-equal? (ivar-resolved vt) ret))
               (errorf "return type mismatch: expected ~a, got ~a"
-                      (type-name ret) (if vt (type-name (ivar-resolved vt)) "?")))])]
+                      (type->string ret)
+                      (if vt (type->string (ivar-resolved vt)) "?")))])]
+        [(f-tailcall t _ _)
+         (define rt (ivar-resolved t))
+         ;; unit 函数的尾表达式值被丢弃；其余情况 tailcall 类型必须是返回类型（never 可吸收）。
+         (unless (or (type-unit? ret)
+                     (type-never? rt)
+                     (type-equal? rt ret))
+           (errorf "tailcall return type mismatch: expected ~a, got ~a"
+                   (type->string ret) (type->string rt)))]
         [_ (void)]))))
 
 (define (core-check! code)
+  (core-check-structure! code)
   (core-da! code)
   (core-return! code)
   code)

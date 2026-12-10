@@ -150,7 +150,8 @@ raw 区 = 8 字节固定槽（按序） ‖ 聚合对象（各按 align 对齐�
 **R11** 聚合类型只占 raw 区、按 `align` 对齐；内含 `val` 是类型错误。
 
 - `layout` 的 `raw-n` 记 raw 区折算的 8 字节单元数（聚合按 `align(τ)` 补齐后计入），保证 `frame-size` 是 8 的倍数。
-- `layout` 另外带 **`slot-map : key → (region, offset, size)`**（`03 §1.3` 的 `param-slot[]` 是它在形参上的特化）。这是 lower 唯一需要的表。
+- `layout` 另外带 **`slot-map : key → (region, offset, size)`**（`03 §1.3` 的 `param-slot[]` 是它在形参上的特化）。`slot-map` 只收录带 key 的局部/参数，供 key 查询；临时槽不进这张表。
+- 实现侧的 `frame-layout` 另有全部槽的列表（含临时槽），供寄存器分配与 prologue 使用；它不是 `layout` 描述符的字段，也不改变本节语义。
 - GC 完全不扫描 raw 区，因此不需要知道聚合的内部布局（**R4** 已保证聚合内没有 GC 指针）。
 
 ### 4.2 `&` 与地址稳定性
