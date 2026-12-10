@@ -1,5 +1,6 @@
 ;; 通用平台入口：只建立 rt ABI 所需的固定寄存器，然后跳到 bind-rt-entry。
-;; 首帧/段头/arena/heap 由编译器的 static boot data 填好。
+;; 首帧/段头/arena/heap 由编译器的 static boot data 填好；
+;; s8/s9 直接取 (d arena-end)/(d heap-end)，不在 asm 里写死大小。
 (module rt.boot asm
   (label start)
 

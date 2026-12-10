@@ -226,7 +226,8 @@
 
      (cons 'label '(d heap)) (list 'align 16)
      (list 'fill heap-size 0)
-     (cons 'label '(d heap-end))))
+     (cons 'label '(d heap-end))
+     (list 'align 1)))
   (make-data-b-section (list '(d boot) 'data) head items))
 
 (define (module-sections p codes globals by-sym desc-of has-image? image)

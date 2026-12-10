@@ -59,6 +59,7 @@
 - `asm` module：`la` / `li` / `addi` / `add` / `j`；
 - 模块图把 asm 纳入顺序，但 asm 不参与 rt 初始化拓扑序；
 - asm text section 参与 `measure-sections`、layout 默认 placement 与显式 `place`；
+- boot.asm 不写死 arena/heap 大小：static boot data 提供 `(d arena-end)` / `(d heap-end)`；
 - `layout entry` 的地址从最终 link 表解析；
 - static boot data 只生成 arena/heap + 首帧，不含 module init。
 
