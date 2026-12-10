@@ -1,0 +1,11 @@
+(module lib rt
+  (provide inc put-byte)
+
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-fun inc ((s64 x)) s64
+    (return (+ x 1)))
+
+  (define-fun put-byte ((s64 v)) unit
+    (set! (field-ref (b64->ptr (image-addr uart)) Uart thr) (truncate b8 v))
+    (return)))

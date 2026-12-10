@@ -72,14 +72,14 @@ core form 与 P1 原语**不在** scope 表中，而在 `initial-env`。
 ### 3.3 添加绑定
 
 ```
-add-binding!(scopes, space, sym, b, phase)
+add-binding!(scopes, space, sym, b, phase, [override? #f])
   sc = scope-set-max scopes        ; 关键：挂在最大 scope
   sc.table[phase][space][sym][scopes] = b
 ```
 
 挂载在 max scope 使解析只需遍历标识符携带的少数几个 scope，且遮蔽由子集关系表达、无需删除旧绑定。
 
-**同一 `{phase, space, sym, scopes}` 已存在绑定时报重复定义**（不得静默覆盖）。
+**同一 `{phase, space, sym, scopes}` 已存在绑定时报重复定义**（不得静默覆盖）。唯一例外是显式覆盖：`add-binding!` 可带 `override? = #t`，此时替换同一键的旧绑定；该标志只由模块协议形式 `override` 设置（`12 §5.6`，**MO11**）。
 
 ### 3.4 resolve（最大子集）
 
@@ -221,6 +221,7 @@ raise-syntax-error(who, msg, stx)
 - boot-0 不得使用 `syntax-case`（此时尚未定义），只能用 `#%define-syntaxes` + P0/P1。
 - prelude 由同一展开器展开；编译器**不得**为 prelude 提供专用路径。
 - `(define (f x) body ...)` 是**库宏**，展开为 `(#%define-values (f) (lambda (x) body ...))`；编译器不认识该形状本身。
+- boot-0 / boot-1 / prelude 是 **initial-env** 的一部分，不是用户 module：每个用户 module 展开前它们已经就绪，不参与 `12` 的 provide/require、module graph 或 module-symbol。用户 module 的同名定义/导入按 **S3** 遮蔽它们；`require` / `provide` / `layout-bind` 是模块协议保留形式，不受此影响。
 
 ---
 
@@ -251,7 +252,7 @@ if  begin  lambda  set!
 | `lambda` | `(lambda (id ...) expr ...)` | 新建 local scope 加于 formals 与 body；v1 formals 为 proper identifier list，body 内无 define |
 | `set!` | `(set! id expr)` | `id` 必须解析到 variable |
 
-`provide` / `require` / `layout-bind` 是**模块协议形式**，不是表达式 core form；它们只在 `context = 'module` 的顶层合法，由 `12` 的模块展开器处理。`scheme` 的表达式 core form 仍是上表 13 个（**S9**）。
+`provide` / `require` / `layout-bind` / `override` 是**模块协议形式**，不是表达式 core form；它们只在 `context = 'module` 的顶层合法，由 `12` 的模块展开器处理。`scheme` 的表达式 core form 仍是上表 13 个（**S9**）。
 
 ### 8.1 `module`
 
@@ -259,13 +260,13 @@ if  begin  lambda  set!
 2. 运行期 module 先按 `12 §2.1` 建依赖图：`require` 必须是字面顶层形式，provider 先展开；循环/未知 path 报错。
 3. `msc ← new-scope('module')`；对 `body ...` 整棵树 `add-scope(msc)`。
 4. `ctx' = ctx[context := 'module, module := (module-ctx path msc)]`。
-5. **第一遍**（`only-immediate? = #t`）：先安装 `require` 导入（value/type/macro，`12 §5`）；逐 form 反复展开头部直到得到 core form 或非定义表达式；按 profile 登记定义（`scheme`：`#%define-values`；`rt`：`define-var`/`define-fun`），`#%define-syntaxes` 就地求值安装，`begin` 展平到同层，`begin-for-syntax` 在 phase 1 处理，其余保留为模块体表达式。
-6. **第二遍**：在登记完成的 `ctx'` 中完整展开所有 RHS 与表达式；处理 `provide` 生成导出签名；处理 `layout-bind` 记录到 link（`12 §5`/§6）。
+5. **第一遍**（`only-immediate? = #t`）：initial-env（core form、P1、boot/prelude）已就绪；先安装 `require` 导入（value/type/macro，`12 §5`）；逐 form 反复展开头部直到得到 core form 或非定义表达式；按 profile 登记定义（`scheme`：`#%define-values`；`rt`：`define-var`/`define-fun`），`#%define-syntaxes` 就地求值安装，`begin` 展平到同层，`begin-for-syntax` 在 phase 1 处理，其余保留为模块体表达式。`override` 包住一个定义/`require`/`provide`/`layout-bind`，按其内层形式处理，但允许替换同 phase/space/local name/scope set 的冲突项（`12 §5.6`）。
+6. **第二遍**：在登记完成的 `ctx'` 中完整展开所有 RHS 与表达式；处理 `provide` 生成导出签名；处理 `layout-bind` 记录到 link（`12 §5`/§6）；`override` 的冲突替换在第一遍/对应协议阶段已经完成。
 7. 输出 `(module path lang form** ...)`。
 
 - 模块体内不得再出现 `module`（v1 不支持嵌套）。
 - `lang` 只选择 profile，不存在 language 提供的模块体协议。
-- `provide`/`require`/`layout-bind` 是模块协议形式，不是表达式 core form；`provide`/`require` 必须字面顶层，`layout-bind` 在展开后顶层。
+- `provide`/`require`/`layout-bind`/`override` 是模块协议形式，不是表达式 core form；`provide`/`require`/`override` 必须在模块顶层可静态识别（允许标准 `define/override` / `define-syntax/override` 糖），`layout-bind` 在展开后顶层。冲突项只有被 `override` 包住才允许替换（**MO11**）。
 - `image-map` profile 的 `region`/`place`/`symbol` 是 profile 专属 core form，参数不递归展开；它们不属于 `scheme` 的 13 个 core form（**S9**）。该 module 由 `11` 的 image-map 层消费，不产生 `core-expr`。
 
 ---
@@ -278,7 +279,7 @@ if  begin  lambda  set!
 unit := (module path lang form ...)
 form := (#%define-values (id) expr) | (#%define-syntaxes (id ...) expr)
       | (begin-for-syntax form ...) | expr
-;; provide / require / layout-bind 已在模块展开期消费，不进入 form**；
+;; provide / require / layout-bind / override 已在模块展开期消费，不进入 form**；
 ;; id 是模块级 key（module symbol）或局部 key。
 expr := (#%app expr expr ...) | (#%datum . d) | (#%top . id)
       | (quote d) | (quote-syntax s)

@@ -1,0 +1,103 @@
+#lang racket/base
+
+(require rackunit
+         racket/list
+         "../../rt/parse.rkt"
+         "../../rt/model.rkt"
+         "../../syntax/reader.rkt"
+         "../../common/syntax.rkt")
+
+(define (parse-src str)
+  (define forms (read-syntax-string str))
+  (unless (= 1 (length forms)) (error 'parse-src "expected one form"))
+  (parse-rt-program (stx->datum (car forms))))
+
+(define prog #<<SRC
+(module hello rt
+  (struct Pair ((a s64) (b s64)))
+  (struct Nested ((p Pair) (n s32)))
+  (define-var (s64 counter) 0)
+  (define-var ((array b8 16) buf))
+  (define-fun add ((s64 x) (s64 y)) s64
+    (return (+ x y)))
+  (define (add2 (s64 x) (s64 y)) -> s64
+    (return (add x y)))
+  (define-fun main () unit
+    (let (((s64 i) 0))
+      (while (< i 3)
+        (set! (s64 counter) (+ counter 1))
+        (set! (s64 i) (+ i 1)))
+      (if (= counter 3)
+          (return)
+          (return)))))
+SRC
+)
+
+(define m (parse-src prog))
+
+(check-equal? (rt-module-path m) '(hello))
+(check-equal? (length (rt-module-structs m)) 2)
+
+;; struct 自动布局（07 §4.1）
+(define pair (type-env-lookup (rt-module-types m) 'Pair))
+(check-equal? (type->string pair) "(struct Pair)")
+(check-equal? (type-size pair) 16)
+(check-equal? (type-align pair) 8)
+(check-equal? (map caddr (struct-fields pair)) '(0 8))
+
+(define nested (type-env-lookup (rt-module-types m) 'Nested))
+(check-equal? (map caddr (struct-fields nested)) '(0 16))
+(check-equal? (type-size nested) 24)
+
+;; array 类型：stride = align(sizeof, align)（07 §4.4）
+(check-equal? (type-size (type-env-lookup (rt-module-types m) 'b8)) 1)
+
+;; 全局变量
+(define defs (rt-module-defs m))
+(define counter (findf (lambda (d) (and (define-var-expr? d)
+                                        (eq? (key-name (define-var-expr-key d)) 'counter)))
+                       defs))
+(check-true (define-var-expr? counter))
+(check-equal? (define-var-expr-init counter) (literal-expr #f 0))
+(check-equal? (type->string (define-var-expr-type counter)) "s64")
+
+(define buf (findf (lambda (d) (and (define-var-expr? d)
+                                    (eq? (key-name (define-var-expr-key d)) 'buf)))
+                   defs))
+(check-equal? (type->string (define-var-expr-type buf)) "(array b8 16)")
+
+;; 函数
+(define funs (filter define-fun-expr? defs))
+(check-equal? (map (lambda (f) (key-name (define-fun-expr-key f))) funs) '(add add2 main))
+(check-equal? (length (define-fun-expr-formals (car funs))) 2)
+
+;; let 展开为 begin + define-var（07 §3.1）
+(define main (caddr funs))
+(define body (define-fun-expr-body main))
+(check-true (begin-expr? body))
+(define let-begin (car (begin-expr-exprs body)))
+(check-true (begin-expr? let-begin))
+(check-true (define-var-expr? (car (begin-expr-exprs let-begin))))
+(check-equal? (length (begin-expr-exprs let-begin)) 3)  ; define-var, while, if
+
+;; 错误：未绑定标识符
+(check-exn exn:fail?
+           (lambda () (parse-src "(module m rt (define-fun f () unit (return nope)))")))
+
+;; 错误：重复类型
+(check-exn exn:fail?
+           (lambda () (parse-src "(module m rt (struct A ()) (struct A ()))")))
+
+;; layout-struct 显式布局校验（07 §4.1）
+(check-true
+ (type-struct?
+  (type-env-lookup
+   (rt-module-types
+    (parse-src "(module m rt (layout-struct S (size 16) (align 8) ((a s64 0) (b s64 8))))"))
+   'S)))
+
+(check-exn exn:fail?
+           (lambda ()
+             (parse-src "(module m rt (layout-struct S (size 8) (align 8) ((a s64 0) (b s64 8))))")))
+
+(printf "parse-test: ok\n")

@@ -1,0 +1,701 @@
+#lang racket/base
+
+;; BIR → RV64 → 镜像（13 §5–§7）
+;;
+;; 本模块负责：BIR→native、帧寻址、scratch 分配、块切分、section 分组、镜像拼装。
+;; 编码 / 尺寸 / label 绑定 / 段内布局交给 riscv-compiler（13 §1）。
+;;
+;; 4c 起分三步（14 §6）：
+;;   collect-sections  : BIR + params        -> sections（无地址）
+;;   measure-sections  : sections            -> (module, kind) -> 字节数（provisional 段）
+;;   emit-image        : sections + image    -> 段字节 + flat 镜像
+;; `measure` 与 `emit` 用同一份 section 内容，所以尺寸不会漂移。
+
+(provide collect-sections
+         measure-sections
+         emit-image
+         emit-program
+         default-image-params
+         (struct-out image-params)
+         (struct-out b-section))
+
+(require racket/list
+         racket/match
+         (file "/home/lu96/work/racket-s-compiler/riscv/riscv-compiler/api.rkt")
+         "../imagemap/api.rkt"
+         "../common/api.rkt")
+
+(define (errorf fmt . args) (apply error 'rt-emit fmt args))
+
+(struct image-params (code-base data-base bss-base bss-size heap-size target) #:transparent)
+
+(define (default-image-params)
+  (image-params #x80000000    ; text
+                #x80008000    ; rodata + data
+                #x8000C000    ; bss（含 arena/heap）
+                #x4000        ; 16 KiB arena
+                #x4000        ; 16 KiB heap
+                target-rv64-all))
+
+;; 立即数（changes/0010 §3）
+(define UNDEFINED 35)
+
+;; ---------------------------------------------------------------------------
+;; section
+
+;; key = (list module-path kind)；kind ∈ text | rodata | data | bss
+;; blocks : text section 的 riscv-compiler block；items : 其它 section 的 data item
+;; labels : 该 section 的所有 label chain（place 用；第一个是 section 头）
+(struct b-section (key blocks items labels) #:transparent)
+
+(define (kind->segment-kind k)
+  (case k
+    [(text) 'code]
+    [(bss) 'hole]
+    [else 'data]))
+
+(define (module->key path kind) (list path kind))
+
+(define (path-list p) (if (symbol? p) (list p) p))
+
+;; ---------------------------------------------------------------------------
+;; 小工具
+
+(define (fits12? n) (and (exact-integer? n) (<= -2048 n 2047)))
+
+(define (li-or-addi r n)
+  (if (fits12? n) (list (list 'addi r 'x0 n)) (list (list 'li r n))))
+
+(define (plus r base n)                       ; r ← base + n
+  (cond
+    [(zero? n) (list (list 'addi r base 0))]
+    [(fits12? n) (list (list 'addi r base n))]
+    [else (append (li-or-addi r n) (list (list 'add r r base)))]))
+
+(define (slot-load r s)
+  (define off (slot-off s))
+  (if (fits12? off) (list (list 'ld r 's11 off)) (append (plus r 's11 off) (list (list 'ld r r 0)))))
+
+(define (slot-store s r)                      ; r 不得是 t6
+  (define off (slot-off s))
+  (if (fits12? off) (list (list 'sd off 's11 r)) (append (plus 't6 's11 off) (list (list 'sd 0 't6 r)))))
+
+(define (load-mnemonic t)
+  (cond
+    [(not (int-type? t)) 'ld]
+    [(= 8 (type-size t)) 'ld]
+    [(= 4 (type-size t)) (if (signed-type? t) 'lw 'lwu)]
+    [(= 2 (type-size t)) (if (signed-type? t) 'lh 'lhu)]
+    [else (if (signed-type? t) 'lb 'lbu)]))
+
+(define (store-mnemonic t)
+  (cond
+    [(not (int-type? t)) 'sd]
+    [(= 8 (type-size t)) 'sd]
+    [(= 4 (type-size t)) 'sw]
+    [(= 2 (type-size t)) 'sh]
+    [else 'sb]))
+
+;; ---------------------------------------------------------------------------
+;; collect：BIR -> sections（无地址）
+
+(define (collect-sections m params entry-name [has-image? #t] [image #f])
+  (define codes (bir-module-codes m))
+  (define globals (bir-module-globals m))
+  (define entry (findf (lambda (c) (eq? (key-name (bir-code-sym c)) entry-name)) codes))
+  (unless entry (errorf "no entry function named ~a" entry-name))
+  (unless (null? (bir-code-params entry))
+    (errorf "v1 slice: entry function must take no parameters"))
+
+  (define module-order '())
+  (define (note! p) (unless (member p module-order) (set! module-order (append module-order (list p)))))
+  (for ([c (in-list codes)]) (note! (drop-right (bir-code-label c) 1)))
+  (for ([g (in-list globals)]) (note! (drop-right (bir-global-label g) 1)))
+
+  (define by-sym (for/hash ([c (in-list codes)]) (values (bir-code-sym c) c)))
+  (define by-label (for/hash ([c (in-list codes)]) (values (bir-code-label c) c)))
+  (define desc-of (make-hash))
+  (for ([c (in-list codes)])
+    (hash-set! desc-of (bir-code-sym c) (append (bir-code-label c) '(desc))))
+
+  (define sections
+    (append
+     (list (make-boot-text entry desc-of params by-label))
+     (append* (for/list ([p (in-list module-order)])
+                (module-sections p
+                                 (filter (lambda (c) (equal? (drop-right (bir-code-label c) 1) p)) codes)
+                                 (filter (lambda (g) (equal? (drop-right (bir-global-label g) 1) p)) globals)
+                                 by-sym desc-of has-image? image)))
+     (list (make-boot-bss params))))
+  (values sections (cons '(d boot) module-order)))
+
+;; ---- 每类 section 的构造（保持扁平，避免深嵌套）
+
+(define (make-boot-text entry desc-of params by-label)
+  (define blocks (emit-start entry desc-of params by-label))
+  (define head '(d boot text))
+  (define first (car blocks))
+  (define blocks* (cons (cons 'block (cons (cons head (cadr first)) (cddr first))) (cdr blocks)))
+  (b-section (list '(d boot) 'text) blocks* '() (list head)))
+
+(define (make-boot-bss params)
+  (define head '(d boot bss))
+  (define items
+    (list (cons 'label head)
+          (cons 'label '(d arena)) (list 'align 16)
+          (list 'reserve (image-params-bss-size params))
+          (cons 'label '(d heap)) (list 'align 16)
+          (list 'reserve (image-params-heap-size params))))
+  (b-section (list '(d boot) 'bss) '() items (cons head (data-item-labels items))))
+
+(define (module-sections p codes globals by-sym desc-of has-image? image)
+  (filter values
+          (list (make-text-section p codes by-sym desc-of has-image? image)
+                (make-rodata-section p codes desc-of)
+                (make-data-section p globals)
+                (make-bss-section p globals))))
+
+(define (make-text-section p codes by-sym desc-of has-image? image)
+  (and (pair? codes)
+       (let* ([head (append p '(text))]
+              [blocks (append* (for/list ([c (in-list codes)])
+                                 (segments->blocks (bir-code-label c)
+                                                   (emit-bir-code c by-sym desc-of image has-image?))))]
+              [first (car blocks)]
+              [blocks* (cons (cons 'block (cons (cons head (cadr first)) (cddr first))) (cdr blocks))])
+         (b-section (list p 'text) blocks* '() (list head)))))
+
+(define (make-rodata-section p codes desc-of)
+  (and (pair? codes)
+       (let* ([head (append p '(rodata))]
+              [items (append (list (cons 'label head))
+                             (append* (for/list ([c (in-list codes)])
+                                        (code-desc-items c desc-of))))])
+         (b-section (list p 'rodata) '() items (cons head (data-item-labels items))))))
+
+(define (code-desc-items c desc-of)
+  (define d (hash-ref desc-of (bir-code-sym c)))
+  (define l (bir-code-layout c))
+  (append
+   (list (list 'align 8) (cons 'label d))
+   (list (list 'value 8 (bir-code-label c))
+         (list 'value 8 (frame-layout-size l))
+         (list 'value 8 (append (bir-code-label c) '(layout)))
+         (list 'value 8 (length (bir-code-params c)))
+         (list 'value 8 0)
+         (list 'value 8 0))
+   (list (list 'align 8) (cons 'label (append (bir-code-label c) '(layout))))
+   (list (list 'value 8 (frame-layout-size l))
+         (list 'value 8 8)
+         (list 'value 8 (frame-layout-ptr-base l))
+         (list 'value 8 (frame-layout-ptr-n l))
+         (list 'value 8 (frame-layout-raw-base l))
+         (list 'value 8 (frame-layout-raw-n l))
+         (list 'value 8 (frame-layout-val-base l))
+         (list 'value 8 (frame-layout-val-n l))
+         (list 'value 8 (frame-layout-n-param l))
+         (list 'value 8 (frame-layout-flags l)))
+   (for/list ([off (in-list (frame-layout-param-slots l))])
+     (list 'value 8 off))))
+
+(define (make-data-section p globals)
+  (define gs (filter (lambda (g) (bir-global-init g)) globals))
+  (and (pair? gs)
+       (let* ([head (append p '(data))]
+              [items (append (list (cons 'label head))
+                             (append* (for/list ([g (in-list gs)])
+                                        (list (list 'align 8)
+                                              (cons 'label (bir-global-label g))
+                                              (list 'value 8 (bir-global-init g))))))])
+         (b-section (list p 'data) '() items (cons head (data-item-labels items))))))
+
+(define (make-bss-section p globals)
+  (define gs (filter (lambda (g) (not (bir-global-init g))) globals))
+  (and (pair? gs)
+       (let* ([head (append p '(bss))]
+              [items (append (list (cons 'label head))
+                             (append* (for/list ([g (in-list gs)])
+                                        (list (list 'align 8)
+                                              (cons 'label (bir-global-label g))
+                                              (list 'reserve 8)))))])
+         (b-section (list p 'bss) '() items (cons head (data-item-labels items))))))
+
+;; data item 中的全部 label（用于 place）
+(define (data-item-labels items)
+  (for/list ([it (in-list items)]
+             #:when (and (pair? it) (eq? (car it) 'label)))
+    (cdr it)))
+
+;; ---------------------------------------------------------------------------
+;; measure：sections -> (module kind) -> size
+
+(define (code-form blocks) `(code (blocks ,@blocks) (falls)))
+
+(define (measure-sections sections params target)
+  (define code (code-form (append* (for/list ([s (in-list sections)]
+                                              #:when (eq? (cadr (b-section-key s)) 'text))
+                                     (b-section-blocks s)))))
+  (define data-items (append* (for/list ([s (in-list sections)]
+                                         #:when (not (eq? (cadr (b-section-key s)) 'text)))
+                                (b-section-items s))))
+  ;; 一个 kind 一个段；地址无关紧要，只要互不重叠、足够大
+  (define spec
+    `((origin #x10000000)
+      (segments
+       (segment (name text) (kind code) (start #x10000000) (end #x14000000) (align 16))
+       (segment (name data) (kind data) (start #x20000000) (end #x24000000) (align 16))
+       (segment (name bss) (kind hole) (start #x30000000) (size #x4000000) (align 16)))
+      (place text ,@(text-heads sections))
+      (place data ,@(append* (for/list ([s (in-list sections)]
+                                        #:when (memq (cadr (b-section-key s)) '(rodata data)))
+                               (b-section-labels s))))
+      (place bss ,@(append* (for/list ([s (in-list sections)]
+                                       #:when (eq? (cadr (b-section-key s)) 'bss))
+                              (b-section-labels s))))))
+  (define measured (layout-program target code data-items spec))
+  (define anchors (cdr (assq 'anchors (cdr measured))))
+  (define seg-sizes
+    (for/hash ([seg (in-list (cdr (assq 'segments (cdr measured))))])
+      (values (cadr (assq 'name (cdr seg))) (cadr (assq 'size (cdr seg))))))
+  (define offset-of
+    (for/hash ([a (in-list anchors)])
+      (match-define (list 'anchor chain segname off) a)
+      (values chain off)))
+  (define sizes (make-hash))
+  (for ([segname (in-list '(text data bss))])
+    (define secs (filter (lambda (s) (segment-of s segname)) sections))
+    (define infos
+      (sort (for/list ([s (in-list secs)])
+              (define o (hash-ref offset-of (car (b-section-labels s)) #f))
+              (and o (list o (b-section-key s))))
+            < #:key car))
+    (let loop ([is (filter values infos)])
+      (cond
+        [(null? is) (void)]
+        [(null? (cdr is))
+         (hash-set! sizes (cadar is) (- (hash-ref seg-sizes segname) (caar is)))]
+        [else
+         (hash-set! sizes (cadar is) (- (caadr is) (caar is)))
+         (loop (cdr is))])))
+  sizes)
+
+(define (text-heads sections)
+  (for/list ([s (in-list sections)] #:when (eq? (cadr (b-section-key s)) 'text))
+    (car (b-section-labels s))))
+
+;; section 落在哪个 provisional 段
+(define (segment-of s segname)
+  (case (cadr (b-section-key s))
+    [(text) (eq? segname 'text)]
+    [(rodata data) (eq? segname 'data)]
+    [(bss) (eq? segname 'bss)]
+    [else #f]))
+
+;; ---------------------------------------------------------------------------
+;; emit
+
+(define (emit-image m [params (default-image-params)] [entry-name 'main] #:image [image #f]
+                    #:sections [sections #f])
+  (define-values (secs module-order)
+    (if sections (values sections '()) (collect-sections m params entry-name (and image #t) image)))
+  (define spec (make-final-spec params image secs))
+  (define code (code-form (append* (for/list ([s (in-list (ordered-sections secs image))]
+                                        #:when (eq? (cadr (b-section-key s)) 'text))
+                               (b-section-blocks s)))))
+  (define data-items (append* (for/list ([s (in-list (ordered-sections secs image))]
+                                      #:when (not (eq? (cadr (b-section-key s)) 'text)))
+                               (b-section-items s))))
+  (define build (compile (image-params-target params)
+                         (list (cons 'code code)
+                               (cons 'data-items data-items)
+                               (cons 'layout-spec spec))
+                         core-flow))
+  (values (build->flat-image params image build)
+          (entry-address params image)
+          build))
+
+(define (emit-program m [params (default-image-params)] [entry-name 'main] #:image [image #f]
+                      #:sections [sections #f])
+  (define-values (secs module-order)
+    (if sections (values sections '()) (collect-sections m params entry-name (and image #t) image)))
+  (define spec (make-final-spec params image secs))
+  (define code (code-form (append* (for/list ([s (in-list (ordered-sections secs image))]
+                                        #:when (eq? (cadr (b-section-key s)) 'text))
+                               (b-section-blocks s)))))
+  (define data-items (append* (for/list ([s (in-list (ordered-sections secs image))]
+                                      #:when (not (eq? (cadr (b-section-key s)) 'text)))
+                               (b-section-items s))))
+  (compile (image-params-target params)
+           (list (cons 'code code)
+                 (cons 'data-items data-items)
+                 (cons 'layout-spec spec))
+           core-flow))
+
+(define (entry-address params image)
+  (define text (and image (layout-region image 'text)))
+  (if text (region-base text) (image-params-code-base params)))
+
+;; image 存在时按 image-layout 的 section 顺序（= 地址分配顺序）；否则用 collect 顺序
+(define (ordered-sections sections image)
+  (cond
+    [(not image) sections]
+    [else
+     (define order (for/list ([s (in-list (image-layout-sections image))])
+                     (module->key (path-list (section-module s)) (section-kind s))))
+     (define by-key (for/hash ([s (in-list sections)]) (values (b-section-key s) s)))
+     (append
+      (for/list ([k (in-list order)])
+        (or (hash-ref by-key (list (path-list (car k)) (cadr k)) #f)
+            (errorf "image-map places a section with no items: ~a" k)))
+      ;; 兜底：collect 里有、但 image 没放的 section（正常不应出现）
+      (filter values
+              (for/list ([s (in-list sections)])
+                (and (not (member (b-section-key s) order)) s))))]))
+
+;; ---------------------------------------------------------------------------
+;; 块切分：跳转目标必须是块头
+
+(define (segments->blocks entry-label instrs)
+  (define (label-chain id) (append entry-label (list 'l id)))
+  (define (mk head items) (cons 'block (cons (list head) items)))
+  (define instrs*
+    (if (and (pair? instrs) (i-label? (car instrs)))
+        (cons (list 'jal 'x0 (label-chain (i-label-id (car instrs)))) instrs)
+        instrs))
+  (let loop ([is instrs*] [cur '()] [cur-head entry-label] [out '()])
+    (cond
+      [(null? is) (reverse (cons (mk cur-head (reverse cur)) out))]
+      [(i-label? (car is))
+       (loop (cdr is) '() (label-chain (i-label-id (car is)))
+             (cons (mk cur-head (reverse cur)) out))]
+      [else (loop (cdr is) (cons (car is) cur) cur-head out)])))
+
+;; ---------------------------------------------------------------------------
+;; 一个 BIR code
+
+(define (emit-bir-code c by-sym desc-of image has-image?)
+  (define layout (bir-code-layout c))
+  (define size (frame-layout-size layout))
+  (define (label-chain id) (append (bir-code-label c) (list 'l id)))
+  (define val-slots
+    (sort (filter (lambda (s) (eq? (slot-region s) 'value))
+                  (hash-values (frame-layout-slot-map layout)))
+          < #:key slot-off))
+  (define prologue
+    (append* (for/list ([s (in-list val-slots)])
+               (append (li-or-addi 't0 UNDEFINED) (slot-store s 't0)))))
+  (define body
+    (append* (for/list ([i (in-list (bir-code-instrs c))])
+               (emit-bir i size by-sym desc-of label-chain image has-image?))))
+  (append prologue body))
+
+;; li 的字节数随值变化；补 nop 到固定 16B，保证 measure 与 encode 尺寸一致（E2/E8）
+(define (emit-address-const value)
+  (define insn (list 'li 't0 value))
+  (define n (instruction-size insn #:word-size 'rv64))
+  (define target (cond [(<= n 16) 16] [(<= n 40) 40] [else (errorf "address constant too wide: ~x" value)]))
+  (append (list insn) (make-list (quotient (- target n) 4) '(nop))))
+
+(define (emit-bir i size by-sym desc-of label-chain image has-image?)
+  (cond
+    [(i-label? i) (list i)]
+    [(i-jump? i) (list (list 'jal 'x0 (label-chain (i-jump-id i))))]
+    [(i-brz? i) (append (slot-load 't0 (i-brz-a i))
+                        (list (list 'beq (label-chain (i-brz-id i)) 't0 'x0)))]
+    [(i-brnz? i) (append (slot-load 't0 (i-brnz-a i))
+                         (list (list 'bne (label-chain (i-brnz-id i)) 't0 'x0)))]
+    [(i-const? i)
+     (define op (i-const-op i))
+     (append (cond
+               [(exact-integer? op) (li-or-addi 't0 op)]
+               [(eq? (car op) 'image)
+                ;; 固定宽度（16B）：地址值不影响尺寸，measure 与 encode 一致
+                (unless has-image?
+                  (errorf "layout symbol ~a used without an image-map module" (cdr op)))
+                (define addr (if image
+                                 (or (layout-symbol-address image (cdr op))
+                                     (errorf "layout symbol not found: ~a" (cdr op)))
+                                 0))
+                (emit-address-const addr)]
+               [else (list (list 'la-pcrel 't0 (cdr op)))])
+             (slot-store (i-const-dst i) 't0))]
+    [(i-mov? i) (append (slot-load 't0 (i-mov-src i)) (slot-store (i-mov-dst i) 't0))]
+    [(i-binop? i) (emit-binop i)]
+    [(i-cmp? i) (emit-cmp i)]
+    [(i-load? i) (emit-load i)]
+    [(i-store? i) (emit-store i)]
+    [(i-addrof? i) (append (plus 't0 's11 (slot-off (i-addrof-slot i)))
+                           (slot-store (i-addrof-dst i) 't0))]
+    [(i-addr? i)
+     (append (slot-load 't0 (i-addr-base i))
+             (match (i-addr-off i)
+               [(? exact-integer? n) (if (zero? n) '() (append (li-or-addi 't1 n) (list (list 'add 't0 't0 't1))))]
+               [s (append (slot-load 't1 s) (list (list 'add 't0 't0 't1)))])
+             (slot-store (i-addr-dst i) 't0))]
+    [(i-global-get? i)
+     (append (list (list 'la-pcrel 't0 (i-global-get-label i)) (list 'ld 't0 't0 0))
+             (slot-store (i-global-get-dst i) 't0))]
+    [(i-global-set? i)
+     (append (slot-load 't1 (i-global-set-src i))
+             (list (list 'la-pcrel 't0 (i-global-set-label i)) (list 'sd 0 't0 't1)))]
+    [(i-call? i) (emit-call i size by-sym desc-of label-chain)]
+    [(i-tailcall? i) (errorf "v1 slice: tailcall is not emitted yet")]
+    [(i-ret? i)
+     (append (if (i-ret-value i) (slot-load 'a0 (i-ret-value i)) '())
+             (list (list 'ld 't1 's11 0)
+                   (list 'ld 't2 's11 16)
+                   (list 'add 's11 's7 't2)
+                   (list 'jalr 'x0 't1 0)))]
+    [(i-alloc? i)
+     (append (if (exact-integer? (i-alloc-size i))
+                 (list (list 'addi 't0 's10 (i-alloc-size i)))
+                 (append (slot-load 't1 (i-alloc-size i)) (list (list 'add 't0 's10 't1))))
+             (slot-store (i-alloc-dst i) 't0)
+             (list (list 'addi 's10 't0 0)))]
+    [(i-trap? i) (list (list 'jump-auipc-jalr 'x0 't6 '(rt trap)))]
+    [(i-asm? i) (errorf "v1 slice: asm is not emitted yet")]
+    [else (errorf "cannot emit: ~a" i)]))
+
+(define (emit-binop i)
+  (define op (i-binop-op i))
+  (define a (i-binop-a i))
+  (define b (i-binop-b i))
+  (define mneu
+    (case op
+      [(add) 'add] [(sub) 'sub] [(*) 'mul]
+      [(div) 'div] [(rem) 'rem]
+      [(and) 'and] [(or) 'or] [(xor) 'xor]
+      [(shl) 'sll] [(shr) 'srl] [(sar) 'sra]
+      [else (errorf "unknown binop ~a" op)]))
+  (append
+   (if (exact-integer? a) (li-or-addi 't0 a) (slot-load 't0 a))
+   (if (exact-integer? b) (li-or-addi 't1 b) (slot-load 't1 b))
+   (if (memq op '(div rem))
+       (list (list 'branch-auipc-jalr 't6 'beq 't1 'x0 '(rt trap)))
+       '())
+   (list (list mneu 't2 't0 't1))
+   (slot-store (i-binop-dst i) 't2)))
+
+(define (emit-cmp i)
+  (define cc (i-cmp-cc i))
+  (define a (i-cmp-a i))
+  (define b (i-cmp-b i))
+  (define seq
+    (case cc
+      [(eq) '((sub t2 t0 t1) (sltiu t2 t2 1))]
+      [(ne) '((sub t2 t0 t1) (sltu t2 x0 t2))]
+      [(lt) '((slt t2 t0 t1))]
+      [(ge) '((slt t2 t0 t1) (xori t2 t2 1))]
+      [(gt) '((slt t2 t1 t0))]
+      [(le) '((slt t2 t1 t0) (xori t2 t2 1))]
+      [else (errorf "unknown cmp ~a" cc)]))
+  (append
+   (if (exact-integer? a) (li-or-addi 't0 a) (slot-load 't0 a))
+   (if (exact-integer? b) (li-or-addi 't1 b) (slot-load 't1 b))
+   seq
+   (slot-store (i-cmp-dst i) 't2)))
+
+(define (emit-load i)
+  (define t (i-load-type i))
+  (define off (i-load-off i))
+  (append
+   (slot-load 't0 (i-load-addr i))
+   (cond
+     [(and (exact-integer? off) (zero? off)) '()]
+     [(exact-integer? off) (append (li-or-addi 't1 off) (list (list 'add 't0 't0 't1)))]
+     [else (append (slot-load 't1 off) (list (list 'add 't0 't0 't1)))])
+   (list (list (load-mnemonic t) 't1 't0 0))
+   (slot-store (i-load-dst i) 't1)))
+
+(define (emit-store i)
+  (define t (i-store-type i))
+  (define off (i-store-off i))
+  (append
+   (slot-load 't0 (i-store-addr i))
+   (cond
+     [(and (exact-integer? off) (zero? off)) '()]
+     [(exact-integer? off) (append (li-or-addi 't1 off) (list (list 'add 't0 't0 't1)))]
+     [else (append (slot-load 't1 off) (list (list 'add 't0 't0 't1)))])
+   (slot-load 't2 (i-store-src i))
+   (list (list (store-mnemonic t) 0 't0 't2))))
+
+(define (emit-call i size by-sym desc-of label-chain)
+  (define callee (hash-ref by-sym (i-call-sym i)
+                           (lambda () (errorf "call to unknown code ~a" (i-call-sym i)))))
+  (define ret-id (i-call-ret-id i))
+  (define ret-chain (label-chain ret-id))
+  (append
+   (plus 't0 's11 size)
+   (list (list 'la-pcrel 't1 ret-chain)
+         (list 'sd 0 't0 't1)
+         (list 'la-pcrel 't1 (append (bir-code-label callee) '(layout)))
+         (list 'sd 8 't0 't1)
+         (list 'sub 't1 's11 's7)
+         (list 'sd 16 't0 't1))
+   (append*
+    (for/list ([r (in-list (i-call-rands i))] [p (in-list (bir-code-params callee))])
+      (append (slot-load 't1 r)
+              (plus 't2 't0 (slot-off p))
+              (list (list 'sd 0 't2 't1)))))
+   (list (list 'addi 's11 't0 0))
+   (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))
+   (list (i-label ret-id))
+   (if (i-call-dst i) (slot-store (i-call-dst i) 'a0) '())))
+
+;; ---------------------------------------------------------------------------
+;; _start（boot glue；阶段 5 已尽量交给 runtime/）
+
+(define (emit-start entry desc-of params by-label)
+  (define echain (bir-code-label entry))
+  (define elayout (append echain '(layout)))
+  (define uart #x10000000)              ; boot glue：QEMU virt 16550；阶段 5b 移进 runtime/
+  (define put-char (hash-ref by-label '(rt put-char)
+                             (lambda () (errorf "runtime library missing (rt put-char)"))))
+  (define exit-fn (hash-ref by-label '(rt exit)
+                            (lambda () (errorf "runtime library missing (rt exit)"))))
+  (define pc-layout (bir-code-layout put-char))
+  (define pc-params (frame-layout-param-slots pc-layout))
+  (define (param i) (list-ref pc-params i))
+  (define arena-size (image-params-bss-size params))
+  (define heap-size (image-params-heap-size params))
+  (define banner
+    (append
+     (list (list 'addi 't0 's11 24)
+           (list 'la-pcrel 't1 '(_start banner-done))
+           (list 'sd 0 't0 't1)
+           (list 'la-pcrel 't1 (append (bir-code-label put-char) '(layout)))
+           (list 'sd 8 't0 't1)
+           (list 'sub 't1 's11 's7)
+           (list 'sd 16 't0 't1)
+           (list 'li 't1 uart)
+           (list 'sd (param 0) 't0 't1)
+           (list 'li 't1 72)
+           (list 'sd (param 1) 't0 't1)
+           (list 'addi 's11 't0 0)
+           (list 'jump-auipc-jalr 'x0 't3 (bir-code-label put-char)))))
+  (define body
+    (append
+     (list
+      (list 'la-pcrel 't0 '(d arena))
+      (list 'addi 's7 't0 0)
+      (list 'addi 's11 't0 64)
+      (list 'la-pcrel 't1 '(rt underflow))
+      (list 'sd 0 's11 't1)
+      (list 'sd 16 's11 'x0)
+      (list 'sd 8 's11 'x0)
+      (list 'li 't2 arena-size)
+      (list 'add 's8 't0 't2)
+      (list 'la-pcrel 's10 '(d heap))
+      (list 'li 't2 heap-size)
+      (list 'add 's9 's10 't2))
+     banner))
+  (define main-call
+    (list
+     (list 'addi 't0 's11 24)
+     (list 'la-pcrel 't1 '(_start done))
+     (list 'sd 0 't0 't1)
+     (list 'la-pcrel 't1 elayout)
+     (list 'sd 8 't0 't1)
+     (list 'sub 't1 's11 's7)
+     (list 'sd 16 't0 't1)
+     (list 'addi 's11 't0 0)
+     (list 'jump-auipc-jalr 'x0 't3 echain)))
+  (list
+   (cons 'block (cons '((_start)) body))
+   (cons 'block (cons '((_start banner-done)) main-call))
+   (cons 'block (cons '((_start done))
+         (append
+          (list (list 'addi 't0 's11 24)
+                (list 'la-pcrel 't1 '(_start done))
+                (list 'sd 0 't0 't1)
+                (list 'la-pcrel 't1 (append (bir-code-label exit-fn) '(layout)))
+                (list 'sd 8 't0 't1)
+                (list 'sub 't1 's11 's7)
+                (list 'sd 16 't0 't1)
+                (list 'li 't1 uart)
+                (list 'sd (car (frame-layout-param-slots (bir-code-layout exit-fn))) 't0 't1)
+                (list 'addi 's11 't0 0))
+          (list (list 'jump-auipc-jalr 'x0 't6 (bir-code-label exit-fn))))))))
+
+;; ---------------------------------------------------------------------------
+;; layout-spec 与镜像
+
+(define (region->segment-kind r)
+  (cond
+    [(memq 'x (region-flags r)) 'code]
+    [(eq? (region-name r) 'bss) 'hole]
+    [else 'data]))
+
+(define (make-final-spec params image sections)
+  (cond
+    [image
+     (define regions (for/list ([n (in-list (image-layout-region-order image))])
+                       (layout-region image n)))
+     (define segs
+       (for/list ([r (in-list regions)])
+         (list 'segment (list 'name (region-name r))
+               (list 'kind (region->segment-kind r))
+               (list 'start (region-base r))
+               (if (eq? (region->segment-kind r) 'hole)
+                   (list 'size (region-size r))
+                   (list 'end (region-end r)))
+               (list 'align (region-align r)))))
+     (define places
+       (filter values
+               (for/list ([r (in-list regions)])
+                 (define labels
+                   (append*
+                    (for/list ([s (in-list (ordered-sections sections image))]
+                               #:when (equal? (section->region-name s image) (region-name r)))
+                      (if (eq? (cadr (b-section-key s)) 'text)
+                          (list (car (b-section-labels s)))
+                          (b-section-labels s)))))
+                 (and (pair? labels) (cons 'place (cons (region-name r) labels))))))
+     `((origin ,(region-base (car regions)))
+       (segments ,@segs)
+       ,@places)]
+    [else
+     ;; 没有 image-map：按 section 的度量结果顺序排 text / data / bss
+     (define m (measure-sections sections params (image-params-target params)))
+     (define (bytes-of kind)
+       (for/fold ([n 0]) ([s (in-list sections)] #:when (eq? (cadr (b-section-key s)) kind))
+         (+ n (hash-ref m (b-section-key s) 0))))
+     (define code-base (image-params-code-base params))
+     (define text-end (+ code-base (align-up (bytes-of 'text) 16)))
+     (define data-base text-end)
+     (define data-end (+ data-base (align-up (+ (bytes-of 'rodata) (bytes-of 'data)) 16)))
+     (define bss-base data-end)
+     (define bss-size (max (+ (bytes-of 'bss) (image-params-bss-size params)
+                              (image-params-heap-size params))
+                           16))
+     `((origin ,code-base)
+       (segments
+        (segment (name text) (kind code) (start ,code-base) (end ,text-end) (align 16))
+        (segment (name data) (kind data) (start ,data-base) (end ,data-end) (align 16))
+        (segment (name bss) (kind hole) (start ,bss-base) (size ,bss-size) (align 16)))
+       (place text ,@(text-heads sections))
+       (place data ,@(append* (for/list ([s (in-list sections)]
+                                         #:when (memq (cadr (b-section-key s)) '(rodata data)))
+                                (b-section-labels s))))
+       (place bss ,@(append* (for/list ([s (in-list sections)]
+                                        #:when (eq? (cadr (b-section-key s)) 'bss))
+                               (b-section-labels s)))))]))
+(define (section->region-name s image)
+  (define sec (layout-section image (path-list (car (b-section-key s))) (cadr (b-section-key s))))
+  (and sec (section-region sec)))
+
+(define (build->flat-image params image build)
+  (define segs (filter (lambda (x) (and (pair? x) (eq? (car x) 'segment))) (cdr build)))
+  (define with-bytes (filter (lambda (s) (bytes? (cadr (assq 'bytes (cdr s))))) segs))
+  (define base (apply min (map (lambda (s) (cadr (assq 'start (cdr s)))) with-bytes)))
+  (define end (apply max (map (lambda (s)
+                                (define st (cadr (assq 'start (cdr s))))
+                                (define bs (cadr (assq 'bytes (cdr s))))
+                                (+ st (bytes-length bs)))
+                              with-bytes)))
+  (define out (make-bytes (- end base) 0))
+  (for ([s (in-list with-bytes)])
+    (define st (cadr (assq 'start (cdr s))))
+    (define bs (cadr (assq 'bytes (cdr s))))
+    (bytes-copy! out (- st base) bs))
+  out)

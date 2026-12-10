@@ -1,0 +1,53 @@
+#lang racket/base
+
+;; BIR（08 §5）：两个 profile 的共同目标。
+;;
+;; v1 切片：槽级 + label/branch，没有虚拟寄存器；一个 code 是**一列**指令，
+;; 内部用 `i-label` 表示跳转目标（riscv-compiler 的 block 内允许非块头 label）。
+;; 所有寄存器只在 emit 内部作短生命期 scratch（13 §3）。
+
+(provide
+ (struct-out bir-module)
+ (struct-out bir-global)
+ (struct-out bir-code)
+ (struct-out i-const) (struct-out i-mov) (struct-out i-binop) (struct-out i-cmp)
+ (struct-out i-load) (struct-out i-store) (struct-out i-addrof) (struct-out i-addr)
+ (struct-out i-label) (struct-out i-jump) (struct-out i-brz) (struct-out i-brnz)
+ (struct-out i-call) (struct-out i-tailcall) (struct-out i-ret)
+ (struct-out i-alloc) (struct-out i-global-get) (struct-out i-global-set)
+ (struct-out i-trap) (struct-out i-asm)
+ bir-code? i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-tailcall?
+ i-trap? i-const? i-mov? i-binop? i-cmp? i-load? i-store? i-addrof? i-addr?
+ i-alloc? i-global-get? i-global-set? i-asm? i-label-id)
+
+
+
+;; 模块级全局：label = 链接符号链；init = 整数/布尔/#f（#f = 零初始化）
+(struct bir-global (label type init) #:transparent)
+
+;; params = (list slot)，与 formals 一一对应（顺序即 C8 的参数槽）
+(struct bir-code (label sym params layout instrs) #:transparent)
+
+(struct bir-module (path globals codes) #:transparent)
+
+;; 指令
+(struct i-const (dst op) #:transparent)              ; op : integer | (label . chain)
+(struct i-mov (dst src) #:transparent)
+(struct i-binop (op dst a b) #:transparent)          ; a/b : slot | integer
+(struct i-cmp (cc dst a b) #:transparent)
+(struct i-load (type dst addr off) #:transparent)    ; addr : slot（ptr）; off : integer | slot
+(struct i-store (type addr off src) #:transparent)
+(struct i-addrof (dst slot) #:transparent)           ; &slot → ptr
+(struct i-addr (dst base off) #:transparent)         ; ptr + off → ptr（off : integer | slot）
+(struct i-label (id) #:transparent)
+(struct i-jump (id) #:transparent)
+(struct i-brz (a id) #:transparent)                  ; a == 0 → id
+(struct i-brnz (a id) #:transparent)                 ; a != 0 → id
+(struct i-call (dst sym rands ret-id) #:transparent) ; dst : slot | #f；ret-id : 返回点 label
+(struct i-tailcall (sym rands) #:transparent)
+(struct i-ret (value) #:transparent)                 ; value : slot | #f
+(struct i-alloc (dst size) #:transparent)            ; size : integer | slot
+(struct i-global-get (dst label) #:transparent)
+(struct i-global-set (label src) #:transparent)
+(struct i-trap (code) #:transparent)
+(struct i-asm (bind effects instrs) #:transparent)

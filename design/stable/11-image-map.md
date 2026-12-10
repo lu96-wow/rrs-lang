@@ -297,6 +297,7 @@ resolve   : runtime module syntax × image-layout -> 替换标记后的 syntax
 - `text` / `rodata` 的大小在 code/常量池布局后可知；
 - `scheme` 的 static 展开需要数值，因此 link 在 static 之前；
 - `rt` 的 typecheck 只需要类型，不要求数值，可以在 link 之前；若某个 `image-ref` 出现在 parse/typecheck 必须立即求值的位置（例如数组长度），则该符号必须已在 elaborate 阶段确定，否则报错。
+- 编码必须在 link **之后**：`la-pcrel` 与数据项 `(value 8 expr)` 都要等 `bind-labels` 给出地址（**E8**）。
 
 ### 4.3 size provider
 
@@ -306,7 +307,7 @@ resolve   : runtime module syntax × image-layout -> 替换标记后的 syntax
 section-size(module-path, kind) -> (values size align)
 ```
 
-- `text`：code 块总大小（lower/emit 前可知）；
+- `text`：code 块总大小（**指令选择之后、`encode` 之前**可知）；
 - `rodata`：常量池、code/layout/type 描述符总大小；
 - `data`：有初值的全局槽、运行时状态；
 - `bss`：零初始化全局槽、静态缓冲。

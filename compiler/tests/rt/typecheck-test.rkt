@@ -1,0 +1,156 @@
+#lang racket/base
+
+(require rackunit
+         racket/list
+         "../../rt/model.rkt"
+         "../../rt/parse.rkt"
+         "../../rt/typecheck.rkt"
+         "../../syntax/reader.rkt"
+         "../../common/syntax.rkt")
+
+(define (check-src str)
+  (define m (parse-rt-program (stx->datum (car (read-syntax-string str)))))
+  (typecheck-module m))
+
+(define (int-type-name t) (type->string t))
+
+;; 字面量未受约束时默认 s64（07 §2.2）
+(define m1 (check-src "(module m rt (define-fun f () s64 (return 42)))"))
+(define body (define-fun-expr-body (car (rt-module-defs m1))))
+(define ret (car (begin-expr-exprs body)))
+(check-equal? (int-type-name (expr-type (return-expr-value ret))) "s64")
+
+;; 上下文中被约束成 b64
+(define m2 (check-src "(module m rt (define-fun f ((b64 x)) b64 (return x)))"))
+(check-equal? (int-type-name (define-fun-expr-ret (car (rt-module-defs m2)))) "b64")
+
+;; 参数与实参统一
+(check-not-false
+ (check-src "(module m rt
+   (define-fun g ((s64 x)) s64 (return x))
+   (define-fun f () s64 (return (g 3))))"))
+
+;; 类型不匹配
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun g ((s64 x)) s64 (return x))
+               (define-fun f () s64 (return (g #t))))")))
+
+;; 返回类型不匹配
+(check-exn exn:fail?
+           (lambda () (check-src "(module m rt (define-fun f () s64 (return #t)))")))
+
+;; unit 函数不能返回值
+(check-exn exn:fail?
+           (lambda () (check-src "(module m rt (define-fun f () unit (return 1)))")))
+
+;; if 两支 join；各自返回 different 类型
+(check-equal?
+ (let* ([m (check-src "(module m rt (define-fun f ((bool c)) s64 (return (if c 1 2))))")]
+        [b (begin-expr-exprs (define-fun-expr-body (car (rt-module-defs m))))]
+        [r (car b)])
+   (int-type-name (expr-type (return-expr-value r))))
+ "s64")
+
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (struct P ((a s64)))
+               (define-fun f ((bool c) (P p)) s64 (return (if c p 1))))")))
+
+;; struct 字段访问（07 §4.2）
+(check-equal?
+ (let* ([m (check-src "(module m rt
+              (struct P ((a s64) (b ptr)))
+              (define-fun f ((ptr p)) s64 (return (field-ref p P a))))")]
+        [b (begin-expr-exprs (define-fun-expr-body (car (rt-module-defs m))))]
+        [r (car b)])
+   (int-type-name (expr-type (return-expr-value r))))
+ "s64")
+
+;; field-ref 不能返回聚合（07 §4.2）
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (struct P ((a s64)))
+               (struct Q ((p P)))
+               (define-fun f ((ptr q)) s64 (return (field-ref q Q p))))")))
+
+;; field-addr 可以
+(check-not-false
+ (check-src "(module m rt
+   (struct P ((a s64)))
+   (struct Q ((p P)))
+   (define-fun f ((ptr q)) ptr (return (field-addr q Q p))))"))
+
+;; array 下标是 b64，元素可为标量
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((ptr p) (b64 i)) b8 (return (index-ref p (array b8 8) i))))"))
+
+;; & 之后指针算加减
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f () ptr (let (((s64 x) 0)) (return (ptr-add (& x) 8)))))"))
+
+;; val 不能参与算术（R4）
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt (define-fun f ((val v)) val (return (+ v 1))))")))
+
+;; val 不能当 if 条件
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt (define-fun f ((val v)) s64 (return (if v 1 2))))")))
+
+;; 定值：未初始化就读
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt (define-fun f () s64 (define-var (s64 x)) (return x)))")))
+
+;; 定值：只在 while 体内赋值的变量，循环之后不成立（08 §3.3）
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((bool c)) s64
+                 (define-var (s64 y))
+                 (while c (set! (s64 y) 1))
+                 (return y)))")))
+
+;; 循环前已定值则可以用
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((bool c)) s64
+     (define-var (s64 y) 0)
+     (while c (set! (s64 y) 1))
+     (return y)))"))
+
+;; 定值：if 两支都赋值才行
+(check-not-false
+ (check-src "(module m rt
+   (define-fun f ((bool c)) s64
+     (define-var (s64 x))
+     (if c (set! (s64 x) 1) (set! (s64 x) 2))
+     (return x)))"))
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((bool c)) s64
+                 (define-var (s64 x))
+                 (if c (set! (s64 x) 1) 0)
+                 (return x)))")))
+
+;; 全局变量不进定值检查
+(check-not-false
+ (check-src "(module m rt (define-var (s64 g)) (define-fun f () s64 (return g)))"))
+
+;; 字面量在 sizeof / offsetof 上被约束
+(check-equal?
+ (let* ([m (check-src "(module m rt (struct P ((a s64) (b b32))) (define-fun f () b64 (return (offsetof P b))))")]
+        [b (begin-expr-exprs (define-fun-expr-body (car (rt-module-defs m))))]
+        [r (car b)])
+   (int-type-name (expr-type (return-expr-value r))))
+ "b64")
+
+(printf "typecheck-test: ok\n")

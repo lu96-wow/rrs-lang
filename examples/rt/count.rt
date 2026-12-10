@@ -1,0 +1,19 @@
+(module count rt
+  ;; 用一个绝对地址的 struct 观察内存写：QEMU virt 的 16550 在 0x10000000。
+  ;; 这不需要 image-map（指针就是整数地址）。
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define-var (s64 counter) 0)
+
+  (define-fun add ((s64 x) (s64 y)) s64
+    (return (+ x y)))
+
+  (define-fun main () unit
+    (let (((s64 i) 0))
+      (while (< i 3)
+        (set! (s64 counter) (add counter i))
+        (set! (s64 i) (+ i 1)))
+      ;; 'A' + counter
+      (set! (field-ref (b64->ptr #x10000000) Uart thr)
+            (truncate b8 (+ 65 counter)))
+      (return))))

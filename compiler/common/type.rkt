@@ -1,0 +1,157 @@
+#lang racket/base
+
+;; 类型（07 §2、12 §3.2）
+;;
+;; `type` struct 本身在 module-symbol.rkt（12 §3.2），这里只放内置类型、
+;; 结构/数组构造、谓词与类型环境。
+
+(provide
+ ;; 访问器（从 module-symbol.rkt 重导出）
+ type? type-kind type-size type-align type-labels type-gc type-info
+ align-up
+ int-type-names
+ int-type?
+ signed-type?
+ type-equal?
+ type->string
+ type-value?
+ type-raw?
+ type-unit?
+ type-never?
+ type-bool?
+ type-ptr?
+ type-scalar?
+ type-struct?
+ type-array?
+ struct-fields
+ struct-field
+ array-elem
+ array-len
+ make-struct-type
+ make-array-type
+ mk-int-type
+ ptr-type bool-type val-type unit-type never-type
+ int-type-by-name
+ (struct-out type-env)
+ make-type-env
+ type-env-add!
+ type-env-lookup
+ type-env-has?)
+
+(require racket/list
+         racket/match
+         racket/string
+         "module-symbol.rkt"
+         "key.rkt")
+
+(define (align-up n a) (* a (quotient (+ n (sub1 a)) a)))
+
+(define (mk-int-type name size)
+  (builtin-type name 'scalar size size 'raw (list 'scalar name)))
+
+(define b8-type  (mk-int-type 'b8 1))
+(define b16-type (mk-int-type 'b16 2))
+(define b32-type (mk-int-type 'b32 4))
+(define b64-type (mk-int-type 'b64 8))
+(define s8-type  (mk-int-type 's8 1))
+(define s16-type (mk-int-type 's16 2))
+(define s32-type (mk-int-type 's32 4))
+(define s64-type (mk-int-type 's64 8))
+
+(define ptr-type   (builtin-type 'ptr 'scalar 8 8 'raw '(scalar ptr)))
+(define bool-type  (builtin-type 'bool 'scalar 1 1 'raw '(scalar bool)))
+(define val-type   (builtin-type 'val 'value 8 8 'value '(value)))
+(define unit-type  (builtin-type 'unit 'unit #f #f 'raw '(unit)))
+(define never-type (builtin-type 'never 'never #f #f 'raw '(never)))
+
+(define int-type-names '(b8 b16 b32 b64 s8 s16 s32 s64))
+
+(define (int-type-by-name n)
+  (case n
+    [(b8) b8-type] [(b16) b16-type] [(b32) b32-type] [(b64) b64-type]
+    [(s8) s8-type] [(s16) s16-type] [(s32) s32-type] [(s64) s64-type]
+    [else #f]))
+
+(define (int-type? t)
+  (and (type? t)
+       (eq? (type-kind t) 'scalar)
+       (match (type-info t)
+         [(list 'scalar name) (and (memq name int-type-names) #t)]
+         [_ #f])))
+
+(define (signed-type? t)
+  (and (int-type? t) (eq? (string-ref (symbol->string (cadr (type-info t))) 0) #\s)))
+
+(define (type-bool? t) (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar bool))))
+(define (type-ptr? t)  (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar ptr))))
+(define (type-scalar? t) (and (type? t) (eq? (type-kind t) 'scalar)))
+(define (type-value? t) (and (type? t) (eq? (type-kind t) 'value)))
+(define (type-unit? t)  (and (type? t) (eq? (type-kind t) 'unit)))
+(define (type-never? t) (and (type? t) (eq? (type-kind t) 'never)))
+(define (type-struct? t) (and (type? t) (eq? (type-kind t) 'struct)))
+(define (type-array? t)  (and (type? t) (eq? (type-kind t) 'array)))
+
+;; R3：`val` → value 槽；其余（标量/ptr/struct/array）→ raw 槽
+(define (type-raw? t)
+  (and (type? t) (memq (type-kind t) '(scalar struct array))))
+
+(define (type-equal? a b)
+  (cond
+    [(eq? a b) #t]
+    [(or (not (type? a)) (not (type? b))) #f]
+    [else
+     (and (eq? (type-kind a) (type-kind b))
+          (equal? (label-chain-labels (type-labels a)) (label-chain-labels (type-labels b)))
+          (equal? (type-info a) (type-info b)))]))
+
+(define (type->string t)
+  (cond
+    [(ivar? t) (let ([r (ivar-resolved t)]) (if (ivar? r) "?" (type->string r)))]
+    [(not (type? t)) (format "~a" t)]
+    [(int-type? t) (symbol->string (cadr (type-info t)))]
+    [(type-ptr? t) "ptr"]
+    [(type-bool? t) "bool"]
+    [(type-value? t) "val"]
+    [(type-unit? t) "unit"]
+    [(type-never? t) "never"]
+    [(type-struct? t)
+     (define ls (label-chain-labels (type-labels t)))
+     (format "(struct ~a)"
+             (string-join (map symbol->string (if (and (pair? ls) (eq? (car ls) 'path)) (cdr ls) ls))
+                          " "))]
+    [(type-array? t)
+     (format "(array ~a ~a)" (type->string (array-elem t)) (array-len t))]
+    [else (format "#<type:~a>" (type-kind t))]))
+
+(define (make-struct-type name fields)          ; fields : (list (name type off))
+  (define align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields)))
+  (define end (foldl (lambda (f acc) (max acc (+ (caddr f) (type-size (cadr f))))) 0 fields))
+  (type (make-label-chain (list 'path name)) 'struct
+        (align-up end align) align 'raw (list 'struct fields)))
+
+(define (struct-fields t) (and (type-struct? t) (cadr (type-info t))))
+(define (struct-field t name)
+  (and (type-struct? t)
+       (findf (lambda (f) (eq? (car f) name)) (struct-fields t))))
+
+(define (make-array-type elem n)
+  (define stride (align-up (type-size elem) (max 1 (type-align elem))))
+  (type (make-label-chain '()) 'array (* stride n) (max 1 (type-align elem)) 'raw
+        (list 'array elem n)))
+(define (array-elem t) (cadr (type-info t)))
+(define (array-len t) (caddr (type-info t)))
+
+;; 类型环境（模块级类型：内置 + struct/array）
+(struct type-env (table) #:transparent)
+
+(define (make-type-env)
+  (define h (make-hash))
+  (for ([t (list b8-type b16-type b32-type b64-type s8-type s16-type s32-type s64-type
+                  ptr-type bool-type val-type unit-type never-type)]
+        [n '(b8 b16 b32 b64 s8 s16 s32 s64 ptr bool val unit never)])
+    (hash-set! h n t))
+  (type-env h))
+
+(define (type-env-add! env name t) (hash-set! (type-env-table env) name t))
+(define (type-env-lookup env name) (hash-ref (type-env-table env) name #f))
+(define (type-env-has? env name) (hash-has-key? (type-env-table env) name))

@@ -16,6 +16,16 @@
 
 运行期没有模块注册表、没有动态加载、没有跨模块查找；`require` 只是编译期别名，链接期按 module symbol 解析（**R2** 不变）。
 
+### 1.1 boot/prelude 与用户 module 的边界
+
+`01 §7` 的 boot-0 / boot-1 / prelude 是**语言初始环境**（initial-env），不是用户 module：
+
+- 每个用户 module 展开前，core form、P1、boot/prelude 宏已经就绪；用户 module 不需要 `require` 它们。
+- 它们不参与 module graph、module-symbol、label index、provide/require；§1 的“没有隐式导出”只约束**用户 module**。
+- 它们是 **S3** 的 fallback 层：用户 module 自己定义或导入的同名绑定按 scope 子集关系遮蔽 initial-env。
+- 例外：`require` / `provide` / `layout-bind` 是 module 顶层保留形式，不得被同名宏/定义遮蔽。
+- in-language boot-0/boot-1 的加载机制属于实现/`T1`/`T3`，不改变上述边界。
+
 ---
 
 ## 2. 模块形式与处理顺序
@@ -31,28 +41,29 @@
 | `require` | module 顶层 | 模块体展开之前；建立依赖图 |
 | `provide` | module 顶层 | 模块体展开之后；生成导出签名 |
 | `layout-bind` | module 顶层 | 模块体展开之后；记录到 link |
+| `override` | module 顶层 | 包住一个定义/`require`/`provide`/`layout-bind`；显式替换冲突项 |
 | `#%define-values` / `#%define-syntaxes` / `begin-for-syntax` | 模块体 | 同 `01` |
 | `struct` / `layout-struct` / `define-var` / `define-fun` | `rt` 模块体 | 生成类型/值符号 |
 
 规则：
 
-- `require` / `provide` 必须是**字面顶层形式**；不得由宏生成。这样依赖图与导出顺序不依赖展开结果。
+- `require` / `provide` / `override` 必须是**可静态识别的顶层形式**；除标准 prelude 糖 `define/override` / `define-syntax/override` 外，不得由用户宏生成。这样依赖图与导出顺序不依赖任意展开结果。
 - `layout-bind` 可以在展开后出现在顶层（允许宏生成），但不得嵌套在表达式里。
-- `provide` / `require` / `layout-bind` 在 module 顶层是保留形式；不得用同名宏/定义遮蔽。
+- `provide` / `require` / `layout-bind` / `override` 在 module 顶层是保留形式；不得用同名宏/定义遮蔽。
 - `image-map` module 不允许 `provide` / `require`；它不是运行期模块，不参与依赖图。运行期 module 也不能 `require` image-map。
 - 一个程序**恰好一个** image-map module；所有 module（含 image-map）的 `path` 必须唯一。
 
 ### 2.1 依赖图与展开顺序
 
 1. 读取所有 module；分离出 image-map module。
-2. 从所有字面 `require` spec 提取 module path，建依赖图。
+2. 从所有字面 `require` spec（包括 `(override (require ...))` 的内层）提取 module path，建依赖图。
 3. 未知 path、重复 path、环 ⇒ 编译错误。
 4. 按拓扑序展开运行期 module：**provider 先于 dependent**；同一层按源码顺序。
 5. 展开一个 module 时：
-   - 先安装它 `require` 进来的 value/type/macro 绑定；
+   - 先确认 initial-env（core form、P1、boot/prelude）已就绪，再安装它 `require` 进来的 value/type/macro 绑定；`override` 包住的 `require` 允许替换冲突导入；
    - 再展开模块体，建立定义与 module symbol；
-   - 再处理 `provide`，生成导出签名；
-   - 最后记录 `layout-bind`。
+   - 再处理 `provide`，生成导出签名；`override` 包住的 `provide` 允许替换冲突导出；
+   - 最后记录 `layout-bind`；`override` 包住的 `layout-bind` 允许替换冲突布局绑定。
 6. image-map module 单独展开/elaborate；在 link 时与所有 module 的 `layout-bind` 合并。
 
 因为 provider 已展开，dependent 导入的宏在展开期可用，导入的类型在 `rt` 类型检查时可用。
@@ -234,7 +245,7 @@ module symbol 把 **binding label chain** 和 **type struct** 嵌在一起：
 
 ---
 
-## 4. 命名空间与阶段## 4. 命名空间与阶段
+## 4. 命名空间与阶段
 
 ### 4.1 三个空间
 
@@ -360,6 +371,41 @@ require-spec :=
 - `app` 的 `x` 是 `(module-symbol (app x) value variable <s64-type>)`，不是 `b:x`。
 - `base` 的 `Point` 类型由 `(module-symbol (base Point) type type <Point-type>)` 标识；`<Point-type>.labels = (base Point)`，不是文本 `Point`。
 
+### 5.6 显式覆盖（override）
+
+```scheme
+(override <binding-form>)
+```
+
+`<binding-form>` 是一个模块协议或定义形式：
+
+```
+override-form := (#%define-values ...)
+               | (#%define-syntaxes ...)
+               | (require ...)
+               | (provide ...)
+               | (layout-bind ...)
+```
+
+规则：
+
+- `override` 必须出现在 module 顶层，且可静态识别；除标准 `define/override` / `define-syntax/override` 糖外不得由用户宏生成，也不得嵌套在表达式里。
+- 语义：处理 `<binding-form>` 时，如果它要安装的绑定/导入/导出/layout-binding 与已有项在**同一 phase、同一 space、同一本地名、同一 scope set** 上冲突，则替换旧项；否则等价于直接写 `<binding-form>`。
+- 没有 `override` 的冲突仍然是错误（**MO6**）；不得静默 last-wins。
+- `override` 只影响被包住的形式提到的名字；不能覆盖未提到的名字。
+- `override` 不改变词法遮蔽：内层 `lambda` / `let` 的同名绑定仍按 **S3** 遮蔽外层；这不是名字冲突，不需要 `override`。
+- 不同 space 的同名绑定不是冲突：`value` 与 `macro`/`type` 可同名共存，不需要 `override`。
+- `override` 不跨越 module/profile/phase 边界：只能覆盖当前 module 当前处理阶段的项。
+- 对 `require` / `provide` / `layout-bind`，override 的冲突判定沿用各自的现有契约；例如 `layout-bind` 的一对一约束在 override 后仍然成立。
+- 糖（prelude）：
+  - `(define/override id rhs ...)` ≡ `(override (#%define-values (id) rhs ...))`
+  - `(define/override (f args) body ...)` 同上（函数头形式）
+  - `(define-syntax/override name transformer)` ≡ `(override (#%define-syntaxes (name) transformer))`
+  - `require/override` / `provide/override` 可后续作为糖；v1 先要求字面 `(override (require ...))`。
+- 错误信息必须提示“use override to replace it”。
+
+`override` 是模块协议形式，不是表达式 core form；`scheme` 的 13 个 core form 不变（**S9**）。
+
 ---
 
 ## 6. layout-bind：特殊的模块协议形式
@@ -436,11 +482,12 @@ read all modules
 | **MO3** | `value` / `type` / `macro` 三个命名空间分开；同名可跨空间共存；`resolve` 必须带 space；宏在 phase 1，类型在 phase 0 |
 | **MO4** | 没有隐式导出；只有 `provide` 的名字可被 `require`；import 是原始 module symbol 的别名；rename/prefix 只改名字，不改身份 |
 | **MO5** | 依赖图无环；provider 先于 dependent 展开与初始化；同层按源码顺序，结果确定 |
-| **MO6** | 同一本地名 + 同一空间导入自不同 module symbol，或导入与本地定义同名同空间 ⇒ 错误；不同空间可同名；导出名在同一空间冲突 ⇒ 错误 |
+| **MO6** | 同一本地名 + 同一 space 导入自不同 module symbol，或导入与本地定义同名同 space ⇒ 错误；不同 space 可同名；导出名在同一 space 冲突 ⇒ 错误。冲突只能由 `override` 显式替换，不得静默 last-wins |
 | **MO7** | `layout-bind` 只接受当前 module 自己定义的 value/procedure；目标必须是显式布局符号；一对一；kind/flags/size/align 必须匹配；不参与 provide/require |
 | **MO8** | `provide`/`require`/`layout-bind`/type/macro 绑定都是编译期擦除；不生成运行期模块表、动态加载或重定位 |
 | **MO9** | v1 的 `require` 只允许同 profile；image-map 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
 | **MO10** | `label-index` 是嵌套 hash/trie，仅用于查询；规范身份是 `label-chain`；不得遍历 hash 生成输出；hash 不进入 `type`/`module-symbol`/`image-layout`，可从声明重建 |
+| **MO11** | 显式覆盖：只有 `(override <binding-form>)` 可以替换同 phase/space/local name/scope set 的冲突项；不得隐式 last-wins；override 不影响 S3 的词法遮蔽与跨 space 共存 |
 
 ---
 
@@ -452,6 +499,7 @@ read all modules
 | `require`/`provide` 不是字面顶层 / image-map module 使用 provide/require | header scan |
 | provide 未定义名字 / 导出名冲突 / rename/only/except 未匹配 | provide |
 | require 导入名冲突 / 同一空间歧义 / 未匹配 rename/only/except | require |
+| 冲突项未用 `override` / `override` 目标非法或跨越 phase/space/module | 模块展开 |
 | module symbol 的 label chain/type 与链接表不一致 | link |
 | `layout-bind` 目标是 import/local/type/macro/未定义 | 模块展开后 |
 | `layout-bind` 目标不是显式布局符号 / 重复绑定 / kind/flags/size/align 不匹配 | link |

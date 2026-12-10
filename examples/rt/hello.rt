@@ -1,0 +1,13 @@
+(module hello rt
+  ;; 一个最小的 rt 程序：帧、let、while、调用、算术。
+  (define-var (s64 counter) 0)
+
+  (define-fun add ((s64 x) (s64 y)) s64
+    (return (+ x y)))
+
+  (define-fun main () unit
+    (let (((s64 i) 0))
+      (while (< i 3)
+        (set! (s64 counter) (add counter i))
+        (set! (s64 i) (+ i 1)))
+      (return))))

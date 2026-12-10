@@ -1,0 +1,400 @@
+#lang racket/base
+
+;; rt 类型检查（08 §3）
+;;
+;; - 每个节点填满 `type`；整数字面量是 IntVar，由上下文统一，未约束时默认 s64。
+;; - 定值检查按 08 §3.3：局部变量按前向数据流；全局变量只做顺序检查（模块级初值
+;;   在 v1 只允许字面量，因此这里不查）。
+;; - 不推断、不隐式转换（R9）。
+
+(provide typecheck-module)
+
+(require racket/list
+         racket/match
+         "./model.rkt"
+         "./parse.rkt")
+
+(define (errorf fmt . args) (apply error 'rt-typecheck fmt args))
+
+(struct tctx (keys funs ret ivars locals) #:transparent)
+;; keys   : hash key -> type
+;; funs   : hash key -> fun-info
+;; ret    : 当前函数返回类型
+;; ivars  : box of (listof ivar)
+;; locals : hash key -> #t（局部变量；全局不在其中）
+
+;; ---------------------------------------------------------------------------
+;; 入口
+
+(define (typecheck-module m #:funs [imported-funs (hash)])
+  (define funs (make-hash))
+  (for ([(k v) (in-hash imported-funs)]) (hash-set! funs k v))
+  (for ([d (rt-module-defs m)] #:when (define-fun-expr? d))
+    (define key (define-fun-expr-key d))
+    (hash-set! funs key (fun-info key (define-fun-expr-formals d) (define-fun-expr-ret d))))
+
+  (define globals (make-hash))
+  (for ([d (rt-module-defs m)] #:when (define-var-expr? d))
+    (hash-set! globals (define-var-expr-key d) (define-var-expr-type d)))
+
+  (define new-defs
+    (for/list ([d (rt-module-defs m)])
+      (cond
+        [(define-var-expr? d)
+         (define ctx (tctx (hash-copy globals) funs unit-type (box '()) (make-hash)))
+         (define init (and (define-var-expr-init d) (check-expr ctx (define-var-expr-init d))))
+         (default-ivars! ctx)
+         (struct-copy define-var-expr d [init init])]
+        [(define-fun-expr? d)
+         (define keys (hash-copy globals))
+         (define locals (make-hash))
+         (for ([f (define-fun-expr-formals d)])
+           (match-define (list t k _) f)
+           (hash-set! keys k t)
+           (hash-set! locals k #t))
+         (define ctx (tctx keys funs (define-fun-expr-ret d) (box '()) locals))
+         (define body (define-fun-expr-body d))
+         (define checked (check-stmts ctx (begin-expr-exprs body)))
+         (check-da! ctx checked (map cadr (define-fun-expr-formals d)))
+         (default-ivars! ctx)
+         (struct-copy define-fun-expr d [body (begin-expr #f checked)])]
+        [else d])))
+  (struct-copy rt-module m [defs new-defs]))
+
+;; ---------------------------------------------------------------------------
+;; IntVar 统一
+
+(define (unify! ctx a b what)
+  (define ra (ivar-resolved a))
+  (define rb (ivar-resolved b))
+  (cond
+    [(eq? ra rb) ra]
+    [(and (ivar? ra) (ivar? rb)) (ivar-set! ra rb) rb]
+    [(ivar? ra) (ivar-set! ra rb) rb]
+    [(ivar? rb) (ivar-set! rb ra) ra]
+    [(type-equal? ra rb) ra]
+    [else (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb))]))
+
+(define (fresh-int ctx)
+  (define v (fresh-ivar))
+  (set-box! (tctx-ivars ctx) (cons v (unbox (tctx-ivars ctx))))
+  v)
+
+(define (default-ivars! ctx)
+  (for ([v (in-list (unbox (tctx-ivars ctx)))])
+    (define r (ivar-resolved v))
+    (when (ivar? r) (ivar-set! r (int-type-by-name 's64)))))
+
+;; 期望整数类型；ivar 允许保持未约束（由 default 收口到 s64）
+(define (expect-int! ctx t what)
+  (define r (ivar-resolved t))
+  (cond
+    [(ivar? r) r]
+    [(int-type? r) r]
+    [else (errorf "~a: expects an integer, got ~a" what (type->string r))]))
+
+(define (expect! ctx t pred what)
+  (define r (ivar-resolved t))
+  (cond
+    [(ivar? r) (errorf "~a: cannot infer type" what)]
+    [(pred r) r]
+    [else (errorf "~a: unexpected type ~a" what (type->string r))]))
+
+;; ---------------------------------------------------------------------------
+;; 语句
+
+(define (check-stmts ctx exprs)
+  (cond
+    [(null? exprs) (list (unit-expr unit-type))]
+    [else (map (lambda (e) (check-expr ctx e)) exprs)]))
+
+(define (seq-type checked)
+  (if (null? checked) unit-type (expr-type (last checked))))
+
+;; ---------------------------------------------------------------------------
+;; 表达式
+
+(define (check-expr ctx e)
+  (cond
+    [(literal-expr? e)
+     (cond
+       [(exact-integer? (literal-expr-datum e)) (struct-copy literal-expr e [type (fresh-int ctx)])]
+       [(boolean? (literal-expr-datum e)) (struct-copy literal-expr e [type bool-type])]
+       [(and (pair? (literal-expr-datum e)) (eq? (car (literal-expr-datum e)) 'image-ref))
+        (struct-copy literal-expr e [type (int-type-by-name 'b64)])]
+       [else (errorf "unsupported literal: ~a" (literal-expr-datum e))])]
+    [(var-ref-expr? e)
+     (define k (var-ref-expr-key e))
+     (define t (hash-ref (tctx-keys ctx) k (lambda () (errorf "unbound key: ~a" k))))
+     (struct-copy var-ref-expr e [type t])]
+    [(unit-expr? e) (struct-copy unit-expr e [type unit-type])]
+    [(define-var-expr? e)
+     (hash-set! (tctx-locals ctx) (define-var-expr-key e) #t)
+     (define declared (define-var-expr-type e))
+     (hash-set! (tctx-keys ctx) (define-var-expr-key e) declared)
+     (define init (and (define-var-expr-init e) (check-expr ctx (define-var-expr-init e))))
+     (when init (unify! ctx declared (expr-type init) "initializer"))
+     (struct-copy define-var-expr e [init init])]
+    [(assign-expr? e)
+     (define tgt (check-lvalue ctx (assign-expr-target e)))
+     (define rhs (check-expr ctx (assign-expr-rhs e)))
+     (unify! ctx (expr-type tgt) (expr-type rhs) "assignment")
+     (assign-expr unit-type tgt rhs)]
+    [(if-expr? e)
+     (define test (check-expr ctx (if-expr-test e)))
+     (expect! ctx (expr-type test) type-bool? "if test")
+     (define then (check-expr ctx (if-expr-then e)))
+     (define else (check-expr ctx (if-expr-else e)))
+     (if-expr (join ctx (expr-type then) (expr-type else) "if branches") test then else)]
+    [(while-expr? e)
+     (define test (check-expr ctx (while-expr-test e)))
+     (expect! ctx (expr-type test) type-bool? "while test")
+     (while-expr unit-type test (check-stmts ctx (while-expr-body e)))]
+    [(begin-expr? e)
+     (define checked (check-stmts ctx (begin-expr-exprs e)))
+     (begin-expr (seq-type checked) checked)]
+    [(return-expr? e)
+     (define ret (tctx-ret ctx))
+     (cond
+       [(return-expr-value e)
+        (define v (check-expr ctx (return-expr-value e)))
+        (when (type-unit? (ivar-resolved ret))
+          (errorf "a function returning unit cannot return a value"))
+        (unify! ctx ret (expr-type v) "return")
+        (return-expr ret v)]
+       [else
+        (unless (type-unit? (ivar-resolved ret))
+          (errorf "unit return in a function returning ~a" (type->string (ivar-resolved ret))))
+        (return-expr ret #f)])]
+    [(call-expr? e)
+     (define k (call-expr-target e))
+     (define info (hash-ref (tctx-funs ctx) k (lambda () (errorf "call to unknown function: ~a" k))))
+     (define formals (fun-info-formals info))
+     (define rands (for/list ([r (call-expr-rands e)]) (check-expr ctx r)))
+     (unless (= (length rands) (length formals))
+       (errorf "arity mismatch calling ~a: ~a vs ~a" (key-name k) (length rands) (length formals)))
+     (for ([r rands] [f formals])
+       (unify! ctx (car f) (expr-type r) (format "argument of ~a" (key-name k))))
+     (call-expr (fun-info-ret info) k rands)]
+    [(prim-app-expr? e) (check-prim ctx e)]
+    [(field-ref-expr? e)
+     (define base (check-expr ctx (field-ref-expr-base e)))
+     (expect! ctx (expr-type base) type-ptr? "field-ref base")
+     (define st (field-ref-expr-struct e))
+     (define f (struct-field st (field-ref-expr-field e)))
+     (unless f (errorf "no field ~a" (field-ref-expr-field e)))
+     (define ft (cadr f))
+     (cond
+       [(field-ref-expr-addr? e) (field-ref-expr ptr-type base st (field-ref-expr-field e) #t)]
+       [(or (type-scalar? ft) (type-ptr? ft))
+        (field-ref-expr ft base st (field-ref-expr-field e) #f)]
+       [else (errorf "field-ref on aggregate field ~a; use field-addr" (field-ref-expr-field e))])]
+    [(index-ref-expr? e)
+     (define base (check-expr ctx (index-ref-expr-base e)))
+     (expect! ctx (expr-type base) type-ptr? "index-ref base")
+     (define idx (check-expr ctx (index-ref-expr-index e)))
+     (unify! ctx (int-type-by-name 'b64) (expr-type idx) "index-ref index")
+     (define at (index-ref-expr-elem-type e))
+     (define et (array-elem at))
+     (cond
+       [(index-ref-expr-addr? e) (index-ref-expr ptr-type base at idx #t)]
+       [(or (type-scalar? et) (type-ptr? et)) (index-ref-expr et base at idx #f)]
+       [else (errorf "index-ref on aggregate element; use index-addr")])]
+    [(trap-expr? e) (trap-expr never-type (trap-expr-code e))]
+    [(asm-expr? e) (check-asm e)]
+    [else (errorf "cannot typecheck: ~a" e)]))
+
+(define (join ctx a b what)
+  (define ra (ivar-resolved a))
+  (define rb (ivar-resolved b))
+  (cond
+    [(type-never? ra) rb]
+    [(type-never? rb) ra]
+    [(and (ivar? ra) (ivar? rb)) (unify! ctx ra rb what)]
+    [(ivar? ra) (unify! ctx ra rb what)]
+    [(ivar? rb) (unify! ctx rb ra what)]
+    [(type-equal? ra rb) ra]
+    [(type-unit? ra) ra]
+    [(type-unit? rb) rb]
+    [else (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]))
+
+(define (check-lvalue ctx e)
+  (cond
+    [(var-ref-expr? e) (check-expr ctx e)]
+    [(field-ref-expr? e) (check-expr ctx e)]
+    [(index-ref-expr? e) (check-expr ctx e)]
+    [else (errorf "not an assignable place: ~a" e)]))
+
+;; ---------------------------------------------------------------------------
+;; asm（07 §5）：结果类型取第一个 out/inout 绑定的类型
+
+(define (check-asm e)
+  (define out (findf (lambda (b) (memq (cadr b) '(out inout))) (asm-expr-bind e)))
+  (asm-expr (if out (cadddr out) unit-type) (asm-expr-bind e) (asm-expr-effects e)
+            (asm-expr-instrs e)))
+
+;; ---------------------------------------------------------------------------
+;; 原语（06 §1.2）
+
+(define (check-prim ctx e)
+  (define prim (prim-app-expr-prim e))
+  (define rands (prim-app-expr-rands e))
+  (define (checked) (map (lambda (r) (check-expr ctx r)) rands))
+  (define (same-int what)
+    (define rs (checked))
+    (define t (unify! ctx (expr-type (car rs)) (expr-type (cadr rs)) what))
+    (prim-app-expr (expect-int! ctx t what) prim rs))
+  (case prim
+    [(+ - * / rem band bor bxor) (same-int prim)]
+    [(neg bnot)
+     (define rs (checked))
+     (prim-app-expr (expect-int! ctx (expr-type (car rs)) prim) prim rs)]
+    [(shl shr sar)
+     (define rs (checked))
+     (define t (expect-int! ctx (expr-type (car rs)) prim))
+     (unify! ctx (int-type-by-name 'b64) (expr-type (cadr rs)) prim)
+     (prim-app-expr t prim rs)]
+    [(= != < <= > >=)
+     (define rs (checked))
+     (define a (ivar-resolved (expr-type (car rs))))
+     (define b (ivar-resolved (expr-type (cadr rs))))
+     (cond
+       [(or (ivar? a) (ivar? b)) (unify! ctx a b prim)]
+       [(and (int-type? a) (int-type? b)) (unify! ctx a b prim)]
+       [(and (type-ptr? a) (type-ptr? b)) (void)]
+       [else (errorf "~a: cannot compare ~a and ~a" prim (type->string a) (type->string b))])
+     (prim-app-expr bool-type prim rs)]
+    [(land lor lnot)
+     (define rs (checked))
+     (for ([r rs]) (expect! ctx (expr-type r) type-bool? prim))
+     (prim-app-expr bool-type prim rs)]
+    [(ptr-add ptr-sub)
+     (define rs (checked))
+     (expect! ctx (expr-type (car rs)) type-ptr? prim)
+     (unify! ctx (int-type-by-name 'b64) (expr-type (cadr rs)) prim)
+     (prim-app-expr ptr-type prim rs)]
+    [(ptr-diff)
+     (define rs (checked))
+     (for ([r rs]) (expect! ctx (expr-type r) type-ptr? prim))
+     (prim-app-expr (int-type-by-name 's64) prim rs)]
+    [(ptr-null) (prim-app-expr ptr-type prim '())]
+    [(ptr-null?)
+     (define rs (checked))
+     (expect! ctx (expr-type (car rs)) type-ptr? prim)
+     (prim-app-expr bool-type prim rs)]
+    [(&)
+     (define rs (checked))
+     (prim-app-expr ptr-type prim rs)]
+    [(sizeof alignof array-bytes)
+     (prim-app-expr (int-type-by-name 'b64) prim rands)]
+    [(offsetof)
+     (prim-app-expr (int-type-by-name 'b64) prim rands)]
+    [(truncate zext sext bitcast)
+     (define target (car rands))
+     (unless (type? target) (errorf "~a: first argument must be a type" prim))
+     (define v (check-expr ctx (cadr rands)))
+     (define vt (ivar-resolved (expr-type v)))
+     (unless (or (ivar? vt) (int-type? vt)) (errorf "~a: source must be an integer" prim))
+     (prim-app-expr target prim (list target v))]
+    [(ptr->b64)
+     (define rs (checked))
+     (expect! ctx (expr-type (car rs)) type-ptr? prim)
+     (prim-app-expr (int-type-by-name 'b64) prim rs)]
+    [(b64->ptr)
+     (define rs (checked))
+     (unify! ctx (int-type-by-name 'b64) (expr-type (car rs)) prim)
+     (prim-app-expr ptr-type prim rs)]
+    [(make-foreign)
+     (define rs (checked))
+     (expect! ctx (expr-type (car rs)) type-ptr? prim)
+     (prim-app-expr val-type prim rs)]
+    [(foreign?)
+     (define rs (checked))
+     (expect! ctx (expr-type (car rs)) type-value? prim)
+     (prim-app-expr bool-type prim rs)]
+    [(value-tag)
+     (define rs (checked))
+     (expect! ctx (expr-type (car rs)) type-value? prim)
+     (prim-app-expr (int-type-by-name 'b8) prim rs)]
+    [(foreign-ptr unsafe-borrow)
+     (define rs (checked))
+     (expect! ctx (expr-type (car rs)) type-value? prim)
+     (prim-app-expr ptr-type prim rs)]
+    [(object-as-layout layout-as-object)
+     (define base (check-expr ctx (car rands)))
+     (expect! ctx (expr-type base) type-ptr? prim)
+     (prim-app-expr ptr-type prim (list base (cadr rands)))]
+    [(trap)
+     (define rs (checked))
+     (unify! ctx (int-type-by-name 'b64) (expr-type (car rs)) prim)
+     (prim-app-expr never-type prim rs)]
+    [(load store memset memcpy)
+     (errorf "v1 slice: ~a is not implemented yet" prim)]
+    [else (errorf "unknown primitive: ~a" prim)]))
+
+;; ---------------------------------------------------------------------------
+;; 定值检查（08 §3.3）
+;;
+;; 返回 (values 已定值集合 是否可达)。
+
+(define (intersect-keys a b)
+  (for/hash ([(k v) (in-hash a)] #:when (hash-has-key? b k)) (values k v)))
+
+(define (check-da! ctx exprs init-keys)
+  (define (use! in k)
+    (when (and (hash-has-key? (tctx-locals ctx) k) (not (hash-ref in k #f)))
+      (errorf "variable ~a may be used before it is initialized" (key-name k))))
+
+  (define (walk e in)                       ; 纯表达式：检查读，返回 in
+    (cond
+      [(var-ref-expr? e) (use! in (var-ref-expr-key e)) in]
+      [(call-expr? e) (for/fold ([i in]) ([r (call-expr-rands e)]) (walk r i))]
+      [(prim-app-expr? e)
+       (for/fold ([i in]) ([r (prim-app-expr-rands e)] #:when (not (type? r))) (walk r i))]
+      [(field-ref-expr? e) (walk (field-ref-expr-base e) in)]
+      [(index-ref-expr? e) (walk (index-ref-expr-index e) (walk (index-ref-expr-base e) in))]
+      [(assign-expr? e) (walk (assign-expr-rhs e) in)]
+      [(if-expr? e) (walk (if-expr-test e) in)]
+      [(while-expr? e) (walk (while-expr-test e) in)]
+      [(return-expr? e) (if (return-expr-value e) (walk (return-expr-value e) in) in)]
+      [(begin-expr? e) (let-values ([(i _) (stmts (begin-expr-exprs e) in)]) i)]
+      [else in]))
+
+  (define (branch e in)
+    (if (begin-expr? e) (stmts (begin-expr-exprs e) in) (stmt e in)))
+
+  (define (stmt e in)
+    (cond
+      [(define-var-expr? e)
+       (define in* (if (define-var-expr-init e) (walk (define-var-expr-init e) in) in))
+       (values (if (define-var-expr-init e) (hash-set in* (define-var-expr-key e) #t) in*) #t)]
+      [(assign-expr? e)
+       (define in* (walk (assign-expr-rhs e) in))
+       (cond
+         [(var-ref-expr? (assign-expr-target e))
+          (values (hash-set in* (var-ref-expr-key (assign-expr-target e)) #t) #t)]
+         [else (values in* #t)])]
+      [(return-expr? e) (values (walk e in) #f)]
+      [(trap-expr? e) (values (walk e in) #f)]
+      [(if-expr? e)
+       (define in1 (walk (if-expr-test e) in))
+       (define-values (i2 r2) (branch (if-expr-then e) in1))
+       (define-values (i3 r3) (branch (if-expr-else e) in1))
+       (define out (cond [(and r2 r3) (intersect-keys i2 i3)]
+                         [r2 i2] [r3 i3] [else in1]))
+       (values out (or r2 r3))]
+      [(while-expr? e)
+       (walk (while-expr-test e) in)
+       (stmts (while-expr-body e) in)       ; IN[body] = IN[while]
+       (values in #t)]
+      [(begin-expr? e) (stmts (begin-expr-exprs e) in)]
+      [else (values (walk e in) #t)]))
+
+  (define (stmts es in)
+    (cond
+      [(null? es) (values in #t)]
+      [else
+       (define-values (i r) (stmt (car es) in))
+       (if r (stmts (cdr es) i) (values i #f))]))
+
+  (stmts exprs (for/hash ([k (in-list init-keys)]) (values k #t))))
