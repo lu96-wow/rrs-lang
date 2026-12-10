@@ -83,9 +83,9 @@
 ;; ---------------------------------------------------------------------------
 ;; 主干
 
-(define (compile-program forms0 [entry 'main] [params (default-image-params)])
+(define (compile-program forms0 [params (default-image-params)])
   (define analysis (analyze-program (link-runtime forms0)))
-  (define assembled (assemble-program analysis params entry))
+  (define assembled (assemble-program analysis params))
   (define bir (assembled-program-bir assembled))
   (define layout (assembled-program-layout assembled))
   ;; emit 重新 collect 一次，让 (image …) 常量拿到最终地址；
@@ -117,15 +117,17 @@
   (define graph (build-graph forms))
   (define layout-form (module-graph-layout graph))
   (define order (module-graph-order graph))
-  (define rt-entry-chain
-    (let ([chains
-           (append*
-            (for/list ([p (in-list order)])
-              (define form (hash-ref (module-graph-modules graph) p))
-              (define scan (scan-module form))
-              (for/list ([r (in-list (parse-bind-rt-entries (module-scan-rt-entries scan)))])
-                (append (path-list p) (list (raw-rt-entry-name r))))))])
-      (and (= 1 (length chains)) (car chains))))
+  (define rt-entry-chains
+    (append*
+     (for/list ([p (in-list order)])
+       (define form (hash-ref (module-graph-modules graph) p))
+       (define scan (scan-module form))
+       (for/list ([r (in-list (parse-bind-rt-entries (module-scan-rt-entries scan)))])
+         (append (path-list p) (list (raw-rt-entry-name r)))))))
+  (when (> (length rt-entry-chains) 1)
+    (error 'modules "exactly one bind-rt-entry is allowed per program; got ~a: ~a"
+           (length rt-entry-chains) rt-entry-chains))
+  (define rt-entry-chain (and (pair? rt-entry-chains) (car rt-entry-chains)))
   (define sigs (make-hash))
   (define modules
     (for/list ([path (in-list order)])
@@ -134,10 +136,6 @@
   (when (and (pair? bind-requests) (not layout-form))
     (error 'modules "layout-bind requires exactly one layout module"))
   (define rt-entries (append* (map module-analysis-rt-entries modules)))
-  (when (> (length rt-entries) 1)
-    (error 'modules "exactly one bind-rt-entry is allowed per program; got ~a: ~a"
-           (length rt-entries)
-           (map (lambda (e) (format "~a.~a" (rt-entry-path e) (rt-entry-name e))) rt-entries)))
   (define asm-modules (filter values (map module-analysis-asm modules)))
   (program-analysis graph layout-form
                     (filter values (map module-analysis-checked modules))
@@ -284,7 +282,7 @@
 ;; ---------------------------------------------------------------------------
 ;; assemble：BIR -> 布局（不含最终编码）
 
-(define (assemble-program analysis params entry)
+(define (assemble-program analysis params)
   (define bir0 (lower-program (program-analysis-checked analysis)
                               #:pinned (pinned-names analysis)))
   ;; 先给 asm 绑定的标量槽选 home 寄存器，再让 vasm 把对应 vreg 固定到同一寄存器。
@@ -315,12 +313,11 @@
                       #:extra-modules asm-order
                       #:rt-entry rt-entry-fn-key))
   (define sizes (measure-sections sections params (image-params-target params)))
-  (define module-order collect-order)
   (define layout0
     (and (program-analysis-layout-form analysis)
          (elaborate-layout (program-analysis-layout-form analysis)
                           #:sizes sizes
-                          #:module-order module-order
+                          #:module-order collect-order
                           #:pre-place '())))
   (define layout
     (and layout0
@@ -346,6 +343,6 @@
      (for/list ([stx (in-list (call-with-input-file path read-syntax-port))])
        (stx->datum stx)))))
 
-(define (compile-program-files paths [entry 'main])
+(define (compile-program-files paths)
   (define p (if (path? paths) (list paths) paths))
-  (compile-program (read-program-files p) entry))
+  (compile-program (read-program-files p)))

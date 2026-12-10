@@ -15,7 +15,7 @@
 
 (check-image-output!
  (lambda (img)
-   (define pc (compile-program-files (list app lib map-path) 'main))
+   (define pc (compile-program-files (list app lib map-path)))
    (call-with-output-file img #:exists 'replace
      (lambda (o)
        (write-bytes (program-compilation-image pc) o))))

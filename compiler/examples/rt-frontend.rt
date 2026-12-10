@@ -1,0 +1,10 @@
+(module frontend rt
+  ;; 只用于 --emit 前端产物查看：单 module、无 require/layout/boot。
+  (define (add (s64 x) (s64 y)) s64
+    (return (+ x y)))
+
+  (define (main) void
+    (let (((s64 i) 0))
+      (while (< i 3)
+        (set! i (add i 1)))
+      (return))))

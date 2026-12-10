@@ -50,7 +50,7 @@
    - boot.asm 只设置 `s7/s8/s9/s10/s11`，然后 `j rt-entry`。
 
 6. **兼容路径**：
-   - 没有 `(entry …)` 的程序仍走旧 `_start`；
+   - 没有 `(entry …)` 或 `bind-rt-entry` 的程序现在直接报错；
    - `examples/rt/*` 与新 e2e 已迁移到 asm entry；
    - 新路径由 `asm-boot` 与其余 QEMU e2e 覆盖。
 
@@ -58,6 +58,7 @@
 
 - `asm` module：`la` / `li` / `addi` / `add` / `j`；
 - 模块图把 asm 纳入顺序，但 asm 不参与 rt 初始化拓扑序；
+- asm text section 参与 `measure-sections`、layout 默认 placement 与显式 `place`；
 - `layout entry` 的地址从最终 link 表解析；
 - static boot data 只生成 arena/heap + 首帧，不含 module init。
 

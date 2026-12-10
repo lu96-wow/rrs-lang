@@ -2,7 +2,7 @@
 
 ;; rt 命令行：编译 .rt 文件并写出 flat 镜像
 ;;
-;;   racket compiler/driver/cli-rt.rkt -o hello.bin examples/rt/hello.rt [--entry main] [--qemu]
+;;   racket compiler/driver/cli-rt.rkt -o hello.bin examples/rt/hello.rt [--qemu]
 
 (provide main)
 
@@ -16,7 +16,6 @@
 
 (define (main args)
   (define out-path #f)
-  (define entry 'main)
   (define qemu? #f)
   (define emit 'emit)
   (define src
@@ -24,7 +23,6 @@
      #:program "rt"
      #:once-each
      [("-o" "--output") path "输出镜像" (set! out-path path)]
-     [("--entry") name "入口函数名" (set! entry (string->symbol name))]
      [("--qemu") "运行 qemu-system-riscv64" (set! qemu? #t)]
      [("--emit") stage "停在这一层并打印产物（read/parse/typecheck/lower/emit）"
       (set! emit (string->symbol stage))]
@@ -33,12 +31,10 @@
   (define src-path (car src))
   (define multi? (> (length src) 1))
   (define c (cond
-              [multi? (compile-program-files src entry)]
+              [multi? (compile-program-files src)]
               [(eq? emit 'emit)
-               (compile-rt-source (file->string src-path) (path->string src-path)
-                                  (default-image-params) entry)]
-              [else (compile-rt-until (file->string src-path) emit (path->string src-path)
-                                      (default-image-params) entry)]))
+               (compile-rt-source (file->string src-path) (path->string src-path))]
+              [else (compile-rt-until (file->string src-path) emit (path->string src-path))]))
   (define out (or out-path (path-add-extension src-path ".bin")))
   (if (not (eq? emit 'emit))
       (if multi?

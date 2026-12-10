@@ -51,7 +51,7 @@
     [_ form]))
 
 (define (compile-app app-form)
-  (compile-program (list lib (with-main-entry app-form) standard-layout) 'main))
+  (compile-program (list lib (with-main-entry app-form) standard-layout)))
 
 (define (call-names pc) (map key-name (main-calls pc)))
 
@@ -123,8 +123,7 @@
                                    (with-main-entry
                                     '(module app rt (require mid)
                                        (define-fun main () void (m:put-byte (bump 1)) (return))))
-                                   standard-layout)
-                             'main))
+                                   standard-layout)))
 (check-equal? (call-names pc6) '(inc put-byte))
 (check-eq? (car (main-calls pc6)) (key-of pc6 'lib 'inc))
 
@@ -133,16 +132,14 @@
            (lambda ()
              (compile-program (list lib mid
                                     '(module app rt (require mid)
-                                      (define-fun main () void (helper 1) (return))))
-                              'main)))
+                                      (define-fun main () void (helper 1) (return)))))))
 
 ;; all-from-out 的 re-export（app 通过 mid 用 lib 的 put-byte）
 (check-equal? (call-names (compile-program (list lib mid
                                                 (with-main-entry
                                                  '(module app rt (require (only-in mid put-byte))
                                                     (define-fun main () void (put-byte 1) (return))))
-                                                standard-layout)
-                                          'main))
+                                                standard-layout)))
               '(put-byte))
 
 ;; provide 未定义的名字 ⇒ 错误

@@ -48,7 +48,7 @@ refs/      本机资料（不入库）
 | layout | ✔ region / symbol / place、默认放置、layout-bind link、`(entry label-chain)`；✘ place 的 at/size/align |
 | asm | ✔ vasm 静态直线块、函数级 vreg、图着色；✔ `asm` module（扁平流 + label）；✔ 静态 boot data + asm entry |
 | 运行时库 | ✔ `rt` / `rt.mem` / `alloc`；✘ `rt.init` / `__init` / GC / syscall |
-| 测试 | ✔ 680 unit/integration/arch + 14 QEMU e2e |
+| 测试 | ✔ 681 unit/integration/arch + 14 QEMU e2e |
 
 ## 跑
 
@@ -62,7 +62,7 @@ racket compiler/driver/cli-rt.rkt -o app.bin \
   examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
 
 # 停在某一层看产物
-racket compiler/driver/cli-rt.rkt --emit lower examples/rt/hello.rt
+racket compiler/driver/cli-rt.rkt --emit lower compiler/examples/rt-frontend.rt
 
 # scheme 前端：展开 / core-expr
 racket compiler/driver/cli.rkt compiler/examples/demo.scm --expand --datum

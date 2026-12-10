@@ -28,6 +28,8 @@
 (define (errorf fmt . args) (apply error 'rt-emit fmt args))
 
 (struct image-params (code-base data-base bss-base bss-size heap-size target) #:transparent)
+;; bss-size 现在作为静态 boot arena 大小，heap-size 作为 boot heap 大小；
+;; 两者都由 (d boot) data 生成（名字待后续 API 整理）。
 
 (define (default-image-params)
   (image-params #x80000000    ; text
@@ -220,9 +222,11 @@
      (list 'value 8 (append (bir-code-label rt-entry-code) '(layout)))
      (list 'value 8 0)
      (list 'fill (- arena-size 64 frame-size) 0)
+     (cons 'label '(d arena-end))
 
      (cons 'label '(d heap)) (list 'align 16)
-     (list 'fill heap-size 0)))
+     (list 'fill heap-size 0)
+     (cons 'label '(d heap-end))))
   (make-data-b-section (list '(d boot) 'data) head items))
 
 (define (module-sections p codes globals by-sym desc-of has-image? image)

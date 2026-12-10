@@ -141,6 +141,11 @@
       (unless (hash-has-key? local name)
         (err "asm provides undefined label ~a" name))
       name))
+  (define seen-provide (make-hash))
+  (for ([name (in-list provided)])
+    (when (hash-has-key? seen-provide name)
+      (err "duplicate asm provide ~a" name))
+    (hash-set! seen-provide name #t))
   (define exports
     (for/hash ([name (in-list provided)])
       (values name (hash-ref local name))))

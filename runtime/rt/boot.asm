@@ -6,13 +6,9 @@
   (la   s7  (d arena))
   (addi s11 s7 64)
 
-  (li   t0  #x4000)
-  (add  t1  s7 t0)
-  (addi s8  t1 0)
+  (la   s8  (d arena-end))
 
   (la   s10 (d heap))
-  (li   t0  #x4000)
-  (add  t1  s10 t0)
-  (addi s9  t1 0)
+  (la   s9  (d heap-end))
 
   (j rt-entry))

@@ -48,3 +48,14 @@ label 规则：
 ```
 
 `rt-entry` 是编译器注入的别名，指向全程序唯一的 `bind-rt-entry`。
+
+
+## 与 layout 的关系
+
+asm module 产生的 text section 和 label 是 layout 的正式输入：
+
+- section 进入 `measure-sections`，有真实大小；
+- module path 进入 layout 默认 placement 顺序；
+- 可以在 layout 里显式 `(place <asm-path> text <region>)`；
+- label chain 可以通过 `(entry …)` 成为镜像入口；
+- 入口地址在最终 link 表里解析，不是 text 基址。

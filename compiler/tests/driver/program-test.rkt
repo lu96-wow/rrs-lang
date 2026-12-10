@@ -15,7 +15,7 @@
 (define-runtime-path lib "../../../examples/rt/lib.rt")
 (define-runtime-path map-path "../../../examples/rt/uart-map.rt")
 
-(define pc (compile-program-files (list app lib map-path) 'main))
+(define pc (compile-program-files (list app lib map-path)))
 
 ;; 依赖图：runtime 最先，provider 先于 dependent（MO5）
 (check-equal? (module-graph-order (program-compilation-graph pc)) '(rt.mem rt rt.boot lib app))
@@ -100,6 +100,8 @@
 (check-true (and (memq 'boot (module-graph-order (program-compilation-graph apc))) #t))
 (define alink (findf (lambda (x) (and (pair? x) (eq? (car x) 'link))) (cdr (program-compilation-build apc))))
 (check-true (and (member '(boot start) (map cadr (filter (lambda (e) (and (pair? e) (eq? (car e) 'symbol))) (cdr alink)))) #t))
+;; asm section 也进入 layout（默认 placement 或显式 place）
+(check-not-false (layout-section (program-compilation-layout apc) '(boot) 'text))
 (check-true (> (bytes-length (program-compilation-image apc)) 0))
 
 ;; layout (entry label-chain)：入口地址来自最终 link 表，不是 text 基址
@@ -170,7 +172,7 @@
 ;; 缺 layout 时 (layout-addr …) 要报错
 (check-exn exn:fail?
            (lambda ()
-             (compile-program-files (list app lib) 'main)))
+             (compile-program-files (list app lib))))
 
 ;; 循环 require 报错
 (check-exn exn:fail?
@@ -197,7 +199,7 @@
 
 (define-runtime-path bind-map "../../../examples/rt/uart-bind-map.rt")
 (define-runtime-path bind-app "../../../examples/rt/uart-bind.rt")
-(define bpc (compile-program-files (list bind-app bind-map) 'main))
+(define bpc (compile-program-files (list bind-app bind-map)))
 (define blayout (program-compilation-layout bpc))
 
 ;; bind 记录：module-symbol 是 (uart-bind uart)，目标是 mmio 符号
