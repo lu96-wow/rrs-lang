@@ -80,6 +80,22 @@ SRC
 (check-true (define-var-expr? (car (begin-expr-exprs let-begin))))
 (check-equal? (length (begin-expr-exprs let-begin)) 3)  ; define-var, while, if
 
+;; when 是核心形式；if 必须显式 else
+(define when-m
+  (parse-src "(module m rt (define-fun f ((bool c)) unit (when c (return)) (return)))"))
+(define when-fn (car (filter define-fun-expr? (rt-module-defs when-m))))
+(define when-body (begin-expr-exprs (define-fun-expr-body when-fn)))
+(check-true (when-expr? (car when-body)))
+(check-equal? (length (when-expr-body (car when-body))) 1)
+
+;; 错误：if 缺省 else
+(check-exn exn:fail?
+           (lambda () (parse-src "(module m rt (define-fun f ((bool c)) unit (if c (return)) (return)))")))
+
+;; 错误：when 至少要有一个 body
+(check-exn exn:fail?
+           (lambda () (parse-src "(module m rt (define-fun f ((bool c)) unit (when c) (return)))")))
+
 ;; 错误：未绑定标识符
 (check-exn exn:fail?
            (lambda () (parse-src "(module m rt (define-fun f () unit (return nope)))")))

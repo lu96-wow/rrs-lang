@@ -86,6 +86,11 @@
 (check-exn (lambda (e) (syntax-exn? e))
            (lambda () (compile "(module m scheme (define x nope))")))
 
+;; `if` requires an else branch (Racket alignment); `when` is a prelude macro.
+(check-exn (lambda (e) (syntax-exn? e))
+           (lambda () (compile "(module m scheme (define x (if #t 1)))")))
+(check-not-false (compile "(module m scheme (define x (when #t 1)))"))
+
 ;; Nested modules are rejected.
 (check-exn (lambda (e) (syntax-exn? e))
            (lambda () (compile "(module m scheme (module n scheme 1))")))

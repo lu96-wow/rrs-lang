@@ -38,7 +38,8 @@
 (struct define-var-expr  (type key init))            ; init 可为 #f
 (struct define-fun-expr  (key formals ret body))     ; formals = (listof (τ key))
 (struct assign-expr      (type key rhs))             ; set!
-(struct if-expr          (type test then else))      ; else 缺省为 unit 常量
+(struct if-expr          (type test then else))
+(struct when-expr        (type test body))            ; 单分支；body 是块，结果恒为 unit
 (struct while-expr       (type test body))
 (struct return-expr      (type value))               ; value 可为 #f（unit 函数）
 (struct begin-expr       (type exprs))               ; 块：前导 define-var 构成定义区
@@ -81,7 +82,8 @@
 | `#t`/`#f` | `bool` |
 | `var-ref` | 绑定处声明的类型 |
 | `assign` | `rhs` 类型必须等于 `key` 声明类型；结果 `unit` |
-| `if` | `test : bool`；`type = join(then, else)`；`else` 缺省为 `unit` |
+| `if` | `test : bool`；`type = join(then, else)`；两分支类型必须一致 |
+| `when` | `test : bool`；`body` 是块，任意类型；结果 `unit` |
 | `while` | `test : bool`；`body` 任意；结果 `unit` |
 | `return` | 有值：类型必须等于 `define-fun` 的返回类型；无值：返回类型必须是 `unit` |
 | `begin` | 非末项任意（丢弃）；结果 = 末项类型 |

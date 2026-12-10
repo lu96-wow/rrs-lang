@@ -45,6 +45,27 @@
 (check-exn exn:fail?
            (lambda () (check-src "(module m rt (define-fun f () unit (return 1)))")))
 
+;; when 是 unit；body 独立检查，不会把 + 和字面量统一成 unit
+(check-equal?
+ (let* ([m (check-src "(module m rt (define-fun f ((bool c)) unit (when c (+ 1 2))))")]
+        [w (car (begin-expr-exprs (define-fun-expr-body (car (rt-module-defs m)))))])
+   (list (int-type-name (expr-type w))
+         (int-type-name (expr-type (car (when-expr-body w))))))
+ '("unit" "s64"))
+
+;; if 不再允许省略 else
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt (define-fun f ((bool c)) s64 (if c 1) (return 0)))")))
+
+;; 显式 if 两支类型必须一致：unit 不吸收非 unit
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((bool c) (s64 x)) s64
+                 (if c 1 (set! (s64 x) 2))
+                 (return x)))")))
+
 ;; if 两支 join；各自返回 different 类型
 (check-equal?
  (let* ([m (check-src "(module m rt (define-fun f ((bool c)) s64 (return (if c 1 2))))")]
@@ -126,6 +147,14 @@
      (while c (set! (s64 y) 1))
      (return y)))"))
 
+;; 定值：when 只在 true 分支赋值，之后不成立
+(check-exn exn:fail?
+           (lambda ()
+             (check-src "(module m rt
+               (define-fun f ((bool c)) s64
+                 (define-var (s64 x))
+                 (when c (set! (s64 x) 1))
+                 (return x)))")))
 ;; 定值：if 两支都赋值才行
 (check-not-false
  (check-src "(module m rt
@@ -133,13 +162,6 @@
      (define-var (s64 x))
      (if c (set! (s64 x) 1) (set! (s64 x) 2))
      (return x)))"))
-(check-exn exn:fail?
-           (lambda ()
-             (check-src "(module m rt
-               (define-fun f ((bool c)) s64
-                 (define-var (s64 x))
-                 (if c (set! (s64 x) 1) 0)
-                 (return x)))")))
 
 ;; 全局变量不进定值检查
 (check-not-false

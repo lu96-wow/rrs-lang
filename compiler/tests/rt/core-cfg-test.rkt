@@ -38,6 +38,24 @@
              (core-check!
               (flow-src "(module m rt (define-fun f ((bool c)) s64 (while c (return 1))))"))))
 
+;; when 只在 true 分支赋值 → x 可能未初始化
+(check-exn exn:fail?
+           (lambda ()
+             (core-check!
+              (flow-src "(module m rt
+                (define-fun f ((bool c)) s64
+                  (define-var (s64 x))
+                  (when c (set! (s64 x) 1))
+                  (return x)))"))))
+
+;; when 之后显式 return：所有路径返回
+(check-not-false
+ (core-check!
+  (flow-src "(module m rt
+    (define-fun f ((bool c)) s64
+      (when c (return 1))
+      (return 2)))")))
+
 ;; 手工构造：读取未初始化的局部
 (let* ([k (make-key 'x)]
        [b0 (f-block 0 (list (f-define k (int-type-by-name 's64) #f))

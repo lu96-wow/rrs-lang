@@ -112,11 +112,13 @@
 
 ### 3.2 控制与定值
 
+- `if`：`(if cond then else)`，三支必需；`type = join(then, else)`，两支类型必须一致。else-less 请用 `when`。
+- `when`：`(when cond body ...+)`，核心形式，不是宏；body 是块（至少一个 body），结果恒为 `unit`。
 - `while`：`(while cond body ...)`，`cond` 必须是 `bool`。
-- `return`：从**最内层 `define-fun`** 返回；`if`/`begin`/`while` 不捕获它。
+- `return`：从**最内层 `define-fun`** 返回；`if`/`when`/`begin`/`while` 不捕获它。
 - `trap`：不可恢复错误，类型 `never`；实现见 `04 §7.5`。
 - 定值检查：任何变量在读取前，必须在所有控制流路径上已由 `init` 或 `set!` 初始化。
-- `unit` 是无值类型（`set!`/`while`/`memcpy` 等语句类原语的结果）：不能存储、不能作操作数。
+- `unit` 是无值类型（`when`/`set!`/`while`/`memcpy` 等语句类形式的结果）：不能存储、不能作操作数。
 - `never` 吸收：`join(τ, never) = τ`；`begin` 的非末项为 `never` 时其后不可达但仍须类型正确；函数体为 `never` 时与声明返回类型无关。
 
 ---

@@ -240,13 +240,16 @@
   (case head
     [(if)
      (match form
-       [(list 'if c t) (if-expr #f (parse-expr types funs globals scopes c fun-ret)
-                                (parse-expr types funs globals scopes t fun-ret)
-                                (unit-expr #f))]
        [(list 'if c t e) (if-expr #f (parse-expr types funs globals scopes c fun-ret)
                                   (parse-expr types funs globals scopes t fun-ret)
                                   (parse-expr types funs globals scopes e fun-ret))]
-       [_ (errorf "bad if: ~a" form)])]
+       [_ (errorf "if expects (if test then else); use when for a single branch: ~a" form)])]
+    [(when)
+     (match form
+       [(list 'when c body body* ...)
+        (when-expr #f (parse-expr types funs globals scopes c fun-ret)
+                   (parse-block types funs globals scopes (cons body body*) fun-ret))]
+       [_ (errorf "when expects (when test body ...): ~a" form)])]
     [(while)
      (match form
        [(list 'while c body ...)

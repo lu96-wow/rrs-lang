@@ -247,7 +247,7 @@ if  begin  lambda  set!
 | `#%top` | `(#%top . id)` | 未绑定引用；模块体内报错 |
 | `quote` | `(quote d)` | 常量；`d` 不展开 |
 | `quote-syntax` | `(quote-syntax s)` | 捕获 `s` 当前 scope，不展开；仅 phase 1 |
-| `if` | `(if test then [else])` | else 缺省为 `#%datum . #f` |
+| `if` | `(if test then else)` | 三支必需；单分支用 `when`/`unless`（prelude 宏，不是 core form） |
 | `begin` | `(begin expr ...)` | 顺序展开；空 `begin` 仅定义上下文 |
 | `lambda` | `(lambda (id ...) expr ...)` | 新建 local scope 加于 formals 与 body；v1 formals 为 proper identifier list，body 内无 define |
 | `set!` | `(set! id expr)` | `id` 必须解析到 variable |
@@ -283,7 +283,7 @@ form := (#%define-values (id) expr) | (#%define-syntaxes (id ...) expr)
 ;; id 是模块级 key（module symbol）或局部 key。
 expr := (#%app expr expr ...) | (#%datum . d) | (#%top . id)
       | (quote d) | (quote-syntax s)
-      | (if expr expr [expr]) | (begin expr ...) | (lambda (id ...) expr ...)
+      | (if expr expr expr) | (begin expr ...) | (lambda (id ...) expr ...)
       | (set! id expr) | id
 ```
 

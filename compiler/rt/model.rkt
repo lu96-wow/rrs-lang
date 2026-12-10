@@ -3,7 +3,7 @@
 ;; rt 的 core-expr（08 §2）
 ;;
 ;; 类型 / key / 槽与帧布局已经拆到 common/（14 §6 阶段 2）；这里只留
-;; rt-module 与 17 个 core-expr 节点，并把 common 的三块重导出，方便 rt/ 内部使用。
+;; rt-module 与全部 core-expr 节点，并把 common 的三块重导出，方便 rt/ 内部使用。
 
 (provide (all-from-out "../common/api.rkt")
          (all-from-out "../common/api.rkt")
@@ -13,6 +13,7 @@
          (struct-out define-fun-expr)
          (struct-out assign-expr)
          (struct-out if-expr)
+         (struct-out when-expr)
          (struct-out while-expr)
          (struct-out return-expr)
          (struct-out begin-expr)
@@ -47,6 +48,7 @@
 (struct define-fun-expr (type key formals ret body) #:transparent)
 (struct assign-expr (type target rhs) #:transparent)
 (struct if-expr (type test then else) #:transparent)
+(struct when-expr (type test body) #:transparent)   ; body : (listof expr)，块
 (struct while-expr (type test body) #:transparent)
 (struct return-expr (type value) #:transparent)
 (struct begin-expr (type exprs) #:transparent)
@@ -66,6 +68,7 @@
     [(define-fun-expr? e) (define-fun-expr-type e)]
     [(assign-expr? e) (assign-expr-type e)]
     [(if-expr? e) (if-expr-type e)]
+    [(when-expr? e) (when-expr-type e)]
     [(while-expr? e) (while-expr-type e)]
     [(return-expr? e) (return-expr-type e)]
     [(begin-expr? e) (begin-expr-type e)]
@@ -86,6 +89,7 @@
     [(define-fun-expr? e) (struct-copy define-fun-expr e [type t])]
     [(assign-expr? e) (struct-copy assign-expr e [type t])]
     [(if-expr? e) (struct-copy if-expr e [type t])]
+    [(when-expr? e) (struct-copy when-expr e [type t])]
     [(while-expr? e) (struct-copy while-expr e [type t])]
     [(return-expr? e) (struct-copy return-expr e [type t])]
     [(begin-expr? e) (struct-copy begin-expr e [type t])]

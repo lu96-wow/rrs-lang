@@ -301,16 +301,9 @@
 
 (define (expand-if s ctx)
   (define els (syntax-list-elements s))
-  (unless (and els (or (= (length els) 3) (= (length els) 4)))
-    (raise-syntax-error 'if "expected (if test then [else])" s))
+  (unless (and els (= (length els) 4))
+    (raise-syntax-error 'if "expected (if test then else); use when/unless for a single branch" s))
   (match els
-    [(list _ test then)
-     (make-form-syntax 'if (stx-srcloc s) (stx-scopes s)
-                (list (expand test ctx)
-                      (expand then ctx)
-                      (make-dotted-form '#%datum
-                                   (make-atom-syntax #f (stx-srcloc s) (stx-scopes s))
-                                   (stx-srcloc s) (stx-scopes s))))]
     [(list _ test then else)
      (make-form-syntax 'if (stx-srcloc s) (stx-scopes s)
                 (list (expand test ctx) (expand then ctx) (expand else ctx)))]))

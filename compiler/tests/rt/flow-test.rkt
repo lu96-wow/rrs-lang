@@ -36,6 +36,15 @@
 (check-true (ormap (lambda (b) (f-branch? (f-block-term b))) (flow-code-blocks f2)))
 (check-equal? (length (filter (lambda (b) (f-return? (f-block-term b))) (flow-code-blocks f2))) 2)
 
+;; when：入口 branch / body / exit；body 结束后跳 exit。
+(define f-when (flow-src "(module m rt
+  (define-fun f ((bool c) (s64 x)) s64
+    (when c (set! (s64 x) 1))
+    (return x)))"))
+(check-equal? (length (flow-code-blocks f-when)) 3)
+(check-true (ormap (lambda (b) (f-branch? (f-block-term b))) (flow-code-blocks f-when)))
+(check-true (ormap (lambda (b) (f-jump? (f-block-term b))) (flow-code-blocks f-when)))
+
 (define f3 (flow-src "(module m rt
   (define-fun f ((s64 n)) s64
     (let (((s64 i) 0))

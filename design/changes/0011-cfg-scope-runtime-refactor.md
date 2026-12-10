@@ -108,6 +108,7 @@ compiler/rt/core-cfg.rkt       ; core-expr -> core CFG + 高层分析
 - `begin` / `let` / `letrec`：顺序展开；定义分配槽但不产生运行期指令。
 - `if`：`branch` 到 then/else，两个分支汇合到 join。
 - `if` 在值位置：两个分支把结果写入同一个临时 key，再 jump join。
+- `when`：单分支；`branch` 到 body/exit，body 末尾 jump exit，不需要 join 临时量。
 - `while`：head、body、exit 三个块；body 末尾回边到 head。
 - `return` / `trap`：终止块，无后继。
 - `call` / `prim`：简单语句；操作数先求值到临时 key（这一步等价于 ANF）。

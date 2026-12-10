@@ -150,6 +150,10 @@
      (define then (check-expr ctx (if-expr-then e)))
      (define else (check-expr ctx (if-expr-else e)))
      (if-expr (join ctx (expr-type then) (expr-type else) "if branches") test then else)]
+    [(when-expr? e)
+     (define test (check-expr ctx (when-expr-test e)))
+     (expect! ctx (expr-type test) type-bool? "when test")
+     (when-expr unit-type test (check-stmts ctx (when-expr-body e)))]
     [(while-expr? e)
      (define test (check-expr ctx (while-expr-test e)))
      (expect! ctx (expr-type test) type-bool? "while test")
@@ -214,12 +218,13 @@
   (cond
     [(type-never? ra) rb]
     [(type-never? rb) ra]
+    [(type-equal? ra rb) ra]
+    ;; IntVar 只表示整数类型，不能与 unit 统一；显式 if 的两支必须是同一类型。
+    [(type-unit? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
+    [(type-unit? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [(and (ivar? ra) (ivar? rb)) (unify! ctx ra rb what)]
     [(ivar? ra) (unify! ctx ra rb what)]
     [(ivar? rb) (unify! ctx rb ra what)]
-    [(type-equal? ra rb) ra]
-    [(type-unit? ra) ra]
-    [(type-unit? rb) rb]
     [else (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]))
 
 (define (check-lvalue ctx e)

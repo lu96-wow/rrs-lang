@@ -208,6 +208,7 @@
     [(define-var-expr? e) (flow-define b e)]
     [(assign-expr? e) (flow-assign b e)]
     [(if-expr? e) (flow-if b e)]
+    [(when-expr? e) (flow-when b e)]
     [(while-expr? e) (flow-while b e)]
     [(begin-expr? e) (flow-exprs b (begin-expr-exprs e))]
     [(return-expr? e) (flow-return b e)]
@@ -280,6 +281,19 @@
 
   (start-block! b join-id)
   result)
+
+(define (flow-when b e)
+  (define test (flow-expr b (when-expr-test e)))
+  (define body-id (new-id! b))
+  (define exit-id (new-id! b))
+  (terminate! b (f-branch test body-id exit-id))
+
+  (start-block! b body-id)
+  (flow-exprs b (when-expr-body e))
+  (unless (fb-term b) (terminate! b (f-jump exit-id)))
+
+  (start-block! b exit-id)
+  (f-unit))
 
 (define (flow-while b e)
   (define head-id (new-id! b))
