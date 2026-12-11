@@ -6,10 +6,12 @@
 (provide (all-from-out "../common/api.rkt")
          (all-from-out "bir-cfg.rkt")
          (all-from-out "slot-regs.rkt")
+         (all-from-out "verify.rkt")
          lower-module
          lower-program)
 
 (require "../common/api.rkt"
          "bir-cfg.rkt"
          "slot-regs.rkt"
+         "verify.rkt"
          "lower-rt.rkt")

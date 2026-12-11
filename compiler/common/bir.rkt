@@ -32,10 +32,11 @@
 (struct bir-global (label type init) #:transparent)
 
 ;; params = (list slot)，与 formals 一一对应（顺序即 C8 的参数槽）
+;; ret    = 函数返回类型（type struct）；void/never 不占值槽
 ;; blocks = (listof bir-block)，entry 是入口 block label。
 ;; term 为 i-jump / i-brz / i-brnz / i-ret / i-tailcall / i-trap，或 #f（fallthrough）。
 ;; regs = hash slot -> preg，或 #f：槽的寄存器 home（BIR 级槽分配）。
-(struct bir-code (label sym params layout entry blocks regs) #:transparent)
+(struct bir-code (label sym params ret layout entry blocks regs) #:transparent)
 (struct bir-block (label instrs term) #:transparent)
 
 ;; 兼容层：backend/测试仍可把 blocks 展平成带 label 的指令列。

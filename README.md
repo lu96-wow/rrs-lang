@@ -48,7 +48,7 @@ refs/      本机资料（不入库）
 | layout | ✔ region / symbol / place、默认放置、layout-bind link、`(entry label-chain)`；✘ place 的 at/size/align |
 | asm | ✔ vasm 静态直线块、函数级 vreg、图着色；✔ `asm` module（扁平流 + label）；✔ 静态 boot data + asm entry |
 | 运行时库 | ✔ `rt` / `rt.mem` / `alloc`；✘ `rt.init` / `__init` / GC / syscall |
-| 测试 | ✔ 695 unit/integration/arch + 15 QEMU e2e |
+| 测试 | ✔ 703 unit/integration/arch + 15 QEMU e2e |
 
 ## 跑
 

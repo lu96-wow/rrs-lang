@@ -285,6 +285,8 @@
 (define (assemble-program analysis params)
   (define bir0 (lower-program (program-analysis-checked analysis)
                               #:pinned (pinned-names analysis)))
+  ;; lower 后立即校验 BIR 的类型/宽度自洽；RA 只改变 home/spill，不改变类型。
+  (verify-module bir0)
   ;; 先给 asm 绑定的标量槽选 home 寄存器，再让 vasm 把对应 vreg 固定到同一寄存器。
   (define bir1 (assign-slot-registers bir0))
   (define bir (elaborate-vasm bir1

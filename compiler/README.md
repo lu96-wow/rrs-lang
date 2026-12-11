@@ -37,7 +37,7 @@ text --reader--> syntax --expander--> syntax --parse--> core-expr
 | `asm/` | asm module：扁平指令流、label 解析、静态 boot entry |
 | `modules/` | module graph、provide/require、signature、layout-bind、bind-rt-entry |
 | `layout/` | region/symbol/place、link、layout datum |
-| `bir/` | BIR、BIR CFG、全函数槽寄存器分配 |
+| `bir/` | BIR、BIR CFG、BIR 类型/宽度校验、全函数槽寄存器分配 |
 | `vasm/` | asm 校验/liveness/图着色（与 BIR RA 共用 `common/graph.rkt`） |
 | `tests/` | 全部测试入口 `compiler/tests/run.rkt` |
 

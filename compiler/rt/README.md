@@ -50,7 +50,7 @@ BIR + 已分配 asm
 | typecheck | ✔ IntVar、join、return/调用/字段/下标；定值交给 core CFG |
 | flow / core CFG | ✔ ANF、结构校验、可达性、定值、全路径返回、尾位置、`never` 传播、tailcall 类型 |
 | lower → BIR | ✔ 显式 blocks；参数/局部/临时槽；全局 init；尾调用 |
-| 全函数 RA | ✔ 64 位字槽（b64/s64/ptr/lambda-ptr）非取址槽/参数；s0/s1/a1–a7/t4/t5；call spill/reload |
+| 全函数 RA | ✔ 所有 raw 标量/ptr/lambda-ptr/bool 非取址槽/参数；home canonical；s0/s1/a1–a7/t4/t5；call spill/reload |
 | BIR CFG | ✔ block/目标/fallthrough 校验、可达性 |
 | vasm | ✔ 静态直线块、函数级 vreg、图着色、`fixed-reg` |
 | 模块系统 | ✔ graph / provide / require / signature / layout-bind |
@@ -123,7 +123,7 @@ racket compiler/tests/run.rkt -j 8 e2e
 | P4 | flat 镜像；无 ELF / `.map` | `backend/emit.rkt` |
 | P5 | 除零/`INT_MIN/-1` 检查 → `(rt trap)` | `backend/emit.rkt` |
 | P6 | 帧槽按类型真实宽度；类型感知 load/store | `backend/emit.rkt` |
-| P7 | BIR 寄存器分配只覆盖 64 位字槽；窄槽/value/聚合/取址槽留在帧内 | `bir/slot-regs.rkt` |
+| P7 | BIR 寄存器分配覆盖所有 raw 标量；value/聚合/取址槽留在帧内 | `bir/slot-regs.rkt` |
 | P8 | 着色失败 = 整个 live range 留内存；call 点用 spill/reload | `bir/slot-regs.rkt` |
 | P9 | `alloc` 在 `runtime/alloc/`；仅 bump，不检查 `lim`，无慢路径/GC | `runtime/alloc/alloc.rt` |
 | P10 | `call` 结果留在 `a0`，由 `i-call` 的 `dst` 接收 | `bir/lower-rt.rkt` |

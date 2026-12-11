@@ -60,6 +60,29 @@
 (check-true (hash? regs3))
 (check-false (member 'x8 (hash-values regs3)))   ; asm 直接用了 s0，x8 不再作为 home
 
+;; `in` 只读，不能和 home 共用寄存器：asm 可以写 vreg，但不能破坏 rt 槽。
+(let* ([b4 (pipeline "(module m rt
+  (define-fun f ((s64 x)) s64
+    (let (((s64 y) 65))
+      (asm (bind ((in y a)))
+           (effects)
+           (add a a x))
+      (return y))))")]
+       [c4 (car (bir-module-codes b4))]
+       [regs4 (bir-code-regs c4)]
+       [ys (findf (lambda (s) (eq? (slot-name s) 'y))
+                  (frame-layout-slots (bir-code-layout c4)))]
+       [home (and regs4 (hash-ref regs4 ys #f))]
+       [b4e (elaborate-vasm b4
+                            #:effects vasm-instr-effects
+                            #:native vasm-instr->native
+                            #:normalize-preg normalize-physical-register)]
+       [asm4 (findf i-asm? (bir-code-instrs (car (bir-module-codes b4e))))]
+       [inbind (findf (lambda (b) (eq? (cadr b) 'in)) (i-asm-bind asm4))])
+  (check-true (symbol? home))
+  (check-not-false inbind)
+  (check-false (equal? (car inbind) home)))
+
 ;; 全函数 RA：非 asm 的标量槽也分配；跨 call 的已分配槽插入 spill/reload。
 (define bc (pipeline "(module m rt
   (define-fun g ((s64 z)) s64 (return z))

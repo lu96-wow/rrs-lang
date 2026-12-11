@@ -23,7 +23,7 @@
          (only-in "../syntax/api.rkt" read-syntax-string expand-module stx->datum)
          (only-in "../scheme/api.rkt" parse-module static-expand make-static-env)
          (only-in "../rt/api.rkt" parse-rt-program typecheck-module)
-         (only-in "../bir/api.rkt" lower-module))
+         (only-in "../bir/api.rkt" lower-module verify-module))
 
 (struct stage (name requires provides run doc) #:transparent)
 (struct flow-error exn:fail (stage) #:transparent)
@@ -50,7 +50,7 @@
           (lambda (ctx) (hash-set ctx 'checked (typecheck-module (get ctx 'module))))
           "类型检查与局部定值（08 §3）")
    (stage 'lower '(checked) '(bir)
-          (lambda (ctx) (hash-set ctx 'bir (lower-module (get ctx 'checked))))
+          (lambda (ctx) (hash-set ctx 'bir (verify-module (lower-module (get ctx 'checked)))))
           "core-expr → BIR + 槽/帧定稿（08 §4–§6）")))
 
 ;; ---------------------------------------------------------------------------

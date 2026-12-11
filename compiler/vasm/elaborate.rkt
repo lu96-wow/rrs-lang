@@ -99,8 +99,12 @@
          [i (in-list (bir-block-instrs b))]
          #:when (i-asm? i))
     (for ([bind (in-list (i-asm-bind i))])
-      (match-define (list v _mode source _type) bind)
-      (define preg (and (slot? source) (hash-ref slot-regs source #f)))
+      (match-define (list v mode source _type) bind)
+      ;; `in` 只读：asm 可以写这个 vreg，但不能让它和 home 共用寄存器，
+      ;; 否则会破坏 home 里保存的 rt 值。只有 out/inout 可以 coalesce。
+      (define preg (and (memq mode '(out inout))
+                        (slot? source)
+                        (hash-ref slot-regs source #f)))
       (when preg
         (define old (hash-ref m v #f))
         (cond

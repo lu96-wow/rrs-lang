@@ -188,7 +188,7 @@ raw 区 = 标量/ptr/bool/聚合，按各自 size/align 依次放置
 
 ```
 bir-module := (module globals code ...)
-code       := (code sym params layout fsize blocks)
+code       := (code sym params ret layout fsize blocks)
 blocks     := (label: instr ...) ...
 operand    := slot | imm | global-sym | code-sym | label
 ;; global-sym 是 module-symbol struct；模块级函数的 code-sym 是 module-symbol；

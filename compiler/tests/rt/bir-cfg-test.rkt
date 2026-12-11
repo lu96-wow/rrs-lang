@@ -37,12 +37,12 @@
        [b0 (bir-block 0 '() (i-jump 1))]
        [b1 (bir-block 1 '() ret)]
        [b2 (bir-block 2 '() ret)]
-       [code (bir-code '(m f) (make-key 'f) '() (empty-frame-layout) 0 (list b0 b1 b2) #f)])
+       [code (bir-code '(m f) (make-key 'f) '() void-type (empty-frame-layout) 0 (list b0 b1 b2) #f)])
   (check-equal? (bir-unreachable code) '(2))
   (check-not-false (bir-check! code)))
 
 (let* ([b0 (bir-block 0 '() (i-jump 99))]
-       [code (bir-code '(m f) (make-key 'f) '() (empty-frame-layout) 0 (list b0) #f)])
+       [code (bir-code '(m f) (make-key 'f) '() void-type (empty-frame-layout) 0 (list b0) #f)])
   (check-exn exn:fail? (lambda () (bir-check! code))))
 
 (printf "bir-cfg-test: ok\n")

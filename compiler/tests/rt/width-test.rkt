@@ -59,8 +59,7 @@
   (check-equal? (bir-global-type g) (int-type-by-name 'b8))
   (check-equal? (bir-global-type h) (int-type-by-name 's64)))
 
-;; 只有 64 位标量/ptr/lambda-ptr 进入 BIR 槽寄存器分配；
-;; b8 槽必须留在内存，由类型感知 load/store 扩展/截断。
+;; 所有 raw 标量槽都进入 BIR 槽寄存器分配；窄槽的 home 保存 canonical 64 位值。
 (let* ([b (lower-src "(module m rt
   (define-fun f ((b8 a)) s64
     (return (zext s64 a))))")]
@@ -69,6 +68,7 @@
        [regs (bir-code-regs f)]
        [a (slot-of (bir-code-layout f) 'a)])
   (check-true (hash? regs))
-  (check-false (hash-has-key? regs a)))
+  (check-true (hash-has-key? regs a))
+  (check-equal? (slot-type a) (int-type-by-name 'b8)))
 
 (printf "width-test: ok\n")

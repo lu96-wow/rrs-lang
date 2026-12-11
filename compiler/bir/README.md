@@ -7,6 +7,7 @@
 | `common/bir.rkt` | BIR 结构体：显式 `bir-block`、`i-spill` / `i-reload`、`bir-code.regs` |
 | `lower-rt.rkt` | rt：flow-core → BIR blocks（不可达块先裁剪，不再回到 core-expr）；参数/局部/临时槽、全局 init、尾调用 |
 | `bir-cfg.rkt` | block/目标/fallthrough 校验、successors、可达性/不可达 |
+| `verify.rkt` | BIR 类型/宽度校验：slot/global/call/asm 的宽度与类型一致性 |
 | `slot-regs.rkt` | **全函数槽寄存器分配**：CFG liveness、干涉图、图着色（`common/graph.rkt`）、call spill/reload |
 | `api.rkt` | `lower-module` / `lower-program` / BIR CFG / `assign-slot-registers` |
 
@@ -14,9 +15,9 @@
 
 `slot-regs.rkt` 不是“asm 专用优化”，而是普通的全函数 BIR RA：
 
-- 候选：`b64/s64/ptr/lambda-ptr` 的 raw、非取址槽，包括局部、临时、参数；
-- 排除：`value` 槽、聚合、`b8/b16/b32/bool` 等窄槽、被 `get-addr` 取址的槽；
-  窄槽留在帧内，由 backend 的类型感知 load/store 扩展/截断；
+- 候选：所有 raw 标量/ptr/lambda-ptr/bool、非取址槽，包括局部、临时、参数；
+- 排除：`value` 槽、聚合、被 `get-addr` 取址的槽；
+  home 保存该类型的 64 位 canonical 值；内存路径由 backend 类型感知 load/store 扩展/截断；
 - 可分配寄存器：`s0/s1/a1–a7/t4/t5`；
 - 跨 call 的已分配槽：`i-spill` 前、`i-reload` 后；
 - 参数：backend prologue 从帧槽装入 home；

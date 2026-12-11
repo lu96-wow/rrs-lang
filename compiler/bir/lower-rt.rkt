@@ -129,6 +129,7 @@
   (define blocks (lower-flow-code ctx fc))
   (bir-code (chain (rt-module-path m) (key-name (define-fun-expr-key d)))
             (define-fun-expr-key d) params
+            (resolved (define-fun-expr-ret d))
             (layout-finish! (lctx-layout ctx))
             (flow-code-entry fc)
             blocks

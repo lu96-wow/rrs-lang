@@ -91,22 +91,25 @@
       [_ (void)]))
   h)
 
-;; 本阶段只把“寄存器里天然就是 64 位字”的槽放进 RA：
-;;   b64/s64/ptr/lambda-ptr。
-;; b8/b16/b32/bool 留在内存，由 backend 的类型感知 load/store 负责扩展/截断。
+;; 所有 raw 标量/ptr/lambda-ptr/bool 槽都可进入 RA。
+;; home 寄存器保存该类型的 64 位 canonical 值：
+;;   - slot-load 从 home 读：直接使用；
+;;   - slot-store 到 home：按类型截断/规范化；
+;;   - 内存路径由 backend 的类型感知 load/store 负责扩展/截断。
 ;; 聚合/val 不参与。
-(define (word-slot? s)
+(define (register-slot? s addr-taken)
   (define t (slot-type s))
-  (or (type-ptr? t)
-      (type-lambda-ptr? t)
-      (and (int-type? t) (= 64 (bnum-width t)))))
+  (and (eq? (slot-region s) 'raw)
+       (not (hash-has-key? addr-taken s))
+       (or (int-type? t)
+           (type-ptr? t)
+           (type-lambda-ptr? t)
+           (type-bool? t))))
 
 (define (candidate-slots c layout addr-taken)
   (for/fold ([h (make-hash)])
             ([s (in-list (frame-layout-slots layout))])
-    (when (and (eq? (slot-region s) 'raw)
-               (not (hash-has-key? addr-taken s))
-               (word-slot? s))
+    (when (register-slot? s addr-taken)
       (hash-set! h s #t))
     h))
 
