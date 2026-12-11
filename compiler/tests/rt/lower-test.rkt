@@ -33,7 +33,7 @@ SRC
 ;; 每个 code 的帧布局：8 字节对齐、槽在帧内、参数槽有序
 (for ([c (in-list codes)])
   (define l (bir-code-layout c))
-  (check-equal? (modulo (frame-layout-size l) 8) 0)
+  (check-equal? (modulo (frame-layout-size l) 16) 0)
   (check-true (>= (frame-layout-size l) 24))
   (for ([s (in-list (frame-layout-slots l))])
     (check-true (<= (+ (slot-off s) (slot-size s)) (frame-layout-size l))))
@@ -118,7 +118,7 @@ SRC
   (check-equal? (length value-slots) (frame-layout-val-n l))
   (check-true (> (length value-slots) (length value-keyed)))
   (for ([(k s) (in-hash (frame-layout-slot-map l))])
-    (check-true (not (eq? (slot-key/type s) #f)))))
+    (check-true (not (eq? (slot-key s) #f)))))
 
 ;; asm 表达式结果取第一个 out/inout，与 typecheck 一致。
 (let* ([b (lower-src "(module m rt

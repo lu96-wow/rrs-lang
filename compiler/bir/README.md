@@ -14,8 +14,9 @@
 
 `slot-regs.rkt` 不是“asm 专用优化”，而是普通的全函数 BIR RA：
 
-- 候选：所有 raw、8B、非取址的槽，包括局部、临时、参数；
-- 排除：`value` 槽、聚合/非 8B、被 `get-addr` 取址的槽；
+- 候选：`b64/s64/ptr/lambda-ptr` 的 raw、非取址槽，包括局部、临时、参数；
+- 排除：`value` 槽、聚合、`b8/b16/b32/bool` 等窄槽、被 `get-addr` 取址的槽；
+  窄槽留在帧内，由 backend 的类型感知 load/store 扩展/截断；
 - 可分配寄存器：`s0/s1/a1–a7/t4/t5`；
 - 跨 call 的已分配槽：`i-spill` 前、`i-reload` 后；
 - 参数：backend prologue 从帧槽装入 home；

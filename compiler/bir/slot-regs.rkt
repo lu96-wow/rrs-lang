@@ -91,12 +91,22 @@
       [_ (void)]))
   h)
 
+;; 本阶段只把“寄存器里天然就是 64 位字”的槽放进 RA：
+;;   b64/s64/ptr/lambda-ptr。
+;; b8/b16/b32/bool 留在内存，由 backend 的类型感知 load/store 负责扩展/截断。
+;; 聚合/val 不参与。
+(define (word-slot? s)
+  (define t (slot-type s))
+  (or (type-ptr? t)
+      (type-lambda-ptr? t)
+      (and (int-type? t) (= 64 (bnum-width t)))))
+
 (define (candidate-slots c layout addr-taken)
   (for/fold ([h (make-hash)])
             ([s (in-list (frame-layout-slots layout))])
     (when (and (eq? (slot-region s) 'raw)
                (not (hash-has-key? addr-taken s))
-               (= (or (slot-size s) 0) 8))
+               (word-slot? s))
       (hash-set! h s #t))
     h))
 
@@ -233,10 +243,13 @@
 ;; ---------------------------------------------------------------------------
 ;; 着色
 
+(define (slot-order-key s)
+  (format "~a:~a" (slot-off s) (or (slot-name s) "")))
+
 (define (color-candidates candidates g available)
   (greedy-color g available
                 #:vertices (hash-keys candidates)
-                #:vertex-key (lambda (s) (format "~a" s))))
+                #:vertex-key slot-order-key))
 
 ;; ---------------------------------------------------------------------------
 ;; call spill/reload
@@ -254,9 +267,10 @@
       (when (or (i-call? ins) (i-call-ptr? ins))
         (define dst (if (i-call? ins) (i-call-dst ins) (i-call-ptr-dst ins)))
         (define keep
-          (for/list ([s (in-hash-keys live)]
-                     #:when (and (hash-has-key? regs s) (not (equal? s dst))))
-            s))
+          (sort (for/list ([s (in-hash-keys live)]
+                           #:when (and (hash-has-key? regs s) (not (equal? s dst))))
+                  s)
+                string<? #:key slot-order-key))
         (vector-set! before i (for/list ([s (in-list keep)]) (i-spill s)))
         (vector-set! after i (for/list ([s (in-list keep)]) (i-reload s))))
       (define-values (u d) (instr-use-def candidates ins))

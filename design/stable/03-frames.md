@@ -22,20 +22,23 @@
 ```
 
 - **M6** 帧头三字固定；`SFP[2] = 0` 表示本段最老帧（唯一哨兵）。
-- `frame-size = 24 + 8 * (k + m + n)`，**8 字节对齐**。
+- raw 区按类型真实 `size`/`align` 布局；value 区每槽 8 字节。
+- `frame-size = align-up(24 + raw-size + 8 * n, 16)`，**16 字节对齐**。
 - 帧间引用一律**段内偏移**（**C6**）：延续复制整段后帧仍在相同偏移，因此零重定位。
 
 ### 1.2 槽分配顺序（确定性）
 
 按 `class` 分入三区；区内顺序：formals 按形参序 → 局部绑定按首次定义序 → 临时值按首次使用序；区内偏移从 `*-base` 递增。相同输入必然产生相同布局（**S10**）。
 
+raw 区内每个槽按 `type-size`/`type-align` 放置：`b8` 1 字节、`b32` 4 字节、`ptr`/`b64` 8 字节、`struct`/`array` 用自然布局。BIR 层的值仍是 64 位规范值，由 `slot-load`/`slot-store` 做扩展/截断。
+
 ### 1.3 `layout` 描述符（每个 `code` 一个，驻留 rodata）
 
 ```
 size              帧总字节数（含 SFP[0..2]）
-align             8
+align             16
 ptr-base, ptr-n
-raw-base, raw-n
+raw-base, raw-n       ; raw-n = ceil(raw-size / 8)，兼容字段；raw 区不扫描
 val-base, val-n
 n-param
 param-slot[i]     第 i 个形参的槽偏移（供调用者建帧写参；间接调用也读它）

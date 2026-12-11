@@ -379,10 +379,10 @@ lvalue := id | (field-ref expr τ field) | (index-ref expr (array τ n) expr)
 
 - `val` → value 区，GC 扫描。
 - `ptr`、`lambda-ptr`、整数、`bool`、struct、array → raw 区，不扫描。
-- `void`/`never` 不占语义槽；实现里给临时 8B 槽让 IR 形状统一。
-- 聚合对象在 raw 区按 `align` 放置；frame 的 `raw-n` 折算成 8B 单元。
-- 当前 `layout-add-slot!` 对 raw 槽使用 `type-size`，所以 `bool` 实际占 1 字节；
-  文档 `13 §4.2` 说帧内标量统一 8B。这是实现/文档差异，见 §12。
+- `void`/`never` 不占语义槽；实现里给临时槽让 IR 形状统一。
+- raw 区内所有槽（标量/ptr/bool/聚合）按真实 `size`/`align` 放置；frame-size 16 对齐。
+- BIR 值仍是 64 位规范值：`slot-load` 按类型扩展，`slot-store` 按类型截断（`0018`）。
+- `bool` 是 1 字节存储，load `lbu` + `andi 1`，store `sb`。
 
 ---
 
@@ -891,7 +891,7 @@ out/inout: slot-store slot preg
 
 | # | 项 | 现状 | 影响 |
 |---|---|---|---|
-| 1 | 小标量帧槽宽度 | `common/frame.rkt` 按 `type-size` 紧凑分配 raw 槽（`b8/b16/b32/bool` 只占 1/2/4 字节），但 `backend/emit.rkt` 的 `slot-load-mem`/`slot-store-mem` 对所有槽一律 `ld/sd` 8 字节 | 小标量局部槽会与相邻槽重叠；与 `13 §4.2` “帧内标量统一 8 字节”冲突 |
+| 1 | 小标量帧槽宽度 | 已由 `0018` 修复：`common/frame.rkt` 按类型真实 size/align 布局，`backend/emit.rkt` 类型感知 load/store | 已修 |
 | 2 | `layout-size` / `layout-align` | parse 生成 `(layout-ref name field)`，lower 只取 `name`，字段被丢掉 | 所有布局 size/align 常量实际变成地址 |
 | 3 | `layout-end` | 文档有，parse 没有分支 | 语法不完整 |
 | 4 | `place (size/at/align)` | `layout/elaborate.rkt` 明确报未实现 | layout 语法承诺与实现不一致 |
@@ -909,15 +909,15 @@ out/inout: slot-store slot preg
 | 16 | layout module 宏/begin | 文档允许；elaborate 只扫三种声明 | 宏生成布局声明不可用 |
 | 17 | 无 layout module | 文档要求恰好一个；实现允许 0 个 | 单模块切片与目标不一致 |
 | 18 | 无符号比较 | 已由 `0015` 修复：`b*`/`ptr` 发 `sltu/leu/gtu/geu`，`s*` 发有符号比较 | 已修（BIR/后端骨架） |
-| 19 | `truncate/zext/sext` | 已由 `0015` 修复：按 source/target width 和 `zext`/`sext` 语义展开，再用 `i-norm` 收口目标属性 | 已修（BIR/后端骨架） |
+| 19 | `truncate/zext/sext` | `0018` 调整：`truncate` 直接按目标宽度 `i-norm`，不能先 `shl` 再写窄槽；`zext`/`sext` 仍按源宽度展开 | 已修 |
 
 ### 12.2 需要明确的语义
 
 | # | 项 | 需要决定 |
 |---|---|---|
 | 1 | `return` 的类型 | 文档 0011 说 `never`；当前 `return-expr.type` 是返回类型。两者会影响 `begin` 的类型和 `never` 传播。 |
-| 2 | 帧内标量宽度 | 文档 13 说统一 8B；当前 raw 槽按 `type-size`（`bool` 1B）。 |
-| 3 | `bool` 的 size/align | 当前 `bool` size=1 align=1；帧内访问用 `ld/sd` 还是按宽度？ |
+| 2 | 帧内标量宽度 | 已由 `0018` 决定：按真实宽度；BIR 值 64 位 canonical。 |
+| 3 | `bool` 的 size/align | 已由 `0018` 决定：1 字节存储，`lbu` + `andi 1` load，`sb` store。 |
 | 4 | `if` 语句位置的 join | 0011 提到“语句位置 if 不强制 join”；当前 typecheck 一律 join。 |
 | 5 | `when` 的 body | 当前是表达式列表，不是 `begin-expr`；改语法时要统一。 |
 | 6 | `let` 空 body / `when` 零 body | 当前 `when` 至少一个 body；`let` 可为空。是否统一？ |
@@ -937,7 +937,7 @@ out/inout: slot-store slot preg
 - `07 §3.1` 已由 `0017` 更新：表面 `define` 可写变量或函数；core 仍只保留
   `define-var` / `define-fun`，不再恢复裸 `(τ name)` 声明。
 - `0011 §5.6` 说 `temp` 可以跨 BIR 块；`07 §5.1` 和当前实现说只能同 BIR 基本块内。
-- `13 §4.2` 说帧内标量统一 8B；`common/frame.rkt` 按 `type-size` 分配。
+- `13 §4.2` 已更新为自然宽度；`common/frame.rkt` 与 backend 已对齐。
 - `11 §2.2` 说 layout 允许宏/`begin`；`layout/elaborate.rkt` 不经过 expander。
 - `12 §3.2` 说用户 struct 类型 chain 含模块 path；`common/type.rkt` 用 `(path S)`。
 

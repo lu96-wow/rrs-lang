@@ -81,15 +81,71 @@
   (define regs (current-slot-regs))
   (and regs (hash-ref regs s #f)))
 
-(define (slot-load-mem r s)
-  (define off (slot-off s))
-  (if (fits12? off) (list (list 'ld r 's11 off))
-      (append (plus r 's11 off) (list (list 'ld r r 0)))))
+(define (load-mnemonic t)
+  (cond
+    [(type-bool? t) 'lbu]
+    [(int-type? t)
+     (case (bnum-width t)
+       [(8)  (if (bnum-signed? t) 'lb  'lbu)]
+       [(16) (if (bnum-signed? t) 'lh  'lhu)]
+       [(32) (if (bnum-signed? t) 'lw  'lwu)]
+       [(64) 'ld]
+       [else (errorf "bad integer width in ~a" (type->string t))])]
+    [(or (type-ptr? t) (type-lambda-ptr? t) (type-value? t)) 'ld]
+    [else (errorf "cannot load aggregate/unsupported type by value: ~a" (type->string t))]))
 
-(define (slot-store-mem s r)                  ; r 不得是 t6（内存路径）
+(define (store-mnemonic t)
+  (cond
+    [(type-bool? t) 'sb]
+    [(int-type? t)
+     (case (bnum-width t)
+       [(8) 'sb]
+       [(16) 'sh]
+       [(32) 'sw]
+       [(64) 'sd]
+       [else (errorf "bad integer width in ~a" (type->string t))])]
+    [(or (type-ptr? t) (type-lambda-ptr? t) (type-value? t)) 'sd]
+    [else (errorf "cannot store aggregate/unsupported type by value: ~a" (type->string t))]))
+
+;; 把寄存器里的值按 t 规范化到 64 位规范值。
+;; 用于 home 寄存器写回，以及 bool 从外部内存 load 后的收口。
+(define (normalize-reg r t)
+  (cond
+    [(type-bool? t) (list (list 'andi r r 1))]
+    [(and (int-type? t) (< (bnum-width t) 64))
+     (define w (bnum-width t))
+     (define sh (- 64 w))
+     (list (list 'slli r r sh)
+           (list (if (bnum-signed? t) 'srai 'srli) r r sh))]
+    [else '()]))
+
+(define (slot-load-mem-at r base s)
+  (define m (load-mnemonic (slot-type s)))
   (define off (slot-off s))
-  (if (fits12? off) (list (list 'sd off 's11 r))
-      (append (plus 't6 's11 off) (list (list 'sd 0 't6 r)))))
+  (define insns
+    (cond
+      [(fits12? off) (list (list m r base off))]
+      [(eq? r base)
+       ;; 大偏移且 r 同时是 base：先把地址算到 t6，再加载。
+       (append (li-or-addi 't6 off)
+               (list (list 'add r base 't6)
+                     (list m r r 0)))]
+      [else (append (plus r base off) (list (list m r r 0)))]))
+  (if (type-bool? (slot-type s))
+      (append insns (normalize-reg r (slot-type s)))
+      insns))
+
+(define (slot-store-mem-at base s r)          ; r 不得是 t6（大偏移内存路径）
+  (when (eq? r 't6)
+    (errorf "slot-store: value register t6 conflicts with address scratch"))
+  (define m (store-mnemonic (slot-type s)))
+  (define off (slot-off s))
+  (cond
+    [(fits12? off) (list (list m off base r))]
+    [else (append (plus 't6 base off) (list (list m 0 't6 r)))]))
+
+(define (slot-load-mem r s) (slot-load-mem-at r 's11 s))
+(define (slot-store-mem s r) (slot-store-mem-at 's11 s r))
 
 (define (slot-load r s)
   (define p (slot-home s))
@@ -101,25 +157,23 @@
 (define (slot-store s r)
   (define p (slot-home s))
   (cond
-    [(and p (eq? p r)) '()]
-    [p (list (list 'addi p r 0))]
+    [p
+     ;; home 永远保存规范化后的 64 位值。
+     (append (if (eq? p r) '() (list (list 'addi p r 0)))
+             (normalize-reg p (slot-type s)))]
     [else (slot-store-mem s r)]))
 
-(define (load-mnemonic t)
-  (cond
-    [(not (int-type? t)) 'ld]
-    [(= 8 (type-size t)) 'ld]
-    [(= 4 (type-size t)) (if (signed-type? t) 'lw 'lwu)]
-    [(= 2 (type-size t)) (if (signed-type? t) 'lh 'lhu)]
-    [else (if (signed-type? t) 'lb 'lbu)]))
+;; 调用者写 callee 参数槽：base 是目标帧基址，s 是 callee 的参数 slot。
+(define (slot-load-at r base s) (slot-load-mem-at r base s))
+(define (slot-store-at base s r) (slot-store-mem-at base s r))
 
-(define (store-mnemonic t)
-  (cond
-    [(not (int-type? t)) 'sd]
-    [(= 8 (type-size t)) 'sd]
-    [(= 4 (type-size t)) 'sw]
-    [(= 2 (type-size t)) 'sh]
-    [else 'sb]))
+;; 目标地址已经在寄存器 addr 里时使用。
+(define (load-scalar-at r addr t)
+  (define insns (list (list (load-mnemonic t) r addr 0)))
+  (if (type-bool? t) (append insns (normalize-reg r t)) insns))
+
+(define (store-scalar-at addr t r)
+  (list (list (store-mnemonic t) 0 addr r)))
 
 ;; ---------------------------------------------------------------------------
 ;; collect：BIR -> sections（无地址）
@@ -160,6 +214,9 @@
 
   (define by-sym (for/hash ([c (in-list codes)]) (values (bir-code-sym c) c)))
   (define by-label (for/hash ([c (in-list codes)]) (values (bir-code-label c) c)))
+  (define by-global
+    (for/hash ([g (in-list globals)])
+      (values (bir-global-label g) (bir-global-type g))))
   (define desc-of (make-hash))
   (for ([c (in-list codes)])
     (hash-set! desc-of (bir-code-sym c) (append (bir-code-label c) '(desc))))
@@ -170,7 +227,7 @@
                 (module-sections p
                                  (reverse (hash-ref codes-by-module p '()))
                                  (reverse (hash-ref globals-by-module p '()))
-                                 by-sym desc-of has-image? image)))
+                                 by-global by-sym desc-of has-image? image)))
      extra
      (list (make-boot-data params rt-entry-code))))
   ;; asm 等额外 module 也参与 layout 的默认 placement 顺序。
@@ -229,19 +286,20 @@
      (list 'align 1)))
   (make-data-b-section (list '(d boot) 'data) head items))
 
-(define (module-sections p codes globals by-sym desc-of has-image? image)
+(define (module-sections p codes globals by-global by-sym desc-of has-image? image)
   (filter values
-          (list (make-text-section p codes by-sym desc-of has-image? image)
+          (list (make-text-section p codes by-global by-sym desc-of has-image? image)
                 (make-rodata-section p codes desc-of)
                 (make-data-section p globals)
                 (make-bss-section p globals))))
 
-(define (make-text-section p codes by-sym desc-of has-image? image)
+(define (make-text-section p codes by-global by-sym desc-of has-image? image)
   (and (pair? codes)
        (let* ([head (append p '(text))]
               [blocks (append* (for/list ([c (in-list codes)])
                                  (segments->blocks (bir-code-label c)
-                                                   (emit-bir-code c by-sym desc-of image has-image?))))])
+                                                   (emit-bir-code c by-global by-sym desc-of
+                                                                  image has-image?))))])
          (b-section (list p 'text) (add-section-head head blocks) '() (list head)))))
 
 (define (make-rodata-section p codes desc-of)
@@ -265,7 +323,7 @@
          (list 'value 8 0))
    (list (list 'align 8) (cons 'label (append (bir-code-label c) '(layout))))
    (list (list 'value 8 (frame-layout-size l))
-         (list 'value 8 8)
+         (list 'value 8 (frame-layout-align l))
          (list 'value 8 (frame-layout-ptr-base l))
          (list 'value 8 (frame-layout-ptr-n l))
          (list 'value 8 (frame-layout-raw-base l))
@@ -277,15 +335,37 @@
    (for/list ([off (in-list (frame-layout-param-slots l))])
      (list 'value 8 off))))
 
+;; 全局槽按声明类型放置；data 初值按存储宽度编码。
+(define (global-type g) (bir-global-type g))
+(define (global-align g) (max 1 (type-align (global-type g))))
+(define (global-size g) (max 1 (type-size (global-type g))))
+(define (global-value-width g)
+  (define n (type-size (global-type g)))
+  (if (memq n '(1 2 4 8)) n 8))
+
+(define (mask-init-value n width)
+  (case width
+    [(1) (bitwise-and n #xFF)]
+    [(2) (bitwise-and n #xFFFF)]
+    [(4) (bitwise-and n #xFFFFFFFF)]
+    [else n]))
+
+(define (global-init-value g)
+  (define init (bir-global-init g))
+  (cond
+    [(exact-integer? init) (mask-init-value init (global-value-width g))]
+    [else init]))
+
 (define (make-data-section p globals)
   (define gs (filter (lambda (g) (bir-global-init g)) globals))
   (and (pair? gs)
        (let* ([head (append p '(data))]
               [items (append (list (cons 'label head))
                              (append* (for/list ([g (in-list gs)])
-                                        (list (list 'align 8)
+                                        (list (list 'align (global-align g))
                                               (cons 'label (bir-global-label g))
-                                              (list 'value 8 (bir-global-init g))))))])
+                                              (list 'value (global-value-width g)
+                                                    (global-init-value g))))))])
          (make-data-b-section (list p 'data) head items))))
 
 (define (make-bss-section p globals)
@@ -294,9 +374,9 @@
        (let* ([head (append p '(bss))]
               [items (append (list (cons 'label head))
                              (append* (for/list ([g (in-list gs)])
-                                        (list (list 'align 8)
+                                        (list (list 'align (global-align g))
                                               (cons 'label (bir-global-label g))
-                                              (list 'reserve 8)))))])
+                                              (list 'reserve (global-size g))))))])
          (make-data-b-section (list p 'bss) head items))))
 
 ;; data item 中的全部 label（用于 place）
@@ -470,7 +550,11 @@
 ;; ---------------------------------------------------------------------------
 ;; 一个 BIR code
 
-(define (emit-bir-code c by-sym desc-of image has-image?)
+(define (global-type-of label by-global)
+  (or (hash-ref by-global label #f)
+      (errorf "unknown global type for label ~a" label)))
+
+(define (emit-bir-code c by-global by-sym desc-of image has-image?)
   (define layout (bir-code-layout c))
   (define size (frame-layout-size layout))
   (define all-slots (frame-layout-slots layout))
@@ -491,7 +575,7 @@
          (if p (slot-load-mem p s) '()))))
     (define body
       (append* (for/list ([i (in-list (bir-code-instrs c))])
-                 (emit-bir i size by-sym desc-of label-chain image has-image?))))
+                 (emit-bir i size by-global by-sym desc-of label-chain image has-image?))))
     (append val-prologue param-prologue body)))
 
 ;; li 的字节数随值变化；补 nop 到固定 16B，保证 measure 与 encode 尺寸一致（E2/E8）
@@ -501,7 +585,7 @@
   (define target (cond [(<= n 16) 16] [(<= n 40) 40] [else (errorf "address constant too wide: ~x" value)]))
   (append (list insn) (make-list (quotient (- target n) 4) '(nop))))
 
-(define (emit-bir i size by-sym desc-of label-chain image has-image?)
+(define (emit-bir i size by-global by-sym desc-of label-chain image has-image?)
   (cond
     [(i-label? i) (list i)]
     [(i-jump? i) (list (list 'jal 'x0 (label-chain (i-jump-id i))))]
@@ -539,11 +623,15 @@
                [s (append (slot-load 't1 s) (list (list 'add 't0 't0 't1)))])
              (slot-store (i-addr-dst i) 't0))]
     [(i-global-get? i)
-     (append (list (list 'la-pcrel 't0 (i-global-get-label i)) (list 'ld 't0 't0 0))
+     (define t (global-type-of (i-global-get-label i) by-global))
+     (append (list (list 'la-pcrel 't0 (i-global-get-label i)))
+             (load-scalar-at 't0 't0 t)
              (slot-store (i-global-get-dst i) 't0))]
     [(i-global-set? i)
+     (define t (global-type-of (i-global-set-label i) by-global))
      (append (slot-load 't1 (i-global-set-src i))
-             (list (list 'la-pcrel 't0 (i-global-set-label i)) (list 'sd 0 't0 't1)))]
+             (list (list 'la-pcrel 't0 (i-global-set-label i)))
+             (store-scalar-at 't0 t 't1))]
     [(i-call? i) (emit-call i size by-sym desc-of label-chain)]
     [(i-call-ptr? i) (emit-call-ptr i size label-chain)]
     [(i-tailcall? i) (emit-tailcall i size by-sym)]
@@ -639,6 +727,7 @@
      [(exact-integer? off) (append (li-or-addi 't1 off) (list (list 'add 't0 't0 't1)))]
      [else (append (slot-load 't1 off) (list (list 'add 't0 't0 't1)))])
    (list (list (load-mnemonic t) 't1 't0 0))
+   (if (type-bool? t) (normalize-reg 't1 t) '())
    (slot-store (i-load-dst i) 't1)))
 
 (define (emit-store i)
@@ -670,7 +759,7 @@
     (for/list ([r (in-list (i-call-rands i))] [p (in-list (bir-code-params callee))])
       (append (slot-load 't1 r)
               (plus 't2 't0 (slot-off p))
-              (list (list 'sd 0 't2 't1)))))
+              (store-scalar-at 't2 (slot-type p) 't1))))
    (list (list 'addi 's11 't0 0))
    (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))
    (list (i-label ret-id))
@@ -711,7 +800,7 @@
                [p (in-list (bir-code-params callee))])
       (append (slot-load 't1 r)
               (plus 't2 's11 (slot-off p))
-              (list (list 'sd 0 't2 't1)))))
+              (store-scalar-at 't2 (slot-type p) 't1))))
    (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))))
 
 ;; 间接调用：target 是 code-desc 地址（lambda-ptr）。
@@ -725,8 +814,15 @@
                   (list (list 'add dst rlay dst))
                   (list (list 'ld dst dst 0)))]))
 
+(define (lambda-ptr-param-types s)
+  (define t (slot-type s))
+  (unless (type-lambda-ptr? t)
+    (errorf "indirect call target is not lambda-ptr: ~a" (type->string t)))
+  (lambda-ptr-params t))
+
 (define (emit-call-ptr i size label-chain)
   (define ret-chain (label-chain (i-call-ptr-ret-id i)))
+  (define ptys (lambda-ptr-param-types (i-call-ptr-target i)))
   (append
    (slot-load 't4 (i-call-ptr-target i))
    (plus 't0 's11 size)
@@ -738,11 +834,12 @@
          (list 'sd 16 't0 't1))
    (append*
     (for/list ([r (in-list (i-call-ptr-rands i))]
+               [pty (in-list ptys)]
                [idx (in-naturals)])
       (append (slot-load 't1 r)
               (layout-param-offset-insns 't2 't5 idx)
-              (list (list 'add 't2 't0 't2)
-                    (list 'sd 0 't2 't1)))))
+              (list (list 'add 't2 't0 't2))
+              (store-scalar-at 't2 pty 't1))))
    (list (list 'addi 's11 't0 0)
          (list 'ld 't3 't4 0)
          (list 'jalr 'x0 't3 0)
@@ -752,14 +849,16 @@
 (define (emit-tailcall-ptr i size label-chain)
   (define fallback-chain (label-chain (i-tailcall-ptr-fallback-id i)))
   (define ret-chain (label-chain (i-tailcall-ptr-ret-id i)))
+  (define ptys (lambda-ptr-param-types (i-tailcall-ptr-target i)))
   (define (copy-args base)
     (append*
      (for/list ([r (in-list (i-tailcall-ptr-rands i))]
+                [pty (in-list ptys)]
                 [idx (in-naturals)])
        (append (slot-load 't1 r)
                (layout-param-offset-insns 't2 't5 idx)
-               (list (list 'add 't2 base 't2)
-                     (list 'sd 0 't2 't1))))))
+               (list (list 'add 't2 base 't2))
+               (store-scalar-at 't2 pty 't1)))))
   (append
    ;; t4 = code-desc, t5 = layout, t0 = target frame size, t1 = my frame size
    (slot-load 't4 (i-tailcall-ptr-target i))

@@ -558,18 +558,19 @@
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx target (symbol->string prim)))
      (define-values (nis s*) (norm-to-temp (car vs) src-t))
-     (define sh (case prim
-                  [(truncate) (- 64 tw)]
-                  [else (- 64 sw)]))
-     (define rev (case prim
-                   [(truncate) (if (bnum-signed? target) 'sar 'shr)]
-                   [(zext) 'shr]
-                   [(sext) 'sar]))
-     (values (append is nis
-                     (list (i-binop 'shl d s* sh)
-                           (i-binop rev d d sh))
-                     (if (eq? prim 'truncate) '() (norm-result d target)))
-             d)]
+     (cond
+       ;; truncate 的目标宽度可能小于 64：不能先 shl 再写进窄槽，
+       ;; 否则第一次 store 就把高位截掉了。直接按目标宽度规范化+截断。
+       [(eq? prim 'truncate)
+        (values (append is nis (list (i-norm d s* target))) d)]
+       [else
+        (define sh (- 64 sw))
+        (define rev (if (eq? prim 'zext) 'shr 'sar))
+        (values (append is nis
+                        (list (i-binop 'shl d s* sh)
+                              (i-binop rev d d sh))
+                        (norm-result d target))
+                d)])]
     [(bitcast)
      (define target (resolved (car rands)))
      (define-values (is vs) (lower-rands))

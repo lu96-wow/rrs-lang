@@ -21,7 +21,7 @@
 ;; s0/s1/a1-a7/t4/t5 留给 BIR 槽 home；s2-s6 留给跨 asm temp。
 (define allocatable-registers
   (map (lambda (n) (string->symbol (format "x~a" n)))
-       '(5 6 7 10 18 19 20 21 22 28 31)))
+       '(5 6 7 10 18 19 20 21 22 28)))
 
 ;; 跨 asm 块 temp 的专用寄存器：s2-s6（x18-x22）。
 ;; 常规 BIR 发射不使用这些寄存器，所以同一基本块内可以安全携带。

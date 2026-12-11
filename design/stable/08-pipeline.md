@@ -161,15 +161,17 @@ return / trap：终止当前路径，不贡献给后继
 
 ### 4.1 聚合类型占位
 
-`struct` / `array` 局部变量**不是 8 字节槽**，而是在 raw 区内按 `align`/`sizeof` 预留一段：
+raw 区内所有槽都按声明类型的真实 `size`/`align` 放置：
 
-```
-raw 区 = 8 字节固定槽（按序） ‖ 聚合对象（各按 align 对齐后依次放置）
+```text
+raw 区 = 标量/ptr/bool/聚合，按各自 size/align 依次放置
 ```
 
 **R11** 聚合类型只占 raw 区、按 `align` 对齐；内含 `val` 是类型错误。
 
-- `layout` 的 `raw-n` 记 raw 区折算的 8 字节单元数（聚合按 `align(τ)` 补齐后计入），保证 `frame-size` 是 8 的倍数。
+- BIR 层的标量值统一为 64 位规范值；`slot-load` 按类型扩展，`slot-store` 按类型截断。
+- `layout` 的 `raw-n` 是 `ceil(raw-size / 8)` 的兼容字段；raw 区不被 GC 扫描。
+- `frame-size` 按 16 字节对齐。
 - `layout` 另外带 **`slot-map : key → (region, offset, size)`**（`03 §1.3` 的 `param-slot[]` 是它在形参上的特化）。`slot-map` 只收录带 key 的局部/参数，供 key 查询；临时槽不进这张表。
 - 实现侧的 `frame-layout` 另有全部槽的列表（含临时槽），供寄存器分配与 prologue 使用；它不是 `layout` 描述符的字段，也不改变本节语义。
 - GC 完全不扫描 raw 区，因此不需要知道聚合的内部布局（**R4** 已保证聚合内没有 GC 指针）。

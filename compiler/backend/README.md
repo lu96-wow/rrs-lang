@@ -39,9 +39,11 @@ section 按 `layout` 的 section 顺序紧排，`place` 规则把 section 头/�
 
 - BIR → RV64、固定寄存器、大偏移展开、块切分、code-desc / layout、flat 镜像；
 - 调用 / 返回 / `i-tailcall`；
+- 帧槽/全局槽按类型真实宽度布局；`slot-load/store` 类型感知（load 扩展、store 截断）；
 - BIR 槽 home 寄存器：`slot-load/store` 优先使用 `bir-code.regs`；
 - `i-spill` / `i-reload`：call 点强制帧槽保存/恢复；
 - 参数 home 的 prologue 装入；
+- data/bss 按 `bir-global.type` 的 align/size 编码，`i-global-get/set` 按类型访问；
 - asm：`emit-asm` 发射已分配的 native 指令，in/out/inout 边界 load/store
   在同一 home 寄存器时省略；
 - `effects.rkt`：vasm 表面指令 → native + 指令读写集合；
