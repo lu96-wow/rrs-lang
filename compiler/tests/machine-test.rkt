@@ -90,16 +90,16 @@
 (check-true (>= (code-position-image-offset mapped) 0))
 
 ;; asm 指令已经带 source srcloc，并进入 code-map。
-(define asm-instr
+(define asm-bir
   (for*/first ([b (in-list (bir-code-blocks code))]
                [i (in-list (bir-block-instrs b))]
                #:when (i-asm? i))
     i))
-(check-true (i-asm? asm-instr))
-(check-pred source? (i-asm-src asm-instr))
-(check-pred srcloc? (source-resolve-loc (i-asm-src asm-instr)))
+(check-true (i-asm? asm-bir))
+(check-pred source? (i-asm-src asm-bir))
+(check-pred srcloc? (source-resolve-loc (i-asm-src asm-bir)))
 (define mapped-asm
-  (hash-ref code-map (list (bir-code-label code) asm-instr) #f))
+  (hash-ref code-map (list (bir-code-label code) asm-bir) #f))
 (check-true (code-position? mapped-asm))
 (check-pred source? (code-position-src mapped-asm))
 (check-pred srcloc? (source-resolve-loc (code-position-src mapped-asm)))

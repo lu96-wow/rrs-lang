@@ -63,7 +63,7 @@
 
 (define (fixed-reg-names instrs)
   (for/fold ([h (make-hash)]) ([ins (in-list instrs)])
-    (match ins
+    (match (asm-instr-datum ins)
       [(list 'fixed-reg v _preg) (hash-set! h v #t) h]
       [_ h])))
 
@@ -75,7 +75,7 @@
      (define existing (fixed-reg-names instrs))
      (define used-pregs
        (for/fold ([h (make-hash)]) ([ins (in-list instrs)])
-         (match ins
+         (match (asm-instr-datum ins)
            [(list 'fixed-reg _v preg) (hash-set! h (normalize preg) #t) h]
            [_ h])))
      (define adds
@@ -88,7 +88,8 @@
               (not (hash-has-key? existing v))
               (not (hash-has-key? used-pregs preg))
               (begin (hash-set! used-pregs preg #t)
-                     (list 'fixed-reg v preg)))))
+                     (asm-instr (list 'fixed-reg v preg)
+                                (derived-source (i-asm-src i)))))))
      (define adds* (filter values adds))
      (if (null? adds*)
          i
@@ -128,7 +129,9 @@
      (define instrs
        (append*
         (for/list ([ins (in-list (ar-allocation-instrs allocation))])
-          (native-fn (rewrite-vregs (ar-instr-datum ins) colors)))))
+          (define src (ar-instr-src ins))
+          (for/list ([native (in-list (native-fn (rewrite-vregs (ar-instr-datum ins) colors)))])
+            (asm-instr native src)))))
      (i-asm bind* (i-asm-effects i) instrs (i-asm-src i))]))
 
 (define (rewrite-vregs x colors)

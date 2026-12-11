@@ -1,14 +1,14 @@
 #lang racket/base
 
-;; 旧 i-asm -> asm-region 的适配层。
+;; i-asm -> asm-region 的适配层。
 ;;
-;; 旧 i-asm: (i-asm bind effects instrs)
+;; i-asm: (i-asm bind effects instrs)
 ;;   bind  : (vreg mode source type)
-;;   instr : raw datum，可能含 (fixed-reg vreg preg)
+;;   instr : asm-instr(datum, src)，可能含 (fixed-reg vreg preg)
 ;;
 ;; 新 region:
 ;;   - fixed-reg 从指令流提升为 region 的 fixed 声明；
-;;   - 其余指令保持 raw datum，交给 effect / native 回调。
+;;   - 其余 asm-instr 原样保留，datum 交给 effect / native 回调，src 保留到 native。
 
 (provide i-asm->region)
 
@@ -25,7 +25,7 @@
   (define-values (fixed instrs)
     (for/fold ([fixed '()] [instrs '()])
               ([ins (in-list (i-asm-instrs i))])
-      (match ins
+      (match (asm-instr-datum ins)
         [(list 'fixed-reg name preg)
          (values (cons (ar-fixed name preg) fixed) instrs)]
         [_ (values fixed (cons ins instrs))])))

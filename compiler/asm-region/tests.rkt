@@ -2,6 +2,7 @@
 
 (require rackunit
          racket/list
+         "../common/api.rkt"
          "api.rkt")
 
 (define s64 's64)
@@ -20,7 +21,9 @@
 (define (fixed name preg) (ar-fixed name preg))
 
 (define (region id binds fixed* effects instrs)
-  (ar-region id binds fixed* effects instrs #f))
+  (ar-region id binds fixed* effects
+             (for/list ([i (in-list instrs)]) (asm-instr i #f))
+             #f))
 
 (define (run r #:available [available '(x5 x6 x7 x10 x18 x19 x20 x21 x22 x28)]
              #:effects [effect-fn default-effect-tags])
@@ -71,8 +74,8 @@
    (list (ar-bind 'u 'out 'slot-u s64))
    '()
    '()
-   (list (ar-instr '(li u 1) '() '(u) '())
-         (ar-instr '(clobber u) '(u) '(x10) '()))
+   (list (ar-instr '(li u 1) '() '(u) '() #f)
+         (ar-instr '(clobber u) '(u) '(x10) '() #f))
    '(u)))
 (define lv4 (region-liveness cr4 #:physical-register? phys? #:normalize-preg normalize))
 (define a4 (allocate-region cr4 lv4 #:available '(x10 x5) #:normalize-preg normalize))

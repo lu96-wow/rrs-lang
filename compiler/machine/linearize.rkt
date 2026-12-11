@@ -81,7 +81,7 @@
 
 (define (asm-clobbers i)
   (for/fold ([h (make-hash)]) ([ins (in-list (i-asm-instrs i))])
-    (match ins
+    (match (asm-instr-datum ins)
       [(list 'fixed-reg _v preg)
        (hash-set! h (canonical-preg preg) #t)
        h]

@@ -418,6 +418,7 @@
      (asm-expr #f
                (map asm-bind-spec->raw (parse-asm-bind c bind-form))
                (parse-asm-effects effects-form)
-               (map stx->datum instr)
+               (for/list ([i (in-list instr)])
+                 (asm-instr (stx->datum i) (src-of i)))
                (src-of s))]
     [_ (errorf "bad asm: ~a" (stx->datum s))]))

@@ -7,6 +7,7 @@
 
 (require racket/list
          racket/match
+         "../common/api.rkt"
          "model.rkt")
 
 (define (errorf fmt . args) (apply error 'asm-region-validate fmt args))
@@ -112,7 +113,8 @@
                 (values (ar-bind-name b) #t)))
 
   (define instrs*
-    (for/list ([i (in-list (ar-region-instrs r))])
+    (for/list ([ai (in-list (ar-region-instrs r))])
+      (define i (asm-instr-datum ai))
       (define head (and (pair? i) (car i)))
       (when (memq head '(b j beq bne blt bge bltu bgeu
                          jal jalr jr call ret
@@ -132,7 +134,7 @@
         (for ([x (in-list writes)])
           (hash-set! defined x #t)
           (hash-set! written x #t))
-        (ar-instr i reads writes required))))
+        (ar-instr i reads writes required (asm-instr-src ai)))))
   (for ([name (in-hash-keys out)])
     (unless (hash-has-key? written name)
       (errorf "out/inout vreg ~a is not written in region" name)))

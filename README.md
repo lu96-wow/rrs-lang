@@ -56,8 +56,7 @@ compiler/
 - ✔ asm：A 扩展（AMO/LR/SC）、Zicsr、`fence`/`ecall`、effects 校验；指令只认 vreg，物理寄存器只经 `fixed-reg` 进入分配。
 - ✔ asm 分配改为 region 局部：asm 块之间不共享 vreg，跨块值走 rt 槽。
 - ✔ machine 视图：扁平 SlotIndex、CFG liveness、live interval；BIR 指令到镜像地址的 `code-map`。
-- ✔ source provenance 全链路：core-expr / flow / BIR / machine / `code-position` / native asm listing。
-- ✘ asm 块内部逐条 raw 指令的 srcloc（见 `design/notes/srcloc-mapping.md` 阶段 7）。
+- ✔ source provenance 全链路：core-expr / flow / BIR / machine / `code-position` / native asm listing，含 asm 块内逐条 raw 指令。
 - ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §10`）。
 - ✔ `examples/rt/*.rt` 单模块样例均编译并在 QEMU 上输出历史结果。
 - ✔ 多模块 `app.rt`、`uart-bind.rt` 可运行。

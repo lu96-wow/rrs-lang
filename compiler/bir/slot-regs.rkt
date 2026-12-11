@@ -146,7 +146,7 @@
 (define (asm-clobber-registers i)
   (define h (make-hash))
   (for ([ins (in-list (i-asm-instrs i))])
-    (match ins
+    (match (asm-instr-datum ins)
       [(list 'fixed-reg _v preg)
        (define p (canonical-preg preg))
        (when (memq p slot-registers)

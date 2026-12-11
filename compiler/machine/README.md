@@ -52,7 +52,7 @@ BIR code
 - `machine` 只提供位置/liveness/interval，不负责编码。
 - 最终 byte offset 由 backend 的 `code-offset-map` 提供：
   `(code, bir-instr) -> code-position(address, section-offset, image-offset)`。
-- asm 表达式已经有 source srcloc：`i-asm.src -> code-position.src`；普通 BIR 指令的 srcloc 还未接入。
+- asm 表达式和块内 raw 指令都有 source：`i-asm.src` 用于 `code-position.src`，`asm-instr.src` 用于 native listing 的逐行来源。
 
 ## 测试
 

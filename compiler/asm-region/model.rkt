@@ -23,11 +23,12 @@
 ;; 物理寄存器约束是 region 级声明，不在指令流里。
 (struct ar-fixed (name preg) #:transparent)
 
-;; 原始 region：instrs 是未解析的 datum。
+;; 原始 region：instrs 是 (listof asm-instr)，datum 未解析。
 (struct ar-region (id binds fixed effects instrs src) #:transparent)
 
 ;; 校验后的指令：reads/writes 仍是 region 内身份；physical 写在 liveness 层处理。
-(struct ar-instr (datum reads writes required) #:transparent)
+;; src 来自对应的 raw asm-instr，用于逐条 native 指令的 source listing。
+(struct ar-instr (datum reads writes required src) #:transparent)
 
 ;; 校验后的 region。
 (struct ar-checked-region

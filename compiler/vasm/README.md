@@ -11,7 +11,7 @@ i-asm
   -> region-local liveness
   -> region-local graph coloring
   -> rewrite vreg -> preg
-  -> native 指令
+  -> native 指令（每条继承 raw 指令的 src）
 ```
 
 关键语义：
@@ -23,7 +23,8 @@ i-asm
 - 跨 region 的值必须走 rt 槽 / `let`；
 - 指令操作数只能写 vreg，物理寄存器只出现在 `fixed` 声明里；
 - `x0`/`zero` 作为常量零例外；
-- 没有 spill：region 内着不上色就报错。
+- 没有 spill：region 内着不上色就报错；
+- asm 块内逐条 raw 指令的 `src` 保留到 native listing（`0026`）。
 
 ## 文件
 

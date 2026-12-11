@@ -21,6 +21,7 @@
  (struct-out i-call) (struct-out i-call-ptr) (struct-out i-tailcall) (struct-out i-tailcall-ptr) (struct-out i-ret)
  (struct-out i-alloc) (struct-out i-global-get) (struct-out i-global-set)
  (struct-out i-trap) (struct-out i-asm)
+ (struct-out asm-instr)
  (struct-out i-spill) (struct-out i-reload)
  bir-code? i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-call-ptr? i-tailcall? i-tailcall-ptr?
  i-trap? i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
@@ -78,6 +79,11 @@
 (struct i-global-get (dst label src) #:transparent)
 (struct i-global-set (label src osrc) #:transparent)
 (struct i-trap (code src) #:transparent)
+;; asm region 里的一条 raw/native 指令及其来源。
+;; parse 时创建；vasm 把 raw datum 展开成 native 时，每条 native 继承该
+;; raw 指令的 src。
+(struct asm-instr (datum src) #:transparent)
+
 (struct i-asm (bind effects instrs src) #:transparent)
 ;; 全函数寄存器分配插入：把 home 寄存器溢出到帧槽 / 从帧槽恢复。
 ;; 不改变语言语义，只影响 backend 发射。

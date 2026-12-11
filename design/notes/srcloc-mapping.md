@@ -1,6 +1,6 @@
 # srcloc / source provenance 全链路映射（当前架构版）
 
-> 状态：**已实现（阶段 1–6）**；阶段 7（asm 内部逐条 raw 指令）待做。
+> 状态：**已实现（阶段 1–7）**。
 > 实现落点见 §12。
 > 目标：从 surface syntax 到最终 native 指令，所有可归因的指令都能定位到源码；
 > 一个源码位置对应一条到多条指令；编译器生成的指令允许没有真实 `srcloc`，但保留父来源。
@@ -372,23 +372,22 @@ origin = 'synthetic
 
 ---
 
-## 8. asm 内部（阶段 7，可后做）
+## 8. asm 内部（阶段 7，已实现）
 
-当前 `asm-expr.instrs` 只是 `(list datum)`，整个 asm 表达式一个 `src`。
-
-目标：
+`asm-expr.instrs` / `f-asm.instrs` / `i-asm.instrs` 现在是 `(listof asm-instr)`：
 
 ```racket
 (struct asm-instr (datum src) #:transparent)
 ```
 
-- parse：`(asm-instr (stx->datum ins) (stx-srcloc ins))`；
-- flow / BIR / vasm / asm-region 保留；
-- `ar-instr` 增加 `src`；
-- `native-fn` 展开一条 raw instr 为多条 native 时，组内共享该 raw instr 的 `src`；
-- `emit-asm` 返回 `(values native line-srcs)`，与 §3.7 的 listing 合并。
+- parse：`(asm-instr (stx->datum ins) (src-of ins))`；宏生成的无 srcloc 指令继承父来源；
+- flow / BIR / vasm / asm-region 原样保留；
+- `ar-region.instrs` 也是 `(listof asm-instr)`，`ar-instr` 额外保存 `src`；
+- `native-fn` 展开一条 raw instr 为多条 native 时，每条 native 继承该 raw instr 的 `src`；
+- `emit-asm-lines` 返回 `(values native lines)`，`lines` 的每项是 `(native-instr src)`；
+- emitter 生成的 region 边界 load/store 继承 `i-asm.src`，不伪造 raw 指令位置。
 
-在未做阶段 7 前，`i-asm` 的所有 native 指令继承 `i-asm-src`，仍然满足“asm 到源码有对应”。
+`i-asm` 的 `code-position.src` 仍是块级来源；native 指令级来源进入 `asm-listing`。
 
 ---
 
@@ -455,7 +454,7 @@ origin = 'synthetic
 - 不要求每条 synthetic 指令都有真实 `loc`；
 - 不引入跨编译稳定的 source-id ABI。
 
-## 12. 实现落点（阶段 1–6）
+## 12. 实现落点（阶段 1–7）
 
 | 层 | 文件 | 内容 |
 |---|---|---|
@@ -464,10 +463,11 @@ origin = 'synthetic
 | parse | `lang/rt/parse.rkt` | `current-src`、`src-of`，无 srcloc 时继承父来源 |
 | typecheck / optimize | `lang/rt/typecheck.rkt`、`optimize.rkt` | 保留 / 继承 source；折叠结果继承 |
 | flow | `lang/rt/flow.rkt` | `f-*` / `f-block` 的 `src`、`current-src`、`f-src`、derived/synthetic |
-| BIR | `common/bir.rkt`、`bir/lower-rt.rkt` | `i-*` / `bir-block` / `bir-code` 的 `src`、`i-src`、lower 边界盖章 |
+| BIR | `common/bir.rkt`、`bir/lower-rt.rkt` | `i-*` / `bir-block` / `bir-code` 的 `src`、`i-src`、lower 边界盖章；`asm-instr(datum, src)` |
+| asm region | `asm-region/model.rkt`、`validate.rkt`、`vasm/elaborate.rkt` | `ar-instr.src`；raw instr 逐条保留；native 继承 raw src |
 | spill/reload | `bir/slot-regs.rkt` | `derived(parent = 触发指令)` |
 | machine | `machine/model.rkt`、`linearize.rkt` | `minstr.src` |
-| emit | `backend/emit.rkt` | marks（ordinal + src + native lines）、prologue mark、`code-position.pos/src`、`code-positions`、`positions-by-source`、`asm-listing` |
+| emit | `backend/emit.rkt` | marks（ordinal + src + 逐行 native src）、prologue mark、`code-position.pos/src`、`code-positions`、`positions-by-source`、`asm-listing` |
 | driver | `driver/image.rkt` | `image-result` 增加 `positions` / `asm-listing` |
 | 测试 | `tests/srcloc-test.rkt` | 全链路、1:N、synthetic/derived、确定性 |
 

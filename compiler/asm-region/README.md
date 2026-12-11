@@ -43,11 +43,13 @@
 1. `vasm/elaborate` 对每个 `i-asm` 调 `elaborate-region`；
 2. `i-asm->region` 把 `(fixed-reg ...)` 从指令流提升为 region 的 `fixed` 列表；
 3. 旧 `cross-asm temp` / `s2-s6` 路径和函数级 vasm 模块已删除；
-4. BIR 槽分配把 asm 的 fixed/clobber 当点事件：live 槽命中 clobber 时在 asm 前后 spill/reload，不再整函数禁用 home。
+4. BIR 槽分配把 asm 的 fixed/clobber 当点事件：live 槽命中 clobber 时在 asm 前后 spill/reload，不再整函数禁用 home；
+5. asm 块内逐条 raw 指令的 `src` 已进入 `ar-instr`，并在 native listing 中逐行保留（`0026`）。
 
 仍待做：
 
-- machine IR / SlotIndex / 跨块 live interval。
+- asm region 内部的 machine SlotIndex / 跨 region live interval；当前 machine 层把 `i-asm` 当一个位置。
+- 寄存器不足时的 spill；当前直接报错。
 
 ## 测试
 

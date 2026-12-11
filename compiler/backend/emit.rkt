@@ -600,26 +600,31 @@
                       '())
                 marks-rev))
     (for ([i (in-list (bir-code-instrs c))] [ordinal (in-naturals)])
-      (define ins (emit-bir i size by-global by-sym desc-of label-chain image has-image?))
+      (define-values (ins line-srcs)
+        (if (i-asm? i)
+            (emit-asm-lines i)
+            (let ([ins (emit-bir i size by-global by-sym desc-of label-chain image has-image?)])
+              (values ins
+                      (for/list ([x (in-list ins)] #:unless (i-label? x))
+                        (list x (i-src i)))))))
       (set! body-rev (append body-rev ins))
       (define src (i-src i))
       ;; 组内每条 native 指令的相对偏移；label 占 0 字节，不单独列。
-      (define line-rev '())
-      (let loop ([is ins] [rel 0])
-        (cond
-          [(null? is) (void)]
-          [else
-           (define x (car is))
-           (cond
-             [(i-label? x) (loop (cdr is) rel)]
-             [else
-              (set! line-rev (cons (list rel x src) line-rev))
-              (loop (cdr is) (+ rel (instruction-size x #:word-size 'rv64)))])]))
+      (define line-rev
+        (let loop ([ls line-srcs] [rel 0] [out '()])
+          (cond
+            [(null? ls) (reverse out)]
+            [else
+             (define line (car ls))
+             (define x (car line))
+             (define xsrc (cadr line))
+             (loop (cdr ls)
+                   (+ rel (instruction-size x #:word-size 'rv64))
+                   (cons (list rel x xsrc) out))])))
       (set! marks-rev
-            (cons (list (bir-code-label c) i ordinal offset src (reverse line-rev))
+            (cons (list (bir-code-label c) i ordinal offset src line-rev)
                   marks-rev))
-      (when (and (pair? ins) (list? (car ins)))
-        (set! offset (+ offset (native-insns-size ins)))))
+      (set! offset (+ offset (native-insns-size ins))))
     (values (append prologue body-rev)
             (reverse marks-rev))))
 
@@ -811,22 +816,38 @@
    (if (i-call-dst i) (slot-store (i-call-dst i) 'a0) '())))
 
 
+;; i-asm 的 native 指令 + 逐条 source。
+;; region 边界 load/store 由 emitter 生成，继承 asm 表达式的 src；
+;; raw 指令展开出的每条 native 继承该 raw 指令的 src。
+(define (emit-asm-lines i)
+  (define region-src (i-asm-src i))
+  (define (with-src ins src)
+    (for/list ([x (in-list ins)]) (list x src)))
+  (define pre
+    (append*
+     (for/list ([b (in-list (i-asm-bind i))] #:when (memq (cadr b) '(in inout)))
+       (define preg (car b))
+       (define slot (caddr b))
+       (if slot (with-src (slot-load preg slot) region-src) '()))))
+  (define body
+    (append*
+     (for/list ([ai (in-list (i-asm-instrs i))])
+       (define datum (asm-instr-datum ai))
+       (if (and (pair? datum) (eq? (car datum) 'fixed-reg))
+           '()
+           (with-src (list datum) (asm-instr-src ai))))))
+  (define post
+    (append*
+     (for/list ([b (in-list (i-asm-bind i))] #:when (memq (cadr b) '(out inout)))
+       (define preg (car b))
+       (define slot (caddr b))
+       (if slot (with-src (slot-store slot preg) region-src) '()))))
+  (define lines (append pre body post))
+  (values (map car lines) lines))
+
 (define (emit-asm i)
-  (define binds (i-asm-bind i))
-  (append
-   (append*
-    (for/list ([b (in-list binds)] #:when (memq (cadr b) '(in inout)))
-      (define preg (car b))
-      (define slot (caddr b))
-      (if slot (slot-load preg slot) '())))
-   (append*
-    (for/list ([ins (in-list (i-asm-instrs i))])
-      (if (and (pair? ins) (eq? (car ins) 'fixed-reg)) '() (list ins))))
-   (append*
-    (for/list ([b (in-list binds)] #:when (memq (cadr b) '(out inout)))
-      (define preg (car b))
-      (define slot (caddr b))
-      (if slot (slot-store slot preg) '())))))
+  (define-values (ins _lines) (emit-asm-lines i))
+  ins)
 
 (define (emit-tailcall i size by-sym)
   (define callee (hash-ref by-sym (i-tailcall-sym i)

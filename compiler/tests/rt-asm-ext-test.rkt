@@ -74,13 +74,14 @@
 (define (split-fixed instrs)
   (for/fold ([fixed '()] [rest '()])
             ([i (in-list instrs)])
-    (match i
+    (match (asm-instr-datum i)
       [(list 'fixed-reg name preg)
        (values (cons (ar-fixed name preg) fixed) rest)]
       [_ (values fixed (cons i rest))])))
 
 (define (validate binds effects instrs)
-  (define-values (fixed rest) (split-fixed instrs))
+  (define wrapped (for/list ([i (in-list instrs)]) (asm-instr i #f)))
+  (define-values (fixed rest) (split-fixed wrapped))
   (validate-region (ar-region 'test (map ->ar-bind binds) (reverse fixed) effects (reverse rest) #f)
                    #:effects vasm-instr-effects
                    #:physical-register? vasm-physical-register?

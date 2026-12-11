@@ -33,7 +33,8 @@
          (set! a (f a)))
        (asm (bind ((temp t (s64))))
             (effects)
-            (li t 1))
+            (li t 1)
+            (add t t t))
        (set! g a)
        (return))
      (provide main g f))
@@ -156,6 +157,20 @@
   (check-eq? (source-origin (i-src i)) 'synthetic)
   (check-pred srcloc? (source-resolve-loc (i-src i))))
 
+;; asm 块内部逐条 raw 指令保留各自的 source（阶段 7）。
+(define asm-bir
+  (for/first ([i (in-list all-i)] #:when (i-asm? i)) i))
+(check-true (i-asm? asm-bir))
+(define asm-instrs (i-asm-instrs asm-bir))
+(check-equal? (length asm-instrs) 2)
+(for ([ai (in-list asm-instrs)])
+  (check-pred source? (asm-instr-src ai))
+  (check-eq? (source-origin (asm-instr-src ai)) 'direct)
+  (check-pred srcloc? (source-resolve-loc (asm-instr-src ai))))
+(define asm-locs
+  (map (lambda (ai) (source-resolve-loc (asm-instr-src ai))) asm-instrs))
+(check-equal? (length (remove-duplicates asm-locs)) 2)
+
 ;; ---------------------------------------------------------------------------
 ;; machine：minstr 从 BIR 复制 source
 
@@ -182,6 +197,11 @@
 (check-true (> (length listing) 0))
 (for ([line (in-list listing)])
   (check-pred srcloc? (source-resolve-loc (list-ref line 8))))
+;; asm mark 内的每条 native 行使用对应 raw 指令的 source，而不是整块一个 src。
+(define asm-lines
+  (filter (lambda (line) (eq? (list-ref line 1) asm-bir)) listing))
+(check-equal? (map (lambda (line) (list-ref line 8)) asm-lines)
+              (map asm-instr-src asm-instrs))
 ;; 同一 mark 内 native 偏移单调不减。
 (define (check-mark-order)
   (for ([line (in-list listing)])
