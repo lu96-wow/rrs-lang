@@ -55,7 +55,10 @@ flags             has-box | all-value-init
 
 ---
 
-## 2. safepoint
+## 2. safepoint（scheme 侧；rt 编译器不插入）
+
+`rt` 共享帧/layout ABI，但不生成分配、GC 扫描或 safepoint；以下规则只约束 scheme
+以及运行时库自己实现的 GC。
 
 只有三处：
 

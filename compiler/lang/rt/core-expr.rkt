@@ -19,7 +19,6 @@
          (struct-out call-ptr-expr)
          (struct-out prim-app-expr)
          (struct-out asm-expr)
-         (struct-out trap-expr)
          (struct-out var-ref-expr)
          (struct-out void-expr)
          (struct-out literal-expr)
@@ -57,7 +56,6 @@
 (struct call-ptr-expr (type target rands src) #:transparent) ; target : lambda-ptr expr
 (struct prim-app-expr (type prim rands src) #:transparent)
 (struct asm-expr (type bind effects instrs src) #:transparent)
-(struct trap-expr (type code src) #:transparent)
 (struct var-ref-expr (type key src) #:transparent)
 (struct void-expr (type src) #:transparent)
 (struct literal-expr (type datum src) #:transparent)
@@ -79,7 +77,6 @@
     [(call-ptr-expr? e) (call-ptr-expr-type e)]
     [(prim-app-expr? e) (prim-app-expr-type e)]
     [(asm-expr? e) (asm-expr-type e)]
-    [(trap-expr? e) (trap-expr-type e)]
     [(var-ref-expr? e) (var-ref-expr-type e)]
     [(void-expr? e) (void-expr-type e)]
     [(literal-expr? e) (literal-expr-type e)]
@@ -102,7 +99,6 @@
     [(call-ptr-expr? e) (call-ptr-expr-src e)]
     [(prim-app-expr? e) (prim-app-expr-src e)]
     [(asm-expr? e) (asm-expr-src e)]
-    [(trap-expr? e) (trap-expr-src e)]
     [(var-ref-expr? e) (var-ref-expr-src e)]
     [(void-expr? e) (void-expr-src e)]
     [(literal-expr? e) (literal-expr-src e)]
@@ -125,7 +121,6 @@
     [(call-ptr-expr? e) (struct-copy call-ptr-expr e [type t])]
     [(prim-app-expr? e) (struct-copy prim-app-expr e [type t])]
     [(asm-expr? e) (struct-copy asm-expr e [type t])]
-    [(trap-expr? e) (struct-copy trap-expr e [type t])]
     [(var-ref-expr? e) (struct-copy var-ref-expr e [type t])]
     [(void-expr? e) (struct-copy void-expr e [type t])]
     [(literal-expr? e) (struct-copy literal-expr e [type t])]

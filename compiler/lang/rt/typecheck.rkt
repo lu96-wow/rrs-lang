@@ -192,7 +192,6 @@
        [(index-ref-expr-addr? e) (index-ref-expr ptr-type base at idx #t (expr-src e))]
        [(check-load-store? (type->check-core et)) (index-ref-expr et base at idx #f (expr-src e))]
        [else (errorf "index-ref on aggregate element; use index-addr")])]
-    [(trap-expr? e) (trap-expr never-type (trap-expr-code e) (expr-src e))]
     [(asm-expr? e) (check-asm e)]
     [else (errorf "cannot typecheck: ~a" e)]))
 

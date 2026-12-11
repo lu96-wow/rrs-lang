@@ -293,11 +293,11 @@
        [(list _ tname)
         (prim-app-expr #f 'array-bytes (list (parse-type-expr (ctx-types c) (type-datum tname))) (src-of s))]
        [_ (errorf "bad array-bytes: ~a" (stx->datum s))])]
-    [(layout-addr layout-size layout-align)
+    [(layout-addr layout-end layout-size layout-align)
      (match e
        [(list _ name)
         (literal-expr #f (list 'layout-ref (stx->datum name)
-                               (string->symbol (substring (symbol->string head) 6)))
+                               (string->symbol (substring (symbol->string head) 7)))
                       (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(load store)

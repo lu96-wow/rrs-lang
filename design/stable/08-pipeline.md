@@ -48,7 +48,6 @@
 (struct call-ptr-expr    (type target rands))        ; target : lambda-ptr 表达式；间接调用
 (struct prim-app-expr    (type prim rands))          ; 04 §6.2
 (struct asm-expr         (type bind effects instrs))
-(struct trap-expr        (type code))
 (struct var-ref-expr     (type key))
 (struct void-expr        (type))                     ; 内部无值占位，不是字面量
 (struct literal-expr     (type datum))               ; 整数 / #t / #f
@@ -98,7 +97,6 @@
 | `call-ptr` | `target : (lambda-ptr (τarg ...) τret)`；实参逐一相等；结果 = `τret` |
 | `prim-app` | 按 `06 §1.2` 的签名表 |
 | `truncate`/`zext`/`sext`/`bitcast` | 目标/源都是 bnum；宽度/符号关系按 `07 §2.3`（`0014`） |
-| `trap` | `never` |
 | `asm` | 由 `bind` 的 vreg 类型决定；`out` 变量类型必须与结果类型匹配 |
 
 `join`：`join(τ, τ) = τ`；`join(τ, never) = τ`；`join(never, never) = never`；否则走 `unify`。整数属性变量只能绑定 `bnum`，因此 literal 不能在 `if`/`join` 中静默变成 `bool`/`ptr`/`struct`（`0014`）。`never` 是每个类型的子类型（吸收规则见 `07 §3.2`）。
@@ -119,7 +117,7 @@ OUT[b] = IN[b] ∪ defs(b)
 读 key 要求 key ∈ IN[b]
 while：IN[body] = IN[while]（头），OUT[body] 回代到 IN[while] 求定点
        ⇒ "只在循环体内被赋值"的变量在循环之后不成立
-return / trap：终止当前路径，不贡献给后继
+return / never 尾调用：终止当前路径，不贡献给后继
 ```
 
 **局部变量**（块内槽）：
@@ -128,7 +126,7 @@ return / trap：终止当前路径，不贡献给后继
 - initializer 按源码顺序在声明位置执行；
 - 声明前允许 `set!`；首次写入可按需分配槽，后续 `define-var` 带 `init` 时在声明位置覆盖；
 - `define-var` 无 `init` 只分配存储，不构成定值；读取前必须由 `init` 或 `set!` 定值；
-- 定值分析按 CFG：`if` 两支都定值才在汇合后定值；`when` 只有 true 分支；`while` 体不保证循环后定值；`return` / `trap` 终止路径；
+- 定值分析按 CFG：`if` 两支都定值才在汇合后定值；`when` 只有 true 分支；`while` 体不保证循环后定值；`return` / `never` 尾调用终止路径；
 - 同一 block 内重复 `define-var` 报错；嵌套 block 可遮蔽外层。
 
 **模块级变量**（全局槽）只做**顺序**检查，不跨函数：
@@ -208,28 +206,21 @@ operand    := slot | imm | global-sym | code-sym | label
 | `(call sym new-frame)` / `(tailcall sym new-frame)` | 调用者已建好帧 | 两方 |
 | `(call-ptr target new-frame)` / `(tailcall-ptr target new-frame)` | `target : lambda-ptr`；间接调用/尾调用 | 两方 |
 | `(ret v?)` | | 两方 |
-| `(alloc dst size)` | 分配（safepoint） | 两方 |
 | `(box-new dst v)` / `(box-get dst b)` / `(box-set b v)` | | scheme |
 | `(closure dst code free…)` | 捕获模式来自 `free-entry` | scheme |
 | `(global-get dst sym)` / `(global-set sym v)` | | 两方 |
 | `(capture dst prompt)` / `(resume k v)` / `(prompt-push p h)` / `(prompt-pop)` | | scheme |
 | `(make-foreign dst p)` / `(foreign-ptr dst v)` | | 两方（编译期内联的 1 条指令） |
 | `(asm bind effects instr…)` | 直插 vasm 块 | rt |
-| `(trap code)` | `never` | 两方 |
 
 **R13**：BIR 是两个 profile 的唯一共同目标；两者都不能绕过它直接发机器码。
 
-### 5.1 safepoint 判定
+### 5.1 rt 没有编译器 safepoint
 
-**safepoint = 任何可能分配的指令**：
-
-- `(alloc …)`；
-- `(call …)`，除非被调标记为 `nofree`（`rt.alloc`/`rt.gc` 之外、且其 body 内无 `alloc` 与 `call` 的纯运行时函数可标 `nofree`）；
-- `(capture …)` / `(resume …)`：按 `03 §2` 的第三处 safepoint。
-
-由此 **R6**（无分配区）在 BIR 上是**可判定**的：区内不得出现 safepoint 指令，一次线性扫描即可。
-
-`asm` 不是 safepoint：v1 的 vasm 没有 `call`/`alloc`（`07 §5.1`），因此不会触发 GC。**R14**。
+`rt` 不生成 `alloc`、`capture`、`resume`，也不插入 safepoint、GC root map 或语言级
+`trap`。分配器、GC 扫描和 syscall 由 `rt` 运行时库自己实现（`0011`、`0030`）。
+BIR 的 `call` 只是普通帧调用；`asm` 只是机器效果块。scheme 侧的 safepoint/GC
+设计不得反向进入 `rt` lower。
 
 ---
 
@@ -252,7 +243,6 @@ operand    := slot | imm | global-sym | code-sym | label
 | `call-ptr` | 从 `lambda-ptr` 读 `code-desc`，用运行期 `layout` 的 `param-slot[i]` 建帧；尾位置 → `(tailcall-ptr …)` |
 | `prim-app` | 按签名展开为 `binop`/`load`/`store`/`call rt.*`；整数按 `0014` 属性选 `divu/remu`、`ltu/leu/gtu/geu`，窄整数插入 `norm`（`0015`） |
 | `asm` | 直插 `(asm …)`，`fixed-reg` 绑定 `s7`–`s11` |
-| `trap` | `(trap code)` |
 | `begin` | 顺序展开 |
 
 - **所有 `rt` 函数都产出 `code-desc` 与 `layout`**，因此它们是普通的 scheme 帧（**R8**、**R12**）。
@@ -287,4 +277,4 @@ operand    := slot | imm | global-sym | code-sym | label
 | R11 | 聚合类型（struct/array）只占 raw 区、按 `align` 对齐；内含 `val` 为类型错误 |
 | R12 | `rt` 的 `code` 与 `scheme` 的 `code` 同构（同一 `code-desc`/`layout`/帧约定） |
 | R13 | BIR 是两 profile 的唯一共同目标（槽级 + label/branch，无虚拟寄存器） |
-| R14 | `asm` 块不是 safepoint（v1 vasm 无 `call`/`alloc`） |
+| R14 | `rt` 编译器不生成 safepoint；`asm` 不参与 GC |

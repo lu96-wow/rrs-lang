@@ -159,17 +159,6 @@
     [(i-tailcall? i) (verify-tailcall c i by-sym)]
     [(i-tailcall-ptr? i) (verify-tailcall-ptr c i)]
     [(i-ret? i) (verify-ret c i)]
-    [(i-trap? i)
-     (unless (integer?* (i-trap-code i))
-       (err c "trap code must be an integer: ~a" (i-trap-code i)))]
-    [(i-alloc? i)
-     (same-type! c ptr-type (slot-type! c (i-alloc-dst i) "alloc dst") "alloc dst")
-     (define sz (i-alloc-size i))
-     (unless (or (integer?* sz)
-                 (and (slot? sz)
-                      (check-core-equal? (type->check-core (slot-type sz))
-                                    (type->check-core (int-type-by-name 'b64)))))
-       (err c "alloc size must be integer or b64 slot: ~a" sz))]
     [(i-asm? i) (verify-asm c i)]
     [(i-spill? i) (void)]       ; 由 RA 插入；slot.type 已在别处校验
     [(i-reload? i) (void)]
@@ -189,6 +178,13 @@
      (define dc (type->check-core dt))
      (unless (or (check-bnum? dc) (check-bool? dc) (check-lambda-ptr? dc))
        (err c "integer const to unsupported slot ~a" (type->str dt)))]
+    [(and (pair? op) (eq? (car op) 'layout))
+     (unless (and (= 3 (length op))
+                  (symbol? (cadr op))
+                  (memq (caddr op) '(addr end size align)))
+       (err c "bad layout const: ~a" op))
+     (unless (= 8 (storage-width! c dt "const address"))
+       (err c "address const requires an 8-byte slot, got ~a" (type->str dt)))]
     [(and (pair? op) (memq (car op) '(image lambda-desc)))
      (unless (= 8 (storage-width! c dt "const address"))
        (err c "address const requires an 8-byte slot, got ~a" (type->str dt)))]

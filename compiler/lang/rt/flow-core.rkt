@@ -4,7 +4,7 @@
 ;; core-expr → flow-core（ANF + 基本块）（0011 §10.1）
 ;;
 ;; 目标：
-;;   - 控制形式（if/while/begin/return/trap）显式化成块和终结指令；
+;;   - 控制形式（if/while/begin/return）显式化成块和终结指令；
 ;;   - 子表达式先求值到 atom（var/lit/void），再进入语句；
 ;;   - 函数体最后的表达式按隐式 return 收口。
 ;;
@@ -31,7 +31,6 @@
          (struct-out f-jump)
          (struct-out f-branch)
          (struct-out f-return)
-         (struct-out f-trap)
          (struct-out f-tailcall)
          (struct-out f-tailcall-ptr)
          flow-function
@@ -76,7 +75,6 @@
 (struct f-jump (id src) #:transparent)
 (struct f-branch (cond then else src) #:transparent)
 (struct f-return (value src) #:transparent)              ; value : atom | #f
-(struct f-trap (code src) #:transparent)
 (struct f-tailcall (type target rands src) #:transparent)
 (struct f-tailcall-ptr (type target rands src) #:transparent)
 
@@ -103,7 +101,6 @@
     [(f-jump? s) (f-jump-src s)]
     [(f-branch? s) (f-branch-src s)]
     [(f-return? s) (f-return-src s)]
-    [(f-trap? s) (f-trap-src s)]
     [(f-tailcall? s) (f-tailcall-src s)]
     [(f-tailcall-ptr? s) (f-tailcall-ptr-src s)]
     [else #f]))
@@ -202,7 +199,6 @@
                  (prim-app-expr-rands e))]
       [(field-ref-expr? e) (walk (field-ref-expr-base e))]
       [(index-ref-expr? e) (walk (index-ref-expr-base e)) (walk (index-ref-expr-index e))]
-      [(trap-expr? e) (walk (trap-expr-code e))]
       [else (void)]))
   (walk e)
   (hash-keys acc))
@@ -262,7 +258,6 @@
     [(begin-expr? e)
      (flow-tail-exprs b (begin-expr-exprs e) ret)]
     [(return-expr? e) (flow-return b e)]
-    [(trap-expr? e) (flow-trap b e)]
     [(call-expr? e) (flow-tailcall b e)]
     [(call-ptr-expr? e) (flow-tailcall-ptr b e)]
     [(while-expr? e)
@@ -284,10 +279,13 @@
 
 (define (flow-tail-value b ret v)
   (cond
-    ;; never 函数没有合法 return；尾位置落空视为不可达的 trap。
-    ;; 这样 `(define-fun trap () never (while #t 0))` 也能通过 CFG。
+    ;; never 函数没有合法 return；尾位置落空表示编译器无法证明发散。
+    ;; rt 没有语言级 trap：生成一个不可达自旋块，保持 CFG 完整。
     [(type-never? ret)
-     (terminate! b (f-trap (f-lit 0 (int-type-by-name 's64) (current-src)) (derived-src)))
+     (define dead-id (new-id! b))
+     (terminate! b (f-jump dead-id (derived-src)))
+     (start-block! b dead-id)
+     (terminate! b (f-jump dead-id (derived-src)))
      (f-void (current-src))]
     [else
      (terminate! b (f-return (if (type-void? ret) #f v) (current-src)))
@@ -322,7 +320,6 @@
     [(while-expr? e) (flow-while b e)]
     [(begin-expr? e) (flow-exprs b (begin-expr-exprs e))]
     [(return-expr? e) (flow-return b e)]
-    [(trap-expr? e) (flow-trap b e)]
     [(call-expr? e) (flow-call b e)]
     [(lambda-ptr-expr? e) (flow-lambda-ptr b e)]
     [(call-ptr-expr? e) (flow-call-ptr b e)]
@@ -439,11 +436,6 @@
      (define v (and rv (flow-expr b rv)))
      (terminate! b (f-return v (current-src)))
      (f-void (current-src))]))
-
-(define (flow-trap b e)
-  (define code (flow-expr b (trap-expr-code e)))
-  (terminate! b (f-trap code (current-src)))
-  (f-void (current-src)))
 
 (define (flow-call b e)
   (define rands (for/list ([r (call-expr-rands e)]) (flow-expr b r)))

@@ -41,7 +41,7 @@ refs/      本机资料（不入库）
 - ✔ rt declaration / provide / binder scope / parse / typecheck / flow / core CFG。
 - ✔ 前端类型与检查 core 分离：`addr`/`b64` 前端身份不同，检查 core 相同；struct 保留 nominal core。
 - ✔ rt 语言 prelude（按 `lang` 安装宏）：`cond` 展开为 `if`/`begin`/typed `let`；常量 test 的分支在 BIR 前消除。
-- ✔ BIR / slot RA / vasm → asm-region lower。
+- ✔ BIR / slot RA / asm-region lower（原 vasm 已并入）。
 - ✔ layout / link / asm section / flat image。
 - ✔ runtime 自动链接：`rt.mem`、`rt`、按需 `alloc`、`rt.boot`。
 - ✔ `layout-bind` pinned globals。

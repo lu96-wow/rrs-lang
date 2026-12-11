@@ -16,15 +16,15 @@
 | ABI | **与 `scheme` 完全相同**（caller 建帧、栈传参、`SFP[0]` 返回）。**R1** |
 | 栈 | 与 `scheme` **共用分段栈**；机器栈 `sp` 为预留 |
 | 闭包 | 无语言级闭包；函数是 `code` 块，可被包成 `closure` |
-| 控制 | `while` / `return` / `trap`；无 capture/prompt 语法 |
-| GC | 不参与；`rt` 只提供分配器与 GC 本身 |
+| 控制 | `while` / `return`；无 capture/prompt/trap 语法 |
+| GC | 编译器不参与；`rt` 只提供分配器与 GC 本身 |
 | 符号 | 模块级绑定是 module symbol（`12 §3`）；运行时内部仍可用 `rt.*`（函数）/`d.*`（数据） |
 
 **R2** 无重定位：地址全部由 link 文件给出，`la` 用 PC-relative ⇒ 镜像 ≤ ±2 GiB。
 
 `rt` 的模块级 `define-var` / `define-fun` 产生 module-symbol struct：变量的 `type` 是 τ 对应的 `type` struct，函数的 `type.kind` 是 `procedure`；跨模块引用必须经 `require`（`12 §5`）。`rt` 的内部运行时符号（如 `rt.init`、`d.prompt-stack`）不属于用户模块命名空间，可用固定符号表示。
 
-**为什么要统一 ABI**：若 `rt` 用标准 ABI，则每次跨界调用都要 marshal 参数到 `a0-a7`、管理溢出区、为每个原语生成 stub、`trap` 还要丢弃机器栈。统一之后跨界就是普通调用，这些成本全部归零（`rejected`）。
+**为什么要统一 ABI**：若 `rt` 用标准 ABI，则每次跨界调用都要 marshal 参数到 `a0-a7`、管理溢出区、为每个原语生成 stub、高階控制还要丢弃机器栈。统一之后跨界就是普通调用，这些成本全部归零（`rejected`）。
 
 ---
 
@@ -35,7 +35,7 @@
     | s8 | s16 | s32 | s64
     | addr                 ; 独立前端地址类型；检查 core 同 b64
     | ptr                  ; `addr` 的兼容别名（源码仍可用）
-    | val                  ; tagged word，槽类 value（受 GC 扫描）
+    | val                  ; tagged word；编译器不扫描，供运行时 GC 读取
     | bool | void | never
     | (lambda-ptr (τ ...) τ)   ; b64 code-desc 地址
     | (struct <label-chain>)
@@ -178,7 +178,7 @@ clause 形状展开到 `if` / `begin` / `let`：
 - `when`：`(when cond body ...+)`，核心形式，不是宏；body 是块（至少一个 body），结果恒为 `void`。
 - `while`：`(while cond body ...)`，`cond` 必须是 `bool`。
 - `return`：从**最内层 `define-fun`** 返回；`if`/`when`/`begin`/`while` 不捕获它。
-- `trap`：不可恢复错误，类型 `never`；实现见 `04 §7.5`。
+- `never`：不返回；由 `while #t` 或 runtime 库函数实现，不存在语言级 `trap` 特殊形式。
 - 定值检查：任何变量在读取前，必须在所有控制流路径上已由 `init` 或 `set!` 初始化。
 - `void` 是无值类型（类似 C 的 `void`，不是 Racket 的 `#<void>` 值；`when`/`set!`/`while`/`memcpy` 等语句类形式的结果）：不能存储、不能作操作数。
 - `never` 吸收：`join(τ, never) = τ`；`begin` 的非末项为 `never` 时其后不可达但仍须类型正确；函数体为 `never` 时与声明返回类型无关。
@@ -364,7 +364,7 @@ uses = { source | mode ∈ {in, inout} }
 defs = { source | mode ∈ {out, inout} }
 ```
 
-用于 liveness 与效果检查；**不是** GC 栈映射。**R8** `rt` 帧由 `layout` 描述符描述，GC 按与 scheme 帧相同的规则扫描（`val` 槽 tag 检查，其余 raw 跳过）；vasm 的读写集合不参与 GC。编译器另外检查：每个 vreg 首次使用前已初始化、`out`/`inout` 在块尾已赋值、`temp` 不映射到外部变量、effects 与实际指令一致。
+用于 liveness 与效果检查；**不是** GC 栈映射。**R8** `rt` 帧由 `layout` 描述符描述；运行时库实现的 GC 可按与 scheme 帧相同的规则读取（`val` 槽 tag 检查，其余 raw 跳过）。`rt` 编译器不插入扫描/safepoint；vasm 的读写集合不参与 GC。编译器另外检查：每个 vreg 首次使用前已初始化、`out`/`inout` 在块尾已赋值、`temp` 不映射到外部变量、effects 与实际指令一致。
 
 ### 5.4 物理层校验
 

@@ -7,7 +7,7 @@
 ;;   - 可达性 / 不可达块
 ;;   - successors
 ;;
-;; no-alloc / safepoint / liveness 后续加在同一层。
+;; liveness 在 liveness/ 层；这里只保持 CFG 结构。
 
 (provide bir-successors
          bir-reachable
@@ -40,7 +40,6 @@
     [(? i-ret?) '()]
     [(? i-tailcall?) '()]
     [(? i-tailcall-ptr?) '()]
-    [(? i-trap?) '()]
     [#f (if next (list next) '())]
     [_ '()]))
 

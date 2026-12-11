@@ -208,9 +208,10 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout
 | R11 | 聚合类型（struct/array）只占 raw 区、按 `align` 对齐；内含 `val` 为类型错误 |
 | R12 | `rt` 的 `code` 与 `scheme` 的 `code` 同构（同一 `code-desc` / `layout` / 帧约定） |
 | R13 | BIR 是两 profile 的唯一共同目标（槽级 + label/branch，无虚拟寄存器） |
-| R14 | `asm` 块不是 safepoint（v1 vasm 无 `call` / `alloc`） |
+| R14 | `rt` 编译器不生成 safepoint；`asm` 不参与 GC |
 | R15 | 每个原语都有 `code` 块实现（boot 层），因此天然一等；内联是优化，不得改变语义 |
 | R16 | `scheme` 数值域只有 fixnum；算术溢出与除零一律 `trap`；`rt` 标量按机器语义、不做运行时检查（`0016`）；无 bignum / flonum |
+| R17 | `rt` 编译器不生成 GC/safepoint/root map，也不生成语言级 trap；`rt` 只共享 scheme 的帧/调用 ABI；GC 由运行时库自行实现（`0030`） |
 
 ### 多运行时（`10`）
 

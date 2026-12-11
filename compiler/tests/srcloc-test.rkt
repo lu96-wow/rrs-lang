@@ -71,7 +71,6 @@
      (for-each (lambda (x) (when (expr-like? x) (w x))) (prim-app-expr-rands e))]
     [(field-ref-expr? e) (w (field-ref-expr-base e))]
     [(index-ref-expr? e) (w (index-ref-expr-base e)) (w (index-ref-expr-index e))]
-    [(trap-expr? e) (w (trap-expr-code e))]
     [else (void)]))
 
 (define (expr-like? x)

@@ -75,7 +75,7 @@
     (for/list ([f (in-list forms)]
                #:when (memq (head-name f) '(struct layout-struct)))
       (type-datum f)))
-  (define structs (resolve-type-forms types type-forms))
+  (define structs (resolve-type-forms types type-forms path))
   ;; Register type names in the module scope as type bindings.
   (for ([tf (in-list forms)] #:when (memq (head-name tf) '(struct layout-struct)))
     (define e (els tf))
@@ -190,7 +190,7 @@
 ;; ---------------------------------------------------------------------------
 ;; type declarations and layout (adapted from the historical rt scope pass)
 
-(define (resolve-type-forms types forms)
+(define (resolve-type-forms types forms path)
   (define names
     (for/list ([f forms])
       (match f [(list _ name _ ...) name] [_ (errorf "bad type form: ~a" f)])))
@@ -206,7 +206,7 @@
        (when (null? ready)
          (errorf "unresolved or recursive type declarations: ~a"
                  (map car pending)))
-       (for ([entry (in-list ready)]) (parse-struct-decl types (cdr entry)))
+       (for ([entry (in-list ready)]) (parse-struct-decl types (cdr entry) path))
        (loop rest)]))
   (loop pending)
   (for/list ([name names])
@@ -245,7 +245,7 @@
        [_ '()])]
     [else '()]))
 
-(define (parse-struct-decl types form)
+(define (parse-struct-decl types form path)
   (match form
     [(list 'struct name fields)
      (unless (symbol? name) (errorf "struct name must be a symbol: ~a" name))
@@ -257,7 +257,7 @@
             (unless (symbol? fname) (errorf "field name must be a symbol: ~a" fname))
             (list fname (parse-type-expr types ftype))]
            [_ (errorf "struct field must be (name type): ~a" f)])))
-     (define t (auto-layout-struct name parsed))
+     (define t (auto-layout-struct name parsed path))
      (type-env-add! types name t)
      t]
     [(list 'layout-struct name opts ...)
@@ -279,20 +279,22 @@
             (list fname (parse-type-expr types ftype) off)]
            [_ (errorf "layout-struct field must be (name type offset): ~a" f)])))
      (check-explicit-layout! name size align parsed)
-     (define t (type (make-label-chain (list 'path name)) 'struct size align 'raw
+     (define labels
+       (append (if (symbol? path) (list path) path) (list name)))
+     (define t (type (make-label-chain labels) 'struct size align 'raw
                      (list 'struct parsed)))
      (type-env-add! types name t)
      t]
     [_ (errorf "bad struct form: ~a" form)]))
 
-(define (auto-layout-struct name fields)
+(define (auto-layout-struct name fields path)
   (define-values (out-rev _cur _align)
     (for/fold ([out '()] [cur 0] [align 1]) ([f fields])
       (match-define (list fname ft) f)
       (define a (max 1 (type-align ft)))
       (define off (align-up cur a))
       (values (cons (list fname ft off) out) (+ off (type-size ft)) (max align a))))
-  (make-struct-type name (reverse out-rev)))
+  (make-struct-type name (reverse out-rev) path))
 
 (define (check-explicit-layout! name size align fields)
   (define natural-align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields)))

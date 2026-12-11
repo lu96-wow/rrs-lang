@@ -46,8 +46,8 @@
          [else (error 'rt-provide "bad declaration")]))
      (for/list ([t (in-list (rt-declarations-structs decls))])
        (define ls (label-chain-labels (type-labels t)))
-       (if (and (pair? ls) (eq? (car ls) 'path) (pair? (cdr ls)))
-           (list 'type (cadr ls) t)
+       (if (pair? ls)
+           (list 'type (last ls) t)
            '()))))
 
   (define (lookup name)

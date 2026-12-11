@@ -8,8 +8,8 @@
 
 (require "region-model.rkt"
          "validate.rkt"
-         "../liveness/region-liveness.rkt"
-         "../regalloc/region-alloc.rkt")
+         "../liveness/api.rkt"
+         "../regalloc/api.rkt")
 
 (define (elaborate-region r
                           #:effects [effect-fn default-effect-tags]

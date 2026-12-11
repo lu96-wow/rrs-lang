@@ -232,8 +232,6 @@
      (struct-copy index-ref-expr e
                   [base (optimize-expr (index-ref-expr-base e))]
                   [index (optimize-expr (index-ref-expr-index e))])]
-    [(trap-expr? e)
-     (struct-copy trap-expr e [code (optimize-expr (trap-expr-code e))])]
     [(asm-expr? e) e]
     [else (errorf "cannot optimize expression: ~a" e)]))
 

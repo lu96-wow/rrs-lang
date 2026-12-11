@@ -47,7 +47,6 @@
     [(f-jump id _) (list id)]
     [(f-branch _ t e _) (list t e)]
     [(f-return _ _) '()]
-    [(f-trap _ _) '()]
     [(f-tailcall _ _ _ _) '()]
     [(f-tailcall-ptr _ _ _ _) '()]
     [_ (errorf "block ~a: bad terminator ~a"
@@ -125,7 +124,6 @@
          (errorf "block ~a: branch then block ~a is not the fallthrough block ~a"
                  (f-block-id b) then next))]
       [(f-return _ _) (void)]
-      [(f-trap _ _) (void)]
       [(f-tailcall _ _ _ _) (void)]
       [(f-tailcall-ptr _ _ _ _) (void)]
       [term (errorf "block ~a: bad terminator ~a" (f-block-id b) term)]))
@@ -194,7 +192,6 @@
   (match t
     [(f-branch c _ _ _) (atom-uses c)]
     [(f-return v _) (if v (atom-uses v) '())]
-    [(f-trap c _) (atom-uses c)]
     [(f-tailcall _ _ rands _) (append* (map atom-uses rands))]
     [(f-tailcall-ptr _ target rands _) (append (atom-uses target)
                                              (append* (map atom-uses rands)))]

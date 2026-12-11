@@ -19,7 +19,7 @@
          racket/match
          "../types/api.rkt")
 
-(define (errorf fmt . args) (apply error 'rt-typecheck fmt args))
+(define (errorf fmt . args) (apply error 'typecheck fmt args))
 
 (define (unify! a b what)
   (define ra (ivar-resolved a))

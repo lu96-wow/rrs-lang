@@ -52,7 +52,7 @@
 (define (layout-add-slot! b key t name temp?)
   (cond
     [(type-value? t)
-     ;; value 区：tagged word，GC 扫描
+     ;; value 区：tagged word；布局供运行时 GC 使用，rt 编译器不扫描
      (define s (slot 'value t key temp? name #f 8 8))
      (set-layout-builder-val-slots! b (append (layout-builder-val-slots b) (list s)))
      s]
@@ -88,7 +88,7 @@
   (define smap (for/hash ([s (in-list all)] #:when (slot-key s))
                  (values (slot-key s) s)))
   ;; raw-n 只用于 layout 描述符的兼容字段：按 8 字节单元向上取整。
-  ;; raw 区不被 GC 扫描，精确宽度由 slot-map / slot-off 表示。
+  ;; raw 区不参与 GC 扫描；精确宽度由 slot-map / slot-off 表示。
   (define raw-n (quotient (+ raw-size 7) 8))
   (define frame-size (align-up (+ val-base (* 8 val-n)) frame-align))
   (frame-layout frame-size frame-align 24 0 24 raw-n

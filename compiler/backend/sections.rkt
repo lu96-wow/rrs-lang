@@ -21,6 +21,7 @@
          "../common/api.rkt"
          "../types/api.rkt"
          "../core/api.rkt"
+         "../layout/api.rkt"
          "emit.rkt")
 
 (define (errorf fmt . args) (apply error 'backend-sections fmt args))
@@ -160,7 +161,7 @@
   (filter values
           (list (make-text-section p codes by-global by-sym desc-of has-image? image)
                 (make-rodata-section p codes desc-of)
-                (make-data-section p globals)
+                (make-data-section p globals image has-image?)
                 (make-bss-section p globals))))
 
 (define (make-text-section p codes by-global by-sym desc-of has-image? image)
@@ -222,13 +223,27 @@
     [(4) (bitwise-and n #xFFFFFFFF)]
     [else n]))
 
-(define (global-init-value g)
+(define (layout-const-int image has-image? sym kind)
+  (define s (and image (lookup-symbol image sym)))
+  (when (and image (not s))
+    (errorf "global initializer: layout symbol not found: ~a" sym))
+  (and s
+       (case kind
+         [(addr) (layout-symbol-addr s)]
+         [(end) (layout-symbol-end s)]
+         [(size) (layout-symbol-size s)]
+         [(align) (layout-symbol-align s)]
+         [else (errorf "global initializer: bad layout kind: ~a" kind)])))
+
+(define (global-init-value g image has-image?)
   (define init (bir-global-init g))
   (cond
     [(exact-integer? init) (mask-init-value init (global-value-width g))]
+    [(and (pair? init) (eq? (car init) 'layout))
+     (or (layout-const-int image has-image? (cadr init) (caddr init)) 0)]
     [else init]))
 
-(define (make-data-section p globals)
+(define (make-data-section p globals image has-image?)
   (define gs (filter (lambda (g) (bir-global-init g)) globals))
   (and (pair? gs)
        (let* ([head (append p '(data))]
@@ -237,7 +252,7 @@
                                         (list (list 'align (global-align g))
                                               (cons 'label (bir-global-label g))
                                               (list 'value (global-value-width g)
-                                                    (global-init-value g))))))])
+                                                    (global-init-value g image has-image?))))))])
          (make-data-b-section (list p 'data) head items))))
 
 (define (make-bss-section p globals)

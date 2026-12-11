@@ -52,5 +52,5 @@
 
 (define (prim-arity n) (hash-ref arity-table n #f))
 
-;; 分配类原语（safepoint）；boot 层用 with-no-alloc 的检查在 lower 里做
+;; rt v1 没有编译器分配原语：allocator 是 runtime 库里的 asm 代码。
 (define (prim-allocating? n) #f)

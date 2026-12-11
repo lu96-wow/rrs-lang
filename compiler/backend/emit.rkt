@@ -259,11 +259,14 @@
     (values (append prologue body-rev)
             (reverse marks-rev))))
 
-;; li 的字节数随值变化；补 nop 到固定 16B，保证 measure 与 encode 尺寸一致（E2/E8）
+;; li 的字节数随值变化；统一补到最大固定宽度 40B。
+;; 地址值不能影响 code 尺寸，否则 measure 与 encode 会不一致（E2/E8）。
 (define (emit-address-const value)
   (define insn (list 'li 't0 value))
   (define n (instruction-size insn #:word-size 'rv64))
-  (define target (cond [(<= n 16) 16] [(<= n 40) 40] [else (errorf "address constant too wide: ~x" value)]))
+  (define target 40)
+  (when (> n target)
+    (errorf "address constant too wide: ~x" value))
   (append (list insn) (make-list (quotient (- target n) 4) '(nop))))
 
 (define (emit-bir i size by-global by-sym desc-of label-chain image has-image?)
@@ -278,8 +281,28 @@
      (define op (i-const-op i))
      (append (cond
                [(exact-integer? op) (li-or-addi 't0 op)]
+               [(eq? (car op) 'layout)
+                ;; op = (layout symbol kind)；kind ∈ addr/end/size/align。
+                ;; 固定宽度：地址值不影响尺寸，measure 与 encode 一致。
+                (unless has-image?
+                  (errorf "layout symbol ~a used without an layout module" (cadr op)))
+                (define s
+                  (and image
+                       (or (lookup-symbol image (cadr op))
+                           (errorf "layout symbol not found: ~a" (cadr op)))))
+                (define addr
+                  (if s
+                      (case (caddr op)
+                        [(addr) (layout-symbol-addr s)]
+                        [(end) (or (layout-symbol-end s)
+                                   (errorf "layout symbol ~a has no end" (cadr op)))]
+                        [(size) (layout-symbol-size s)]
+                        [(align) (layout-symbol-align s)]
+                        [else (errorf "bad layout constant kind: ~a" (caddr op))])
+                      0))
+                (emit-address-const addr)]
                [(eq? (car op) 'image)
-                ;; 固定宽度（16B）：地址值不影响尺寸，measure 与 encode 一致
+                ;; v1 兼容：旧 (image . symbol) 只表示地址。
                 (unless has-image?
                   (errorf "layout symbol ~a used without an layout module" (cdr op)))
                 (define addr (if image
@@ -323,13 +346,6 @@
                    (list 'ld 't2 's11 16)
                    (list 'add 's11 's7 't2)
                    (list 'jalr 'x0 't1 0)))]
-    [(i-alloc? i)
-     (append (if (exact-integer? (i-alloc-size i))
-                 (list (list 'addi 't0 's10 (i-alloc-size i)))
-                 (append (slot-load 't1 (i-alloc-size i)) (list (list 'add 't0 's10 't1))))
-             (slot-store (i-alloc-dst i) 't0)
-             (list (list 'addi 's10 't0 0)))]
-    [(i-trap? i) (list (list 'jump-auipc-jalr 'x0 't6 '(rt trap)))]
     [(i-asm? i) (emit-asm i)]
     [(i-spill? i)
      (define s (i-spill-slot i))

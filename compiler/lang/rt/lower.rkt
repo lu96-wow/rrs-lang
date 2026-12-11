@@ -131,7 +131,12 @@
     [(not init) #f]
     [(literal-expr? init)
      (define d (literal-expr-datum init))
-     (cond [(integer? d) d] [(boolean? d) (if d 1 0)] [else #f])]
+     (cond
+       [(integer? d) d]
+       [(boolean? d) (if d 1 0)]
+       [(and (pair? d) (eq? (car d) 'layout-ref))
+        (list 'layout (cadr d) (caddr d))]
+       [else #f])]
     [(lambda-ptr-expr? init)
      (define label (hash-ref code-labels (lambda-ptr-expr-target init)
                              (lambda () (errorf "lambda-ptr: unknown function"))))
@@ -217,11 +222,6 @@
          (let-values ([(is s) (lower-atom ctx v)])
            (values is (i-ret s (current-src))))
          (values '() (i-ret #f (current-src))))]
-    [(f-trap c src)
-     (define code
-       (cond [(and (f-lit? c) (exact-integer? (f-lit-datum c))) (f-lit-datum c)]
-             [else (errorf "flow: trap code must be a literal integer")]))
-     (values '() (i-trap code (current-src)))]
     [(f-tailcall _ target rands src)
      (let-values ([(is vs) (stage-tail-args ctx rands)])
        (values is (i-tailcall target vs (current-src))))]
@@ -250,7 +250,7 @@
     [(global-ref 'image target)
      (define s (temp! ctx t name))
      (define a (temp! ctx ptr-type "pinned"))
-     (values (list (i-const a (cons 'image target) (current-src))
+     (values (list (i-const a (list 'layout target 'addr) (current-src))
                    (i-load t s a 0 (current-src)))
              s)]))
 
@@ -264,7 +264,7 @@
      (list (i-global-set target value (current-src)))]
     [(global-ref 'image target)
      (define a (temp! ctx ptr-type "pinned"))
-     (list (i-const a (cons 'image target) (current-src))
+     (list (i-const a (list 'layout target 'addr) (current-src))
            (i-store (resolved t) a 0 value (current-src)))]))
 
 ;; (get-addr x)：局部取帧地址；全局 label/image 直接取符号地址。
@@ -278,7 +278,8 @@
 (define (literal-op datum)
   (cond
     [(boolean? datum) (if datum 1 0)]
-    [(and (pair? datum) (eq? (car datum) 'layout-ref)) (cons 'image (cadr datum))]
+    [(and (pair? datum) (eq? (car datum) 'layout-ref))
+     (list 'layout (cadr datum) (caddr datum))]
     [else datum]))
 
 ;; ---------------------------------------------------------------------------
@@ -401,10 +402,6 @@
         [(f-void? a) void-type]
         [else (errorf "flow: bad atom ~a" a)]))
 
-(define (trap-code code)
-  (cond [(exact-integer? code) code]
-        [else (errorf "v1 slice: trap code must be a literal integer")]))
-
 ;; ---------------------------------------------------------------------------
 ;; asm
 
@@ -450,7 +447,7 @@
        [(global-ref 'image target)
         (define tmp (temp! ctx t (key-name key)))
         (define addr (temp! ctx ptr-type "pinned-addr"))
-        (define c (i-const addr (cons 'image target) (current-src)))
+        (define c (i-const addr (list 'layout target 'addr) (current-src)))
         (when (memq mode '(out inout)) (note-asm-result! out-box tmp))
         (asm-bind-lowering
          (list v mode tmp type)

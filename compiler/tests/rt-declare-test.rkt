@@ -31,6 +31,8 @@
 (check-equal? (length (rt-declarations-decls d1)) 5)
 (check-equal? (type-size (type-env-lookup (rt-declarations-types d1) 'Point)) 16)
 (check-equal? (type-size (type-env-lookup (rt-declarations-types d1) 'Pair)) 16)
+(check-equal? (label-chain-labels (type-labels (type-env-lookup (rt-declarations-types d1) 'Point)))
+              '(m Point))
 
 ;; Duplicate value name is rejected.
 (check-exn exn:fail?

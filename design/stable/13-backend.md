@@ -168,12 +168,12 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(tailcall sym …)` | `04 §5` | 需要同一组 scratch |
 | `(tailcall-ptr target …)` | 运行期比较 `frame-size`；≤ 当前帧就地重建，否则普通 call + return | 多一个分支与回退返回序列 |
 | `(ret v?)` | `04 §4` 四条 | `ld r 0(sfp); ld p 16(sfp); add sfp seg p; jalr x0 r 0` |
-| `(alloc dst size)` | 内联 bump：`add t, s10, size` → 比较 `t < s9` → `s10 = t`；失败 → `(call rt.alloc size)` | `alloc` 自身是 safepoint（`03 §2`） |
+| `(alloc dst size)` | scheme only：内联 bump + 慢路径；rt 不生成 `i-alloc`（分配器是 runtime 库的 asm，`0030`） | `alloc` 是 scheme 侧 safepoint（`03 §2`） |
 | `(box-new/-get/-set)`、`(closure …)`、`(global-get/-set)` | 按 `05` 的对象布局做 `alloc` + 存取 | scheme 侧 |
 | `(capture prompt)` | **内联序列**（不以调用实现，见下） | 要复制**本帧**并改 `seg`/`slim`/`sfp` |
 | `(resume k v)`、`(prompt-push/-pop)`、`(abort-to-prompt)` | `(call rt.<op> …)` | `04 §7`；这些入口都不返回或只改全局链 |
 | `(make-foreign/foreign-ptr)` | `ori` / `andi`（`02 §1` tag `100`） | 各 1 条 |
-| `(trap code)` | `(call rt.trap code)` | `never`；截断到 prompt（**C11**）；`rt.trap` 永不返回 |
+| `(trap code)` | scheme only；rt 没有语言级 trap（`0030`） | `never`；截断到 prompt（**C11**） |
 | `(asm bind effects instr…)` | 直插；`fixed-reg` 按 §3 校验；effects 与实际指令比对 | 不是 safepoint（**R14**） |
 
 - **`capture` 不能是一条 `call`**：它要复制**当前帧**（也就是发出 capture 的那个函数自己的帧），然后改 `seg`/`slim`/`sfp` 并继续在原返回点执行（`04 §7.2`）。若做成调用，被调帧在将被冻结的旧段上，返回时就回到冻结段了。因此它是内联序列：先调用段分配路径（与 `04 §6.3` 同一入口，暂名 `rt.new-segment`；`03 §3.2` 要求段由 GC 统一管理，不另设分配器），此时还未冻结，safepoint 合法；然后整帧复制到新段、写段头、把副本的 `SFP[2]` 置 0 并把 `SFP[0]` 置为 `underflow_entry`（**C7**），最后改 `seg`/`slim`/`sfp`。
@@ -274,7 +274,7 @@ lower                     BIR
 | P6 | 移位量不检查范围，直接用机器 6 位掩码 | 少一条检查 | 语言层若要求 `trap`，加检查 |
 | P7 | ~~帧内标量统一 8 字节读写~~ | 已退出：改为按类型真实宽度布局（`0018`） | — |
 | P8 | 无独立寄存器分配：scratch 在指令选择内部固定轮转 | BIR 无虚拟寄存器（**R13**） | 引入 vreg 层或需要跨块分配时 |
-| P9 | `alloc` 内联 bump + `call rt.alloc` 慢路径 | 与 `T2` 的分配模型一致 | GC 落地后按 `T2` 重做慢路径 |
+| P9 | `alloc` 内联 bump + `call rt.alloc` 慢路径 | scheme 侧；rt 分配器是 runtime 库 asm（`0030`） | GC 落地后按 `T2` 重做慢路径 |
 | P10 | `call` 结果按 **C9** 留在 `a0`，紧跟 `mv dst a0` | `08 §5` 的 `(call sym new-frame)` 没有结果字段 | 给 `call` 加显式结果槽（改 `08`） |
 
 ---

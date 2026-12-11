@@ -19,25 +19,25 @@
  (struct-out i-load) (struct-out i-store) (struct-out i-addrof) (struct-out i-addr)
  (struct-out i-label) (struct-out i-jump) (struct-out i-brz) (struct-out i-brnz)
  (struct-out i-call) (struct-out i-call-ptr) (struct-out i-tailcall) (struct-out i-tailcall-ptr) (struct-out i-ret)
- (struct-out i-alloc) (struct-out i-global-get) (struct-out i-global-set)
- (struct-out i-trap) (struct-out i-asm)
+ (struct-out i-global-get) (struct-out i-global-set)
+ (struct-out i-asm)
  (struct-out asm-instr)
  (struct-out i-spill) (struct-out i-reload)
  bir-code? bir-code-home-map-at bir-code-home-at
  i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-call-ptr? i-tailcall? i-tailcall-ptr?
- i-trap? i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
- i-alloc? i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id
+ i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
+ i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id
  i-src)
 
 
 
-;; 模块级全局：label = 链接符号链；init = 整数/布尔/#f（#f = 零初始化）
+;; 模块级全局：label = 链接符号链；init = 整数/布尔/#f（#f = 零初始化）/ (layout sym kind)
 (struct bir-global (label type init) #:transparent)
 
 ;; params = (list slot)，与 formals 一一对应（顺序即 C8 的参数槽）
 ;; ret    = 函数返回类型（type struct）；void/never 不占值槽
 ;; blocks = (listof bir-block)，entry 是入口 block label。
-;; term 为 i-jump / i-brz / i-brnz / i-ret / i-tailcall / i-trap，或 #f（fallthrough）。
+;; term 为 i-jump / i-brz / i-brnz / i-ret / i-tailcall，或 #f（fallthrough）。
 ;; regs = hash slot -> preg，或 #f：槽的寄存器 home（BIR 级槽分配）。
 ;; instr-homes = hash (eq?) BIR instr/term -> hash slot -> preg | #f，或 #f：
 ;;   该指令处 home 是否生效；#f 表示槽在这一段走帧槽。
@@ -91,10 +91,8 @@
 (struct i-tailcall (sym rands src) #:transparent)
 (struct i-tailcall-ptr (target rands fallback-id ret-id src) #:transparent)
 (struct i-ret (value src) #:transparent)              ; value : slot | #f
-(struct i-alloc (dst size src) #:transparent)         ; size : integer | slot
 (struct i-global-get (dst label src) #:transparent)
 (struct i-global-set (label src osrc) #:transparent)
-(struct i-trap (code src) #:transparent)
 ;; asm region 里的一条 raw/native 指令及其来源。
 ;; parse 时创建；asm-region/lower 把 raw datum 展开成 native 时，每条 native 继承该
 ;; raw 指令的 src。
@@ -127,10 +125,8 @@
     [(i-tailcall? i) (i-tailcall-src i)]
     [(i-tailcall-ptr? i) (i-tailcall-ptr-src i)]
     [(i-ret? i) (i-ret-src i)]
-    [(i-alloc? i) (i-alloc-src i)]
     [(i-global-get? i) (i-global-get-src i)]
     [(i-global-set? i) (i-global-set-osrc i)]
-    [(i-trap? i) (i-trap-src i)]
     [(i-asm? i) (i-asm-src i)]
     [(i-spill? i) (i-spill-src i)]
     [(i-reload? i) (i-reload-src i)]

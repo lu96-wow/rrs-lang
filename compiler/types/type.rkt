@@ -49,7 +49,6 @@
  type-env-lookup
  type-env-has?
  builtin-type
- value-type
  s64-type
  macro-type
  type->datum
@@ -75,9 +74,6 @@
 
 (define (builtin-type name kind size align gc info)
   (type (make-label-chain (list 'builtin name)) kind size align gc info))
-
-(define value-type
-  (builtin-type 'value 'value 8 8 'value 'value))
 
 ;; Macro types are label-less (12 §3.2) and carry only the phase in `info`.
 (define macro-type
@@ -261,10 +257,18 @@
      (format "(array ~a ~a)" (type->string (array-elem t)) (array-len t))]
     [else (format "#<type:~a>" (type-kind t))]))
 
-(define (make-struct-type name fields)          ; fields : (list (name type off))
+;; fields : (list (name type off))
+;; module-path : #f 表示直接用 (path name)；否则用真实的模块路径前缀，
+;; 例如模块 (base) 里的 Point 得到 (base Point)，避免不同模块同名 struct 合并。
+(define (make-struct-type name fields [module-path #f])
   (define align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields)))
   (define end (foldl (lambda (f acc) (max acc (+ (caddr f) (type-size (cadr f))))) 0 fields))
-  (type (make-label-chain (list 'path name)) 'struct
+  (define labels
+    (if module-path
+        (append (if (symbol? module-path) (list module-path) module-path)
+                (list name))
+        (list 'path name)))
+  (type (make-label-chain labels) 'struct
         (align-up end align) align 'raw (list 'struct fields)))
 
 (define (struct-fields t) (and (type-struct? t) (cadr (type-info t))))

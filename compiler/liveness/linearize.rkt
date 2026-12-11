@@ -50,10 +50,8 @@
     [(? i-tailcall-ptr?) (values (slot-list (cons (i-tailcall-ptr-target i)
                                                   (i-tailcall-ptr-rands i))) '())]
     [(? i-ret?) (values (slot-list (list (i-ret-value i))) '())]
-    [(? i-alloc?) (values (uses (i-alloc-size i)) (def (i-alloc-dst i)))]
     [(? i-global-get?) (values '() (def (i-global-get-dst i)))]
     [(? i-global-set?) (values (uses (i-global-set-src i)) '())]
-    [(? i-trap?) (values (uses (i-trap-code i)) '())]
     [(? i-spill?) (values '() '())]
     [(? i-reload?) (values '() '())]
     [(? i-asm?)
@@ -76,7 +74,6 @@
     [(? i-tailcall?) (values (slot-list (i-tailcall-rands t)) '())]
     [(? i-tailcall-ptr?) (values (slot-list (cons (i-tailcall-ptr-target t)
                                                   (i-tailcall-ptr-rands t))) '())]
-    [(? i-trap?) (values (uses (i-trap-code t)) '())]
     [else (values '() '())]))
 
 (define (asm-clobbers i)
