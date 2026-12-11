@@ -21,6 +21,7 @@
          positions-by-source
          asm-listing
          (struct-out code-position)
+         (struct-out native-line)
          (struct-out image-params)
          (struct-out b-section))
 
@@ -53,6 +54,10 @@
 ;; blocks : text section 的 riscv-compiler block；items : 其它 section 的 data item
 ;; labels : 该 section 的所有 label chain（place 用；第一个是 section 头）
 (struct b-section (key blocks items labels marks) #:transparent)
+
+;; emit 内部的一条 native 指令：所属 BIR 指令内的相对偏移 + 指令 datum + source。
+;; marks 的 lines 用这个结构，而不是弱类型 tuple；编码边界仍然只消费 datum。
+(struct native-line (rel datum src) #:transparent)
 
 (define (kind->segment-kind k)
   (case k
@@ -600,29 +605,18 @@
                       '())
                 marks-rev))
     (for ([i (in-list (bir-code-instrs c))] [ordinal (in-naturals)])
-      (define-values (ins line-srcs)
+      (define-values (ins lines)
         (if (i-asm? i)
             (emit-asm-lines i)
             (let ([ins (emit-bir i size by-global by-sym desc-of label-chain image has-image?)])
               (values ins
-                      (for/list ([x (in-list ins)] #:unless (i-label? x))
-                        (list x (i-src i)))))))
+                      (native-lines
+                       (for/list ([x (in-list ins)])
+                         (cons x (i-src i))))))))
       (set! body-rev (append body-rev ins))
       (define src (i-src i))
-      ;; 组内每条 native 指令的相对偏移；label 占 0 字节，不单独列。
-      (define line-rev
-        (let loop ([ls line-srcs] [rel 0] [out '()])
-          (cond
-            [(null? ls) (reverse out)]
-            [else
-             (define line (car ls))
-             (define x (car line))
-             (define xsrc (cadr line))
-             (loop (cdr ls)
-                   (+ rel (instruction-size x #:word-size 'rv64))
-                   (cons (list rel x xsrc) out))])))
       (set! marks-rev
-            (cons (list (bir-code-label c) i ordinal offset src line-rev)
+            (cons (list (bir-code-label c) i ordinal offset src lines)
                   marks-rev))
       (set! offset (+ offset (native-insns-size ins))))
     (values (append prologue body-rev)
@@ -816,13 +810,30 @@
    (if (i-call-dst i) (slot-store (i-call-dst i) 'a0) '())))
 
 
+;; native 指令序列 -> native-line。label 占 0 字节，不进入 lines。
+;; pairs : (listof (cons native-instr source))
+(define (native-lines pairs)
+  (let loop ([ps pairs] [rel 0] [out '()])
+    (cond
+      [(null? ps) (reverse out)]
+      [else
+       (define p (car ps))
+       (define x (car p))
+       (define src (cdr p))
+       (cond
+         [(i-label? x) (loop (cdr ps) rel out)]
+         [else
+          (loop (cdr ps)
+                (+ rel (instruction-size x #:word-size 'rv64))
+                (cons (native-line rel x src) out))])])))
+
 ;; i-asm 的 native 指令 + 逐条 source。
 ;; region 边界 load/store 由 emitter 生成，继承 asm 表达式的 src；
 ;; raw 指令展开出的每条 native 继承该 raw 指令的 src。
 (define (emit-asm-lines i)
   (define region-src (i-asm-src i))
   (define (with-src ins src)
-    (for/list ([x (in-list ins)]) (list x src)))
+    (for/list ([x (in-list ins)]) (cons x src)))
   (define pre
     (append*
      (for/list ([b (in-list (i-asm-bind i))] #:when (memq (cadr b) '(in inout)))
@@ -842,8 +853,8 @@
        (define preg (car b))
        (define slot (caddr b))
        (if slot (with-src (slot-store slot preg) region-src) '()))))
-  (define lines (append pre body post))
-  (values (map car lines) lines))
+  (define lines (native-lines (append pre body post)))
+  (values (map native-line-datum lines) lines))
 
 (define (emit-asm i)
   (define-values (ins _lines) (emit-asm-lines i))
@@ -1054,7 +1065,8 @@
   (unless (pair? segs) (errorf "image has no bytes to emit"))
   (apply min (map (lambda (s) (cadr (assq 'start (cdr s)))) segs)))
 
-;; 每个文本 section 的 marks 是 (code-label bir-instr code-relative-offset)。
+;; 每个文本 section 的 mark 是
+;; (code-label bir-instr ordinal code-relative-offset src native-lines)。
 ;; 这里把 code-relative offset 变成绝对地址 / section offset / flat image offset。
 (define (code-offset-map build sections)
   (define base (build-image-base build))
@@ -1115,7 +1127,9 @@
         (match-define (list code instr ordinal rel src lines) m)
         (define code-addr (link-symbol-address build code))
         (for/list ([line (in-list lines)])
-          (match-define (list nrel datum lsrc) line)
+          (define nrel (native-line-rel line))
+          (define datum (native-line-datum line))
+          (define lsrc (native-line-src line))
           (define addr (+ code-addr rel nrel))
           (list code instr ordinal addr
                 (- addr section-addr)

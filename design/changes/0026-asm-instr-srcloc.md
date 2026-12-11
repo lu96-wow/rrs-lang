@@ -34,14 +34,18 @@ ar-instr(datum, reads, writes, required, src)
 
 ```text
 (values native-insns lines)
-lines : (listof (list native-instr source))
+lines : (listof native-line)
+native-line(rel, datum, src)
 ```
 
 - raw 指令展开出的 native 使用该 raw 指令的 `src`；
 - region 边界的 `in` / `out` load/store 由 emitter 生成，继承 `i-asm.src`；
-- `emit-bir-code` 用 `lines` 构造 mark 的逐行 `(rel native src)`；
+- `emit-bir-code` 把 `lines` 直接放进 mark；每条 native 行是 `native-line`，
+  不再使用 `(rel native src)` tuple；
 - `asm-listing` 继续使用 mark 的行级 `src`，因此每条 native 指令可独立定位；
-- `code-position` 仍是 BIR 粒度，`i-asm` 的 position 使用 `i-asm.src`。
+- `code-position` 仍是 BIR 粒度，`i-asm` 的 position 使用 `i-asm.src`；
+- 非 asm 的 BIR 指令展开出的 native 行也统一表示为 `native-line`，
+  当前都继承该 BIR 指令的 `src`。
 
 ## 3. 测试
 
@@ -49,6 +53,7 @@ lines : (listof (list native-instr source))
 
 - 两条 `asm-instr` 的 `src` 都是 `direct`，且解析出的 `srcloc` 不同；
 - 对应 mark 的 native 行 source 按顺序等于 `i-asm-instrs` 的 source；
+- 所有 mark 的 native 行都是 `native-line(rel, datum, src)`，不再使用 tuple；
 - 原有全链路 source、确定性、反向分组测试继续通过。
 
 ## 4. 非目标

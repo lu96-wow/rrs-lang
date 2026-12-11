@@ -207,14 +207,17 @@ side table 跨阶段必断。
 `backend/emit.rkt`：
 
 - `b-section.marks` 从 `(code-label bir-instr rel)` 扩为
-  `(code-label bir-instr bir-ordinal rel src)`。
-  `bir-ordinal` 是 `bir-code-instrs` 中的序号（确定性，也是序列化用的稳定 key）。
+  `(code-label bir-instr bir-ordinal rel src lines)`。
+  `bir-ordinal` 是 `bir-code-instrs` 中的序号（确定性，也是序列化用的稳定 key）；
+  `lines` 是 `native-line(rel, datum, src)`，表示该 BIR 指令展开出的每条 native 行。
 - `emit-bir-code`：
   - prologue 之前补一条 mark：`(code-label #f 0 0 (synthetic-source (bir-code-src c)))`，
     让 prologue 地址也能归因到函数；
   - 每条 BIR 指令 mark 的 `src = (i-src i)`；
   - emit 内部生成的 label（`i-call` 的 `ret-id`、`i-tailcall-ptr` 的 ret/fallback）
-    用 `(synthetic-source (i-src i))`，即“由这条指令产生”。
+    用 `(synthetic-source (i-src i))`，即“由这条指令产生”；
+  - 每条 native 行用 `native-line(rel, datum, src)` 表示；非 asm 行当前继承
+    `i-src`，asm 行使用对应 `asm-instr.src`。
 - `code-position` 继续带 `src`，现在对**所有** BIR 指令生效（不再只对 `i-asm`）：
   ```racket
   (struct code-position (code instr pos address section-offset image-offset src)
@@ -229,6 +232,7 @@ mark 是 BIR 指令粒度的。要精确到最终 asm 的每一条 native 指令
 
 - `emit-bir-code` 在遍历 `bir-code-instrs` 时已经拿到该 BIR 指令展开出的 native 列表，
   顺序累加 `instruction-size` 即可得到组内相对偏移；
+- mark 的 `lines` 是 `native-line(rel, datum, src)`；
 - 输出
   ```racket
   ;; asm-listing : 按 section 顺序 + 地址排序
@@ -384,7 +388,7 @@ origin = 'synthetic
 - flow / BIR / vasm / asm-region 原样保留；
 - `ar-region.instrs` 也是 `(listof asm-instr)`，`ar-instr` 额外保存 `src`；
 - `native-fn` 展开一条 raw instr 为多条 native 时，每条 native 继承该 raw instr 的 `src`；
-- `emit-asm-lines` 返回 `(values native lines)`，`lines` 的每项是 `(native-instr src)`；
+- `emit-asm-lines` 返回 `(values native lines)`，`lines` 的每项是 `native-line(rel, datum, src)`；
 - emitter 生成的 region 边界 load/store 继承 `i-asm.src`，不伪造 raw 指令位置。
 
 `i-asm` 的 `code-position.src` 仍是块级来源；native 指令级来源进入 `asm-listing`。
@@ -414,7 +418,7 @@ origin = 'synthetic
    - `slot-regs` 的 spill/reload；
    - 测试：函数内每条 BIR 指令都有 src；call 主体 = call 表达式；arg move = derived。
 6. **machine / emit / code map**
-   - `minstr.src`；marks 扩为 5 元组；prologue mark；
+   - `minstr.src`；marks 扩为 6 元组（含 `native-line` lines）；prologue mark；
    - `code-position.src` 全量；`code-positions` / `asm-listing`；
    - `image-result` 增加 listing；
    - 测试：code-map 每个 position 都有 src；listing 地址单调；反向分组正确。

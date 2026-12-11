@@ -7,6 +7,7 @@
 
 (require rackunit
          racket/list
+         racket/match
          "../syntax/api.rkt"
          "../common/api.rkt"
          "../lang/rt/api.rkt"
@@ -192,6 +193,15 @@
 (check-false (code-position-instr prologue-pos))
 (check-eq? (source-origin (code-position-src prologue-pos)) 'synthetic)
 (check-pred srcloc? (source-resolve-loc (code-position-src prologue-pos)))
+
+;; 每条 native 行都是 native-line struct，而不是弱类型 tuple。
+(for ([s (in-list (image-result-sections r))])
+  (for ([m (in-list (b-section-marks s))])
+    (match-define (list _code _instr _ordinal _rel _src lines) m)
+    (for ([line (in-list lines)])
+      (check-pred native-line? line)
+      (check-pred source? (native-line-src line))
+      (check-true (integer? (native-line-rel line))))))
 
 (define listing (image-result-asm-listing r))
 (check-true (> (length listing) 0))

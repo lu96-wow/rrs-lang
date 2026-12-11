@@ -9,6 +9,7 @@
          (struct-out image-params)
          (struct-out b-section)
          (struct-out code-position)
+         (struct-out native-line)
          code-offset-map
          code-positions
          positions-by-source
