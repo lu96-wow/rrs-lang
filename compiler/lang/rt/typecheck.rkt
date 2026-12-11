@@ -268,10 +268,10 @@
   (cond
     [(type-never? ra) rb]
     [(type-never? rb) ra]
-    [(type-void? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
-    [(type-void? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [(or (ivar? ra) (ivar? rb)) (unify! ctx ra rb what)]
     [(check-core-equal? (type->check-core ra) (type->check-core rb)) ra]
+    [(type-void? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
+    [(type-void? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [else (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]))
 
 (define (check-lvalue ctx e)
