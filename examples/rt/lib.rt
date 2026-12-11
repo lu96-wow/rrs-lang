@@ -7,5 +7,5 @@
     (return (+ x 1)))
 
   (define (put-byte (s64 v)) void
-    (set! (field-ref (b64->ptr (layout-addr uart)) Uart thr) (truncate b8 v))
+    (set! (field-ref (layout-addr uart) Uart thr) (truncate b8 v))
     (return)))

@@ -83,6 +83,40 @@
 (define macro-type
   (type (make-label-chain '()) 'macro #f #f #f '(macro 1)))
 
+(define (type-info->datum info)
+  (match info
+    ;; field : (name type offset) in memory; the pure datum is
+    ;; (name offset type-datum), matching 12 §3.2.
+    [(list 'struct fields)
+     (list 'struct
+           (for/list ([f (in-list fields)])
+             (match f
+               [(list name t offset)
+                (list name offset (type->datum t))]
+               [_ (raise-argument-error 'type->datum "struct field datum" f)])))]
+    [(list 'array elem n)
+     (list 'array (type->datum elem) n)]
+    [(list 'lambda-ptr params ret)
+     (list 'lambda-ptr (for/list ([p (in-list params)]) (type->datum p))
+           (type->datum ret))]
+    [_ info]))
+
+(define (type-info<-datum info)
+  (match info
+    [(list 'struct fields)
+     (list 'struct
+           (for/list ([f (in-list fields)])
+             (match f
+               [(list name offset t)
+                (list name (datum->type t) offset)]
+               [_ (raise-argument-error 'datum->type "struct field datum" f)])))]
+    [(list 'array elem n)
+     (list 'array (datum->type elem) n)]
+    [(list 'lambda-ptr params ret)
+     (list 'lambda-ptr (for/list ([p (in-list params)]) (datum->type p))
+           (datum->type ret))]
+    [_ info]))
+
 (define (type->datum t)
   (unless (type? t)
     (raise-argument-error 'type->datum "type?" t))
@@ -92,12 +126,13 @@
         (type-size t)
         (type-align t)
         (type-gc t)
-        (type-info t)))
+        (type-info->datum (type-info t))))
 
 (define (datum->type d)
   (match d
     [(list 'type labels kind size align gc info)
-     (type (datum->label-chain labels) kind size align gc info)]
+     (type (datum->label-chain labels) kind size align gc
+           (type-info<-datum info))]
     [_ (raise-argument-error 'datum->type "type datum" d)]))
 
 ;; ---------------------------------------------------------------------------

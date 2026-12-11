@@ -19,7 +19,8 @@
 - 排除：`value` 槽、聚合、被 `get-addr` 取址的槽；
   home 保存该类型的 64 位 canonical 值；内存路径由 backend 类型感知 load/store 扩展/截断；
 - 可分配寄存器：`s0/s1/a1–a7/t4/t5`；
-- 跨 call 的已分配槽：`i-spill` 前、`i-reload` 后；
+- 跨 call / asm clobber 的已分配槽：`i-spill` 前、`i-reload` 后；
+- asm 的 fixed/clobber 不再整函数禁用 home；只在 live 槽命中 clobber 时 spill/reload；
 - 参数：backend prologue 从帧槽装入 home；
 - 着色失败：整个 live range 留在帧槽（spill 到内存）。
 
@@ -38,7 +39,7 @@ backend 的 `slot-load` / `slot-store` 优先使用 home；`i-spill` / `i-reload
 - `value` 槽、聚合、取址槽不参与 RA；
 - 没有 callee-saved 寄存器，跨 call 由 caller spill；
 - 着色失败是整个 live range 不分配，不做“部分区间”spill；
-- asm 仍不跨 BIR 基本块；
+- asm region 之间不共享 vreg；跨块值走 BIR 槽；
 - backend 仍通过 `bir-code-instrs` 兼容展平发射，尚未直接消费 blocks。
 
 阶段 6（`14 §6`）：加入 `lower-scheme`，并让两边共用同一份槽/帧定稿规则。

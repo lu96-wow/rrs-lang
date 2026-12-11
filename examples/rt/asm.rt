@@ -9,7 +9,7 @@
       (asm (bind ((out x t)))
            (effects)
            (li t 65))
-      (set! (field-ref (b64->ptr #x10000000) Uart thr)
+      (set! (field-ref #x10000000 Uart thr)
             (truncate b8 x))
       (return)))
 

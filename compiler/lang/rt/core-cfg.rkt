@@ -279,7 +279,9 @@
            [else
             (unless v (errorf "non-void function returns without a value"))
             (define vt (atom-type v))
-            (unless (and vt (type-equal? (ivar-resolved vt) ret))
+            (unless (and vt
+                         (check-core-equal? (type->check-core (ivar-resolved vt))
+                                       (type->check-core ret)))
               (errorf "return type mismatch: expected ~a, got ~a"
                       (type->string ret)
                       (if vt (type->string (ivar-resolved vt)) "?")))])]
@@ -294,7 +296,7 @@
   ;; void 函数的尾表达式值被丢弃；其余情况 tailcall 类型必须是返回类型（never 可吸收）。
   (unless (or (type-void? ret)
               (type-never? rt)
-              (type-equal? rt ret))
+              (check-core-equal? (type->check-core rt) (type->check-core ret)))
     (errorf "tailcall return type mismatch: expected ~a, got ~a"
             (type->string ret) (type->string rt))))
 

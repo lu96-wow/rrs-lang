@@ -8,7 +8,7 @@
 ;; 读写误当成外部 vreg 读写。
 ;;
 ;; vasm-instr-effects 的第三个返回值是“指令实际需要的效果标签”，由
-;; validate-asm-block 与 asm 里声明的 (effects ...) 比对。寄存器读写仍然只用于
+;; asm-region validate 与 asm 里声明的 (effects ...) 比对。寄存器读写仍然只用于
 ;; liveness；effects 标签不参与寄存器分配。
 
 (provide vasm-instr-effects

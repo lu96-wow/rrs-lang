@@ -15,8 +15,8 @@
       (asm (bind ((out a tmp2)))
            (effects)
            (li tmp2 66))
-      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 x))
-      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 a))
+      (set! (field-ref #x10000000 Uart thr) (truncate b8 x))
+      (set! (field-ref #x10000000 Uart thr) (truncate b8 a))
       (return)))
 
   (define (boot) void

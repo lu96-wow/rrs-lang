@@ -12,7 +12,7 @@
            (effects)
            (li t 1)
            (add a a t))
-      (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 y))
+      (set! (field-ref #x10000000 Uart thr) (truncate b8 y))
       (return)))
 
   (define (boot) void

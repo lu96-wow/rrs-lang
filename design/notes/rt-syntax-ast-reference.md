@@ -43,7 +43,8 @@ flow-core
   ▼
 BIR
   │ bir/slot-regs                 全函数 BIR 槽寄存器分配、call spill/reload
-  │ vasm/                          asm 校验、函数级 vreg liveness、图着色
+  │ vasm/                          i-asm -> asm-region 接入
+  │ asm-region/                    region 局部 liveness / 图着色
   ▼
 BIR + 已分配 asm
   │ backend/emit                  RV64、段、code-desc/layout、flat 镜像
@@ -506,11 +507,10 @@ return/trap：终止路径，不贡献后继
   - 前一条指令写算已定义；
   - `fixed-reg` 让 vreg 在入口即拥有物理寄存器当前值。
 - `out`/`inout` 在块尾必须已赋值。
-- vreg 是**函数级身份**：同名 vreg 在多个 asm 块里使用同一个物理寄存器；
-  类型必须一致；liveness/干涉图/fixed-reg 在函数级合并。
-- `temp` 可以跨同一 BIR 基本块内的多个 asm 块携带值；这类 temp 只分配到
-  `s2`–`s6`，且该基本块内不能有 `call`/`tailcall`。
-- `temp` 跨 BIR 基本块当前明确报错。
+- vreg 是 **region 级身份**：一个 `(asm ...)` 内独立；不同 region 不共享 vreg。
+- `temp` 只在当前 region 内存在；不能跨 asm 块携带值。
+- 跨 region 的值必须走 rt 槽 / `let` 变量。
+- fixed vreg 默认 live 到 region 结束，不分析最后使用点。
 
 ### 8.3 直线块约束
 
@@ -598,22 +598,17 @@ s0 s1 a1 a2 a3 a4 a5 a6 a7 t4 t5
 x8 x9 x11..x17 x29 x30
 ```
 
-asm 自动分配候选（`vasm/regalloc.rkt`）：
+asm 自动分配候选（`asm-region`）：
 
 ```text
-t0 t1 t2 a0 s2 s3 s4 s5 s6 t3 t6
-x5 x6 x7 x10 x18..x22 x28 x31
+t0 t1 t2 a0 s2 s3 s4 s5 s6 t3
+x5 x6 x7 x10 x18..x22 x28
 ```
 
-跨 asm temp 专用：
-
-```text
-s2 s3 s4 s5 s6   ; x18..x22
-```
-
-- `fixed-reg` 把 vreg 钉到物理寄存器。
-- 同一 asm 块内不得把两个 vreg 钉到同一 preg。
-- vreg 重叠且 fixed 到同一 preg ⇒ 分配错误。
+- `fixed-reg` 把 vreg 钉到物理寄存器，约束只在本 asm region 内生效。
+- 同一 asm region 内不得把两个 vreg 钉到同一 preg。
+- fixed vreg 默认 live 到 region 结束；不分析 fixed 的最后使用点。
+- asm region 之间不共享 vreg/temp/fixed，也不共享颜色保留。
 - 当前 `fixed-reg` 没有强制“只允许 `13 §3` 表中的物理寄存器”；
   `sp`/`ra`/任意 preg 可能被接受，见 §12。
 - vasm 不做 spill：没有颜色就直接报错。
@@ -625,26 +620,23 @@ s2 s3 s4 s5 s6   ; x18..x22
 
 ### 8.7 vreg liveness / 分配
 
-`vasm/analysis.rkt`：
+`asm-region/analysis.rkt`：
 
-- 块内后向 liveness；块尾 live 集合 = 所有 `out`/`inout` vreg。
-- 每条指令的 `reads` 与 `live-out` 形成团，建立干涉图。
+- region 内直线 liveness；末尾 live 集合 = `out`/`inout` + 所有 fixed vreg。
+- 每条指令的 `reads`/`writes` 与 `live-out` 形成团，建立干涉图。
 - 指令写物理寄存器（clobber）时，对所有 live vreg 记录 forbidden。
-- 函数级 `merge-liveness` 合并同名 vreg 的干涉边、forbidden、fixed。
+- 不做函数级 merge：每个 region 独立。
 
 `vasm/elaborate.rkt` 顺序：
 
 ```text
-coalesce-asm-regs
-  -> collect-asm-entries
-  -> check-temp-scope!
-  -> validate-entries
-  -> merge-vregs
-  -> block-liveness × N
-  -> merge-liveness
-  -> restrict-cross-registers!
-  -> allocate-liveness
-  -> elaborate-block
+coalesce-asm-regs            ; out/inout + BIR home -> region fixed
+  -> for each i-asm:
+       i-asm->region
+       -> validate-region
+       -> region-liveness
+       -> allocate-region
+       -> rewrite vregs -> native
 ```
 
 ### 8.8 backend 发射
@@ -979,9 +971,10 @@ asm
   effects: :memory-read / :memory-write / :memory / :trap
            :csr-read / :csr-write / :csr
   禁止 b/j/label/call/ret/la
-  vreg 函数级；temp 同 BIR 块内可跨 asm 块
-  fixed-reg 钉物理寄存器
-  vasm 图着色，不 spill
+  vreg region 级；temp 只在当前 asm region
+  fixed-reg 钉物理寄存器，约束只在本 region
+  fixed vreg 默认 live 到 region 结束
+  region 内图着色，不 spill
 ```
 
 ---

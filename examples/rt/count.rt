@@ -16,7 +16,7 @@
         (set! counter (add counter i))
         (set! i (+ i 1)))
       ;; 'A' + counter
-      (set! (field-ref (b64->ptr #x10000000) Uart thr)
+      (set! (field-ref #x10000000 Uart thr)
             (truncate b8 (+ 65 counter)))
       (return)))
 

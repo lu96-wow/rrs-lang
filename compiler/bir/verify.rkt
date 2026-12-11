@@ -45,7 +45,7 @@
   n)
 
 (define (same-type! c expected actual what)
-  (unless (type-equal? expected actual)
+  (unless (check-core-equal? (type->check-core expected) (type->check-core actual))
     (err c "~a: expected ~a, got ~a" what (type->str expected) (type->str actual))))
 
 (define (same-width! c a b what)
@@ -163,7 +163,9 @@
      (same-type! c ptr-type (slot-type! c (i-alloc-dst i) "alloc dst") "alloc dst")
      (define sz (i-alloc-size i))
      (unless (or (integer?* sz)
-                 (and (slot? sz) (type-equal? (slot-type sz) (int-type-by-name 'b64))))
+                 (and (slot? sz)
+                      (check-core-equal? (type->check-core (slot-type sz))
+                                    (type->check-core (int-type-by-name 'b64)))))
        (err c "alloc size must be integer or b64 slot: ~a" sz))]
     [(i-asm? i) (verify-asm c i)]
     [(i-spill? i) (void)]       ; 由 RA 插入；slot.type 已在别处校验
@@ -179,10 +181,10 @@
   (define op (i-const-op i))
   (cond
     [(integer?* op)
-     ;; 整数字面量可以是整数/bool/ptr/lambda-ptr 的语料，由 slot-store 截断。
-     ;; ptr 的 0 是 ptr-null；lambda-ptr 的地址常量也可来自整数。
-     (unless (or (int-type? dt) (type-bool? dt)
-                 (type-ptr? dt) (type-lambda-ptr? dt))
+     ;; 整数字面量可以是整数/addr/bool/lambda-ptr 的语料，由 slot-store 截断。
+     ;; addr 的 0 是 ptr-null；lambda-ptr 的地址常量也可来自整数。
+     (define dc (type->check-core dt))
+     (unless (or (check-bnum? dc) (check-bool? dc) (check-lambda-ptr? dc))
        (err c "integer const to unsupported slot ~a" (type->str dt)))]
     [(and (pair? op) (memq (car op) '(image lambda-desc)))
      (unless (= 8 (storage-width! c dt "const address"))
@@ -192,11 +194,11 @@
 
 (define (verify-norm c i)
   (define t (i-norm-type i))
-  (unless (int-type? t)
+  (unless (check-bnum? (type->check-core t))
     (err c "norm target must be integer, got ~a" (type->str t)))
   (same-type! c t (slot-type! c (i-norm-dst i) "norm dst") "norm dst")
   (define st (slot-type! c (i-norm-src i) "norm src"))
-  (unless (int-type? st)
+  (unless (check-bnum? (type->check-core st))
     (err c "norm src must be integer, got ~a" (type->str st))))
 
 (define (verify-cmp c i)
@@ -216,12 +218,17 @@
   (case op
     [(add sub)
      (cond
-       ;; ptr-add / ptr-sub: dst=ptr, a=ptr, b=b64
-       [(and (type-ptr? dt) at (type-ptr? at))
+       ;; ptr-add / ptr-sub: dst is address-compatible, a is address-compatible,
+       ;; b has b64 core.  `addr` and `b64` share that core.
+       [(and (check-address? (type->check-core dt))
+             at (check-address? (type->check-core at)))
         (when bt (same-type! c (int-type-by-name 'b64) bt "ptr arithmetic offset"))]
-       ;; ptr-diff: dst=s64, a=ptr, b=ptr
-       [(and (type-equal? dt (int-type-by-name 's64))
-             at bt (type-ptr? at) (type-ptr? bt))
+       ;; ptr-diff: dst=s64, a/b are address-compatible.
+       [(and (check-core-equal? (type->check-core dt)
+                           (type->check-core (int-type-by-name 's64)))
+             at bt
+             (check-address? (type->check-core at))
+             (check-address? (type->check-core bt)))
         (void)]
        [else
         (when at (same-type! c dt at "binop a"))
@@ -237,8 +244,9 @@
         ;; 掩码/规范化：value-tag/foreign? 是 val -> 窄整数；
         ;; 允许 dst 比 a 窄，但不能比 a 宽。
         (when at
-          (unless (or (type-equal? dt at)
-                      (and (int-type? dt) (int-type? at)
+          (unless (or (check-core-equal? (type->check-core dt) (type->check-core at))
+                      (and (check-bnum? (type->check-core dt))
+                           (check-bnum? (type->check-core at))
                            (<= (storage-width! c dt "bitop dst")
                                (storage-width! c at "bitop a"))))
             (err c "bitop ~a: incompatible dst ~a and a ~a"
@@ -250,7 +258,8 @@
     [(shl shr sar sll srl sra)
      ;; 普通 shl/shr/sar 同宽；sext/zext 的内部序列允许 dst 比源宽。
      (when at
-       (unless (and (int-type? dt) (int-type? at)
+       (unless (and (check-bnum? (type->check-core dt))
+                    (check-bnum? (type->check-core at))
                     (<= (storage-width! c at "shift a")
                         (storage-width! c dt "shift dst")))
          (err c "shift ~a: incompatible dst ~a and a ~a"

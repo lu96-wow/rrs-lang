@@ -61,6 +61,7 @@ BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]─�
 | `ra` | 不用于调用/返回（`04` 用 `SFP[0]`） | — |
 
 - **E3** 选择器**不得**分配 `s7–s11`、`sp`、`ra`；`asm` 块的 `(fixed-reg vreg preg)` 与本文表格不一致即为编译错误。同一 `asm` 块内两个 vreg 钉同一 `preg` 也是编译错误（`07 §5.1`）。
+- `asm` 的 vreg/fixed 作用域是单个 asm region；不同 asm 块不共享 vreg，也不共享颜色保留。fixed vreg 默认 live 到 region 结束，避免 fixed 的最后使用点分析。
 - `fixed-reg` 当前只接受 GPR；`x0`/`ra`/`sp` 保留，不能钉住。`x3`–`x31` 可钉，包括 `s7–s11`；钉到固定角色寄存器时由使用者保证不破坏该角色。
 - asm 指令操作数只允许 vreg；物理寄存器只能出现在 `fixed-reg` 声明里。vreg 名不得与物理寄存器同名。分配器只处理 vreg，`fixed-reg` 把 vreg 钉到物理寄存器，避免“指令文本一个身份、效果分析另一个身份”的不一致。`x0`/`zero` 作为常量零是唯一例外。
 - `ra` 不参与调用/返回：link 操作数一律写 `x0`，返回地址进 `SFP[0]`（**C4**），因此 `ra` 不承载活值。

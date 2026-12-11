@@ -24,6 +24,7 @@
  type-void?
  type-never?
  type-bool?
+ type-addr?
  type-ptr?
  type-lambda-ptr?
  type-scalar?
@@ -41,6 +42,7 @@
  mk-int-type
  ptr-type bool-type val-type void-type never-type
  int-type-by-name
+ addr-type
  (struct-out type-env)
  make-type-env
  type-env-add!
@@ -72,7 +74,12 @@
 (define s32-type (mk-int-type 's32 32 #t))
 (define s64-type (mk-int-type 's64 64 #t))
 
-(define ptr-type   (builtin-type 'ptr 'scalar 8 8 'raw '(scalar ptr)))
+;; `addr` is an independent front-end type.  It carries address identity
+;; (labels/info) that b64 does not, but the type checker projects it to the
+;; same bnum(64,#f) core as b64.  `ptr` remains as a source-compatibility name
+;; for the same front-end type, not as a second address type.
+(define addr-type  (builtin-type 'addr 'scalar 8 8 'raw '(addr)))
+(define ptr-type   addr-type)
 (define bool-type  (builtin-type 'bool 'scalar 1 1 'raw '(scalar bool)))
 (define val-type   (builtin-type 'val 'value 8 8 'value '(value)))
 (define void-type  (builtin-type 'void 'void #f #f 'raw '(void)))
@@ -113,7 +120,10 @@
 (define (signed-type? t) (and (int-type? t) (bnum-signed? t)))
 
 (define (type-bool? t) (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar bool))))
-(define (type-ptr? t)  (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar ptr))))
+(define (type-addr? t) (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(addr))))
+;; Backward-compatible predicate name: source `ptr` now denotes the independent
+;; front-end `addr` type.
+(define (type-ptr? t) (type-addr? t))
 (define (type-scalar? t) (and (type? t) (eq? (type-kind t) 'scalar)))
 (define (type-value? t) (and (type? t) (eq? (type-kind t) 'value)))
 (define (type-void? t)  (and (type? t) (eq? (type-kind t) 'void)))
@@ -152,7 +162,7 @@
     [(ivar? t) (let ([r (ivar-resolved t)]) (if (ivar? r) "?" (type->string r)))]
     [(not (type? t)) (format "~a" t)]
     [(int-type? t) (format "~a~a" (if (bnum-signed? t) "s" "b") (bnum-width t))]
-    [(type-ptr? t) "ptr"]
+    [(type-addr? t) "addr"]
     [(type-bool? t) "bool"]
     [(type-value? t) "val"]
     [(type-void? t) "void"]
@@ -194,9 +204,11 @@
 (define (make-type-env)
   (define h (make-hash))
   (for ([t (list b8-type b16-type b32-type b64-type s8-type s16-type s32-type s64-type
-                  ptr-type bool-type val-type void-type never-type)]
-        [n '(b8 b16 b32 b64 s8 s16 s32 s64 ptr bool val void never)])
+                  addr-type bool-type val-type void-type never-type)]
+        [n '(b8 b16 b32 b64 s8 s16 s32 s64 addr bool val void never)])
     (hash-set! h n t))
+  ;; Source compatibility: `ptr` resolves to the same independent `addr` type.
+  (hash-set! h 'ptr addr-type)
   (type-env h))
 
 (define (type-env-add! env name t) (hash-set! (type-env-table env) name t))

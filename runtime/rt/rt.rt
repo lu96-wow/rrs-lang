@@ -11,7 +11,7 @@
 
   ;; base 是 UART 的绝对地址（由 _start 从 layout 传入）
   (define-fun put-char ((b64 base) (s64 ch)) void
-    (set! (field-ref (b64->ptr base) Uart thr) (truncate b8 ch))
+    (set! (field-ref base Uart thr) (truncate b8 ch))
     (return))
 
   ;; 永不返回：_start 会为它建一帧，打印换行后自旋

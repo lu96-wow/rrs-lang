@@ -22,8 +22,9 @@ No language-specific code may be called from `compiler/syntax/`.
 - `prelude.rkt`: rt language prelude macros selected by module `lang`.  `cond`
   expands to `if` / `begin` / typed `let`; test-only clauses and `=>`
   (via `lambda-ptr-call`) evaluate the test once.
-- `typecheck.rkt`: fills expression types, unifies integer literals, checks
-  calls/returns/if/let and arithmetic primitives.
+- `typecheck.rkt`: fills expression front-end types and performs all
+  unify/join/return/primitive checks on `type->check-core`.  `addr` remains an
+  independent front-end type but shares b64's `bnum(64,#f)` check core.
 - `optimize.rkt`: post-typecheck constant folding for pure primitive
   applications, including `sizeof` / `alignof` / `offsetof` / `array-bytes`.
   Constant `cond` tests therefore become literal booleans.
@@ -54,7 +55,7 @@ It was copied from the historical snapshot and re-pointed at
 
 All single-module `examples/rt/*.rt` now compile through
 `compiler/driver/program.rkt` and run in QEMU with the historical serial output
-(`alloc` A, `array` abc, `asm` A, `asm-cross` A, `asm-global` AB,
+(`alloc` A, `array` abc, `asm` A, `asm-global` AB,
 `asm-coalesce` B, `count` D, `lambda-ptr` 6;5, `mem` B, `scope-order` AB,
-`tail` A, `width` 4q92A).  `app.rt` and `uart-bind.rt` multi-module programs
+`tail` A, `width` 4q92A). 跨 asm temp 已删除；asm 块之间不共享 vreg。  `app.rt` and `uart-bind.rt` multi-module programs
 also run.

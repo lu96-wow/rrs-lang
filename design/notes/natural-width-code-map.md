@@ -42,7 +42,8 @@ BIR
   │ bir/slot-regs       ← 全函数 RA，home canonical
   ▼
 BIR + regs
-  │ vasm/               ← asm 校验、函数级 vreg、图着色
+  │ vasm/               ← i-asm -> asm-region 接入
+  │ asm-region/         ← region 局部 vreg、图着色
   ▼
 BIR + allocated asm
   │ backend/emit        ← 类型感知 load/store、调用、global、镜像
@@ -238,11 +239,10 @@ by-global : label -> type
 
 | 函数 | 作用 |
 |---|---|
-| `coalesced-vregs` | 找出可与 home 合并的 asm vreg |
-| `coalesce-instr` | 给 out/inout 的 vreg 加 `fixed-reg` |
-| `elaborate-vasm` / `elaborate-code` | vasm 主流程 |
-| `check-temp-scope!` | temp 跨 asm / BIR 块检查 |
-| `merge-vregs` / `restrict-cross-registers!` | 函数级 vreg 合并 |
+| `coalesce-instr` | 给 out/inout 的 vreg 加 region 级 `fixed-reg` |
+| `elaborate-vasm` / `elaborate-code` | vasm 主流程：逐 i-asm 调 asm-region |
+| `i-asm->region` | raw i-asm -> asm-region |
+| `elaborate-region` | region validate -> liveness -> coloring |
 
 关键规则：
 

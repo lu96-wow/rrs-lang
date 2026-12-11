@@ -37,6 +37,54 @@
 (check-true (return-expr? ret))
 (check-true (type-equal? (return-expr-type ret) (int-type-by-name 's64)))
 
+;; Front-end identity and check core are separate: addr is not b64, but the
+;; checker sees the same bnum(64,#f) core.
+(define b64-type (int-type-by-name 'b64))
+(check-false (type-equal? addr-type b64-type))
+(check-true (check-core-equal? (type->check-core addr-type)
+                               (type->check-core b64-type)))
+(check-equal? (type->string addr-type) "addr")
+(check-equal? (type->string ptr-type) "addr")
+
+;; addr/b64 are interchangeable in type checking, including as load bases.
+(check-true
+ (program-analysis?
+  (analyze-program
+   (expand-program
+    (read-syntax-string
+     "(module m rt
+        (struct S ((x s64)))
+        (define-fun f ((b64 p)) s64
+          (define-var (addr q) p)
+          (define-var (b64 x) q)
+          (return (field-ref x S x)))
+        (provide f))")))))
+
+;; An integer literal in an address position gets the addr front-end type, so
+;; the old explicit (b64->ptr #x...) bridge is unnecessary.
+(check-true
+ (program-analysis?
+  (analyze-program
+   (expand-program
+    (read-syntax-string
+     "(module m rt
+        (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+        (define-fun f () void
+          (set! (field-ref #x10000000 Uart thr) 65)
+          (return))
+        (provide f))")))))
+
+;; Distinct nominal structs keep distinct check cores even with equal layouts.
+(define s1 (make-struct-type 'S1 (list (list 'x (int-type-by-name 's64) 0))))
+(define s2 (make-struct-type 'S2 (list (list 'x (int-type-by-name 's64) 0))))
+(check-false (check-core-equal? (type->check-core s1) (type->check-core s2)))
+
+;; type datums are recursively pure data and round-trip.
+(for ([t (in-list (list addr-type
+                        (make-array-type (int-type-by-name 's64) 4)
+                        s1))])
+  (check-true (equal? (datum->type (type->datum t)) t)))
+
 ;; Type mismatch is rejected.
 (check-exn exn:fail?
            (lambda ()

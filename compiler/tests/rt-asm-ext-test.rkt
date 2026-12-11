@@ -6,12 +6,14 @@
 
 (require rackunit
          racket/list
+         racket/match
          "../syntax/api.rkt"
          "../common/api.rkt"
+         "../bir/api.rkt"
          "../driver/expand-program.rkt"
          "../driver/analyze-program.rkt"
          "../driver/image.rkt"
-         "../vasm/api.rkt"
+         "../asm-region/api.rkt"
          "../backend/api.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -56,38 +58,51 @@
 (check-equal? e-tags '(:trap))
 
 ;; ---------------------------------------------------------------------------
-;; validate-asm-block：effects 与 fixed-reg
+;; asm-region：effects 与 fixed
 
 (define s64 (int-type-by-name 's64))
 (define regular-binds
-  (list (list 'a 'inout #f s64)
-        (list 'b 'in #f ptr-type)
+  (list (list 'a 'inout 'slot-a s64)
+        (list 'b 'in 'slot-b ptr-type)
         (list 't 'temp #f s64)))
 (define temp-binds (list (list 't 'temp #f s64)))
 
+(define (->ar-bind b)
+  (match-define (list name mode source type) b)
+  (ar-bind name mode source type))
+
+(define (split-fixed instrs)
+  (for/fold ([fixed '()] [rest '()])
+            ([i (in-list instrs)])
+    (match i
+      [(list 'fixed-reg name preg)
+       (values (cons (ar-fixed name preg) fixed) rest)]
+      [_ (values fixed (cons i rest))])))
+
 (define (validate binds effects instrs)
-  (validate-asm-block binds effects instrs
-                      #:effects vasm-instr-effects
-                      #:physical-register? vasm-physical-register?
-                      #:normalize-preg normalize-physical-register))
+  (define-values (fixed rest) (split-fixed instrs))
+  (validate-region (ar-region 'test (map ->ar-bind binds) (reverse fixed) effects (reverse rest))
+                   #:effects vasm-instr-effects
+                   #:physical-register? vasm-physical-register?
+                   #:normalize-preg normalize-physical-register))
 
 (define (check-bad thunk)
   (check-exn exn:fail? thunk))
 
 ;; AMO 必须声明 :memory（或 read/write）。
 (check-bad (lambda () (validate regular-binds '() '((amoadd.d.aqrl a b a)))))
-(check-true (vblock? (validate regular-binds '(:memory) '((amoadd.d.aqrl a b a)))))
+(check-true (ar-checked-region? (validate regular-binds '(:memory) '((amoadd.d.aqrl a b a)))))
 
 ;; CSR 必须声明 :csr（或对应 read/write）。
 (check-bad (lambda ()
              (validate regular-binds '()
                        '((li t 0) (csrw t mscratch)))))
-(check-true (vblock? (validate regular-binds '(:csr)
-                               '((li t 0) (csrw t mscratch) (csrr a mscratch)))))
+(check-true (ar-checked-region? (validate regular-binds '(:csr)
+                                         '((li t 0) (csrw t mscratch) (csrr a mscratch)))))
 
 ;; trap 必须显式声明。
 (check-bad (lambda () (validate temp-binds '() '((ecall)))))
-(check-true (vblock? (validate temp-binds '(:trap) '((ecall)))))
+(check-true (ar-checked-region? (validate temp-binds '(:trap) '((ecall)))))
 
 ;; 直线块禁止压缩控制流。
 (check-bad (lambda () (validate temp-binds '() '((c.j foo)))))
@@ -103,15 +118,15 @@
 ;; 指令里不能直接使用物理寄存器；必须经 vreg + fixed-reg。
 (check-bad (lambda () (validate temp-binds '() '((add t t0 x0)))))
 (check-bad (lambda () (validate temp-binds '() '((add t s10 x0)))))
-(check-true (vblock? (validate temp-binds '()
-                               '((fixed-reg t s10) (add t t x0)))))
+(check-true (ar-checked-region? (validate temp-binds '()
+                                         '((fixed-reg t s10) (add t t x0)))))
 
 ;; fixed-reg 只能是普通 GPR，且不能占 x0/ra/sp。
 (check-bad (lambda () (validate temp-binds '() '((fixed-reg t sp) (li t 1)))))
 (check-bad (lambda () (validate temp-binds '() '((fixed-reg t ra) (li t 1)))))
 (check-bad (lambda () (validate temp-binds '() '((fixed-reg t x0) (li t 1)))))
 (check-bad (lambda () (validate temp-binds '() '((fixed-reg t v0) (li t 1)))))
-(check-true (vblock? (validate temp-binds '() '((fixed-reg t s10) (li t 1)))))
+(check-true (ar-checked-region? (validate temp-binds '() '((fixed-reg t s10) (li t 1)))))
 
 ;; ---------------------------------------------------------------------------
 ;; 完整流水线：解析新 effects、lower、vasm、编码、发射
@@ -146,5 +161,48 @@
 (define r (compile-image (analyze-program (expand-program (read-syntax-string src)))))
 (check-true (bytes? (image-result-image r)))
 (check-true (> (bytes-length (image-result-image r)) 0))
+
+;; ---------------------------------------------------------------------------
+;; BIR 槽命中 asm fixed clobber：在 asm 前后插入 spill/reload
+
+(define src-spill
+  "(module rt rt
+     (provide underflow)
+     (define-fun underflow () void (return)))
+   (module m rt
+     (require rt)
+     (bind-rt-entry main)
+     (define-var (s64 g) 0)
+     (define-fun main () void
+       (define-var (s64 a) 1)
+       (asm (bind ((temp t (s64))))
+            (effects)
+            (fixed-reg t s0)
+            (li t 2))
+       (set! g a)
+       (return))
+     (provide main g))
+   (module l layout
+     (region text (base #x80000000) (size #x1000) (align 4096) (flags r x))
+     (region rodata (base #x80001000) (size #x1000) (align 4096) (flags r))
+     (region data (base #x80002000) (size #x10000) (align 4096) (flags r w))
+     (region bss (base #x80012000) (size #x1000) (align 4096) (flags r w))
+     (entry (m main)))")
+
+(define r-spill
+  (compile-image (analyze-program (expand-program (read-syntax-string src-spill)))))
+(define spill-bir (image-result-bir r-spill))
+(define has-spill?
+  (for*/or ([c (in-list (bir-module-codes spill-bir))]
+            [b (in-list (bir-code-blocks c))]
+            [i (in-list (bir-block-instrs b))])
+    (i-spill? i)))
+(define has-reload?
+  (for*/or ([c (in-list (bir-module-codes spill-bir))]
+            [b (in-list (bir-code-blocks c))]
+            [i (in-list (bir-block-instrs b))])
+    (i-reload? i)))
+(check-true has-spill?)
+(check-true has-reload?)
 
 (printf "rt-asm-ext-test: ok\n")

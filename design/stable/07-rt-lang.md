@@ -33,7 +33,8 @@
 ```
 τ ::= b8 | b16 | b32 | b64
     | s8 | s16 | s32 | s64
-    | ptr                  ; 原始地址，槽类 raw
+    | addr                 ; 独立前端地址类型；检查 core 同 b64
+    | ptr                  ; `addr` 的兼容别名（源码仍可用）
     | val                  ; tagged word，槽类 value（受 GC 扫描）
     | bool | void | never
     | (lambda-ptr (τ ...) τ)   ; b64 code-desc 地址
@@ -43,6 +44,18 @@
 
 **内部表示**：所有 `τ` 都是 `12 §3.2` 的 `type` struct（labels + kind + size/align/gc + info），不是符号标签。上面的语法只是表面写法；解析后 `b64` 等内置类型变成 interned `type` struct，`(struct S)` 变成带 `(path S)` label chain 的 nominal `type`。
 
+**前端类型与检查 core 分离**（`0022`）：
+
+- 前端 `type` 保留完整身份和语言信息：`addr`、`b64`、`struct S` 各自不同；
+  `addr` 可以携带 b64 没有的地址信息，struct 保留 fields/nominal label。
+- 类型检查使用 `type->check-core` 投影，只比较 check core：
+  `addr` 和 `b64` 都投影到 `bnum(64,#f)`，所以在类型检查中相等。
+- `struct S` 的 check core 保留 nominal label；两个布局相同的 struct 仍不相等。
+- `type-equal?` 仍表示前端身份，用于接口、provide/require、序列化和诊断；
+  类型检查使用 `check-core-equal?`。二者不能混用。
+- core 投影不是单射：不能从 check core 恢复 `addr`。因此 AST、声明和接口必须
+  保留前端 `type`，检查 core 只是检查阶段的视图。
+
 - 整数类型内部统一写成 `bnum(width, signed?)`：`width ∈ {8,16,32,64}`，`signed? ∈ {#t,#f}`；`b8/s8/...` 只是规范实例。`bnum` 是内部族名，不是表面类型。
 - 两个整数“本质相同”当且仅当 `width` 和 `signed?` 都相同；不做隐式提升、不混合宽度、不混合符号（`0014`）。
 
@@ -50,17 +63,18 @@
 
 - 没有 `any`：不可动态分派、不可对 `val` 做算术。
 - `val` 是与 `b64` **严格区分**的类型：`b64` 是 raw 标量，`val` 是可能持有 GC 指针的 tagged word。旧设计把两者混为 `b64`，GC 无法正确处理。
-- `(lambda-ptr (τ ...) τ)` 是独立的 raw 8B 类型，表示 `code-desc` 地址；不能与 `b64`/`ptr`/`layout-addr` 隐式互转，GC 不扫描。
-- **R3** 静态类型决定槽类别：`val` → `value`；`ptr` 与所有标量 → `raw`。禁止隐式降级。
+- `addr` 与 `b64` 是**不同的前端类型**，但检查 core 相同；`addr` 的信息只在前端/接口层保留。`b64` 可直接作为 `field-ref`/`load` 的基址，因为检查 core 与 `addr` 相同。
+- `(lambda-ptr (τ ...) τ)` 是独立的 raw 8B 类型，表示 `code-desc` 地址；检查 core 是函数签名，不能与 `b64`/`addr` 隐式互转，GC 不扫描。
+- **R3** 静态类型决定槽类别：`val` → `value`；`addr` 与所有标量 → `raw`。禁止隐式降级。
 - **R4** `val` 只允许：赋值/传参/返回、`value-tag`、无分配区内的借用。禁止算术、比较、字段访问；不得作为 `struct` 字段或 `array` 元素。
 
 ### 2.1 规则
 
 - `+ - * /` 与 `band/bor/bxor`：左右同类型，结果同类型；`/` 为整除，`rem` 分离；溢出按机器语义回绕。
 - `/`/`rem` 不插入运行时除零、`INT_MIN/-1` 或溢出检查；这些由使用者自行处理（`0016`）。
-- 比较：操作数同类型，结果 `bool`（`b*` 无符号、`s*` 有符号；`ptr` 只允许地址序）。
+- 比较：操作数 check core 相同，结果 `bool`（`b*`/`addr` 无符号、`s*` 有符号）。
 - `shl/shr/sar`：左 `τ`、右 `b64` —— 同类型规则的唯一例外。
-- `ptr` 加减用 `ptr-add`/`ptr-sub`，不用 `+`。
+- `addr` 上的加减保留 `ptr-add`/`ptr-sub` 名字；因为检查 core 是 bnum64，普通 `+`/`-` 在检查层同样可用。
 - 不进行整数提升、不混合符号、不混合宽度。
 
 ### 2.2 字面量
@@ -75,7 +89,7 @@
 | 转换 | 形式 |
 |---|---|
 | 宽度截断 / 零扩展 / 符号扩展 / 同宽重解释 | `truncate` / `zext` / `sext` / `bitcast` |
-| 整数 ↔ 指针 | `ptr->b64` / `b64->ptr` |
+| 整数 ↔ 地址 | `ptr->b64` / `b64->ptr`（兼容写法；检查 core 相同） |
 
 - `truncate τ e`：`e`、`τ` 都是 bnum；`τ.width <= e.width`。
 - `zext τ e`：`e` 是 unsigned bnum；`τ` 是 bnum；`τ.width > e.width`。
@@ -281,12 +295,12 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 - asm **不提供 `la`**：取地址用 rt 的 `get-addr`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
 - asm 属于一个 BIR 基本块；解析器只解析 `bind` / `effects`，指令保持原样，不为指令做地址/名字解析。
 - `in` / `out` 是**操作数约束**，不是 asm 的局部变量：rt 变量与 vreg 可以复用同一个物理寄存器；asm 是所在基本块的一部分，不是单独的作用域。
-- 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7/t4/t5`，跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 vreg 固定到同一寄存器，边界 load/store 可省略。未着色/`value`/聚合/取址槽仍走帧内 load/store。
+- 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7/t4/t5`，跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 region vreg 固定到同一寄存器，边界 load/store 可省略。asm 的 fixed/clobber 不再整函数禁用 home，而是在 live 槽命中 clobber 时于 asm 前后 spill/reload。未着色/`value`/聚合/取址槽仍走帧内 load/store。
 - `temp` 没有 rt 绑定，类型必须显式写成 `(temp asm-var (τ))`。
 - `load`/`store` 的 `size ∈ {1,2,4,8}`，必须与类型匹配。
-- vreg 是**函数级**身份：同一个 vreg 名出现在多个 asm 块里，使用同一个物理寄存器；干涉图与 `fixed-reg` 约束在函数级合并。
+- vreg 是 **region 级**身份：一个 `(asm ...)` 是一个独立作用域；不同 asm 块不共享 vreg、temp、fixed 或颜色保留。
 - `(fixed-reg vreg preg)` 把 vreg 钉到物理寄存器，用于 `ecall`、CSR、以及 `sfp`/`seg`/`slim`/`ap`/`lim` 这些固定寄存器。同块内不得把两个 vreg 钉到同一 `preg`。
-- `fixed-reg` 当前只接受 GPR；`x0`、`x1`（`ra`）、`x2`（`sp`）是保留寄存器，不能钉住。`x3`–`x31` 可钉，包括 `s7`–`s11` 的固定角色；角色一致性由使用者保证。
+- `fixed-reg` 当前只接受 GPR；`x0`、`x1`（`ra`）、`x2`（`sp`）是保留寄存器，不能钉住。`x3`–`x31` 可钉，包括 `s7`–`s11` 的固定角色；角色一致性由使用者保证。fixed vreg 默认 live 到 region 结束，不分析它的最后使用点。
 - **vreg 名不得与物理寄存器同名**（`x0`–`x31`、ABI 别名、以及未来的 `f*`/`v*`）；`bind` 里出现 `t0`、`s10` 这类名字直接报错。vreg 名用 `a`、`tmp`、`seg`、`ap` 这类普通符号。
 - **指令操作数只能写 vreg**。物理寄存器只能出现在 `fixed-reg` 的第二个参数；指令里出现未声明的物理寄存器（如 `(add a s10 n)`）直接报错。`x0`/`zero` 例外，作为常量零使用。
 - 访问上下文寄存器时，先建一个 vreg，再 `fixed-reg`：
@@ -301,7 +315,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
   (add ap ap seg))
 ```
 
-- `temp` 可以在**同一个 BIR 基本块内**的多个 asm 块之间携带值；这类 temp 使用保留寄存器 `s2`–`s6`，且该基本块内不能有 `call`/`tailcall`。跨 BIR 块的 temp 仍不支持，跨块值请用 `in`/`out`/`inout` 经过 rt 槽。
+- `temp` 只在当前 asm region 内存在；不能跨 asm 块携带值。跨 region 的值请用 `in`/`out`/`inout` 经过 rt 槽，或在 rt 源码里用 `let` / `define-var`。
 - `ecall` 的操作数由块内自行搬到 `a0-a7`；CSR 指令的 `rd`/`rs1` 就是普通 GPR vreg。
 - vasm 指令块禁止任何控制转移：普通/压缩分支、跳转、调用、返回，以及 `mret`/`sret` 等特权返回。asm 内部是直线块，控制流只来自 BIR CFG。
 

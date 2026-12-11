@@ -20,7 +20,8 @@
 
 (define (errorf fmt . args) (apply error 'bir-slot-regs fmt args))
 
-;; 常规 BIR 发射不用的寄存器。s2-s6（x18-x22）留给 asm 的跨 asm temp。
+;; 常规 BIR 发射不用的寄存器。s2-s6（x18-x22）留给 asm region 的 vreg 分配
+;; （asm 块之间不共享 vreg）。
 (define slot-registers '(x8 x9 x11 x12 x13 x14 x15 x16 x17 x29 x30))
 
 ;; ABI 名 -> xN，用于识别 asm 里直接写出的物理寄存器。
@@ -39,8 +40,9 @@
 (define (assign-code c)
   (define layout (bir-code-layout c))
   (define addr-taken (address-taken-slots c))
-  (define blocked (asm-blocked-registers c))
-  (define available (filter (lambda (p) (not (hash-has-key? blocked p))) slot-registers))
+  ;; asm 的 fixed/clobber 不再从整个函数的 home 候选里删除；
+  ;; 而是在 insert-clobber-spills 里按 live range 插入 spill/reload。
+  (define available slot-registers)
   (define candidates (candidate-slots c layout addr-taken))
   (cond
     [(or (zero? (hash-count candidates)) (null? available)) c]
@@ -74,7 +76,7 @@
        [(zero? (hash-count regs)) c]
        [else
         (struct-copy bir-code c
-                     [blocks (insert-call-spills c live-in live-out candidates regs)]
+                     [blocks (insert-clobber-spills c live-in live-out candidates regs)]
                      [regs regs])])]))
 
 ;; ---------------------------------------------------------------------------
@@ -112,28 +114,6 @@
     (when (register-slot? s addr-taken)
       (hash-set! h s #t))
     h))
-
-;; asm 里直接出现的物理寄存器 / fixed-reg 目标，如果是 home 候选，则不能用作 home。
-(define (asm-blocked-registers c)
-  (define blocked (make-hash))
-  (for* ([b (in-list (bir-code-blocks c))]
-         [i (in-list (bir-block-instrs b))]
-         #:when (i-asm? i))
-    (define vregs
-      (for/hash ([bind (in-list (i-asm-bind i))]) (values (car bind) #t)))
-    (for ([ins (in-list (i-asm-instrs i))])
-      (match ins
-        [(list 'fixed-reg _v preg)
-         (define p (canonical-preg preg))
-         (when (memq p slot-registers) (hash-set! blocked p #t))]
-        [_ (void)])
-      (for ([x (in-list (flatten ins))])
-        (define p (and (symbol? x) (canonical-preg x)))
-        (when (and p
-                   (memq p slot-registers)
-                   (not (hash-has-key? vregs x)))
-          (hash-set! blocked p #t)))))
-  blocked)
 
 ;; ---------------------------------------------------------------------------
 ;; liveness
@@ -257,7 +237,51 @@
 ;; ---------------------------------------------------------------------------
 ;; call spill/reload
 
-(define (insert-call-spills c live-in live-out candidates regs)
+;; ---------------------------------------------------------------------------
+;; clobber spill/reload
+;;
+;; call 和 asm 都可能破坏物理寄存器。这里在破坏点前 spill、后 reload
+;; 那些 home 命中 clobber 且仍然 live 的槽。
+;;
+;; asm 的 out/inout 绑定不 spill：asm 自己负责更新该槽。
+;; in 绑定仍按普通 live 槽处理；如果 home 被 asm 的 fixed 寄存器破坏，
+;; 由这里保存/恢复。
+
+(define (asm-clobber-registers i)
+  (define h (make-hash))
+  (for ([ins (in-list (i-asm-instrs i))])
+    (match ins
+      [(list 'fixed-reg _v preg)
+       (define p (canonical-preg preg))
+       (when (memq p slot-registers)
+         (hash-set! h p #t))]
+      [_ (void)]))
+  h)
+
+(define (asm-bound-out-slots i)
+  (for/hash ([b (in-list (i-asm-bind i))]
+             #:when (memq (cadr b) '(out inout)))
+    (define source (caddr b))
+    (values source #t)))
+
+(define (clobbered-live-slots ins live regs)
+  (cond
+    [(or (i-call? ins) (i-call-ptr? ins))
+     (define dst (if (i-call? ins) (i-call-dst ins) (i-call-ptr-dst ins)))
+     (for/list ([s (in-hash-keys live)]
+                #:when (and (hash-has-key? regs s) (not (equal? s dst))))
+       s)]
+    [(i-asm? ins)
+     (define clobbers (asm-clobber-registers ins))
+     (define exempt (asm-bound-out-slots ins))
+     (for/list ([s (in-hash-keys live)]
+                #:when (and (hash-has-key? regs s)
+                            (not (hash-has-key? exempt s))
+                            (hash-has-key? clobbers (hash-ref regs s))))
+       s)]
+    [else '()]))
+
+(define (insert-clobber-spills c live-in live-out candidates regs)
   (for/list ([b (in-list (bir-code-blocks c))])
     (define instrs (bir-block-instrs b))
     (define n (length instrs))
@@ -267,13 +291,10 @@
     (define live (hash-union (hash-ref live-out (bir-block-label b)) tu))
     (for ([i (in-range (sub1 n) -1 -1)])
       (define ins (list-ref instrs i))
-      (when (or (i-call? ins) (i-call-ptr? ins))
-        (define dst (if (i-call? ins) (i-call-dst ins) (i-call-ptr-dst ins)))
-        (define keep
-          (sort (for/list ([s (in-hash-keys live)]
-                           #:when (and (hash-has-key? regs s) (not (equal? s dst))))
-                  s)
-                string<? #:key slot-order-key))
+      (define keep
+        (sort (clobbered-live-slots ins live regs)
+              string<? #:key slot-order-key))
+      (unless (null? keep)
         (vector-set! before i (for/list ([s (in-list keep)]) (i-spill s)))
         (vector-set! after i (for/list ([s (in-list keep)]) (i-reload s))))
       (define-values (u d) (instr-use-def candidates ins))

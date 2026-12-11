@@ -13,7 +13,7 @@
     (set! (index-ref (get-addr src) (array b8 3) 2) (truncate b8 67))
     (memset (get-addr dst) (truncate b8 0) 3)
     (memcpy (get-addr dst) (get-addr src) 3)
-    (set! (field-ref (b64->ptr #x10000000) Uart thr)
+    (set! (field-ref #x10000000 Uart thr)
           (index-ref (get-addr dst) (array b8 3) 1))
     (return))
 

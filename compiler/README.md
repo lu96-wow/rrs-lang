@@ -28,6 +28,9 @@ Implemented:
 
 - `common/`: copied from the historical snapshot; language-neutral scope,
   syntax, key, type, module-symbol, hash/graph helpers.
+- `common/check-type.rkt`: check-time core projection and equality.  Front-end
+  types (`addr`, struct labels, lambda signatures) remain distinct; `addr` and
+  `b64` share the same bnum check core.
 - `syntax/reader.rkt`: copied; text -> syntax.
 - `syntax/phase1-env.rkt`, `syntax/eval.rkt`, `syntax/prim.rkt`,
   `syntax/syntax-pattern.rkt`, `syntax/syntax-rules.rkt`,

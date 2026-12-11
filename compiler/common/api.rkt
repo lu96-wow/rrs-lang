@@ -12,6 +12,7 @@
          (all-from-out "module-symbol.rkt")
          (all-from-out "key.rkt")
          (all-from-out "type.rkt")
+         (all-from-out "check-type.rkt")
          (all-from-out "frame.rkt")
          (all-from-out "bir.rkt")
          (all-from-out "module-form.rkt")
@@ -24,6 +25,7 @@
          "module-symbol.rkt"
          "key.rkt"
          "type.rkt"
+         "check-type.rkt"
          "frame.rkt"
          "bir.rkt"
          "hash.rkt"

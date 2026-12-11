@@ -3,7 +3,7 @@
 ;; 通用无向图 + 贪心图着色。
 ;;
 ;; 只被分析/分配 pass 使用：BIR 槽寄存器分配（bir/slot-regs.rkt）与
-;; vasm 函数级分配（vasm/regalloc.rkt）共享同一套干涉图/着色实现。
+;; asm-region 局部分配（asm-region/regalloc.rkt）共享同一套干涉图/着色实现。
 ;; 这里不含 slot、vreg 或任何阶段表示；节点只需能被 hash 与比较。
 ;;
 ;; 确定性：默认按“度降序 + format 字符串升序”定序，调用方可传

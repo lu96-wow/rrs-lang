@@ -210,14 +210,14 @@ mexpr ::= integer
   ...)
 
 (module drv rt
-  (define-var (ptr uart) (b64->ptr (layout-addr uart)))
+  (define-var (addr uart) (layout-addr uart))
   (define-var (b64 n) (layout-size frame-buffer))
   ...)
 ```
 
 | 宏 | 结果 |
 |---|---|
-| `(layout-addr name)` | 地址（scheme: fixnum；rt: 整数字面量，需 `b64->ptr` 转为 `ptr`） |
+| `(layout-addr name)` | 地址（scheme: fixnum；rt: 整数常量，可直接用于 `addr`/`b64` 语境） |
 | `(layout-end name)` | 结束地址 |
 | `(layout-size name)` | 大小 |
 | `(layout-align name)` | 对齐 |
@@ -230,7 +230,7 @@ mexpr ::= integer
 - link 后不得残留任何 layout-ref 标记；否则编译错误。
 - 布局符号不是 Scheme 绑定：不参与 `resolve`、不受卫生宏捕获；它们只按符号文本在链接符号表中查找。因此 `layout-ref` 不会改变 **S3**。
 
-**rt 的类型**：`layout-addr` 产生整数常量；`ptr` 需要显式 `(b64->ptr ...)`，遵守 **R3** 的“禁止隐式转换”。`layout-size`/`layout-align` 是普通整数常量，由 `rt` 的类型上下文统一。
+**rt 的类型**：`layout-addr` 产生整数常量；`addr` 与 `b64` 的检查 core 相同，所以地址常量可以直接用于 `field-ref`/`load`/`store` 的地址位置，不需要 `(b64->ptr ...)`。`layout-size`/`layout-align` 是普通整数常量，由 `rt` 的类型上下文统一。
 
 `layout-addr` 等只在 phase 0 使用；phase 1 代码不读取布局。需要把布局值用于宏生成时，让宏生成声明，不要在展开期求值。
 

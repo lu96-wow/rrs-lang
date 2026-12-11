@@ -35,19 +35,22 @@
   (case width [(8) 's8] [(16) 's16] [(32) 's32] [(64) 's64]
         [else (errorf "bad integer width ~a" width)]))
 
-;; Two's-complement interpretation of V at T's width.
+;; Two's-complement interpretation of V at T's bnum core width.
 (define (normalize-int v t)
-  (define w (bnum-width t))
-  (unless w (errorf "normalize-int: not an integer type: ~a" (type->string t)))
+  (define c (type->check-core t))
+  (unless (check-bnum? c)
+    (errorf "normalize-int: not an integer type: ~a" (type->string t)))
+  (define w (check-bnum-width c))
   (define m (expt 2 w))
   (define u (modulo v m))
-  (if (bnum-signed? t)
+  (if (check-bnum-signed? c)
       (let ([half (expt 2 (sub1 w))])
         (if (>= u half) (- u m) u))
       u))
 
 (define (make-int-literal t v)
-  (and (int-type? t) (literal-expr t (normalize-int v t))))
+  (and (check-bnum? (type->check-core t))
+       (literal-expr t (normalize-int v t))))
 
 (define (make-bool-literal v)
   (literal-expr bool-type (and v #t)))
@@ -85,8 +88,10 @@
      (and v (make-int-literal t v))]))
 
 (define (fold-shift prim a b t)
-  (define w (bnum-width t))
+  (define tc (type->check-core t))
+  (define w (and (check-bnum? tc) (check-bnum-width tc)))
   (cond
+    [(not w) #f]
     [(not (and (exact-integer? a) (exact-integer? b))) #f]
     [(or (< b 0) (>= b w)) #f] ; RISC-V masks the count; don't emulate that here
     [else

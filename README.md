@@ -34,6 +34,7 @@ compiler/
     scheme/  scheme consumer（待迁移）
   bir/       BIR lower/verify/CFG/slot-regs
   vasm/      vasm 校验 / liveness / 图着色 / native 化
+  asm-region/ 内嵌 asm region 局部作用域/分配
   layout/    region/symbol/place/link/layout datum
   backend/   section / measure / emit
   tests/     compiler 测试入口
@@ -45,12 +46,14 @@ compiler/
 - ✔ syntax / interface / protocol 三路数据。
 - ✔ `require` / `provide` 可由宏生成；展开驱动建图与 macro 环检测。
 - ✔ rt declaration / provide / binder scope / parse / typecheck / flow / core CFG。
+- ✔ 前端类型与检查 core 分离：`addr`/`b64` 前端身份不同，检查 core 相同；struct 保留 nominal core。
 - ✔ rt 语言 prelude（按 `lang` 安装宏）：`cond` 展开为 `if`/`begin`/typed `let`；常量 test 的分支在 BIR 前消除。
 - ✔ BIR / slot RA / vasm。
 - ✔ layout / link / asm section / flat image。
 - ✔ runtime 自动链接：`rt.mem`、`rt`、按需 `alloc`、`rt.boot`。
 - ✔ `layout-bind` pinned globals。
 - ✔ asm：A 扩展（AMO/LR/SC）、Zicsr、`fence`/`ecall`、effects 校验；指令只认 vreg，物理寄存器只经 `fixed-reg` 进入分配。
+- ✔ asm 分配改为 region 局部：asm 块之间不共享 vreg，跨块值走 rt 槽。
 - ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §10`）。
 - ✔ `examples/rt/*.rt` 单模块样例均编译并在 QEMU 上输出历史结果。
 - ✔ 多模块 `app.rt`、`uart-bind.rt` 可运行。

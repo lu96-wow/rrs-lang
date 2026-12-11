@@ -12,7 +12,7 @@
   (define (main) void
     (let (((s64 r) (loop 1000 0)))
       ;; 500500 rem 26 = 0 -> 'A'
-      (set! (field-ref (b64->ptr #x10000000) Uart thr)
+      (set! (field-ref #x10000000 Uart thr)
             (truncate b8 (+ 65 (rem r 26))))
       (return)))
 

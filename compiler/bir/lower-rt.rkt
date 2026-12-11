@@ -36,6 +36,22 @@
   (define r (ivar-resolved t))
   (if (ivar? r) (int-type-by-name 's64) r))
 
+;; Lowering still needs a canonical bnum type for backend instructions such as
+;; `norm`; addr's front identity is kept on the slot, while its bnum core is
+;; used for width/signedness.
+(define (type-core* t) (type->check-core (resolved t)))
+(define (bnum-core? t) (check-bnum? (type-core* t)))
+(define (bnum-width* t) (and (bnum-core? t) (check-bnum-width (type-core* t))))
+(define (bnum-signed?* t) (and (bnum-core? t) (check-bnum-signed? (type-core* t))))
+(define (canonical-bnum-type t)
+  (define c (type-core* t))
+  (unless (check-bnum? c)
+    (errorf "expected integer-compatible type, got ~a" (type->string (resolved t))))
+  (int-type-by-name
+   (string->symbol (format "~a~a"
+                           (if (check-bnum-signed? c) "s" "b")
+                           (check-bnum-width c)))))
+
 ;; void/never 不占语义存储；给它们一个 8 字节临时槽，让 IR 形状统一（值被忽略）
 (define (temp! ctx t name)
   (define t* (let ([r (resolved t)]) (if (or (type-void? r) (type-never? r)) (int-type-by-name 's64) r)))
@@ -426,27 +442,29 @@
   (define (lower-rands)
     (lower-atoms ctx (for/list ([r (in-list rands)] #:unless (or (type? r) (symbol? r))) r)))
   (define (int-with-signed t signed?)
-    (if (int-type? t)
+    (if (bnum-core? t)
         (int-type-by-name
-         (string->symbol (format "~a~a" (if signed? "s" "b") (bnum-width t))))
-        t))
+         (string->symbol (format "~a~a" (if signed? "s" "b") (bnum-width* t))))
+        (resolved t)))
   ;; 规范化到新临时槽，避免改写源变量/参数槽。
   (define (norm-to-temp s t)
-    (if (and (int-type? t) (< (bnum-width t) 64))
-        (let ([tmp (temp! ctx t "norm")])
-          (values (list (i-norm tmp s t)) tmp))
+    (define w (bnum-width* t))
+    (if (and w (< w 64))
+        (let ([tmp (temp! ctx (canonical-bnum-type t) "norm")])
+          (values (list (i-norm tmp s (canonical-bnum-type t))) tmp))
         (values '() s)))
   (define (norm-result d t)
-    (if (and (int-type? t) (< (bnum-width t) 64))
-        (list (i-norm d d t))
+    (define w (bnum-width* t))
+    (if (and w (< w 64))
+        (list (i-norm d d (canonical-bnum-type t)))
         '()))
   (define (emit-binop op t0 [operand-t0 t0])
     (define t (resolved t0))
     (define ot (resolved operand-t0))
     (define-values (is vs) (lower-rands))
     (define op* (cond
-                  [(and (int-type? t) (not (bnum-signed? t)) (eq? op 'div)) 'divu]
-                  [(and (int-type? t) (not (bnum-signed? t)) (eq? op 'rem)) 'remu]
+                  [(and (bnum-core? t) (not (bnum-signed?* t)) (eq? op 'div)) 'divu]
+                  [(and (bnum-core? t) (not (bnum-signed?* t)) (eq? op 'rem)) 'remu]
                   [else op]))
     (define d (temp! ctx t (symbol->string op)))
     (define-values (nis a) (norm-to-temp (car vs) ot))
@@ -488,8 +506,9 @@
                     (norm-result d t))
             d))
   (define (unsigned-order? t)
-    (or (type-ptr? t)
-        (and (int-type? t) (not (bnum-signed? t)))))
+    (define c (type-core* t))
+    (or (check-address? c)
+        (and (check-bnum? c) (not (check-bnum-signed? c)))))
   (define (emit-cmp prim)
     (define t (resolved (atom-type* (car rands))))
     (define-values (is vs) (lower-rands))
@@ -553,9 +572,10 @@
      (const (int-type-by-name 'b64) (caddr f))]
     [(truncate zext sext)
      (define target (resolved (car rands)))
+     (define target* (canonical-bnum-type target))
      (define src-t (resolved (atom-type* (cadr rands))))
-     (define tw (bnum-width target))
-     (define sw (bnum-width src-t))
+     (define tw (bnum-width* target))
+     (define sw (bnum-width* src-t))
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx target (symbol->string prim)))
      (define-values (nis s*) (norm-to-temp (car vs) src-t))
@@ -563,7 +583,7 @@
        ;; truncate 的目标宽度可能小于 64：不能先 shl 再写进窄槽，
        ;; 否则第一次 store 就把高位截掉了。直接按目标宽度规范化+截断。
        [(eq? prim 'truncate)
-        (values (append is nis (list (i-norm d s* target))) d)]
+        (values (append is nis (list (i-norm d s* target*))) d)]
        [else
         (define sh (- 64 sw))
         (define rev (if (eq? prim 'zext) 'shr 'sar))
