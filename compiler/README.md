@@ -60,7 +60,11 @@ Implemented:
   block-local `define-var`, `lambda`).
 - `lang/rt/parse.rkt`: rt body parser (core forms, field/index, get-addr,
   load/store, conversions, lambda-ptr, layout-addr, asm).
+- `lang/rt/prelude.rkt`: rt prelude macro data (`cond`), installed by `lang`
+  through the common expander's prelude-scope mechanism.
 - `lang/rt/typecheck.rkt`: rt typechecker slice.
+- `lang/rt/optimize.rkt`: constant folding after typecheck (pure primitives,
+  `sizeof` family); constant `cond`/`if` tests are eliminated before BIR.
 - `lang/rt/flow.rkt` / `core-cfg.rkt`: flow blocks, reachability, definite
   assignment, full-path return and tail-shape checks.
 - `bir/`: BIR lower/verify/CFG/slot-regs copied from the historical snapshot,
@@ -101,8 +105,20 @@ Not implemented yet:
 
 ## Run
 
+`compiler/tests/run.rkt` precompiles the selected tests with `raco make`, then
+runs every test in its own process with a bounded worker pool.  Each test has a
+hard 30s wall-clock limit; the runner kills the process group on timeout.  Test
+categories live in `compiler/tests/manifest.rkt`.
+
 ```sh
+# all tests: precompile + run in parallel
 racket compiler/tests/run.rkt
+
+# inspect / focus the classification
+racket compiler/tests/run.rkt --list
+racket compiler/tests/run.rkt -c syntax,rt          # categories
+racket compiler/tests/run.rkt -j 4 rt-cond image    # individual tests
+racket compiler/tests/run.rkt --no-compile -v       # assume compiled, show output
 
 # compile + run in QEMU
 racket compiler/driver/cli-rt.rkt -o /tmp/app.bin \

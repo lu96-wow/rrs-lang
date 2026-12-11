@@ -273,12 +273,21 @@
 ;; ---------------------------------------------------------------------------
 ;; phase-0 module walking
 
-(define (expand-module s [require-handler #f])
+(define (expand-module s [require-handler #f]
+                      #:prelude-macros [prelude-macros (hash)])
   (expand-module-syntax s
                         (make-ectx (make-initial-env) #:context 'top)
-                        #:require-handler require-handler))
+                        #:require-handler require-handler
+                        #:prelude-macros prelude-macros))
 
-(define (expand-module-syntax s ctx #:require-handler [require-handler #f])
+;; `prelude-macros` is language-owned data: a table of phase-0 transformer
+;; procedures installed in a fresh prelude scope that is outside the module
+;; scope.  User module definitions therefore shadow prelude macros through the
+;; normal scope-set ordering; the common expander still never calls a language
+;; parser/typechecker.  An empty table keeps the old generic behavior.
+(define (expand-module-syntax s ctx
+                              #:require-handler [require-handler #f]
+                              #:prelude-macros [prelude-macros (hash)])
   (unless (eq? (ectx-context ctx) 'top)
     (raise-syntax-error 'module "module is only valid at top" s))
   (define els (syntax-list-elements s))
@@ -291,7 +300,14 @@
     (raise-syntax-error 'module "module language must be a symbol" lang))
 
   (define module-scope (new-scope 'module))
-  (define body* (for/list ([f (in-list body)]) (add-syntax-scope f module-scope)))
+  (define prelude-scope
+    (and (hash? prelude-macros)
+         (positive? (hash-count prelude-macros))
+         (new-scope 'prelude)))
+  (define body*
+    (for/list ([f (in-list body)])
+      (define f* (if prelude-scope (add-syntax-scope f prelude-scope) f))
+      (add-syntax-scope f* module-scope)))
   (define mctx (module-ctx (stx-e path) module-scope (stx-e lang)))
   (define mectx (make-ectx (ectx-env ctx)
                            #:context 'module
@@ -304,6 +320,12 @@
   (define protocol-rev '())
   (define local-macros (make-hash))
   (define imported-macros (make-hash))
+
+  (when prelude-scope
+    (for ([(name proc) (in-hash prelude-macros)])
+      (define b (if (binding? proc) proc (binding 'transformer proc)))
+      (add-binding! (scope-set-add empty-scope-set prelude-scope)
+                    'macro name b 0)))
 
   (define (install-macro! name proc override?)
     (add-binding! (scope-set-add empty-scope-set module-scope)

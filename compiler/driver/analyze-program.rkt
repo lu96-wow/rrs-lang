@@ -15,6 +15,7 @@
          "../lang/rt/scope.rkt"
          "../lang/rt/parse.rkt"
          "../lang/rt/typecheck.rkt"
+         "../lang/rt/optimize.rkt"
          "../lang/rt/model.rkt"
          "../lang/asm/model.rkt"
          "../lang/asm/parse.rkt"
@@ -182,10 +183,14 @@
           (define all-funs
             (for/hash ([(name info) (in-hash (rt-declarations-funs decls))])
               (values (fun-info-key info) info)))
-          (define checked-module
+          (define typechecked-module
             (typecheck-module parsed
                               #:funs all-funs
                               #:globals imported-globals))
+          ;; Constant-fold pure expressions (including cond tests) before the
+          ;; CFG checks, so a compile-time-selected cond branch also removes
+          ;; that branch's dead-block obligations.
+          (define checked-module (optimize-module typechecked-module))
           ;; Definite assignment, full-path return, reachability and tail shape.
           (for ([d (in-list (rt-module-defs checked-module))]
                 #:when (define-fun-expr? d))

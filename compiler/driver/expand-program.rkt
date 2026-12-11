@@ -10,12 +10,14 @@
 ;; will be ordered by the language consumers' runtime graph later.
 
 (provide (struct-out program-expansion)
-         expand-program)
+         expand-program
+         default-language-preludes)
 
 (require racket/list
          racket/match
          "../syntax/api.rkt"
-         "../modules/api.rkt")
+         "../modules/api.rkt"
+         "../lang/rt/prelude.rkt")
 
 (struct program-expansion
   (order interfaces expansions modules protocol)
@@ -37,7 +39,14 @@
     (error 'modules "module language must be a symbol: ~a" l))
   l)
 
-(define (expand-program forms)
+;; Language preludes are data, not expander callbacks.  The common expander
+;; installs the table for a module's language in a scope outside the module
+;; scope, so module definitions can still shadow a prelude name.
+(define default-language-preludes
+  (hash 'rt rt-prelude-macros))
+
+(define (expand-program forms
+                        #:language-preludes [language-preludes default-language-preludes])
   (define modules (make-hash))
   (define source-order '())
   (for ([form (in-list forms)])
@@ -87,10 +96,13 @@
        (hash-set! states path 'expanding)
        (set! stack (cons path stack))
        (define form (hash-ref modules path))
+       (define prelude
+         (hash-ref language-preludes (module-lang form) (hash)))
        (define exp
          (expand-module form
                         (lambda (req-form override?)
-                          (handle-require! path req-form override?))))
+                          (handle-require! path req-form override?))
+                        #:prelude-macros prelude))
        (define macro-exports
          (resolve-provide-macros (module-expansion-provides exp)
                                  (module-expansion-local-macros exp)

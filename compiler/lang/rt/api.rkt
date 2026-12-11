@@ -6,6 +6,7 @@
          (all-from-out "scope.rkt")
          (all-from-out "parse.rkt")
          (all-from-out "typecheck.rkt")
+         (all-from-out "optimize.rkt")
          (all-from-out "flow.rkt")
          (all-from-out "core-cfg.rkt"))
 
@@ -15,5 +16,6 @@
          "scope.rkt"
          "parse.rkt"
          "typecheck.rkt"
+         "optimize.rkt"
          "flow.rkt"
          "core-cfg.rkt")

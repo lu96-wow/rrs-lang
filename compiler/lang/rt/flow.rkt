@@ -166,12 +166,30 @@
   (walk e)
   (hash-keys acc))
 
+;; A constant `cond` has already been expanded to nested `if`s and its tests
+;; were folded to literal booleans by `optimize.rkt`.  Turning a constant
+;; branch into a jump makes the dead successor unreachable; `core-cfg` then
+;; prunes those blocks before lowering.  The block order itself is untouched,
+;; so non-constant branches still satisfy the then-fallthrough invariant.
+(define (fold-constant-branch term)
+  (match term
+    [(f-branch (? f-lit? c) then else)
+     (cond
+       [(eq? (f-lit-datum c) #t) (f-jump then)]
+       [(eq? (f-lit-datum c) #f) (f-jump else)]
+       [else term])]
+    [_ term]))
+
+(define (fold-constant-branches blocks)
+  (for/list ([b (in-list blocks)])
+    (struct-copy f-block b [term (fold-constant-branch (f-block-term b))])))
+
 (define (flow-function d)
   (define b (make-fb))
   (define body (define-fun-expr-body d))
   (define ret (resolved-type (define-fun-expr-ret d)))
   (flow-tail b body ret)
-  (define blocks (finish! b))
+  (define blocks (fold-constant-branches (finish! b)))
   (define formals (define-fun-expr-formals d))
   (flow-code formals
              (define-fun-expr-ret d)

@@ -19,10 +19,17 @@ No language-specific code may be called from `compiler/syntax/`.
   builds `rt-module` with `define-fun` / `define-var` / expression nodes.
   Supports field/index/get-addr/sizeof/offsetof/array-bytes, load/store,
   conversions, lambda-ptr/call, layout-addr/size/align, and asm blocks.
+- `prelude.rkt`: rt language prelude macros selected by module `lang`.  `cond`
+  expands to `if` / `begin` / typed `let`; test-only clauses and `=>`
+  (via `lambda-ptr-call`) evaluate the test once.
 - `typecheck.rkt`: fills expression types, unifies integer literals, checks
   calls/returns/if/let and arithmetic primitives.
+- `optimize.rkt`: post-typecheck constant folding for pure primitive
+  applications, including `sizeof` / `alignof` / `offsetof` / `array-bytes`.
+  Constant `cond` tests therefore become literal booleans.
 - `flow.rkt` / `core-cfg.rkt`: ANF flow blocks plus structure, reachability,
-  definite-assignment, full-path-return and tail shape checks.
+  definite-assignment, full-path-return and tail shape checks.  Constant
+  `if`/`cond` branches become jumps and dead blocks are pruned before BIR.
 - `driver/analyze-program.rkt` uses these to fill the interface, annotate rt
   bodies, parse, typecheck, build runtime order, and detect value/type cycles.
 

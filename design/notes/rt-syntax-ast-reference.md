@@ -288,6 +288,7 @@ lvalue := id | (field-ref expr τ field) | (index-ref expr (array τ n) expr)
 | `let` | 表达式或 block | 不是 lambda 糖；新增局部定义区；letrec 绑定、init 源码序 | ✅ |
 | `begin` | 表达式/block | 块；块顶层 `define-var` 构成定义区，不要求连续 | ✅ |
 | `if` | 表达式/尾位置 | test bool；三支必需；`join(then, else)` | ✅ |
+| `cond` | 表达式/尾位置 | rt prelude 宏；展开为嵌套 `if`；test bool；支持 `else` / test-only / `=>`(lambda-ptr) | ✅ |
 | `when` | 语句 | test bool；body 是块；结果恒 `void` | ✅ |
 | `while` | 语句 | test bool；结果 `void`；不是尾位置 | ✅ |
 | `return` | 任意语句位置 | 从最内层 `define-fun` 返回；`if/when/begin/while` 不捕获 | ✅ |

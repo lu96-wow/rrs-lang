@@ -127,6 +127,27 @@ core 只有 `define-var` / `define-fun`；表面 `define` 在**声明位置**归
   ══> 当前帧新增局部槽 + 依次写 init + body
 ```
 
+`cond` 是 **rt prelude 宏**，不是 core form，也不是 parser 自带语法（`0019` 的
+语言 prelude 数据按 `lang` 安装；用户模块定义可遮蔽它）。它按 Chez/Racket 的
+clause 形状展开到 `if` / `begin` / `let`：
+
+```scheme
+(cond [test expr ...] ... [else expr ...])  ; 普通 clause / 必须最后
+(cond [test] ...)                           ; 返回 test 本身（bool）
+(cond [test => receiver] ...)               ; (lambda-ptr-call receiver test)
+(cond)                                      ; void
+```
+
+- 每个 `test` 必须是 `bool`；没有 `else` 时，落空结果是 `void`，因此这种 `cond`
+  只能作语句使用。`else` 必须最后且至少一个 body。
+- test-only clause 与 `=>` 需要只求值一次 test，展开为
+  `(let (((bool t) test)) ...)`；`rt` 的 `let` 必须带类型。
+- `=>` 没有 Scheme 的一等过程可调用，receiver 必须是求值为 `lambda-ptr` 的表达式，
+  展开为 `lambda-ptr-call`。
+- `cond` 全部 test 都是编译期常量时，`optimize.rkt` 先折叠纯原语
+  （含 `sizeof` / `alignof` / `offsetof` / `array-bytes` 与字面量算术/比较），
+  `flow.rkt` 再把常量 `if` 变成跳转，死分支由 core CFG 裁剪；BIR 中不产生条件分支。
+
 - **类型名不占函数名命名空间**：`(τ name)` 不再作为裸声明；`define` 的第二个元素是
   `(τ name)` 二元组即为变量定义，是 `(name (τ x) ...) τ ...` 即为函数定义；
   `τ` 必须是已声明的类型名，与类型名同名的函数定义必须报错。
@@ -139,6 +160,7 @@ core 只有 `define-var` / `define-fun`；表面 `define` 在**声明位置**归
 ### 3.2 控制与定值
 
 - `if`：`(if cond then else)`，三支必需；`type = join(then, else)`，两支类型必须一致。else-less 请用 `when`。
+- `cond`：prelude 宏，展开为嵌套 `if`；各 clause 的结果按 `if` 的 join 规则合并，无 `else` 时为 `void`。
 - `when`：`(when cond body ...+)`，核心形式，不是宏；body 是块（至少一个 body），结果恒为 `void`。
 - `while`：`(while cond body ...)`，`cond` 必须是 `bool`。
 - `return`：从**最内层 `define-fun`** 返回；`if`/`when`/`begin`/`while` 不捕获它。
