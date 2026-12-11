@@ -48,6 +48,8 @@
 
    ;; -- backend -------------------------------------------------------------
    (test 'rt-vasm               'backend  "rt-vasm-test.rkt")
+   (test 'machine               'backend  "machine-test.rkt")
+   (test 'srcloc                'backend  "srcloc-test.rkt")
    (test 'rt-asm-ext            'backend  "rt-asm-ext-test.rkt")
    (test 'image                 'backend  "image-test.rkt")
 

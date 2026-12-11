@@ -258,8 +258,11 @@
     (define status
       (cond
         [(proc-result-timed-out? r) 'timeout]
-        [(eqv? 0 (proc-result-status r)) 'pass]
-        [else 'fail]))
+        [(not (eqv? 0 (proc-result-status r))) 'fail]
+        ;; rackunit 的 check-* 失败不会改变进程退出码，只打印 FAILURE。
+        [(regexp-match? #rx"FAILURE" (proc-result-stdout r)) 'fail]
+        [(regexp-match? #rx"FAILURE" (proc-result-stderr r)) 'fail]
+        [else 'pass]))
     (test-result t status r)))
 
 (define (status-label s)

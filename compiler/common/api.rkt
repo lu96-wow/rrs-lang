@@ -8,6 +8,7 @@
 ;; 其他层只能通过本文件使用它们（14 §1 P3）。
 
 (provide (all-from-out "syntax.rkt")
+         (all-from-out "source.rkt")
          (all-from-out "scope.rkt")
          (all-from-out "module-symbol.rkt")
          (all-from-out "key.rkt")
@@ -21,6 +22,7 @@
 
 (require "module-form.rkt"
          "syntax.rkt"
+         "source.rkt"
          "scope.rkt"
          "module-symbol.rkt"
          "key.rkt"

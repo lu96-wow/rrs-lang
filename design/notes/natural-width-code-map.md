@@ -39,6 +39,7 @@ BIR (bir-code / slot.type / bir-code.ret / bir-global.type)
   │ bir/verify          ← 类型/宽度自洽检查
   ▼
 BIR
+  │ machine/            ← 扁平位置 + CFG liveness + live interval
   │ bir/slot-regs       ← 全函数 RA，home canonical
   ▼
 BIR + regs

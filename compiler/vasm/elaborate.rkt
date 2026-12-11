@@ -129,7 +129,7 @@
        (append*
         (for/list ([ins (in-list (ar-allocation-instrs allocation))])
           (native-fn (rewrite-vregs (ar-instr-datum ins) colors)))))
-     (i-asm bind* (i-asm-effects i) instrs)]))
+     (i-asm bind* (i-asm-effects i) instrs (i-asm-src i))]))
 
 (define (rewrite-vregs x colors)
   (cond

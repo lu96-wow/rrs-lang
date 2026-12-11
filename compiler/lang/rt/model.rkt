@@ -29,6 +29,7 @@
          (struct-out field-ref-expr)
          (struct-out index-ref-expr)
          expr-type
+         expr-src
          set-expr-type)
 
 (require racket/list
@@ -46,25 +47,26 @@
 ;;             只有 provide 列出的名字才在里面（MO4）。
 
 (struct rt-module (path types structs inits defs exports) #:transparent)
-(struct define-var-expr (type key init) #:transparent)
-(struct define-fun-expr (type key formals ret body) #:transparent)
-(struct assign-expr (type target rhs) #:transparent)
-(struct if-expr (type test then else) #:transparent)
-(struct when-expr (type test body) #:transparent)   ; body : (listof expr)，块
-(struct while-expr (type test body) #:transparent)
-(struct return-expr (type value) #:transparent)
-(struct begin-expr (type exprs) #:transparent)
-(struct call-expr (type target rands) #:transparent)
-(struct lambda-ptr-expr (type target) #:transparent) ; target : define-fun key
-(struct call-ptr-expr (type target rands) #:transparent) ; target : lambda-ptr expr
-(struct prim-app-expr (type prim rands) #:transparent)
-(struct asm-expr (type bind effects instrs) #:transparent)
-(struct trap-expr (type code) #:transparent)
-(struct var-ref-expr (type key) #:transparent)
-(struct void-expr (type) #:transparent)
-(struct literal-expr (type datum) #:transparent)
-(struct field-ref-expr (type base struct field addr?) #:transparent)
-(struct index-ref-expr (type base elem-type index addr?) #:transparent)
+;; src : source | #f（design/notes/srcloc-mapping.md）
+(struct define-var-expr (type key init src) #:transparent)
+(struct define-fun-expr (type key formals ret body src) #:transparent)
+(struct assign-expr (type target rhs src) #:transparent)
+(struct if-expr (type test then else src) #:transparent)
+(struct when-expr (type test body src) #:transparent)   ; body : (listof expr)，块
+(struct while-expr (type test body src) #:transparent)
+(struct return-expr (type value src) #:transparent)
+(struct begin-expr (type exprs src) #:transparent)
+(struct call-expr (type target rands src) #:transparent)
+(struct lambda-ptr-expr (type target src) #:transparent) ; target : define-fun key
+(struct call-ptr-expr (type target rands src) #:transparent) ; target : lambda-ptr expr
+(struct prim-app-expr (type prim rands src) #:transparent)
+(struct asm-expr (type bind effects instrs src) #:transparent)
+(struct trap-expr (type code src) #:transparent)
+(struct var-ref-expr (type key src) #:transparent)
+(struct void-expr (type src) #:transparent)
+(struct literal-expr (type datum src) #:transparent)
+(struct field-ref-expr (type base struct field addr? src) #:transparent)
+(struct index-ref-expr (type base elem-type index addr? src) #:transparent)
 
 (define (expr-type e)
   (cond
@@ -87,6 +89,29 @@
     [(literal-expr? e) (literal-expr-type e)]
     [(field-ref-expr? e) (field-ref-expr-type e)]
     [(index-ref-expr? e) (index-ref-expr-type e)]
+    [else #f]))
+
+(define (expr-src e)
+  (cond
+    [(define-var-expr? e) (define-var-expr-src e)]
+    [(define-fun-expr? e) (define-fun-expr-src e)]
+    [(assign-expr? e) (assign-expr-src e)]
+    [(if-expr? e) (if-expr-src e)]
+    [(when-expr? e) (when-expr-src e)]
+    [(while-expr? e) (while-expr-src e)]
+    [(return-expr? e) (return-expr-src e)]
+    [(begin-expr? e) (begin-expr-src e)]
+    [(call-expr? e) (call-expr-src e)]
+    [(lambda-ptr-expr? e) (lambda-ptr-expr-src e)]
+    [(call-ptr-expr? e) (call-ptr-expr-src e)]
+    [(prim-app-expr? e) (prim-app-expr-src e)]
+    [(asm-expr? e) (asm-expr-src e)]
+    [(trap-expr? e) (trap-expr-src e)]
+    [(var-ref-expr? e) (var-ref-expr-src e)]
+    [(void-expr? e) (void-expr-src e)]
+    [(literal-expr? e) (literal-expr-src e)]
+    [(field-ref-expr? e) (field-ref-expr-src e)]
+    [(index-ref-expr? e) (index-ref-expr-src e)]
     [else #f]))
 
 (define (set-expr-type e t)

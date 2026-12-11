@@ -16,6 +16,7 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
+         "../machine/api.rkt"
          "./bir-cfg.rkt")
 
 (define (errorf fmt . args) (apply error 'bir-slot-regs fmt args))
@@ -23,14 +24,6 @@
 ;; 常规 BIR 发射不用的寄存器。s2-s6（x18-x22）留给 asm region 的 vreg 分配
 ;; （asm 块之间不共享 vreg）。
 (define slot-registers '(x8 x9 x11 x12 x13 x14 x15 x16 x17 x29 x30))
-
-;; ABI 名 -> xN，用于识别 asm 里直接写出的物理寄存器。
-(define preg-alias
-  (hash 's0 'x8 's1 'x9
-        'a1 'x11 'a2 'x12 'a3 'x13 'a4 'x14 'a5 'x15 'a6 'x16 'a7 'x17
-        't4 'x29 't5 'x30))
-
-(define (canonical-preg p) (hash-ref preg-alias p p))
 
 (define (assign-slot-registers m)
   (struct-copy bir-module m
@@ -47,30 +40,13 @@
   (cond
     [(or (zero? (hash-count candidates)) (null? available)) c]
     [else
-     (define blocks (bir-code-blocks c))
-     (define live-in (make-hash))
-     (define live-out (make-hash))
-     (for ([b (in-list blocks)])
-       (hash-set! live-in (bir-block-label b) (make-hash))
-       (hash-set! live-out (bir-block-label b) (make-hash)))
-     (define (succ-live b)
-       (for/fold ([h (make-hash)])
-                 ([s (in-list (bir-successors c b))])
-         (hash-union! h (hash-ref live-in s (make-hash)))))
-     (define (solve-liveness!)
-       (define changed? #f)
-       (for ([b (in-list blocks)])
-         (define id (bir-block-label b))
-         (define out (succ-live b))
-         (define in0 (block-live-in b out candidates))
-         (unless (and (equal? out (hash-ref live-out id))
-                      (equal? in0 (hash-ref live-in id)))
-           (set! changed? #t)
-           (hash-set! live-out id out)
-           (hash-set! live-in id in0)))
-       changed?)
-     (let loop () (when (solve-liveness!) (loop)))
-     (define g (interference-graph c live-in live-out candidates))
+     ;; machine 视图：确定顺序 + CFG liveness + live intervals。
+     (define m (linearize-code c))
+     (define lv (machine-liveness m))
+     (define intervals (live-intervals m lv))
+     (define live-in (mliveness-live-in lv))
+     (define live-out (mliveness-live-out lv))
+     (define g (interference-from-intervals candidates intervals))
      (define regs (color-candidates candidates g available))
      (cond
        [(zero? (hash-count regs)) c]
@@ -133,95 +109,15 @@
   h)
 
 (define (instr-use-def candidates i)
-  (define (uses . xs) (candidate-set candidates xs))
-  (match i
-    [(? i-const?) (values (make-hash) (one-def (i-const-dst i)))]
-    [(? i-mov?) (values (uses (i-mov-src i)) (one-def (i-mov-dst i)))]
-    [(? i-binop?) (values (uses (i-binop-a i) (i-binop-b i)) (one-def (i-binop-dst i)))]
-    [(? i-norm?) (values (uses (i-norm-src i)) (one-def (i-norm-dst i)))]
-    [(? i-cmp?) (values (uses (i-cmp-a i) (i-cmp-b i)) (one-def (i-cmp-dst i)))]
-    [(? i-load?) (values (uses (i-load-addr i) (i-load-off i)) (one-def (i-load-dst i)))]
-    [(? i-store?) (values (uses (i-store-addr i) (i-store-off i) (i-store-src i)) (make-hash))]
-    [(? i-addrof?) (values (make-hash) (one-def (i-addrof-dst i)))]
-    [(? i-addr?) (values (uses (i-addr-base i) (i-addr-off i)) (one-def (i-addr-dst i)))]
-    [(? i-label?) (values (make-hash) (make-hash))]
-    [(? i-jump?) (values (make-hash) (make-hash))]
-    [(? i-brz?) (values (uses (i-brz-a i)) (make-hash))]
-    [(? i-brnz?) (values (uses (i-brnz-a i)) (make-hash))]
-    [(? i-call?) (values (candidate-set candidates (i-call-rands i))
-                         (if (i-call-dst i) (one-def (i-call-dst i)) (make-hash)))]
-    [(? i-call-ptr?) (values (candidate-set candidates
-                                            (cons (i-call-ptr-target i) (i-call-ptr-rands i)))
-                             (if (i-call-ptr-dst i) (one-def (i-call-ptr-dst i)) (make-hash)))]
-    [(? i-tailcall?) (values (candidate-set candidates (i-tailcall-rands i)) (make-hash))]
-    [(? i-tailcall-ptr?) (values (candidate-set candidates
-                                                (cons (i-tailcall-ptr-target i)
-                                                      (i-tailcall-ptr-rands i)))
-                                 (make-hash))]
-    [(? i-ret?) (values (if (i-ret-value i) (uses (i-ret-value i)) (make-hash)) (make-hash))]
-    [(? i-alloc?) (values (uses (i-alloc-size i)) (one-def (i-alloc-dst i)))]
-    [(? i-global-get?) (values (make-hash) (one-def (i-global-get-dst i)))]
-    [(? i-global-set?) (values (uses (i-global-set-src i)) (make-hash))]
-    [(? i-trap?) (values (uses (i-trap-code i)) (make-hash))]
-    [(? i-spill?) (values (make-hash) (make-hash))]
-    [(? i-reload?) (values (make-hash) (make-hash))]
-    [(? i-asm?)
-     (define u (make-hash))
-     (define d (make-hash))
-     (for ([bind (in-list (i-asm-bind i))])
-       (match-define (list _v mode source _type) bind)
-       (when (candidate? candidates source)
-         (when (memq mode '(in inout)) (hash-set! u source #t))
-         (when (memq mode '(out inout)) (hash-set! d source #t))))
-     (values u d)]
-    [_ (values (make-hash) (make-hash))]))
+  (define-values (u d) (bir-instr-use-def i))
+  (values (candidate-set candidates u) (candidate-set candidates d)))
 
-(define (term-use-def t candidates)
-  (define (uses . xs) (candidate-set candidates xs))
-  (match t
-    [(? i-brz?) (values (uses (i-brz-a t)) (make-hash))]
-    [(? i-brnz?) (values (uses (i-brnz-a t)) (make-hash))]
-    [(? i-ret?) (values (if (i-ret-value t) (uses (i-ret-value t)) (make-hash))
-                        (make-hash))]
-    [(? i-tailcall?) (values (candidate-set candidates (i-tailcall-rands t))
-                             (make-hash))]
-    [(? i-tailcall-ptr?) (values (candidate-set candidates
-                                                (cons (i-tailcall-ptr-target t)
-                                                      (i-tailcall-ptr-rands t)))
-                                 (make-hash))]
-    [(? i-trap?) (values (uses (i-trap-code t)) (make-hash))]
-    [_ (values (make-hash) (make-hash))]))
-
-(define (block-use-def b candidates)
-  (define-values (tu td) (term-use-def (bir-block-term b) candidates))
-  (for/fold ([u tu] [d td])
-            ([i (in-list (bir-block-instrs b))])
-    (define-values (ui di) (instr-use-def candidates i))
-    (values (hash-union! u ui) (hash-union! d di))))
-
-(define (block-live-in b out candidates)
-  (define-values (u d) (block-use-def b candidates))
-  (hash-union u (hash-minus out d)))
+(define (term-use-def candidates t)
+  (define-values (u d) (bir-term-use-def t))
+  (values (candidate-set candidates u) (candidate-set candidates d)))
 
 ;; ---------------------------------------------------------------------------
 ;; 干涉图
-
-(define (interference-graph c live-in live-out candidates)
-  (define g (make-graph))
-  (for ([s (in-hash-keys candidates)]) (graph-add-vertex! g s))
-  (for ([b (in-list (bir-code-blocks c))])
-    (define-values (tu _td) (term-use-def (bir-block-term b) candidates))
-    (define live (hash-union (hash-ref live-out (bir-block-label b)) tu))
-    (for ([i (in-list (reverse (bir-block-instrs b)))])
-      (define-values (u d) (instr-use-def candidates i))
-      (define d* (hash-keep-keys d candidates))
-      ;; 干涉：defs 与 live-out 重叠；uses 与 live-out 同时需要。
-      (define interf (hash-union (hash-union u d*) live))
-      (define names (hash-keys interf))
-      (for* ([a (in-list names)] [b (in-list names)] #:unless (equal? a b))
-        (graph-add-edge! g a b))
-      (set! live (hash-union u (hash-minus live d)))))
-  g)
 
 ;; ---------------------------------------------------------------------------
 ;; 着色
@@ -295,8 +191,8 @@
         (sort (clobbered-live-slots ins live regs)
               string<? #:key slot-order-key))
       (unless (null? keep)
-        (vector-set! before i (for/list ([s (in-list keep)]) (i-spill s)))
-        (vector-set! after i (for/list ([s (in-list keep)]) (i-reload s))))
+        (vector-set! before i (for/list ([s (in-list keep)]) (i-spill s (derived-source (i-src ins)))))
+        (vector-set! after i (for/list ([s (in-list keep)]) (i-reload s (derived-source (i-src ins))))))
       (define-values (u d) (instr-use-def candidates ins))
       (set! live (hash-union u (hash-minus live d))))
     (define out '())

@@ -26,6 +26,16 @@
   (define e (els s))
   (and e (identifier? (car e)) (stx-e (car e))))
 
+;; 当前正在解析的表达式来源：没有 srcloc 的宏生成节点继承父来源。
+(define current-src (make-parameter #f))
+
+(define (src-of s)
+  (define loc (and (stx? s) (stx-srcloc s)))
+  (cond
+    [loc (direct-source loc)]
+    [(current-src) (derived-source (current-src))]
+    [else #f]))
+
 (struct ctx (funs globals types) #:transparent)
 
 (define (formal-shape? f)
@@ -53,14 +63,16 @@
                  (rt-declarations-types decls)))
   (define defs
     (for/list ([f (in-list annotated-forms)])
-      (case (head-name f)
-        [(struct layout-struct) #f]
-        [(define-fun) (parse-define-fun f c)]
-        [(define-var) (parse-define-var f c)]
-        [(define) (parse-define f c)]
-        [else
-         ;; Module-level expressions are not in the first slice.
-         (errorf "unsupported module-level form: ~a" (stx->datum f))])))
+      ;; 顶层 form 也作为来源上下文，宏生成的无 srcloc 子节点可以继承。
+      (parameterize ([current-src (src-of f)])
+        (case (head-name f)
+          [(struct layout-struct) #f]
+          [(define-fun) (parse-define-fun f c)]
+          [(define-var) (parse-define-var f c)]
+          [(define) (parse-define f c)]
+          [else
+           ;; Module-level expressions are not in the first slice.
+           (errorf "unsupported module-level form: ~a" (stx->datum f))]))))
   (rt-module (if (symbol? path) (list path) path)
              (rt-declarations-types decls) (rt-declarations-structs decls)
              '() (filter values defs) exports))
@@ -89,7 +101,7 @@
        [(list _ id)
         (define b (resolve-var! id c))
         (define init* (and (pair? init) (parse-expr (car init) c)))
-        (define-var-expr (var-binding-type b) (var-binding-key b) init*)]
+        (define-var-expr (var-binding-type b) (var-binding-key b) init* (src-of form))]
        [_ (errorf "bad block define: ~a" (stx->datum form))])]
     [_ (errorf "bad block define: ~a" (stx->datum form))]))
 
@@ -102,7 +114,7 @@
        [(list _ id)
         (define b (resolve-var! id c))
         (define init* (and (pair? init) (parse-expr (car init) c)))
-        (define-var-expr (var-binding-type b) (var-binding-key b) init*)]
+        (define-var-expr (var-binding-type b) (var-binding-key b) init* (src-of form))]
        [_ (errorf "bad define-var: ~a" (stx->datum form))])]
     [_ (errorf "bad define-var: ~a" (stx->datum form))]))
 
@@ -114,7 +126,8 @@
                       (errorf "missing function declaration for ~a" (stx-e name))))
      (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
                       (fun-info-ret info)
-                      (begin-expr #f (parse-block body c)))]
+                      (begin-expr #f (parse-block body c) (derived-source (src-of form)))
+                      (src-of form))]
     [_ (errorf "bad define-fun: ~a" (stx->datum form))]))
 
 (define (parse-define form c)
@@ -131,7 +144,8 @@
            (define body (cdddr le))
            (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
                             (fun-info-ret info)
-                            (begin-expr #f (parse-block body c)))]
+                            (begin-expr #f (parse-block body c) (derived-source (src-of form)))
+                            (src-of form))]
           [_ (errorf "unsupported define: ~a" (stx->datum form))])]
        [else
         (define te (els target))
@@ -142,23 +156,28 @@
                             (errorf "missing function declaration for ~a" name)))
            (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
                             (fun-info-ret info)
-                            (begin-expr #f (parse-block (cdr rest) c)))]
+                            (begin-expr #f (parse-block (cdr rest) c) (derived-source (src-of form)))
+                            (src-of form))]
           [(and te (= 2 (length te)) (identifier? (cadr te)))
            (define name (stx-e (cadr te)))
            (define b (or (hash-ref (ctx-globals c) name #f)
                          (errorf "missing variable declaration for ~a" name)))
            (define init* (and (pair? rest) (parse-expr (car rest) c)))
-           (define-var-expr (var-binding-type b) (var-binding-key b) init*)]
+           (define-var-expr (var-binding-type b) (var-binding-key b) init* (src-of form))]
           [else (errorf "unsupported define: ~a" (stx->datum form))])])]
     [_ (errorf "bad define: ~a" (stx->datum form))]))
 
 (define (parse-expr s c)
+  (parameterize ([current-src (src-of s)])
+    (parse-expr* s c)))
+
+(define (parse-expr* s c)
   (cond
-    [(exact-integer? (stx-e s)) (literal-expr #f (stx-e s))]
-    [(boolean? (stx-e s)) (literal-expr #f (stx-e s))]
+    [(exact-integer? (stx-e s)) (literal-expr #f (stx-e s) (src-of s))]
+    [(boolean? (stx-e s)) (literal-expr #f (stx-e s) (src-of s))]
     [(symbol? (stx-e s))
      (define b (resolve-var! s c))
-     (var-ref-expr (var-binding-type b) (var-binding-key b))]
+     (var-ref-expr (var-binding-type b) (var-binding-key b) (src-of s))]
     [(pair? (stx-e s)) (parse-pair s c)]
     [else (errorf "unsupported expression: ~a" (stx->datum s))]))
 
@@ -169,20 +188,20 @@
     [(if)
      (match e
        [(list _ test then else)
-        (if-expr #f (parse-expr test c) (parse-expr then c) (parse-expr else c))]
+        (if-expr #f (parse-expr test c) (parse-expr then c) (parse-expr else c) (src-of s))]
        [_ (errorf "bad if: ~a" (stx->datum s))])]
     [(when)
      (match e
        [(list _ test body ...)
-        (when-expr #f (parse-expr test c) (parse-block body c))]
+        (when-expr #f (parse-expr test c) (parse-block body c) (src-of s))]
        [_ (errorf "bad when: ~a" (stx->datum s))])]
     [(while)
      (match e
        [(list _ test body ...)
-        (while-expr #f (parse-expr test c) (parse-block body c))]
+        (while-expr #f (parse-expr test c) (parse-block body c) (src-of s))]
        [_ (errorf "bad while: ~a" (stx->datum s))])]
     [(begin)
-     (begin-expr #f (parse-block (cdr e) c))]
+     (begin-expr #f (parse-block (cdr e) c) (src-of s))]
     [(let)
      (match e
        [(list _ bindings body ...)
@@ -197,20 +216,21 @@
                  [(list _ id)
                   (define vb (resolve-var! id c))
                   (define-var-expr (var-binding-type vb) (var-binding-key vb)
-                                   (parse-expr init c))]
+                                   (parse-expr init c)
+                                   (src-of b))]
                  [_ (errorf "bad let binding: ~a" (stx->datum b))])]
               [_ (errorf "bad let binding: ~a" (stx->datum b))])))
-        (begin-expr #f (append defs (parse-block body c)))]
+        (begin-expr #f (append defs (parse-block body c)) (src-of s))]
        [_ (errorf "bad let: ~a" (stx->datum s))])]
     [(set!)
      (match e
        [(list _ target rhs)
-        (assign-expr #f (parse-assign-target target c) (parse-expr rhs c))]
+        (assign-expr #f (parse-assign-target target c) (parse-expr rhs c) (src-of s))]
        [_ (errorf "bad set!: ~a" (stx->datum s))])]
     [(return)
      (match e
-       [(list _) (return-expr #f #f)]
-       [(list _ v) (return-expr #f (parse-expr v c))]
+       [(list _) (return-expr #f #f (src-of s))]
+       [(list _ v) (return-expr #f (parse-expr v c) (src-of s))]
        [_ (errorf "bad return: ~a" (stx->datum s))])]
     [(lambda-ptr)
      (match e
@@ -218,20 +238,21 @@
         (define name (stx->datum f))
         (define info (hash-ref (ctx-funs c) name #f))
         (unless info (errorf "lambda-ptr expects a function name: ~a" name))
-        (lambda-ptr-expr #f (fun-info-key info))]
+        (lambda-ptr-expr #f (fun-info-key info) (src-of s))]
        [_ (errorf "bad lambda-ptr: ~a" (stx->datum s))])]
     [(lambda-ptr-call)
      (match e
        [(list _ fp arg ...)
         (call-ptr-expr #f (parse-expr fp c)
-                       (for/list ([a (in-list arg)]) (parse-expr a c)))]
+                       (for/list ([a (in-list arg)]) (parse-expr a c))
+                       (src-of s))]
        [_ (errorf "bad lambda-ptr-call: ~a" (stx->datum s))])]
     [(get-addr)
      (match e
        [(list _ x)
         (define v (parse-expr x c))
         (unless (var-ref-expr? v) (errorf "(get-addr x) needs a variable: ~a" (stx->datum x)))
-        (prim-app-expr #f 'get-addr (list v))]
+        (prim-app-expr #f 'get-addr (list v) (src-of s))]
        [_ (errorf "bad get-addr: ~a" (stx->datum s))])]
     [(field-ref field-addr)
      (match e
@@ -241,7 +262,7 @@
         (unless (struct-field bt (stx->datum fld))
           (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
         (field-ref-expr #f (parse-expr base c) bt (stx->datum fld)
-                        (eq? head 'field-addr))]
+                        (eq? head 'field-addr) (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(index-ref index-addr)
      (match e
@@ -249,12 +270,12 @@
         (define bt (parse-type-expr (ctx-types c) (type-datum tname)))
         (unless (type-array? bt) (errorf "~a needs an array type: ~a" head (stx->datum tname)))
         (index-ref-expr #f (parse-expr base c) bt (parse-expr idx c)
-                        (eq? head 'index-addr))]
+                        (eq? head 'index-addr) (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(sizeof alignof)
      (match e
        [(list _ tname)
-        (prim-app-expr #f head (list (parse-type-expr (ctx-types c) (type-datum tname))))]
+        (prim-app-expr #f head (list (parse-type-expr (ctx-types c) (type-datum tname))) (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(offsetof)
      (match e
@@ -263,43 +284,48 @@
         (unless (type-struct? bt) (errorf "offsetof needs a struct type: ~a" (stx->datum tname)))
         (unless (struct-field bt (stx->datum fld))
           (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
-        (prim-app-expr #f 'offsetof (list bt (stx->datum fld)))]
+        (prim-app-expr #f 'offsetof (list bt (stx->datum fld)) (src-of s))]
        [_ (errorf "bad offsetof: ~a" (stx->datum s))])]
     [(array-bytes)
      (match e
        [(list _ tname)
-        (prim-app-expr #f 'array-bytes (list (parse-type-expr (ctx-types c) (type-datum tname))))]
+        (prim-app-expr #f 'array-bytes (list (parse-type-expr (ctx-types c) (type-datum tname))) (src-of s))]
        [_ (errorf "bad array-bytes: ~a" (stx->datum s))])]
     [(layout-addr layout-size layout-align)
      (match e
        [(list _ name)
         (literal-expr #f (list 'layout-ref (stx->datum name)
-                               (string->symbol (substring (symbol->string head) 6))))]
+                               (string->symbol (substring (symbol->string head) 6)))
+                      (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(load store)
      (match e
        [(list _ tname p off)
         (prim-app-expr #f 'load
                        (list (parse-type-expr (ctx-types c) (type-datum tname))
-                             (parse-expr p c) (parse-expr off c)))]
+                             (parse-expr p c) (parse-expr off c))
+                       (src-of s))]
        [(list _ tname p off v)
         (prim-app-expr #f 'store
                        (list (parse-type-expr (ctx-types c) (type-datum tname))
-                             (parse-expr p c) (parse-expr off c) (parse-expr v c)))]
+                             (parse-expr p c) (parse-expr off c) (parse-expr v c))
+                       (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(truncate zext sext bitcast)
      (match e
        [(list _ tname x)
         (prim-app-expr #f head
                        (list (parse-type-expr (ctx-types c) (type-datum tname))
-                             (parse-expr x c)))]
+                             (parse-expr x c))
+                       (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(object-as-layout layout-as-object)
      (match e
        [(list _ x tname)
         (prim-app-expr #f head
                        (list (parse-expr x c)
-                             (parse-type-expr (ctx-types c) (type-datum tname))))]
+                             (parse-type-expr (ctx-types c) (type-datum tname)))
+                       (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(asm) (parse-asm s c)]
     [(define-var) (parse-define-var s c)]
@@ -309,14 +335,16 @@
        [(lookup-fun head c)
         (define info (lookup-fun head c))
         (call-expr #f (fun-info-key info)
-                   (for/list ([a (in-list (cdr e))]) (parse-expr a c)))]
+                   (for/list ([a (in-list (cdr e))]) (parse-expr a c))
+                   (src-of s))]
        [(prim-name? head)
         (define ar (prim-arity head))
         (when ar
           (unless (= (length (cdr e)) (car ar))
             (errorf "~a expects ~a argument(s), got ~a" head (car ar) (length (cdr e)))))
         (prim-app-expr #f head
-                       (for/list ([a (in-list (cdr e))]) (parse-expr a c)))]
+                       (for/list ([a (in-list (cdr e))]) (parse-expr a c))
+                       (src-of s))]
        [else (errorf "unknown function or primitive: ~a" head)])]))
 ;; ---------------------------------------------------------------------------
 ;; assignment targets
@@ -390,5 +418,6 @@
      (asm-expr #f
                (map asm-bind-spec->raw (parse-asm-bind c bind-form))
                (parse-asm-effects effects-form)
-               (map stx->datum instr))]
+               (map stx->datum instr)
+               (src-of s))]
     [_ (errorf "bad asm: ~a" (stx->datum s))]))

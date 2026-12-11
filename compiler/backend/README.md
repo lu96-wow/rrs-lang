@@ -48,6 +48,8 @@ section 按 `layout` 的 section 顺序紧排，`place` 规则把 section 头/�
   在同一 home 寄存器时省略；
 - `effects.rkt`：vasm 表面指令 → native + 寄存器读写集合 + 实际效果标签（`memory`/`csr`/`trap`）；
 - `collect-sections` 按 module 一次分组，section 头插入与 data section 构造共用辅助函数；
+- `b-section.marks` 记录 `(code-label, bir-instr, code-relative-offset)`；
+- `code-offset-map` 把 mark 解析为绝对地址 / section offset / flat image offset / 可选 srcloc，并进入 `image-result.code-map`；
 - `build-program` 统一 `emit-image` / `emit-program` 的编排，ordered sections 只算一次。
 
 ## 没做

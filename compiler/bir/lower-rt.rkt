@@ -20,6 +20,9 @@
 
 (define (errorf fmt . args) (apply error 'rt-lower fmt args))
 
+;; 当前 f-stmt / f-term 的来源；lower 助手直接读取，不需要逐个参数传递。
+(define current-src (make-parameter #f))
+
 ;; ---------------------------------------------------------------------------
 ;; 状态
 
@@ -149,7 +152,8 @@
             (layout-finish! (lctx-layout ctx))
             (flow-code-entry fc)
             blocks
-            #f))
+            #f
+            (define-fun-expr-src d)))
 
 ;; ---------------------------------------------------------------------------
 ;; flow-core blocks
@@ -163,55 +167,63 @@
 (define (lower-fblock ctx b next-id)
   (define stmt-is (append* (for/list ([s (in-list (f-block-stmts b))]) (lower-fstmt ctx s))))
   (define-values (term-is term) (lower-fterm ctx (f-block-term b) next-id))
-  (bir-block (f-block-id b) (append stmt-is term-is) term))
+  (bir-block (f-block-id b) (append stmt-is term-is) term (f-block-src b)))
 
 (define (lower-fstmt ctx s)
+  (parameterize ([current-src (f-src s)])
+    (lower-fstmt* ctx s)))
+
+(define (lower-fstmt* ctx s)
   (match s
-    [(f-define k t init)
+    [(f-define k t init src)
      (define slot (slot-for-key! ctx k t (key-name k)))
      (if init
          (let-values ([(is v) (lower-atom ctx init)])
-           (append is (list (i-mov slot v))))
+           (append is (list (i-mov slot v (current-src)))))
          '())]
-    [(f-set lv v)
+    [(f-set lv v src)
      ;; flow 已按源码顺序求值 RHS；这里保持“先 materialize RHS，再 materialize lvalue”。
      (let-values ([(vis vs) (lower-atom ctx v)])
        (append vis (lower-fset ctx lv vs)))]
-    [(f-eval e dst)
+    [(f-eval e dst src)
      (let-values ([(is v) (lower-simple ctx e)])
        (if dst
            (let ([slot (slot-for-key! ctx (f-var-key dst) (f-var-type dst)
                                       (key-name (f-var-key dst)))])
-             (append is (list (i-mov slot v))))
+             (append is (list (i-mov slot v (current-src)))))
            is))]))
 
 (define (lower-fterm ctx t next-id)
+  (parameterize ([current-src (f-src t)])
+    (lower-fterm* ctx t next-id)))
+
+(define (lower-fterm* ctx t next-id)
   (match t
-    [(f-jump id) (values '() (i-jump id))]
-    [(f-branch c then else)
+    [(f-jump id src) (values '() (i-jump id (current-src)))]
+    [(f-branch c then else src)
      ;; BIR 用 fallthrough 表示 then；因此 flow 必须把 then 紧接在本块之后。
      (unless (equal? then next-id)
        (errorf "flow branch then block ~a is not the fallthrough block ~a" then next-id))
      (let-values ([(is v) (lower-atom ctx c)])
-       (values is (i-brz v else)))]
-    [(f-return v)
+       (values is (i-brz v else (current-src))))]
+    [(f-return v src)
      (if v
          (let-values ([(is s) (lower-atom ctx v)])
-           (values is (i-ret s)))
-         (values '() (i-ret #f)))]
-    [(f-trap c)
+           (values is (i-ret s (current-src))))
+         (values '() (i-ret #f (current-src))))]
+    [(f-trap c src)
      (define code
        (cond [(and (f-lit? c) (exact-integer? (f-lit-datum c))) (f-lit-datum c)]
              [else (errorf "flow: trap code must be a literal integer")]))
-     (values '() (i-trap code))]
-    [(f-tailcall _ target rands)
+     (values '() (i-trap code (current-src)))]
+    [(f-tailcall _ target rands src)
      (let-values ([(is vs) (stage-tail-args ctx rands)])
-       (values is (i-tailcall target vs)))]
-    [(f-tailcall-ptr _ target rands)
+       (values is (i-tailcall target vs (current-src))))]
+    [(f-tailcall-ptr _ target rands src)
      (define-values (tis tv) (lower-atom ctx target))
      (let-values ([(is vs) (stage-tail-args ctx rands)])
        (values (append tis is)
-               (i-tailcall-ptr tv vs (new-label! ctx) (new-label! ctx))))]))
+               (i-tailcall-ptr tv vs (new-label! ctx) (new-label! ctx) (current-src))))]))
 
 ;; ---------------------------------------------------------------------------
 ;; 槽与引用
@@ -228,12 +240,12 @@
     [(local-ref s) (values '() s)]
     [(global-ref 'label target)
      (define s (temp! ctx t name))
-     (values (list (i-global-get s target)) s)]
+     (values (list (i-global-get s target (current-src))) s)]
     [(global-ref 'image target)
      (define s (temp! ctx t name))
      (define a (temp! ctx ptr-type "pinned"))
-     (values (list (i-const a (cons 'image target))
-                   (i-load t s a 0))
+     (values (list (i-const a (cons 'image target) (current-src))
+                   (i-load t s a 0 (current-src)))
              s)]))
 
 ;; 写绑定：局部 mov；全局 label 用 global-set；image 用绝对地址 + store。
@@ -241,21 +253,21 @@
 (define (lower-store-ref ctx k t value)
   (match (or (lookup-ref ctx k)
              (local-ref (slot-for-key! ctx k t (key-name k))))
-    [(local-ref s) (list (i-mov s value))]
+    [(local-ref s) (list (i-mov s value (current-src)))]
     [(global-ref 'label target)
-     (list (i-global-set target value))]
+     (list (i-global-set target value (current-src)))]
     [(global-ref 'image target)
      (define a (temp! ctx ptr-type "pinned"))
-     (list (i-const a (cons 'image target))
-           (i-store (resolved t) a 0 value))]))
+     (list (i-const a (cons 'image target) (current-src))
+           (i-store (resolved t) a 0 value (current-src)))]))
 
 ;; (get-addr x)：局部取帧地址；全局 label/image 直接取符号地址。
 (define (lower-address-ref ctx k)
   (define d (temp! ctx ptr-type "addr-of"))
   (match (ref-of ctx k "address")
-    [(local-ref s) (values (list (i-addrof d s)) d)]
+    [(local-ref s) (values (list (i-addrof d s (current-src))) d)]
     [(global-ref kind target)
-     (values (list (i-const d (cons kind target))) d)]))
+     (values (list (i-const d (cons kind target) (current-src))) d)]))
 
 (define (literal-op datum)
   (cond
@@ -267,13 +279,18 @@
 ;; atom / simple expression
 
 (define (lower-atom ctx a)
+  ;; 操作数（literal / var）有自己的 source；不要一律用外层 stmt 的来源。
+  (parameterize ([current-src (or (f-src a) (current-src))])
+    (lower-atom* ctx a)))
+
+(define (lower-atom* ctx a)
   (cond
     [(f-var? a)
      (lower-read-ref ctx (f-var-key a) (f-var-type a) (key-name (f-var-key a)))]
     [(f-lit? a)
      (define t (resolved (f-lit-type a)))
      (define s (temp! ctx t "lit"))
-     (values (list (i-const s (literal-op (f-lit-datum a)))) s)]
+     (values (list (i-const s (literal-op (f-lit-datum a)) (current-src))) s)]
     [(f-void? a)
      (values '() (temp! ctx void-type "void"))]
     [else (errorf "flow: bad atom ~a" a)]))
@@ -288,42 +305,42 @@
 
 (define (lower-simple ctx e)
   (match e
-    [(f-call t target rands)
+    [(f-call t target rands src)
      (define-values (is vs) (lower-atoms ctx rands))
      (define dst
        (if (or (type-void? (resolved t)) (type-never? (resolved t)))
            #f
            (temp! ctx t (format "ret~a" (key-name target)))))
-     (values (append is (list (i-call dst target vs (new-label! ctx)))) dst)]
-    [(f-lambda-ptr t target)
+     (values (append is (list (i-call dst target vs (new-label! ctx) (current-src)))) dst)]
+    [(f-lambda-ptr t target src)
      (define label (hash-ref (lctx-code-labels ctx) target
                              (lambda () (errorf "lambda-ptr: unknown function key"))))
      (define d (temp! ctx t "lptr"))
-     (values (list (i-const d (cons 'lambda-desc (append label '(desc))))) d)]
-    [(f-call-ptr t target rands)
+     (values (list (i-const d (cons 'lambda-desc (append label '(desc))) (current-src))) d)]
+    [(f-call-ptr t target rands src)
      (define-values (is vs) (lower-atoms ctx (cons target rands)))
      (define dst
        (if (or (type-void? (resolved t)) (type-never? (resolved t)))
            #f
            (temp! ctx t "ret*")))
-     (values (append is (list (i-call-ptr dst (car vs) (cdr vs) (new-label! ctx)))) dst)]
-    [(f-field t base struct field addr?)
+     (values (append is (list (i-call-ptr dst (car vs) (cdr vs) (new-label! ctx) (current-src)))) dst)]
+    [(f-field t base struct field addr? src)
      (define-values (is a ft) (lower-field-address ctx base struct field))
      (cond
        [addr? (values is a)]
        [else
         (define d (temp! ctx ft "fref"))
-        (values (append is (list (i-load ft d a 0))) d)])]
-    [(f-index t base at idx addr?)
+        (values (append is (list (i-load ft d a 0 (current-src)))) d)])]
+    [(f-index t base at idx addr? src)
      (define-values (is as et) (lower-index-address ctx base at idx))
      (cond
        [addr? (values is as)]
        [else
         (define d (temp! ctx et "iref"))
-        (values (append is (list (i-load et d as 0))) d)])]
-    [(f-asm t bind effects instrs)
-     (lower-asm ctx t bind effects instrs)]
-    [(f-prim t prim rands)
+        (values (append is (list (i-load et d as 0 (current-src)))) d)])]
+    [(f-asm t bind effects instrs src)
+     (lower-asm ctx t bind effects instrs src)]
+    [(f-prim t prim rands src)
      (lower-prim ctx t prim rands)]
     [else (errorf "flow: bad simple expr ~a" e)]))
 
@@ -333,7 +350,7 @@
   (define f (struct-field struct field))
   (unless f (errorf "unknown field ~a in ~a" field (type->string struct)))
   (define a (temp! ctx ptr-type "faddr"))
-  (values (append is (list (i-addr a b (caddr f)))) a (cadr f)))
+  (values (append is (list (i-addr a b (caddr f) (current-src)))) a (cadr f)))
 
 (define (lower-index-address ctx base at idx)
   (define-values (bis b) (lower-atom ctx base))
@@ -343,12 +360,12 @@
   (define as (temp! ctx ptr-type "addr"))
   (cond
     [(zero? stride)
-     (values (append bis iis (list (i-addr as b 0))) as et)]
+     (values (append bis iis (list (i-addr as b 0 (current-src)))) as et)]
     [else
      (define os (temp! ctx (int-type-by-name 'b64) "idx"))
      (values (append bis iis
-                     (list (i-binop '* os i stride)
-                           (i-addr as b os)))
+                     (list (i-binop '* os i stride (current-src))
+                           (i-addr as b os (current-src))))
              as et)]))
 
 ;; ---------------------------------------------------------------------------
@@ -356,20 +373,20 @@
 
 (define (lower-fset ctx lv value)
   (match lv
-    [(f-lvar k t) (lower-store-ref ctx k t value)]
-    [(f-lfield base st fld)
+    [(f-lvar k t _) (lower-store-ref ctx k t value)]
+    [(f-lfield base st fld _)
      (define-values (is a ft) (lower-field-address ctx base st fld))
-     (append is (list (i-store ft a 0 value)))]
-    [(f-lindex base at idx)
+     (append is (list (i-store ft a 0 value (current-src))))]
+    [(f-lindex base at idx _)
      (define-values (is as et) (lower-index-address ctx base at idx))
-     (append is (list (i-store et as 0 value)))]))
+     (append is (list (i-store et as 0 value (current-src))))]))
 
 ;; 尾调用参数先落到新的高位临时槽，避免覆盖 callee 参数槽。
 (define (stage-tail-args ctx rands)
   (for/fold ([is '()] [vs '()]) ([r (in-list rands)])
     (define-values (i v) (lower-atom ctx r))
     (define s (temp! ctx (resolved (atom-type* r)) "tailarg"))
-    (values (append is i (list (i-mov s v)))
+    (values (append is i (list (i-mov s v (current-src))))
             (append vs (list s)))))
 
 (define (atom-type* a)
@@ -387,7 +404,7 @@
 
 (struct asm-bind-lowering (bind pre post) #:transparent)
 
-(define (lower-asm ctx type bind effects instrs)
+(define (lower-asm ctx type bind effects instrs src)
   ;; asm 的 in/out/inout 可以引用局部或全局/pinned 变量。
   ;; 全局访问在 lower 时变成 asm 前的 load / asm 后的 store；
   ;; i-asm 内部仍然只看到局部槽。
@@ -399,7 +416,7 @@
   (define pre (append* (map asm-bind-lowering-pre pieces)))
   (define post (append* (map asm-bind-lowering-post pieces)))
   (define result (or (unbox out-box) (temp! ctx type "asm")))
-  (values (append pre (list (i-asm bind* effects instrs)) post)
+  (values (append pre (list (i-asm bind* effects instrs src)) post)
           result))
 
 ;; asm 表达式的结果与 typecheck 一致：第一个 out/inout。
@@ -422,18 +439,18 @@
         (when (memq mode '(out inout)) (note-asm-result! out-box tmp))
         (asm-bind-lowering
          (list v mode tmp type)
-         (if (memq mode '(in inout)) (list (i-global-get tmp target)) '())
-         (if (memq mode '(out inout)) (list (i-global-set target tmp)) '()))]
+         (if (memq mode '(in inout)) (list (i-global-get tmp target (current-src))) '())
+         (if (memq mode '(out inout)) (list (i-global-set target tmp (current-src))) '()))]
        [(global-ref 'image target)
         (define tmp (temp! ctx t (key-name key)))
         (define addr (temp! ctx ptr-type "pinned-addr"))
-        (define c (i-const addr (cons 'image target)))
+        (define c (i-const addr (cons 'image target) (current-src)))
         (when (memq mode '(out inout)) (note-asm-result! out-box tmp))
         (asm-bind-lowering
          (list v mode tmp type)
          (append (list c)
-                 (if (memq mode '(in inout)) (list (i-load t tmp addr 0)) '()))
-         (if (memq mode '(out inout)) (list (i-store t addr 0 tmp)) '()))])]))
+                 (if (memq mode '(in inout)) (list (i-load t tmp addr 0 (current-src))) '()))
+         (if (memq mode '(out inout)) (list (i-store t addr 0 tmp (current-src))) '()))])]))
 
 ;; ---------------------------------------------------------------------------
 ;; 原语
@@ -451,12 +468,12 @@
     (define w (bnum-width* t))
     (if (and w (< w 64))
         (let ([tmp (temp! ctx (canonical-bnum-type t) "norm")])
-          (values (list (i-norm tmp s (canonical-bnum-type t))) tmp))
+          (values (list (i-norm tmp s (canonical-bnum-type t) (current-src))) tmp))
         (values '() s)))
   (define (norm-result d t)
     (define w (bnum-width* t))
     (if (and w (< w 64))
-        (list (i-norm d d (canonical-bnum-type t)))
+        (list (i-norm d d (canonical-bnum-type t) (current-src)))
         '()))
   (define (emit-binop op t0 [operand-t0 t0])
     (define t (resolved t0))
@@ -470,7 +487,7 @@
     (define-values (nis a) (norm-to-temp (car vs) ot))
     (define-values (n2is b) (norm-to-temp (cadr vs) ot))
     (values (append is nis n2is
-                    (list (i-binop op* d a b))
+                    (list (i-binop op* d a b (current-src)))
                     (norm-result d t))
             d))
   (define (emit-shift op t0)
@@ -484,7 +501,7 @@
     (define d (temp! ctx t (symbol->string op)))
     (define-values (nis a) (norm-to-temp (car vs) src-t))
     (values (append is nis
-                    (list (i-binop op d a (cadr vs)))
+                    (list (i-binop op d a (cadr vs) (current-src)))
                     (norm-result d t))
             d))
   (define (emit-neg t0)
@@ -493,7 +510,7 @@
     (define d (temp! ctx t "neg"))
     (define-values (nis a) (norm-to-temp (car vs) t))
     (values (append is nis
-                    (list (i-binop 'sub d 0 a))
+                    (list (i-binop 'sub d 0 a (current-src)))
                     (norm-result d t))
             d))
   (define (emit-bnot t0)
@@ -502,7 +519,7 @@
     (define d (temp! ctx t "bnot"))
     (define-values (nis a) (norm-to-temp (car vs) t))
     (values (append is nis
-                    (list (i-binop 'xor d a -1))
+                    (list (i-binop 'xor d a -1 (current-src)))
                     (norm-result d t))
             d))
   (define (unsigned-order? t)
@@ -523,10 +540,10 @@
         [(>) (if (unsigned-order? t) 'gtu 'gt)]
         [(>=) (if (unsigned-order? t) 'geu 'ge)]
         [else (errorf "bad comparison primitive ~a" prim)]))
-    (values (append is nis n2is (list (i-cmp cc d a b))) d))
+    (values (append is nis n2is (list (i-cmp cc d a b (current-src)))) d))
   (define (const t n)
     (define d (temp! ctx t "const"))
-    (values (list (i-const d n)) d))
+    (values (list (i-const d n (current-src))) d))
   (case prim
     [(+) (emit-binop 'add (resolved result-type))]
     [(-) (emit-binop 'sub (resolved result-type))]
@@ -549,7 +566,7 @@
     [(lnot)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx bool-type "lnot"))
-     (values (append is (list (i-binop 'xor d (car vs) 1))) d)]
+     (values (append is (list (i-binop 'xor d (car vs) 1 (current-src)))) d)]
     [(ptr-add) (emit-binop 'add ptr-type ptr-type)]
     [(ptr-sub) (emit-binop 'sub ptr-type ptr-type)]
     [(ptr-diff) (emit-binop 'sub (int-type-by-name 's64) ptr-type)]
@@ -557,7 +574,7 @@
     [(ptr-null?)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx bool-type "null?"))
-     (values (append is (list (i-cmp 'eq d (car vs) 0))) d)]
+     (values (append is (list (i-cmp 'eq d (car vs) 0 (current-src)))) d)]
     [(get-addr)
      ;; (get-addr x)：局部取帧地址，全局直接取符号地址（07 §4.2）
      (define r (car rands))
@@ -583,13 +600,13 @@
        ;; truncate 的目标宽度可能小于 64：不能先 shl 再写进窄槽，
        ;; 否则第一次 store 就把高位截掉了。直接按目标宽度规范化+截断。
        [(eq? prim 'truncate)
-        (values (append is nis (list (i-norm d s* target*))) d)]
+        (values (append is nis (list (i-norm d s* target* (current-src)))) d)]
        [else
         (define sh (- 64 sw))
         (define rev (if (eq? prim 'zext) 'shr 'sar))
         (values (append is nis
-                        (list (i-binop 'shl d s* sh)
-                              (i-binop rev d d sh))
+                        (list (i-binop 'shl d s* sh (current-src))
+                              (i-binop rev d d sh (current-src)))
                         (norm-result d target))
                 d)])]
     [(bitcast)
@@ -597,42 +614,42 @@
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx target "bitcast"))
      (values (append is
-                     (list (i-mov d (car vs)))
+                     (list (i-mov d (car vs) (current-src)))
                      (norm-result d target))
              d)]
     [(ptr->b64 b64->ptr unsafe-borrow object-as-layout layout-as-object)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx (resolved result-type) "cast"))
-     (values (append is (list (i-mov d (car vs)))) d)]
+     (values (append is (list (i-mov d (car vs) (current-src)))) d)]
     [(make-foreign)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx val-type "foreign"))
-     (values (append is (list (i-binop 'or d (car vs) 4))) d)]
+     (values (append is (list (i-binop 'or d (car vs) 4 (current-src)))) d)]
     [(foreign-ptr)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx ptr-type "foreign-ptr"))
-     (values (append is (list (i-binop 'and d (car vs) -8))) d)]
+     (values (append is (list (i-binop 'and d (car vs) -8 (current-src)))) d)]
     [(value-tag)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx (int-type-by-name 'b8) "tag"))
-     (values (append is (list (i-binop 'and d (car vs) 7))) d)]
+     (values (append is (list (i-binop 'and d (car vs) 7 (current-src)))) d)]
     [(foreign?)
      (define-values (is vs) (lower-rands))
      (define tag (temp! ctx (int-type-by-name 'b8) "tag"))
      (define d (temp! ctx bool-type "foreign?"))
-     (values (append is (list (i-binop 'and tag (car vs) 7)
-                              (i-cmp 'eq d tag 4)))
+     (values (append is (list (i-binop 'and tag (car vs) 7 (current-src))
+                              (i-cmp 'eq d tag 4 (current-src))))
              d)]
     [(load)
      ;; rands = (τ p off)；τ 是类型实参，不参与 lower-rands。
      (define t (car rands))
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx t "load"))
-     (values (append is (list (i-load t d (car vs) (cadr vs)))) d)]
+     (values (append is (list (i-load t d (car vs) (cadr vs) (current-src)))) d)]
     [(store)
      ;; rands = (τ p off v)
      (define t (car rands))
      (define-values (is vs) (lower-rands))
-     (values (append is (list (i-store t (car vs) (cadr vs) (caddr vs))))
+     (values (append is (list (i-store t (car vs) (cadr vs) (caddr vs) (current-src))))
              (temp! ctx void-type "void"))]
     [else (errorf "v1 slice: primitive ~a is not lowered" prim)]))

@@ -16,6 +16,11 @@
          emit-image
          emit-program
          default-image-params
+         code-offset-map
+         code-positions
+         positions-by-source
+         asm-listing
+         (struct-out code-position)
          (struct-out image-params)
          (struct-out b-section))
 
@@ -47,7 +52,7 @@
 ;; key = (list module-path kind)；kind ∈ text | rodata | data | bss
 ;; blocks : text section 的 riscv-compiler block；items : 其它 section 的 data item
 ;; labels : 该 section 的所有 label chain（place 用；第一个是 section 头）
-(struct b-section (key blocks items labels) #:transparent)
+(struct b-section (key blocks items labels marks) #:transparent)
 
 (define (kind->segment-kind k)
   (case k
@@ -248,7 +253,7 @@
     [_ (errorf "section has no code block for head ~a" head)]))
 
 (define (make-data-b-section key head items)
-  (b-section key '() items (cons head (data-item-labels items))))
+  (b-section key '() items (cons head (data-item-labels items)) '()))
 
 ;; boot：段头和首帧是静态 data，asm 只负责把地址装进 s7-s11。
 (define (make-boot-data params rt-entry-code)
@@ -296,11 +301,13 @@
 (define (make-text-section p codes by-global by-sym desc-of has-image? image)
   (and (pair? codes)
        (let* ([head (append p '(text))]
-              [blocks (append* (for/list ([c (in-list codes)])
-                                 (segments->blocks (bir-code-label c)
-                                                   (emit-bir-code c by-global by-sym desc-of
-                                                                  image has-image?))))])
-         (b-section (list p 'text) (add-section-head head blocks) '() (list head)))))
+              [parts (for/list ([c (in-list codes)])
+                       (define-values (ins marks)
+                         (emit-bir-code c by-global by-sym desc-of image has-image?))
+                       (cons (segments->blocks (bir-code-label c) ins) marks))]
+              [blocks (add-section-head head (append* (map car parts)))]
+              [marks (append* (map cdr parts))])
+         (b-section (list p 'text) blocks '() (list head) marks))))
 
 (define (make-rodata-section p codes desc-of)
   (and (pair? codes)
@@ -547,6 +554,12 @@
              (cons (mk cur-head (reverse cur)) out))]
       [else (loop (cdr is) (cons (car is) cur) cur-head out)])))
 
+
+;; native 指令列表里可能夹着 i-label（例如调用点 label）。label 占 0 字节。
+(define (native-insns-size insns)
+  (for/sum ([i (in-list insns)] #:unless (i-label? i))
+    (instruction-size i #:word-size 'rv64)))
+
 ;; ---------------------------------------------------------------------------
 ;; 一个 BIR code
 
@@ -573,10 +586,42 @@
          (define s (findf (lambda (sl) (= (slot-off sl) off)) all-slots))
          (define p (and s (slot-home s)))
          (if p (slot-load-mem p s) '()))))
-    (define body
-      (append* (for/list ([i (in-list (bir-code-instrs c))])
-                 (emit-bir i size by-global by-sym desc-of label-chain image has-image?))))
-    (append val-prologue param-prologue body)))
+    (define prologue (append val-prologue param-prologue))
+    (define offset
+      (if (null? prologue)
+          0
+          (native-insns-size prologue)))
+    (define body-rev '())
+    (define marks-rev '())
+    ;; prologue 没有对应的 BIR 指令，但要有地址 -> 函数的归因。
+    (set! marks-rev
+          (cons (list (bir-code-label c) #f -1 0
+                      (synthetic-source (bir-code-src c))
+                      '())
+                marks-rev))
+    (for ([i (in-list (bir-code-instrs c))] [ordinal (in-naturals)])
+      (define ins (emit-bir i size by-global by-sym desc-of label-chain image has-image?))
+      (set! body-rev (append body-rev ins))
+      (define src (i-src i))
+      ;; 组内每条 native 指令的相对偏移；label 占 0 字节，不单独列。
+      (define line-rev '())
+      (let loop ([is ins] [rel 0])
+        (cond
+          [(null? is) (void)]
+          [else
+           (define x (car is))
+           (cond
+             [(i-label? x) (loop (cdr is) rel)]
+             [else
+              (set! line-rev (cons (list rel x src) line-rev))
+              (loop (cdr is) (+ rel (instruction-size x #:word-size 'rv64)))])]))
+      (set! marks-rev
+            (cons (list (bir-code-label c) i ordinal offset src (reverse line-rev))
+                  marks-rev))
+      (when (and (pair? ins) (list? (car ins)))
+        (set! offset (+ offset (native-insns-size ins)))))
+    (values (append prologue body-rev)
+            (reverse marks-rev))))
 
 ;; li 的字节数随值变化；补 nop 到固定 16B，保证 measure 与 encode 尺寸一致（E2/E8）
 (define (emit-address-const value)
@@ -762,7 +807,7 @@
               (store-scalar-at 't2 (slot-type p) 't1))))
    (list (list 'addi 's11 't0 0))
    (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))
-   (list (i-label ret-id))
+   (list (i-label ret-id (synthetic-source (i-src i))))
    (if (i-call-dst i) (slot-store (i-call-dst i) 'a0) '())))
 
 
@@ -843,7 +888,7 @@
    (list (list 'addi 's11 't0 0)
          (list 'ld 't3 't4 0)
          (list 'jalr 'x0 't3 0)
-         (i-label (i-call-ptr-ret-id i)))
+         (i-label (i-call-ptr-ret-id i) (synthetic-source (i-src i))))
    (if (i-call-ptr-dst i) (slot-store (i-call-ptr-dst i) 'a0) '())))
 
 (define (emit-tailcall-ptr i size label-chain)
@@ -873,7 +918,7 @@
    (list (list 'ld 't3 't4 0)
          (list 'jalr 'x0 't3 0))
    ;; 目标帧更大：普通调用，返回后再执行当前函数的返回。
-   (list (i-label (i-tailcall-ptr-fallback-id i)))
+   (list (i-label (i-tailcall-ptr-fallback-id i) (synthetic-source (i-src i))))
    (plus 't0 's11 size)
    (list (list 'la-pcrel 't1 ret-chain)
          (list 'sd 0 't0 't1)
@@ -884,7 +929,7 @@
    (list (list 'addi 's11 't0 0)
          (list 'ld 't3 't4 0)
          (list 'jalr 'x0 't3 0)
-         (i-label (i-tailcall-ptr-ret-id i))
+         (i-label (i-tailcall-ptr-ret-id i) (synthetic-source (i-src i)))
          (list 'ld 't1 's11 0)
          (list 'ld 't2 's11 16)
          (list 'add 's11 's7 't2)
@@ -970,6 +1015,91 @@
   (unless sec
     (errorf "layout has no section for ~a" (b-section-key s)))
   (section-region sec))
+
+
+;; ---------------------------------------------------------------------------
+;; 位置 -> 地址映射
+
+(struct code-position (code instr pos address section-offset image-offset src)
+  #:transparent)
+
+(define (build-segments build)
+  (filter (lambda (x) (and (pair? x) (eq? (car x) 'segment))) (cdr build)))
+
+(define (build-image-base build)
+  (define segs
+    (filter (lambda (s) (bytes? (cadr (assq 'bytes (cdr s)))))
+            (build-segments build)))
+  (unless (pair? segs) (errorf "image has no bytes to emit"))
+  (apply min (map (lambda (s) (cadr (assq 'start (cdr s)))) segs)))
+
+;; 每个文本 section 的 marks 是 (code-label bir-instr code-relative-offset)。
+;; 这里把 code-relative offset 变成绝对地址 / section offset / flat image offset。
+(define (code-offset-map build sections)
+  (define base (build-image-base build))
+  (define out (make-hash))
+  (for ([s (in-list sections)]
+        #:when (eq? (cadr (b-section-key s)) 'text))
+    (define section-addr
+      (link-symbol-address build (car (b-section-labels s))))
+    (for ([m (in-list (b-section-marks s))])
+      (match-define (list code instr ordinal rel src _lines) m)
+      (define code-addr (link-symbol-address build code))
+      (define addr (+ code-addr rel))
+      (define pos
+        (code-position code instr ordinal addr
+                       (- addr section-addr)
+                       (- addr base)
+                       src))
+      ;; 兼容旧 key：只有真实 BIR 指令（prologue mark 的 instr = #f）。
+      (when instr (hash-set! out (list code instr) pos))))
+  out)
+
+;; 全部位置，按 section 顺序 + 指令顺序（确定性；SRC8）。
+(define (code-positions build sections)
+  (append*
+   (for/list ([s (in-list sections)]
+              #:when (eq? (cadr (b-section-key s)) 'text))
+     (define section-addr
+       (link-symbol-address build (car (b-section-labels s))))
+     (for/list ([m (in-list (b-section-marks s))])
+       (match-define (list code instr ordinal rel src _lines) m)
+       (define code-addr (link-symbol-address build code))
+       (define addr (+ code-addr rel))
+       (code-position code instr ordinal addr
+                      (- addr section-addr)
+                      (- addr (build-image-base build))
+                      src)))))
+
+;; source -> (listof code-position)，按地址顺序。
+;; 这是 1:N 的反向视图；由有序 positions 分组派生，不依赖 hash 遍历。
+(define (positions-by-source positions)
+  (define out (make-hash))
+  (for ([p (in-list positions)])
+    (hash-update! out (code-position-src p)
+                  (lambda (xs) (cons p xs)) '()))
+  (for/hash ([(src ps) (in-hash out)])
+    (values src (reverse ps))))
+
+;; 最终 native 指令级 listing（每条 native 指令对应一个 source）。
+;; 元素：(code instr ordinal address section-offset image-offset native-datum native-rel src)
+(define (asm-listing build sections)
+  (append*
+   (for/list ([s (in-list sections)]
+              #:when (eq? (cadr (b-section-key s)) 'text))
+     (define section-addr
+       (link-symbol-address build (car (b-section-labels s))))
+     (append*
+      (for/list ([m (in-list (b-section-marks s))])
+        (match-define (list code instr ordinal rel src lines) m)
+        (define code-addr (link-symbol-address build code))
+        (for/list ([line (in-list lines)])
+          (match-define (list nrel datum lsrc) line)
+          (define addr (+ code-addr rel nrel))
+          (list code instr ordinal addr
+                (- addr section-addr)
+                (- addr (build-image-base build))
+                datum nrel lsrc)))))))
 
 (define (build->flat-image build)
   (define segs (filter (lambda (x) (and (pair? x) (eq? (car x) 'segment))) (cdr build)))

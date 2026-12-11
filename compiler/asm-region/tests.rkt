@@ -20,7 +20,7 @@
 (define (fixed name preg) (ar-fixed name preg))
 
 (define (region id binds fixed* effects instrs)
-  (ar-region id binds fixed* effects instrs))
+  (ar-region id binds fixed* effects instrs #f))
 
 (define (run r #:available [available '(x5 x6 x7 x10 x18 x19 x20 x21 x22 x28)]
              #:effects [effect-fn default-effect-tags])

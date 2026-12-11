@@ -8,7 +8,7 @@
 | `lower-rt.rkt` | rt：flow-core → BIR blocks（不可达块先裁剪，不再回到 core-expr）；参数/局部/临时槽、全局 init、尾调用 |
 | `bir-cfg.rkt` | block/目标/fallthrough 校验、successors、可达性/不可达 |
 | `verify.rkt` | BIR 类型/宽度校验：slot/global/call/asm 的宽度与类型一致性 |
-| `slot-regs.rkt` | **全函数槽寄存器分配**：CFG liveness、干涉图、图着色（`common/graph.rkt`）、call spill/reload |
+| `slot-regs.rkt` | **全函数槽寄存器分配**：使用 `machine/` 的 CFG liveness/live interval、图着色（`common/graph.rkt`）、call/asm clobber spill/reload |
 | `api.rkt` | `lower-module` / `lower-program` / BIR CFG / `assign-slot-registers` |
 
 ## 槽寄存器分配
@@ -20,6 +20,7 @@
   home 保存该类型的 64 位 canonical 值；内存路径由 backend 类型感知 load/store 扩展/截断；
 - 可分配寄存器：`s0/s1/a1–a7/t4/t5`；
 - 跨 call / asm clobber 的已分配槽：`i-spill` 前、`i-reload` 后；
+- liveness/interval 来自 `machine/`，分配单位是 slot 的 live interval；
 - asm 的 fixed/clobber 不再整函数禁用 home；只在 live 槽命中 clobber 时 spill/reload；
 - 参数：backend prologue 从帧槽装入 home；
 - 着色失败：整个 live range 留在帧槽（spill 到内存）。

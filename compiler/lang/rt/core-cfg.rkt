@@ -43,12 +43,12 @@
     (define rest (memq id ids))
     (and rest (pair? (cdr rest)) (cadr rest)))
   (match (f-block-term b)
-    [(f-jump id) (list id)]
-    [(f-branch _ t e) (list t e)]
-    [(f-return _) '()]
-    [(f-trap _) '()]
-    [(f-tailcall _ _ _) '()]
-    [(f-tailcall-ptr _ _ _) '()]
+    [(f-jump id _) (list id)]
+    [(f-branch _ t e _) (list t e)]
+    [(f-return _ _) '()]
+    [(f-trap _ _) '()]
+    [(f-tailcall _ _ _ _) '()]
+    [(f-tailcall-ptr _ _ _ _) '()]
     [_ (errorf "block ~a: bad terminator ~a"
                (f-block-id b) (f-block-term b))]))
 
@@ -115,18 +115,18 @@
   (for ([b (in-list blocks)]
         [next (in-list (next-block-ids code))])
     (match (f-block-term b)
-      [(f-jump id) (check-target! ids id b)]
-      [(f-branch _ then else)
+      [(f-jump id _) (check-target! ids id b)]
+      [(f-branch _ then else _)
        (check-target! ids then b)
        (check-target! ids else b)
        ;; BIR 用 fallthrough 表示 then；flow 必须保持这个物理顺序。
        (unless (equal? then next)
          (errorf "block ~a: branch then block ~a is not the fallthrough block ~a"
                  (f-block-id b) then next))]
-      [(f-return _) (void)]
-      [(f-trap _) (void)]
-      [(f-tailcall _ _ _) (void)]
-      [(f-tailcall-ptr _ _ _) (void)]
+      [(f-return _ _) (void)]
+      [(f-trap _ _) (void)]
+      [(f-tailcall _ _ _ _) (void)]
+      [(f-tailcall-ptr _ _ _ _) (void)]
       [term (errorf "block ~a: bad terminator ~a" (f-block-id b) term)]))
   (void))
 
@@ -167,35 +167,35 @@
 
 (define (lvalue-uses lv)
   (match lv
-    [(f-lvar _ _) '()]
-    [(f-lfield base _ _) (atom-uses base)]
-    [(f-lindex base _ idx) (append (atom-uses base) (atom-uses idx))]))
+    [(f-lvar _ _ _) '()]
+    [(f-lfield base _ _ _) (atom-uses base)]
+    [(f-lindex base _ idx _) (append (atom-uses base) (atom-uses idx))]))
 
 (define (lvalue-defs lv)
   (match lv
-    [(f-lvar k _) (list k)]
+    [(f-lvar k _ _) (list k)]
     [_ '()]))
 
 (define (stmt-uses s)
   (match s
-    [(f-define _ _ init) (if init (atom-uses init) '())]
-    [(f-set lv v) (append (lvalue-uses lv) (atom-uses v))]
-    [(f-eval e _) (simple-uses e)]))
+    [(f-define _ _ init _) (if init (atom-uses init) '())]
+    [(f-set lv v _) (append (lvalue-uses lv) (atom-uses v))]
+    [(f-eval e _ _) (simple-uses e)]))
 
 (define (stmt-defs s)
   (match s
     ;; 无 init 的 define 只分配槽，不构成定值；读取仍由 DA 报错。
-    [(f-define k _ init) (if init (list k) '())]
-    [(f-set lv _) (lvalue-defs lv)]
-    [(f-eval e dst) (append (simple-defs e) (if dst (list (f-var-key dst)) '()))]))
+    [(f-define k _ init _) (if init (list k) '())]
+    [(f-set lv _ _) (lvalue-defs lv)]
+    [(f-eval e dst _) (append (simple-defs e) (if dst (list (f-var-key dst)) '()))]))
 
 (define (term-uses t)
   (match t
-    [(f-branch c _ _) (atom-uses c)]
-    [(f-return v) (if v (atom-uses v) '())]
-    [(f-trap c) (atom-uses c)]
-    [(f-tailcall _ _ rands) (append* (map atom-uses rands))]
-    [(f-tailcall-ptr _ target rands) (append (atom-uses target)
+    [(f-branch c _ _ _) (atom-uses c)]
+    [(f-return v _) (if v (atom-uses v) '())]
+    [(f-trap c _) (atom-uses c)]
+    [(f-tailcall _ _ rands _) (append* (map atom-uses rands))]
+    [(f-tailcall-ptr _ target rands _) (append (atom-uses target)
                                              (append* (map atom-uses rands)))]
     [_ '()]))
 
@@ -272,7 +272,7 @@
   (for ([b (in-list (flow-code-blocks code))])
     (when (hash-has-key? reachable (f-block-id b))
       (match (f-block-term b)
-        [(f-return v)
+        [(f-return v _)
          (cond
            [(type-void? ret)
             (when v (errorf "void function returns a value"))]
@@ -285,9 +285,9 @@
               (errorf "return type mismatch: expected ~a, got ~a"
                       (type->string ret)
                       (if vt (type->string (ivar-resolved vt)) "?")))])]
-        [(f-tailcall t _ _)
+        [(f-tailcall t _ _ _)
          (check-tailcall-type! ret t)]
-        [(f-tailcall-ptr t _ _)
+        [(f-tailcall-ptr t _ _ _)
          (check-tailcall-type! ret t)]
         [_ (void)]))))
 

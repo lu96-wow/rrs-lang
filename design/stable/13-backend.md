@@ -30,6 +30,28 @@ BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]─�
 
 **前端自己布局**的含义：帧内槽偏移、`frame-size`、块顺序、`falls`、每条控制转移用哪种形式（近/远）、段归属与顺序，全部由前端决定。`riscv-compiler` 的 `layout` 只度量位置，`check` 只检查已选形式，**不改尺寸、不做松弛**。
 
+**machine 视图**：BIR 槽分配前先建立确定性的扁平位置（SlotIndex）：
+
+```text
+BIR block × 指令顺序
+  -> minstr(pos, uses, defs, clobbers)
+  -> CFG liveness
+  -> live intervals
+  -> interval 干涉图
+  -> slot-regs 着色 / spill
+```
+
+`i-asm` 在 machine 视图中是一个位置；asm 内部由 `asm-region` 做 region 局部 liveness/着色。
+
+每条 BIR 指令在发射时记录 `(code, instruction, code-relative-offset)` mark；`code-offset-map` 在 link 后把它解析为：
+
+```text
+absolute address | section offset | flat image offset
+```
+
+该映射进入 `image-result.code-map`，是后续 source loc / debug info 的落点。当前 `i-asm` 已携带源 `srcloc` 并进入 `code-position.src`；普通 BIR 指令的 srcloc 仍未接入。
+
+
 ---
 
 ## 2. 目标与确定性

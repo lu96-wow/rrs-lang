@@ -58,7 +58,7 @@
          (define body (define-fun-expr-body d))
          (define checked (check-stmts ctx (begin-expr-exprs body)))
          (default-ivars! ctx)
-         (define checked-fn (struct-copy define-fun-expr d [body (begin-expr #f checked)]))
+         (define checked-fn (struct-copy define-fun-expr d [body (begin-expr #f checked (expr-src body))]))
          checked-fn]
         [else d])))
   (for ([d (in-list new-defs)]) (check-literal-ranges! d))
@@ -142,7 +142,7 @@
   (for ([e (in-list exprs)] #:when (define-var-expr? e))
     (hash-set! (tctx-keys ctx) (define-var-expr-key e) (define-var-expr-type e)))
   (cond
-    [(null? exprs) (list (void-expr void-type))]
+    [(null? exprs) (list (void-expr void-type #f))]
     [else (map (lambda (e) (check-expr ctx e)) exprs)]))
 
 (define (seq-type checked)
@@ -176,24 +176,24 @@
      (define tgt (check-lvalue ctx (assign-expr-target e)))
      (define rhs (check-expr ctx (assign-expr-rhs e)))
      (unify! ctx (expr-type tgt) (expr-type rhs) "assignment")
-     (assign-expr void-type tgt rhs)]
+     (assign-expr void-type tgt rhs (expr-src e))]
     [(if-expr? e)
      (define test (check-expr ctx (if-expr-test e)))
      (expect! ctx (expr-type test) check-bool? "if test")
      (define then (check-expr ctx (if-expr-then e)))
      (define else (check-expr ctx (if-expr-else e)))
-     (if-expr (join ctx (expr-type then) (expr-type else) "if branches") test then else)]
+     (if-expr (join ctx (expr-type then) (expr-type else) "if branches") test then else (expr-src e))]
     [(when-expr? e)
      (define test (check-expr ctx (when-expr-test e)))
      (expect! ctx (expr-type test) check-bool? "when test")
-     (when-expr void-type test (check-stmts ctx (when-expr-body e)))]
+     (when-expr void-type test (check-stmts ctx (when-expr-body e)) (expr-src e))]
     [(while-expr? e)
      (define test (check-expr ctx (while-expr-test e)))
      (expect! ctx (expr-type test) check-bool? "while test")
-     (while-expr void-type test (check-stmts ctx (while-expr-body e)))]
+     (while-expr void-type test (check-stmts ctx (while-expr-body e)) (expr-src e))]
     [(begin-expr? e)
      (define checked (check-stmts ctx (begin-expr-exprs e)))
-     (begin-expr (seq-type checked) checked)]
+     (begin-expr (seq-type checked) checked (expr-src e))]
     [(return-expr? e)
      (define ret (tctx-ret ctx))
      (cond
@@ -202,15 +202,15 @@
         (when (type-void? (ivar-resolved ret))
           (errorf "a function returning void cannot return a value"))
         (unify! ctx ret (expr-type v) "return")
-        (return-expr ret v)]
+        (return-expr ret v (expr-src e))]
        [else
         (unless (type-void? (ivar-resolved ret))
           (errorf "return without a value in a function returning ~a" (type->string (ivar-resolved ret))))
-        (return-expr ret #f)])]
+        (return-expr ret #f (expr-src e))])]
     [(lambda-ptr-expr? e)
      (define k (lambda-ptr-expr-target e))
      (define info (hash-ref (tctx-funs ctx) k (lambda () (errorf "lambda-ptr: unknown function: ~a" k))))
-     (lambda-ptr-expr (lambda-ptr-type (map car (fun-info-formals info)) (fun-info-ret info)) k)]
+     (lambda-ptr-expr (lambda-ptr-type (map car (fun-info-formals info)) (fun-info-ret info)) k (expr-src e))]
     [(call-ptr-expr? e)
      (define target (check-expr ctx (call-ptr-expr-target e)))
      (define tt (ivar-resolved (expr-type target)))
@@ -223,7 +223,7 @@
        (errorf "lambda-ptr-call arity mismatch: ~a vs ~a" (length rands) (length params)))
      (for ([r rands] [p params])
        (unify! ctx p (expr-type r) "lambda-ptr-call argument"))
-     (call-ptr-expr ret target rands)]
+     (call-ptr-expr ret target rands (expr-src e))]
     [(call-expr? e)
      (define k (call-expr-target e))
      (define info (hash-ref (tctx-funs ctx) k (lambda () (errorf "call to unknown function: ~a" k))))
@@ -233,7 +233,7 @@
        (errorf "arity mismatch calling ~a: ~a vs ~a" (key-name k) (length rands) (length formals)))
      (for ([r rands] [f formals])
        (unify! ctx (car f) (expr-type r) (format "argument of ~a" (key-name k))))
-     (call-expr (fun-info-ret info) k rands)]
+     (call-expr (fun-info-ret info) k rands (expr-src e))]
     [(prim-app-expr? e) (check-prim ctx e)]
     [(field-ref-expr? e)
      (define base (check-expr ctx (field-ref-expr-base e)))
@@ -243,9 +243,9 @@
      (unless f (errorf "no field ~a" (field-ref-expr-field e)))
      (define ft (cadr f))
      (cond
-       [(field-ref-expr-addr? e) (field-ref-expr ptr-type base st (field-ref-expr-field e) #t)]
+       [(field-ref-expr-addr? e) (field-ref-expr ptr-type base st (field-ref-expr-field e) #t (expr-src e))]
        [(check-load-store? (type->check-core ft))
-        (field-ref-expr ft base st (field-ref-expr-field e) #f)]
+        (field-ref-expr ft base st (field-ref-expr-field e) #f (expr-src e))]
        [else (errorf "field-ref on aggregate field ~a; use field-addr" (field-ref-expr-field e))])]
     [(index-ref-expr? e)
      (define base (check-expr ctx (index-ref-expr-base e)))
@@ -255,10 +255,10 @@
      (define at (index-ref-expr-elem-type e))
      (define et (array-elem at))
      (cond
-       [(index-ref-expr-addr? e) (index-ref-expr ptr-type base at idx #t)]
-       [(check-load-store? (type->check-core et)) (index-ref-expr et base at idx #f)]
+       [(index-ref-expr-addr? e) (index-ref-expr ptr-type base at idx #t (expr-src e))]
+       [(check-load-store? (type->check-core et)) (index-ref-expr et base at idx #f (expr-src e))]
        [else (errorf "index-ref on aggregate element; use index-addr")])]
-    [(trap-expr? e) (trap-expr never-type (trap-expr-code e))]
+    [(trap-expr? e) (trap-expr never-type (trap-expr-code e) (expr-src e))]
     [(asm-expr? e) (check-asm e)]
     [else (errorf "cannot typecheck: ~a" e)]))
 
@@ -287,7 +287,7 @@
 (define (check-asm e)
   (define out (findf (lambda (b) (memq (cadr b) '(out inout))) (asm-expr-bind e)))
   (asm-expr (if out (cadddr out) void-type) (asm-expr-bind e) (asm-expr-effects e)
-            (asm-expr-instrs e)))
+            (asm-expr-instrs e) (asm-expr-src e)))
 
 ;; ---------------------------------------------------------------------------
 ;; 原语（06 §1.2）
@@ -299,7 +299,7 @@
   (define (same-int what)
     (define rs (checked))
     (define t (unify! ctx (expr-type (car rs)) (expr-type (cadr rs)) what))
-    (prim-app-expr (expect-int! ctx t what) prim rs))
+    (prim-app-expr (expect-int! ctx t what) prim rs (expr-src e)))
   (case prim
     [(+ - * band bor bxor) (same-int prim)]
     [(/ rem)
@@ -311,15 +311,15 @@
      (when (and (literal-expr? (cadr rs))
                 (eqv? (literal-expr-datum (cadr rs)) 0))
        (errorf "~a: division by zero is statically determined" prim))
-     (prim-app-expr rt prim rs)]
+     (prim-app-expr rt prim rs (expr-src e))]
     [(neg bnot)
      (define rs (checked))
-     (prim-app-expr (expect-int! ctx (expr-type (car rs)) prim) prim rs)]
+     (prim-app-expr (expect-int! ctx (expr-type (car rs)) prim) prim rs (expr-src e))]
     [(shl shr sar)
      (define rs (checked))
      (define t (expect-int! ctx (expr-type (car rs)) prim))
      (unify! ctx (int-type-by-name 'b64) (expr-type (cadr rs)) prim)
-     (prim-app-expr t prim rs)]
+     (prim-app-expr t prim rs (expr-src e))]
     [(= != < <= > >=)
      (define rs (checked))
      (define a (ivar-resolved (expr-type (car rs))))
@@ -330,33 +330,33 @@
              (check-bnum? (type->check-core b)))
         (unify! ctx a b prim)]
        [else (errorf "~a: cannot compare ~a and ~a" prim (type->string a) (type->string b))])
-     (prim-app-expr bool-type prim rs)]
+     (prim-app-expr bool-type prim rs (expr-src e))]
     [(land lor lnot)
      (define rs (checked))
      (for ([r rs]) (expect! ctx (expr-type r) check-bool? prim))
-     (prim-app-expr bool-type prim rs)]
+     (prim-app-expr bool-type prim rs (expr-src e))]
     [(ptr-add ptr-sub)
      (define rs (checked))
      (expect-address! ctx (expr-type (car rs)) prim)
      (unify! ctx (int-type-by-name 'b64) (expr-type (cadr rs)) prim)
      ;; Preserve the left operand's front-end type (addr or b64).
-     (prim-app-expr (expr-type (car rs)) prim rs)]
+     (prim-app-expr (expr-type (car rs)) prim rs (expr-src e))]
     [(ptr-diff)
      (define rs (checked))
      (for ([r rs]) (expect-address! ctx (expr-type r) prim))
-     (prim-app-expr (int-type-by-name 's64) prim rs)]
-    [(ptr-null) (prim-app-expr addr-type prim '())]
+     (prim-app-expr (int-type-by-name 's64) prim rs (expr-src e))]
+    [(ptr-null) (prim-app-expr addr-type prim '() (expr-src e))]
     [(ptr-null?)
      (define rs (checked))
      (expect-address! ctx (expr-type (car rs)) prim)
-     (prim-app-expr bool-type prim rs)]
+     (prim-app-expr bool-type prim rs (expr-src e))]
     [(get-addr)
      (define rs (checked))
-     (prim-app-expr addr-type prim rs)]
+     (prim-app-expr addr-type prim rs (expr-src e))]
     [(sizeof alignof array-bytes)
-     (prim-app-expr (int-type-by-name 'b64) prim rands)]
+     (prim-app-expr (int-type-by-name 'b64) prim rands (expr-src e))]
     [(offsetof)
-     (prim-app-expr (int-type-by-name 'b64) prim rands)]
+     (prim-app-expr (int-type-by-name 'b64) prim rands (expr-src e))]
     [(truncate zext sext bitcast)
      ;; 第一参数是目标类型；转换的宽度/符号关系按 check core 检查。
      (define target (car rands))
@@ -406,35 +406,35 @@
         (unless (= tw sw)
           (errorf "bitcast: target ~a and source ~a must have the same width"
                   (type->string target) (type->string vt)))])
-     (prim-app-expr target prim (list target v))]
+     (prim-app-expr target prim (list target v) (expr-src e))]
     [(ptr->b64)
      (define rs (checked))
      (expect-address! ctx (expr-type (car rs)) prim)
-     (prim-app-expr (int-type-by-name 'b64) prim rs)]
+     (prim-app-expr (int-type-by-name 'b64) prim rs (expr-src e))]
     [(b64->ptr)
      (define rs (checked))
      (unify! ctx (int-type-by-name 'b64) (expr-type (car rs)) prim)
-     (prim-app-expr addr-type prim rs)]
+     (prim-app-expr addr-type prim rs (expr-src e))]
     [(make-foreign)
      (define rs (checked))
      (expect-address! ctx (expr-type (car rs)) prim)
-     (prim-app-expr val-type prim rs)]
+     (prim-app-expr val-type prim rs (expr-src e))]
     [(foreign?)
      (define rs (checked))
      (expect! ctx (expr-type (car rs)) check-value? prim)
-     (prim-app-expr bool-type prim rs)]
+     (prim-app-expr bool-type prim rs (expr-src e))]
     [(value-tag)
      (define rs (checked))
      (expect! ctx (expr-type (car rs)) check-value? prim)
-     (prim-app-expr (int-type-by-name 'b8) prim rs)]
+     (prim-app-expr (int-type-by-name 'b8) prim rs (expr-src e))]
     [(foreign-ptr unsafe-borrow)
      (define rs (checked))
      (expect! ctx (expr-type (car rs)) check-value? prim)
-     (prim-app-expr addr-type prim rs)]
+     (prim-app-expr addr-type prim rs (expr-src e))]
     [(object-as-layout layout-as-object)
      (define base (check-expr ctx (car rands)))
      (expect-address! ctx (expr-type base) prim)
-     (prim-app-expr addr-type prim (list base (cadr rands)))]
+     (prim-app-expr addr-type prim (list base (cadr rands)) (expr-src e))]
     [(load)
      ;; (load τ p off)：τ 决定宽度；只允许标量/addr/lambda-ptr，聚合与 val 走别的路径。
      (define target (car rands))
@@ -446,7 +446,7 @@
      (expect-address! ctx (expr-type p) "load base")
      (define off (check-expr ctx (caddr rands)))
      (unify! ctx (int-type-by-name 'b64) (expr-type off) "load offset")
-     (prim-app-expr target prim (list target p off))]
+     (prim-app-expr target prim (list target p off) (expr-src e))]
     [(store)
      ;; (store τ p off v)：τ 决定宽度；值必须同型。
      (define target (car rands))
@@ -460,7 +460,7 @@
      (unify! ctx (int-type-by-name 'b64) (expr-type off) "store offset")
      (define v (check-expr ctx (cadddr rands)))
      (unify! ctx target (expr-type v) "store value")
-     (prim-app-expr void-type prim (list target p off v))]
+     (prim-app-expr void-type prim (list target p off v) (expr-src e))]
     [else (errorf "unknown primitive: ~a" prim)]))
 
 

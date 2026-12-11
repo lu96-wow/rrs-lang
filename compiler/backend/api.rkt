@@ -8,6 +8,11 @@
          default-image-params
          (struct-out image-params)
          (struct-out b-section)
+         (struct-out code-position)
+         code-offset-map
+         code-positions
+         positions-by-source
+         asm-listing
          (all-from-out "effects.rkt"))
 
 (require "emit.rkt"

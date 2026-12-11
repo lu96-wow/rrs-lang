@@ -28,6 +28,8 @@ Implemented:
 
 - `common/`: copied from the historical snapshot; language-neutral scope,
   syntax, key, type, module-symbol, hash/graph helpers.
+- `common/source.rkt`: source provenance (`loc` / `origin` / `parent`),
+  carried by core-expr, flow, BIR, machine, and code positions.
 - `common/check-type.rkt`: check-time core projection and equality.  Front-end
   types (`addr`, struct labels, lambda signatures) remain distinct; `addr` and
   `b64` share the same bnum check core.
@@ -72,9 +74,13 @@ Implemented:
   assignment, full-path return and tail-shape checks.
 - `bir/`: BIR lower/verify/CFG/slot-regs copied from the historical snapshot,
   re-pointed at `compiler/lang/rt`.
-- `vasm/`, `layout/`, `backend/`: copied from the historical snapshot; BIR
-  slot allocation, vasm elaboration and flat-image generation are exercised by
-  `rt-vasm-test` and `image-test`.
+- `machine/`: BIR -> flat positions, CFG liveness and live intervals; BIR slot
+  allocation uses machine intervals.
+- `asm-region/`: per-asm region local validation/liveness/colouring; `vasm/`
+  connects each `i-asm` to it and rewrites vregs to physical registers.
+- `vasm/`, `layout/`, `backend/`: BIR slot allocation, asm elaboration and
+  flat-image generation are exercised by `rt-vasm-test`, `rt-asm-ext-test`,
+  `machine-test` and `image-test`.
 - `driver/image.rkt`: first full-image driver.  It consumes
   `program-analysis`, lowers/allocates/elaborates BIR, handles `layout-bind`
   pinned globals, includes asm text sections, collects and measures sections,

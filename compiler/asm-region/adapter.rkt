@@ -29,4 +29,4 @@
         [(list 'fixed-reg name preg)
          (values (cons (ar-fixed name preg) fixed) instrs)]
         [_ (values fixed (cons ins instrs))])))
-  (ar-region id binds (reverse fixed) (i-asm-effects i) (reverse instrs)))
+  (ar-region id binds (reverse fixed) (i-asm-effects i) (reverse instrs) (i-asm-src i)))

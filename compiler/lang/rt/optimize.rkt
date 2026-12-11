@@ -48,12 +48,15 @@
         (if (>= u half) (- u m) u))
       u))
 
+;; 折叠结果继承被折叠表达式的来源。
+(define current-src (make-parameter #f))
+
 (define (make-int-literal t v)
   (and (check-bnum? (type->check-core t))
-       (literal-expr t (normalize-int v t))))
+       (literal-expr t (normalize-int v t) (current-src))))
 
 (define (make-bool-literal v)
-  (literal-expr bool-type (and v #t)))
+  (literal-expr bool-type (and v #t) (current-src)))
 
 (define (int-literal-value e)
   (and (literal-expr? e)
@@ -158,12 +161,12 @@
      (define n (and (type? typ)
                     (if (eq? prim 'alignof) (type-align typ) (type-size typ))))
      (and (exact-nonnegative-integer? n)
-          (literal-expr (int-type-by-name 'b64) n))]
+          (literal-expr (int-type-by-name 'b64) n (current-src)))]
     [(offsetof)
      (define typ (car rands))
      (define field (cadr rands))
      (define f (and (type? typ) (symbol? field) (struct-field typ field)))
-     (and f (literal-expr (int-type-by-name 'b64) (caddr f)))]
+     (and f (literal-expr (int-type-by-name 'b64) (caddr f) (current-src)))]
     [(truncate zext sext bitcast)
      (define target (car rands))
      (define value (and (= 2 (length rands)) (int-literal-value (cadr rands))))
@@ -171,6 +174,10 @@
     [else #f]))
 
 (define (optimize-expr e)
+  (parameterize ([current-src (or (expr-src e) (current-src))])
+    (optimize-expr* e)))
+
+(define (optimize-expr* e)
   (cond
     [(literal-expr? e) e]
     [(var-ref-expr? e) e]

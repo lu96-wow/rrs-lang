@@ -20,7 +20,7 @@
          "analyze-program.rkt")
 
 (struct image-result
-  (analysis bir sections sizes layout image entry build)
+  (analysis bir sections sizes layout image entry build code-map positions asm-listing)
   #:transparent)
 
 (define (layout-module? exp)
@@ -123,7 +123,8 @@
   (b-section (list path 'text) blocks '()
              (append (list head)
                      (for/list ([b (in-list (asm-module-blocks am))])
-                       (asm-block-label b)))))
+                       (asm-block-label b)))
+             '()))
 
 (define (compile-image pa [params (default-image-params)])
   (define layout-exp (find-layout-expansion pa))
@@ -181,4 +182,7 @@
                 #:extra-sections asm-sections
                 #:entry-chain entry-chain
                 #:rt-entry rt-entry-key))
-  (image-result pa bir sections sizes layout image entry-addr build))
+  (image-result pa bir sections sizes layout image entry-addr build
+                 (code-offset-map build sections)
+                 (code-positions build sections)
+                 (asm-listing build sections)))

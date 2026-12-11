@@ -24,7 +24,7 @@
 (struct ar-fixed (name preg) #:transparent)
 
 ;; 原始 region：instrs 是未解析的 datum。
-(struct ar-region (id binds fixed effects instrs) #:transparent)
+(struct ar-region (id binds fixed effects instrs src) #:transparent)
 
 ;; 校验后的指令：reads/writes 仍是 region 内身份；physical 写在 liveness 层处理。
 (struct ar-instr (datum reads writes required) #:transparent)
