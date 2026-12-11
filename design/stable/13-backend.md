@@ -49,7 +49,7 @@ BIR block × 指令顺序
 absolute address | section offset | flat image offset
 ```
 
-该映射进入 `image-result.code-map`，是后续 source loc / debug info 的落点。当前 `i-asm` 已携带源 `srcloc` 并进入 `code-position.src`；普通 BIR 指令的 srcloc 仍未接入。
+该映射进入 `image-result.code-map`，是后续 source loc / debug info 的落点。所有 BIR 指令都携带 `src` 并进入 `code-position.src`；`i-asm` 的块内 raw 指令还各自携带 `asm-instr.src`，展开后的每条 native 行以 `native-line(rel, datum, src)` 进入 mark 与 `asm-listing`。
 
 
 ---
