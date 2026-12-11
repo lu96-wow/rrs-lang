@@ -1,4 +1,5 @@
 #lang racket/base
+(require "../types/api.rkt")
 
 ;; layout：声明 + size provider → layout（11 §2–§4）
 ;;
@@ -34,7 +35,7 @@
 (require racket/list
          racket/match
          "mexpr.rkt"
-         "layout.rkt"
+         "plan.rkt"
          "../common/api.rkt")
 
 ;; 说明：struct/访问器、datum 往返都在 layout.rkt；这里只 re-provide。

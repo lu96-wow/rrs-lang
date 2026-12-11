@@ -41,7 +41,7 @@
 )
 
 (require racket/list
-         "./syntax.rkt")
+         "syntax.rkt")
 
 ;; Scope ids are monotonically increasing and never reused (S2).
 (define scope-counter 0)

@@ -1,4 +1,7 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../types/api.rkt" "../common/api.rkt" "../core/api.rkt")
+
+
 
 ;; 局部 interval spill：同一槽的不同 live interval 可以分别 home / memory。
 ;;
@@ -7,10 +10,7 @@
 ;;   2. 跨非相邻 CFG 边：home -> memory 时在源块末尾插 i-spill；
 ;;   3. 跨非相邻 CFG 边：memory -> home 时在目标块开头插 i-reload。
 
-(require rackunit
-         racket/list
-         "../common/api.rkt"
-         "../bir/api.rkt")
+
 
 (define s64 (int-type-by-name 's64))
 

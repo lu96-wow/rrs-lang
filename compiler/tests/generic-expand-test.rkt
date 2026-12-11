@@ -1,11 +1,13 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../core/api.rkt" "../types/api.rkt")
+
+
+
 
 ;; First vertical slice of the 0019 refactor: the common expander must expand
 ;; macros without knowing any language's core forms.
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt")
+
 
 (define (expand-src src)
   (define forms (read-syntax-string src))

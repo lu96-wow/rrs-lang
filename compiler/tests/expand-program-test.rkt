@@ -1,9 +1,10 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../core/api.rkt" "../types/api.rkt")
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../driver/expand-program.rkt")
+
+
+
+
 
 (define (read-modules src)
   (read-syntax-string src))
@@ -15,7 +16,7 @@
 
 ;; Provider macros are installed before the dependent body is expanded.
 (define pe1
-  (expand-program
+  (expand-rt-program
    (read-modules "(module lib rt
                     (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
                     (provide (macro inc)))
@@ -29,7 +30,7 @@
 
 ;; Macro-generated require participates in the graph.
 (define pe2
-  (expand-program
+  (expand-rt-program
    (read-modules "(module lib rt
                     (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
                     (provide (macro inc)))
@@ -43,7 +44,7 @@
 
 ;; Macro-generated provide contributes to the provider interface.
 (define pe3
-  (expand-program
+  (expand-rt-program
    (read-modules "(module lib rt
                     (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
                     (define-syntax prov (syntax-rules () ((_ x) (provide (macro x)))))
@@ -57,7 +58,7 @@
 
 ;; Cross-profile macro-only import is allowed.
 (define pe4
-  (expand-program
+  (expand-rt-program
    (read-modules "(module lib scheme
                     (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
                     (provide (macro inc)))
@@ -71,13 +72,13 @@
 ;; Macro dependency cycles are reported.
 (check-exn exn:fail?
            (lambda ()
-             (expand-program
+             (expand-rt-program
               (read-modules "(module a rt (require b) (provide x))
                              (module b rt (require a) (provide y))"))))
 
 ;; A value-only require does not create a macro expansion edge.
 (define pe5
-  (expand-program
+  (expand-rt-program
    (read-modules "(module a rt
                     (require (only-in b (value x)))
                     (provide y))
@@ -92,7 +93,7 @@
 
 ;; all-defined-out exports macros, and only-in/rename-in/prefix-in select them.
 (define pe6
-  (expand-program
+  (expand-rt-program
    (read-modules "(module lib rt
                     (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
                     (provide (all-defined-out)))
@@ -104,7 +105,7 @@
               '((define-var (s64 x) (+ 1 1))))
 
 (define pe7
-  (expand-program
+  (expand-rt-program
    (read-modules "(module lib rt
                     (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
                     (provide (rename-out [inc plus1])))

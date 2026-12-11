@@ -1,4 +1,6 @@
 #lang racket/base
+(require "../common/api.rkt" "../core/api.rkt")
+(require "../types/api.rkt")
 
 ;; Parallel test runner.
 ;;

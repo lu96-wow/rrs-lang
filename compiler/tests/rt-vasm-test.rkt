@@ -1,13 +1,10 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../layout/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../types/api.rkt" "../driver/api.rkt" "../core/api.rkt" "../asm-region/api.rkt" "../backend/api.rkt")
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../bir/api.rkt"
-         "../vasm/api.rkt"
-         "../backend/api.rkt")
+
+
+
+
 
 (define src
   "(module m rt
@@ -18,11 +15,11 @@
        (return))
      (provide add main))")
 
-(define pa (analyze-program (expand-program (read-syntax-string src))))
+(define pa (analyze-program (expand-rt-program (read-syntax-string src))))
 (define checked (hash-ref (program-analysis-checked pa) 'm))
 (define bm (verify-module (lower-module checked)))
 (define allocated (assign-slot-registers bm))
-(define native (elaborate-vasm allocated
+(define native (lower-asm-regions allocated
                                #:effects vasm-instr-effects
                                #:native vasm-instr->native
                                #:physical-register? vasm-physical-register?

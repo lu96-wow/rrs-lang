@@ -1,11 +1,12 @@
 #lang racket/base
+(require "../../types/api.rkt")
 
 ;; rt constant folding.
 ;;
 ;; This runs after typecheck and before flow/BIR.  It folds pure primitive
 ;; applications whose operands are compile-time literals and whose result is
 ;; representable in the expression's checked type.  In particular, tests such
-;; as `(= (sizeof S) 8)` become literal booleans, which lets `flow.rkt` erase
+;; as `(= (sizeof S) 8)` become literal booleans, which lets `flow-core.rkt` erase
 ;; the corresponding branch of a `cond` (already expanded to `if`) without
 ;; lowering a runtime comparison/branch.
 ;;
@@ -19,7 +20,7 @@
 (require racket/list
          racket/match
          "../../common/api.rkt"
-         "./model.rkt")
+         "core-expr.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-optimize fmt args))
 

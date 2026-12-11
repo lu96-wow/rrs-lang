@@ -11,30 +11,42 @@
 `01`/`08` 定了两条硬边界（scope 在 parse 后消失、语法在 lower 后消失）。再加上镜像与机器码，整个系统有 5 种表示，每种一个目录组：
 
 ```
-text ──syntax──> syntax ──parse──> core-expr ──lower──> BIR ──select──> native ──encode──> image
-        syntax/          scheme/ rt/          bir/        backend/        backend/
+text ──reader──> syntax ──expand──> syntax ──parse──> core-expr ──lower──> BIR ──select──> native ──encode──> image
+        frontend/          frontend/       lang/rt         core/          backend/        backend/
 ```
 
 跨过一条边界后，前一种表示**不得**再出现在后续层的 API 里。任何"回头查 syntax / 回头展开宏"的需求都是设计错误。
 
 **P2 · profile 只在分叉处分目录。**
-`scheme` 与 `rt` 只在"类型系统 + 可用形式"处分叉（`08 §6.1`），收敛点是 BIR（**R13**）。因此 `scheme/` 与 `rt/` 是两个叶子目录，BIR 之后只有一份代码。
+`scheme` 与 `rt` 只在"类型系统 + 可用形式"处分叉（`08 §6.1`），收敛点是 BIR（**R13**）。
+因此 `lang/scheme/` 与 `lang/rt/` 是两个消费者目录，BIR 之后只有一份代码。
 
 **P3 · 每层一个门面，层外只认 `api.rkt`。**
 与 `riscv-compiler` 同构：层内可以随便拆文件，层外只 `require` 该层的 `api.rkt`。这让"重构层内"与"改层间"分开。
 
 **P4 · 依赖单向。**
-允许的依赖方向（左依赖右）：
+边界与允许依赖以 `changes/0028` 为准：
 
-```
-common ← syntax ← scheme
-                 ← rt
-                 ← modules ← driver
-                 ← layout ← driver
-common ← bir ← vasm ← backend ← driver
-```
+| 边界 | 允许依赖 |
+|---|---|
+| `common` | 无 |
+| `frontend` | `common`；`types/api` 仅用于 module-symbol/macro 值 |
+| `types` | `common` |
+| `typecheck` | `common`、`types` |
+| `core` | `common`、`types` |
+| `liveness` | `common`、`core` |
+| `regalloc` | `common`、`types`、`core`、`liveness` |
+| `backend` | `common`、`types`、`core`、`layout` |
+| `asm-region` | `common`、`types`、`core`、`liveness`、`regalloc` |
+| `lang/rt` | `common`、`frontend`、`types`、`typecheck`、`core` |
+| `lang/asm` | `common`、`frontend`、`types` |
+| `layout` | `common`、`types` |
+| `driver` | 所有边界与消费者层 |
 
-`bir/` 只依赖 `common/`；`vasm/` 依赖 `common/` + `bir/`；`backend/` 依赖 `common/` + `bir/` + `layout/`（并通过 `vasm/api` 消费已分配 asm）；`driver/` 可以依赖所有层，反向禁止。`scheme/` 与 `rt/` 互不依赖。用 `compiler/tests/arch-test.rkt` 机械检查（扫 `require` 的相对路径）。
+
+`frontend` 不依赖任何语言；`backend` 不依赖 frontend/lang/typecheck/liveness/regalloc；
+`common` 不依赖其他边界。跨边界只 require 目标边界的 `api.rkt`，反向禁止。
+`asm-region` 位于 `regalloc` 与 `backend` 之间；`vasm/` 不再是独立边界。
 
 **P5 · 中间产物是规范数据。**
 BIR、`layout`、`layout-spec` 都要有纯数据形式（`11 §4.4`、`12 §3.3` 已要求）。层间只传纯数据或"记录 + 序列化函数"，不传闭包/AST/编译器内部对象。这样 golden 测试、`--dump` 与跨进程分段编译都成立。
@@ -46,24 +58,28 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 ## 2. 目标树
 
-| 目录 | 归属文档 | 内容 | 现在 |
-|---|---|---|---|
-| `compiler/common/` | `02`/`12` | syntax、scope、label chain/index、type、key、module-symbol、frame/slot、BIR 结构体、纯数据往返、通用 hash/图算法 | ✔ |
-| `compiler/syntax/` | `01` | reader、scope 表、expander、13 core form、phase-1 解释器、boot 宿主层 | ✔（移动即可） |
-| `compiler/scheme/` | `01 §9`、`02 §2.2` | parse、static、槽分类、lower（scheme 列） | parse/static ✔；槽分类/lower 待建 |
-| `compiler/rt/` | `07`/`08` | scope、parse、typecheck、flow/core CFG | ✔ |
-| `compiler/modules/` | `12` | module graph、provide/require、导出签名、`layout-bind`、协议扫描 | ✔ v1；`override`/`label-index` 待建 |
-| `compiler/layout/` | `11` | `mexpr`、elaborate、link、`layout-datum` | ✔ v1；`place` 的 at/size/align 待建 |
-| `compiler/bir/` | `08 §5` | BIR、lower-rt、BIR CFG、全函数槽寄存器分配 | ✔ rt；lower-scheme 待建 |
-| `compiler/backend/` | `13` | 指令选择、块切分、数据项、`layout-spec`、调用 `riscv-compiler`、镜像落盘、fixup | ✔；ELF/map/压缩/松弛待建 |
-| `compiler/driver/` | `08 §1`、`12 §7` | stage 表、flow 选择器、一次编译的编排、CLI、诊断 | ✔ rt 全流程；scheme 到 static |
-| `compiler/tests/` | — | 单元 + 集成 + 架构 + QEMU e2e | ✔（runner：`compiler/tests/run.rkt`） |
-| `runtime/` | `06`/`07`、`T2`/`T3` | 用 `rt` 写的运行时库（init、段、alloc、GC、mem、trap、syscall），永远链接 | 部分：`rt`/`rt.mem`/`alloc`；init/GC/syscall 待建 |
-| `lib/` | `01 §7` | boot-0 / boot-1 / scheme prelude（in-language，替换宿主实现） | 待建 |
-| `tests/` | — | `conformance/`（按不变量编号）、`e2e/`（QEMU）、`golden/`（确定性） | 待建；现有测试在 `compiler/tests/` |
-| `examples/` | — | 可运行样例（`scheme` 与 `rt` 各一组） | `examples/rt` ✔；scheme 仅前端口径 |
-| `design/` | — | 文档 | ✔ |
-| `refs/` | — | 本机资料，不入库 | ✔ |
+| 目录 | 归属文档 | 内容 |
+|---|---|---|
+| `compiler/common/` | `02`/`12` | syntax、scope、key、source、module-form、hash、图容器、寄存器分区 |
+| `compiler/frontend/` | `01`/`12` | reader、phase-0/1 展开、模块 interface/require/provide/protocol、expand-program |
+| `compiler/types/` | `07 §2`、`12 §3` | 前端 `type`、`check-core`、label-chain、module-symbol、IntVar |
+| `compiler/typecheck/` | `08 §3`、`0022` | unify/join/ivar/literal 引擎 |
+| `compiler/core/` | `08 §5` | BIR、frame/slot、BIR CFG、verify |
+| `compiler/liveness/` | `08 §5`、`0023` | machine view、CFG liveness、live interval、region liveness |
+| `compiler/regalloc/` | `08 §5`、`0027`/`0029` | 图着色、slot home、local/clobber spill、region 分配 |
+| `compiler/backend/` | `13` | effects、section/measure、emit、image、source-map |
+| `compiler/lang/rt/` | `07`/`08` | declare/binders/parse/typecheck/optimize/flow/lower |
+| `compiler/lang/asm/` | `07` | asm module consumer |
+| `compiler/layout/` | `11` | region/section/symbol、mexpr、link、layout datum |
+| `compiler/asm-region/` | `0021`/`0026` | asm region 校验、分配编排、lower（原 vasm） |
+| `compiler/driver/` | `08 §1`、`12 §7` | 组合根：analyze/compile-image/compile-program/CLI |
+| `compiler/tests/` | — | 单元 + 集成 + QEMU e2e（runner：`compiler/tests/run.rkt`） |
+| `runtime/` | `06`/`07`、`T2`/`T3` | 用 `rt` 写的运行时库（`rt`/`rt.mem`/`alloc`；init/GC/syscall 待建） |
+| `lib/` | `01 §7` | boot-0 / boot-1 / scheme prelude（待建） |
+| `tests/` | — | 跨层 conformance / golden / e2e（待建） |
+| `examples/` | — | 可运行样例（`examples/rt`） |
+| `design/` | — | 文档 |
+| `refs/` | — | 本机资料，不入库 |
 
 依赖外的第三方：`riscv-compiler`（含 `riscv-asm`、`riscv-help`、`tools/instruction-effects`）只被 `compiler/backend/` 直接依赖，其他层不得 require。
 
@@ -71,19 +87,20 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 ## 3. 层间契约
 
-| 边界 | 产出 | 消费者 | 规范形式 | 硬边界 |
-|---|---|---|---|---|
-| `syntax/api` | `syntax`（含 scope） | `scheme/`、`modules/`、`layout/` | 记录树，可 `stx->datum` | — |
-| `scheme/api` | `core-expr`（含 `key`、`layout` 占位） | `bir/` | 记录树 | **scope 消失**（S7） |
-| `rt/api` | `rt-module`（含 `type`、`key`、`layout`） | `bir/` | 记录树 | 同上 |
-| `modules/api` | 依赖图、导出签名、`layout-binding` | `driver/`、`layout/` | 纯数据（`12 §3.3`） | 运行期擦除（MO8） |
-| `layout/api` | `layout` | `backend/`、`scheme/static` | 纯数据（`11 §4.4`） | 无运行期表示（L2） |
-| `bir/api` | `bir-module` | `backend/` | 记录树 + 可序列化 | **语法消失**（S6/R13） |
-| `backend/api` | 段字节 + `link` 表 + 入口 | `driver/` | 字节 + 纯数据 | 无重定位（E5） |
+| 边界 API | 输入 | 输出 | 硬边界 |
+|---|---|---|---|
+| `common/api` | 无阶段纯数据 | syntax/scope/key/source/graph/registers | 不依赖其他边界 |
+| `frontend/api` | 文本/路径/forms + language-preludes | `program-expansion` / `module-interface` | 语法树可 `stx->datum`；不 import 语言 |
+| `types/api` | 前端 type | type/check-core/module-symbol | 不做 unify/join |
+| `typecheck/api` | type/check-core + ivar | unify/join/ivar 收口 | 不含语言 AST |
+| `core/api` | flow-core | BIR / frame / CFG / verify | **语法消失**（R13） |
+| `liveness/api` | BIR / region | live 集 / interval / 干涉关系 | 不选颜色、不 spill |
+| `regalloc/api` | interval/range + candidates + 分区 | `regs + instr-homes` / `ar-allocation` | 不计算 liveness |
+| `backend/api` | BIR（regs+homes）+ layout + asm | 段字节 / 镜像 / source map | 只读注解；无重定位 |
+| `layout/api` | layout-form + sizes | `layout` / bind | 纯数据（L12） |
+| `asm-region/api` | BIR `i-asm` | 已 native 的 BIR（instr-homes 已同步） | region 内不 spill |
 
-时间顺序（`13 §7`）：**度量 → link → bind-labels → encode**。`driver/` 负责把这个顺序固定下来，任何层不得自行提前取值。
-
----
+时间顺序（`13 §7`）：**度量 -> link -> bind-labels -> encode**。`driver/` 固定这个顺序。
 
 ## 4. 命名与文件约定
 
@@ -97,39 +114,40 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 ## 5. 测试组织
 
-| 目录 | 内容 | 何时跑 |
-|---|---|---|
-| `compiler/tests/scheme/` | reader / scope / expander / parse / static | 每次改动 |
-| `compiler/tests/rt/` | parse / typecheck / slot / lower（含切片 e2e） | 每次改动 |
-| `compiler/tests/backend/` | 指令选择、数据项、确定性（E2） | 每次改动 |
-| `compiler/tests/arch-test.rkt` | `require` 依赖 DAG、层外只 require `api.rkt` | 每次改动 |
-| `compiler/tests/e2e/` | QEMU 程序 + 期望串口输出（一个用例一个文件） | CI（有 qemu 时） |
-| `tests/conformance/` | 按不变量编号：`M.md`+`M-test.rkt`、`C`、`R`、`E`、`L`、`MO` | CI |
-| `tests/golden/` | 固定输入的 `bir` / `layout` / 字节摘要（S10/L3/E2） | CI |
-| `tests/e2e/` | QEMU 程序 + 期望串口输出 | CI（有 qemu 时） |
+当前测试集中在 `compiler/tests/`，由 `manifest.rkt` 按层分类：
 
-`conformance` 是文档 §5 不变量表的**可执行版本**：每个 ID 至少一个断言，测试文件顶部写它覆盖的 ID。
+| 分类 | 内容 |
+|---|---|
+| `syntax` | generic-expand / expand-program |
+| `rt` | rt-declare / rt-scope / rt-parse / rt-typecheck |
+| `ir` | analyze-program / rt-forms / rt-cond / rt-lower |
+| `backend` | rt-vasm / liveness / regalloc / local-spill / machine / srcloc / rt-asm-ext / image / asm-region |
+| `program` | 端到端编译 + runtime 自动链接 |
 
-测试统一入口 `compiler/tests/run.rkt`：按 `unit` / `integration` / `arch` / `e2e` 分组，
-先 `raco make -j` 预编译，再 `raco test --process -j` 多进程并行；`--fast` 跳过 QEMU。
+统一入口：
 
----
+```sh
+racket compiler/tests/run.rkt -j 4
+racket compiler/tests/run.rkt --list
+racket compiler/tests/run.rkt -c ir,backend -j 4
+```
+
+跨层 `tests/conformance`、`tests/golden`、`tests/e2e` 待建；当前不新增 `arch-test.rkt`
+（依赖白名单在搬迁期维护成本高于收益，靠 api-only 约定与评审维持）。
 
 ## 6. 迁移顺序
 
-每一步结束都要 `raco test compiler` 全绿；路径改动与行为改动分开提交。
+已按 `changes/0028 §11` 的阶段 1–5 完成：
 
-| 阶段 | 动作 | 验收 |
-|---|---|---|
-| 1 | 建目录、`git mv` 现有文件到 §2 的位置；`require` 只改路径 | 全部现有测试通过 |
-| 2 | 拆 `rt/model.rkt` → `common/{type,key,frame}.rkt` + `rt/model.rkt`（只留 core-expr）；`bir/bir.rkt` 移入 `common/` | `backend/` 不再 require `rt/` |
-| 3 | 抽 `driver/{flow,compile,diagnostics}.rkt`；stage 表可前缀运行（`--emit bir`、`--emit layout`） | 任何 stage 可单独跑 |
-| 4 | 建 `modules/`、`layout/`；单 module → 多 module；`layout-ref`/`layout-bind` 打通 | 两个 rt 模块互相 `require` 并跑通 |
-| 5 | 建 `runtime/`：`rt` 写的 init/段/alloc/trap/syscall；`_start` 从 `backend/` 移出 | 用户程序不含 UART 也能打印 |
-| 6 | 补 `scheme/` 的槽分类与 lower（与 `rt/` 共用 `bir/` 与 `backend/`） | 一个 scheme 程序跑到 QEMU |
-| 7 | `runtime/` 的 GC 与段生命周期（`T2`）；`lib/boot-0`/`boot-1` 替换宿主 prelude（`T1 C1`） | `T2`/`T1` 条目关闭 |
+1. 纯数据拆分：`common` 只留底座；types/core 独立。
+2. 活跃性 + 图着色：`liveness/` 与 `regalloc/` 分离。
+3. 前端收口：`frontend/`；`driver` 只调用 api。
+4. 类型检查引擎：`typecheck/engine.rkt`。
+5. 核心语法、asm、后端边界：`core/`、`asm-region/lower.rkt`、backend 四文件拆分、driver 改名。
 
----
+阶段 6（清理与收紧）继续做：人工依赖复查、文档同步、scheme consumer。
+
+历史迁移记录见本文 §8/§9。
 
 ## 7. 明确不建的东西
 
@@ -143,7 +161,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 
 ---
 
-## 8. 现有目录映射
+## 8. 历史目录映射（0019 时期，已失效）
 
 | 现在 | 目标 |
 |---|---|
@@ -158,7 +176,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `frontend/README.md` | `compiler/README.md`（补结构说明） |
 | `frontend/examples/*` | `compiler/examples/` |
 
-## 9. 落地状态
+## 9. 历史落地记录（0019 时期）
 
 阶段 1 已完成：
 

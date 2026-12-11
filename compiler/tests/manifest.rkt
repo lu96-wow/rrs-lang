@@ -1,4 +1,6 @@
 #lang racket/base
+(require "../common/api.rkt" "../core/api.rkt")
+(require "../types/api.rkt")
 
 ;; Test manifest.
 ;;
@@ -54,6 +56,7 @@
    (test 'machine               'backend  "machine-test.rkt")
    (test 'srcloc                'backend  "srcloc-test.rkt")
    (test 'rt-asm-ext            'backend  "rt-asm-ext-test.rkt")
+   (test 'asm-region            'backend  "asm-region-test.rkt")
    (test 'image                 'backend  "image-test.rkt")
 
    ;; -- end-to-end ----------------------------------------------------------

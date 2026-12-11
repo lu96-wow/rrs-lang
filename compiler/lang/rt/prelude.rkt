@@ -1,4 +1,5 @@
 #lang racket/base
+(require "../../types/api.rkt")
 
 ;; rt language prelude.
 ;;
@@ -22,7 +23,7 @@
 (provide rt-prelude-macros)
 
 (require "../../common/api.rkt"
-         "../../syntax/api.rkt")
+         "../../frontend/api.rkt")
 
 (define (errorf who msg form)
   (raise-syntax-error who msg form))

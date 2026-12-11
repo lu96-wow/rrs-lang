@@ -1,8 +1,9 @@
 #lang racket/base
+(require "../../types/api.rkt")
 
 ;; rt body parser, first slice.
 ;;
-;; Consumes the annotated syntax stream from next/lang/rt/scope.rkt.  Types are
+;; Consumes the annotated syntax stream from lang/rt/binders.rkt.  Types are
 ;; taken from the declaration pass; this parser builds core-expr nodes with
 ;; type fields left #f for the later typecheck pass.
 
@@ -11,9 +12,10 @@
 (require racket/list
          racket/match
          "../../common/api.rkt"
-         "../../syntax/api.rkt"
+         "../../frontend/api.rkt"
+         "../../core/api.rkt"
          "declare.rkt"
-         "model.rkt"
+         "core-expr.rkt"
          "prims.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-parse fmt args))

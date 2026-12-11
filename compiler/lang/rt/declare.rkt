@@ -1,4 +1,5 @@
 #lang racket/base
+(require "../../types/api.rkt")
 
 ;; rt language consumer, phase 1: declarations and signatures.
 ;;
@@ -18,7 +19,7 @@
 (require racket/list
          racket/match
          "../../common/api.rkt"
-         "../../syntax/api.rkt")
+         "../../frontend/api.rkt")
 
 (struct var-binding (key type) #:transparent)
 (struct fun-info (key formals ret) #:transparent) ; formals : (list (type key name))

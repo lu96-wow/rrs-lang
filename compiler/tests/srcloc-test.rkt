@@ -1,22 +1,14 @@
 #lang racket/base
+(require rackunit racket/list racket/match "../frontend/api.rkt" "../typecheck/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../lang/asm/api.rkt" "../types/api.rkt" "../common/api.rkt" "../lang/rt/api.rkt" "../driver/api.rkt" "../core/api.rkt" "../liveness/api.rkt" "../backend/api.rkt")
+
+
 
 ;; source provenance（design/notes/srcloc-mapping.md）
 ;;
 ;; 端到端检查：core-expr / flow / BIR / machine / emit 都带 source，
 ;; 1:N 用正向 map 表示，反向表与 listing 可确定性生成。
 
-(require rackunit
-         racket/list
-         racket/match
-         "../syntax/api.rkt"
-         "../common/api.rkt"
-         "../lang/rt/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../driver/image.rkt"
-         "../bir/api.rkt"
-         "../machine/api.rkt"
-         "../backend/api.rkt")
+
 
 (define src
   "(module rt rt
@@ -50,7 +42,7 @@
      (entry (m main)))")
 
 (define (compile-once)
-  (compile-image (analyze-program (expand-program (read-syntax-string src)))))
+  (compile-image (analyze-program (expand-rt-program (read-syntax-string src)))))
 
 (define r (compile-once))
 (define bir (image-result-bir r))

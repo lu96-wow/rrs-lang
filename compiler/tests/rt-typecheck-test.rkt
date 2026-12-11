@@ -1,18 +1,13 @@
 #lang racket/base
+(require rackunit racket/list "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../core/api.rkt" "../types/api.rkt" "../frontend/api.rkt" "../driver/api.rkt")
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../lang/rt/declare.rkt"
-         "../lang/rt/parse.rkt"
-         "../lang/rt/typecheck.rkt"
-         "../lang/rt/model.rkt"
-         "../modules/api.rkt")
+
+
+
+
 
 (define (compile-rt src)
-  (define pa (analyze-program (expand-program (read-syntax-string src))))
+  (define pa (analyze-program (expand-rt-program (read-syntax-string src))))
   (define path (car (program-analysis-runtime-order pa)))
   (define decls (hash-ref (program-analysis-declarations pa) path))
   (define body (hash-ref (program-analysis-bodies pa) path))
@@ -50,7 +45,7 @@
 (check-true
  (program-analysis?
   (analyze-program
-   (expand-program
+   (expand-rt-program
     (read-syntax-string
      "(module m rt
         (struct S ((x s64)))
@@ -65,7 +60,7 @@
 (check-true
  (program-analysis?
   (analyze-program
-   (expand-program
+   (expand-rt-program
     (read-syntax-string
      "(module m rt
         (layout-struct Uart (size 4) (align 4) ((thr b8 0)))

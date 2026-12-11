@@ -1,11 +1,10 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../core/api.rkt" "../types/api.rkt" "../driver/api.rkt")
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../driver/image.rkt")
+
+
+
+
 
 (define src
   "(module rt rt
@@ -23,7 +22,7 @@
      (region bss (base #x80012000) (size #x1000) (align 4096) (flags r w))
      (entry (m main)))")
 
-(define pa (analyze-program (expand-program (read-syntax-string src))))
+(define pa (analyze-program (expand-rt-program (read-syntax-string src))))
 (define r (compile-image pa))
 (check-true (bytes? (image-result-image r)))
 (check-true (> (bytes-length (image-result-image r)) 0))
@@ -54,7 +53,7 @@
      (symbol uart (region data) (size 8) (align 8) (kind data) (flags r w))
      (entry (m main)))")
 
-(define r2 (compile-image (analyze-program (expand-program (read-syntax-string src2)))))
+(define r2 (compile-image (analyze-program (expand-rt-program (read-syntax-string src2)))))
 (check-true (bytes? (image-result-image r2)))
 
 (printf "image-layout-bind-test: ok\n")
@@ -82,7 +81,7 @@
      (region bss (base #x80012000) (size #x1000) (align 4096) (flags r w))
      (entry (boot start)))")
 
-(define r3 (compile-image (analyze-program (expand-program (read-syntax-string src3)))))
+(define r3 (compile-image (analyze-program (expand-rt-program (read-syntax-string src3)))))
 (check-true (bytes? (image-result-image r3)))
 (check-true (integer? (image-result-entry r3)))
 

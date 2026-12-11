@@ -1,20 +1,13 @@
 #lang racket/base
+(require rackunit racket/list racket/match "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../layout/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../types/api.rkt" "../common/api.rkt" "../core/api.rkt" "../driver/api.rkt" "../asm-region/api.rkt" "../backend/api.rkt")
+
+
 
 ;; asm 标准扩展：A 原子、Zicsr、effects 校验、fixed-reg 约束。
 ;;
 ;; 向量不在本测试范围内：它需要单独的寄存器类和状态模型。
 
-(require rackunit
-         racket/list
-         racket/match
-         "../syntax/api.rkt"
-         "../common/api.rkt"
-         "../bir/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../driver/image.rkt"
-         "../asm-region/api.rkt"
-         "../backend/api.rkt")
+
 
 ;; ---------------------------------------------------------------------------
 ;; vasm 指令效果标签
@@ -159,7 +152,7 @@
      (region bss (base #x80012000) (size #x1000) (align 4096) (flags r w))
      (entry (m main)))")
 
-(define r (compile-image (analyze-program (expand-program (read-syntax-string src)))))
+(define r (compile-image (analyze-program (expand-rt-program (read-syntax-string src)))))
 (check-true (bytes? (image-result-image r)))
 (check-true (> (bytes-length (image-result-image r)) 0))
 
@@ -200,7 +193,7 @@
      (entry (m main)))")
 
 (define r-spill
-  (compile-image (analyze-program (expand-program (read-syntax-string src-spill)))))
+  (compile-image (analyze-program (expand-rt-program (read-syntax-string src-spill)))))
 (define spill-bir (image-result-bir r-spill))
 (define has-spill?
   (for*/or ([c (in-list (bir-module-codes spill-bir))]

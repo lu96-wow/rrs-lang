@@ -2,14 +2,14 @@
 
 ;; asm-region 编排：validate -> liveness -> allocate。
 ;;
-;; 这是独立原型的入口；接入旧项目时只替换 vasm/elaborate 的 region 部分。
+;; 编排入口：validate -> region liveness -> region allocate；lower.rkt 负责 i-asm 接入。
 
 (provide elaborate-region)
 
-(require "model.rkt"
+(require "region-model.rkt"
          "validate.rkt"
-         "analysis.rkt"
-         "regalloc.rkt")
+         "../liveness/region-liveness.rkt"
+         "../regalloc/region-alloc.rkt")
 
 (define (elaborate-region r
                           #:effects [effect-fn default-effect-tags]

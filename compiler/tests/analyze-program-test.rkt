@@ -1,18 +1,15 @@
 #lang racket/base
+(require rackunit racket/list "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../core/api.rkt" "../types/api.rkt" "../frontend/api.rkt" "../driver/api.rkt" "../common/api.rkt")
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../lang/rt/declare.rkt"
-         "../modules/api.rkt"
-         "../common/api.rkt")
+
+
+
+
 
 (define (read-modules src) (read-syntax-string src))
 
 (define (analysis src)
-  (analyze-program (expand-program (read-modules src))))
+  (analyze-program (expand-rt-program (read-modules src))))
 
 (define a1
   (analysis "(module lib rt

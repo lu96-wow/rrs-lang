@@ -1,4 +1,5 @@
 #lang racket/base
+(require "../../types/api.rkt")
 
 ;; Resolve rt `provide` specs into value/type export tables for module-interface.
 
@@ -7,7 +8,7 @@
 (require racket/list
          racket/match
          "../../common/api.rkt"
-         "../../modules/api.rkt"
+         "../../frontend/modules/api.rkt"
          "declare.rkt")
 
 (define (name-spec-name n)

@@ -1,17 +1,11 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../types/api.rkt" "../common/api.rkt" "../driver/api.rkt" "../core/api.rkt" "../liveness/api.rkt" "../backend/api.rkt")
+
+
 
 ;; machine：CFG liveness / SlotIndex / live interval。
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../common/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../driver/image.rkt"
-         "../bir/api.rkt"
-         "../machine/api.rkt"
-         "../backend/api.rkt")
+
 
 (define src
   "(module rt rt
@@ -40,7 +34,7 @@
      (region bss (base #x80012000) (size #x1000) (align 4096) (flags r w))
      (entry (m main)))")
 
-(define r (compile-image (analyze-program (expand-program (read-syntax-string src)))))
+(define r (compile-image (analyze-program (expand-rt-program (read-syntax-string src)))))
 (define code
   (for/first ([c (in-list (bir-module-codes (image-result-bir r)))]
               #:when (equal? (bir-code-label c) '(m main)))

@@ -8,7 +8,8 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
-         "model.rkt")
+         "../core/api.rkt"
+         "region-model.rkt")
 
 (define (errorf fmt . args) (apply error 'asm-region-validate fmt args))
 

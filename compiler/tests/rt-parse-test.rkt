@@ -1,14 +1,10 @@
 #lang racket/base
+(require rackunit racket/list "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../core/api.rkt" "../types/api.rkt" "../frontend/api.rkt" "../driver/api.rkt")
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../lang/rt/declare.rkt"
-         "../lang/rt/parse.rkt"
-         "../lang/rt/model.rkt"
-         "../modules/api.rkt")
+
+
+
+
 
 (define src
   "(module m rt
@@ -21,7 +17,7 @@
          (return z)))
      (provide add g h mul))")
 
-(define pa (analyze-program (expand-program (read-syntax-string src))))
+(define pa (analyze-program (expand-rt-program (read-syntax-string src))))
 (define decls (hash-ref (program-analysis-declarations pa) 'm))
 (define body (hash-ref (program-analysis-bodies pa) 'm))
 (define iface (hash-ref (program-analysis-interfaces pa) 'm))

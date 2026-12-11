@@ -1,11 +1,12 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../core/api.rkt" "../types/api.rkt" "../common/api.rkt" "../liveness/api.rkt")
+
+
+
 
 ;; machine liveness：upward-exposed block use、live interval 边界、跨块合并。
 
-(require rackunit
-         racket/list
-         "../common/api.rkt"
-         "../machine/api.rkt")
+
 
 (define s64 (int-type-by-name 's64))
 

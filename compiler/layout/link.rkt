@@ -1,4 +1,5 @@
 #lang racket/base
+(require "../types/api.rkt")
 
 ;; layout-bind 的链接侧（11 §3.7、L11）
 ;;
@@ -13,7 +14,7 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
-         "layout.rkt")
+         "plan.rkt")
 
 (struct pinned (addr size align) #:transparent)
 

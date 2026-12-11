@@ -1,11 +1,10 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../core/api.rkt" "../types/api.rkt" "../common/api.rkt")
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../common/api.rkt"
-         "../lang/rt/declare.rkt"
-         "../lang/rt/scope.rkt")
+
+
+
+
 
 (define src
   "(module m rt

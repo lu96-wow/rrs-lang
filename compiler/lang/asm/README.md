@@ -1,14 +1,10 @@
-# asm/ — asm module consumer
+# lang/asm/ — asm module 消费者
 
-Implemented:
+| 文件 | 内容 |
+|---|---|
+| `asm-module.rkt` | asm-block / asm-module 数据 |
+| `parse.rkt` | 展开后的 asm 语法 -> asm-module |
+| `api.rkt` | 层门面 |
 
-- `model.rkt` / `parse.rkt` adapted from the historical snapshot.
-- `driver/analyze-program.rkt` treats `asm` modules as a language consumer:
-  - resolves imported rt procedure labels and asm labels;
-  - parses labels/instructions after macro expansion;
-  - exposes a `label` space in `module-interface`.
-- `driver/image.rkt` converts asm modules to b-sections, includes them in
-  `collect-sections`/`measure-sections`, and passes them to `emit-image`.
-
-Current instruction subset is the historical one: `la`, `li`, `addi`, `add`,
-`j`, plus labels.
+`driver/compile-image` 把 asm-module 转成 `b-section`，与 rt 的 sections
+一起进入 measure/link/emit。

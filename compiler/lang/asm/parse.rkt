@@ -29,7 +29,7 @@
 (require racket/list
          racket/match
          "../../common/api.rkt"
-         "model.rkt")
+         "asm-module.rkt")
 
 (define (err fmt . args)
   (apply error 'asm (string-append "asm: " fmt) args))

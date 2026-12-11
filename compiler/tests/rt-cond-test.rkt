@@ -1,23 +1,21 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../types/api.rkt" "../driver/api.rkt" "../core/api.rkt")
+
+
+
 
 ;; rt `cond` prelude macro + constant-test elimination.
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../bir/api.rkt"
-         "../lang/rt/model.rkt")
+
 
 (define (expanded path src)
-  (define pe (expand-program (read-syntax-string src)))
+  (define pe (expand-rt-program (read-syntax-string src)))
   (map stx->datum
        (module-expansion-syntax-stream
         (hash-ref (program-expansion-expansions pe) path))))
 
 (define (analysis src)
-  (analyze-program (expand-program (read-syntax-string src))))
+  (analyze-program (expand-rt-program (read-syntax-string src))))
 
 ;; cond is a phase-0 rt prelude macro, not a language core form.
 (check-equal?
@@ -42,7 +40,7 @@
 ;; else must be the last clause.
 (check-exn syntax-exn?
            (lambda ()
-             (expand-program
+             (expand-rt-program
               (read-syntax-string
                "(module m rt
                   (define-fun f ((s64 x)) s64

@@ -1,17 +1,14 @@
 #lang racket/base
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../types/api.rkt" "../common/api.rkt" "../driver/api.rkt" "../core/api.rkt")
+
+
 
 ;; 寄存器分区与槽分配不变量。
 ;;
 ;; 重点是防止 t4/t5 这类 emitter scratch 再次被当作槽 home：backend 的
 ;; call-ptr / tailcall-ptr 会在读取实参前覆盖它们。
 
-(require rackunit
-         racket/list
-         "../syntax/api.rkt"
-         "../common/api.rkt"
-         "../driver/expand-program.rkt"
-         "../driver/analyze-program.rkt"
-         "../bir/api.rkt")
+
 
 (define (distinct? xs)
   (= (length xs) (length (remove-duplicates xs))))
@@ -44,7 +41,7 @@
        (return))
      (provide main))")
 
-(define pa (analyze-program (expand-program (read-syntax-string src))))
+(define pa (analyze-program (expand-rt-program (read-syntax-string src))))
 (define checked (hash-ref (program-analysis-checked pa) 'm))
 (define allocated (assign-slot-registers (verify-module (lower-module checked))))
 (define homes

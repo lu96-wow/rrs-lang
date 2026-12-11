@@ -8,20 +8,12 @@
 
 (require racket/list
          racket/match
-         "../syntax/api.rkt"
-         "../modules/api.rkt"
-         "../lang/rt/declare.rkt"
-         "../lang/rt/provide.rkt"
-         "../lang/rt/scope.rkt"
-         "../lang/rt/parse.rkt"
-         "../lang/rt/typecheck.rkt"
-         "../lang/rt/optimize.rkt"
-         "../lang/rt/model.rkt"
-         "../lang/asm/model.rkt"
-         "../lang/asm/parse.rkt"
-         "../lang/rt/flow.rkt"
-         "../lang/rt/core-cfg.rkt"
-         "expand-program.rkt")
+         "../common/api.rkt"
+         "../types/api.rkt"
+         "../core/api.rkt"
+         "../frontend/api.rkt"
+         "../lang/rt/api.rkt"
+         "../lang/asm/api.rkt")
 
 (struct program-analysis
   (expansion interfaces runtime-order declarations bodies checked asm)
