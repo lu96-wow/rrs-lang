@@ -477,12 +477,14 @@ return/trap：终止路径，不贡献后继
          (out   rt-var vreg)
          (inout rt-var vreg)
          (temp  vreg (τ))))
-  (effects :memory-read :memory-write :memory :trap)   ; 可为空
+  (effects :memory-read :memory-write :memory :trap
+           :csr-read :csr-write :csr)                 ; 可为空
   instr ...)
 ```
 
 - `bind` 必须是第二个元素，`effects` 必须是第三个元素；顺序固定。
 - `in/out/inout` 只写 rt 变量名；vreg 类型从变量声明推断，不重复写 `(τ x)`。
+- vreg 名不得与物理寄存器同名；指令操作数只写 vreg。物理寄存器只能在 `fixed-reg` 声明里出现。
 - `temp` 没有 rt 绑定，类型必须显式写成 `(temp v (τ))`。
 - `in/out/inout` 可以引用局部、本模块全局、require 导入、layout-bind 变量。
 - 全局访问在 lower 时变成 asm 前的 load / asm 后的 store。
@@ -562,13 +564,16 @@ jal jalr jr call ret
 
 ```text
 :memory-read | :memory-write | :memory | :trap
+:csr-read | :csr-write | :csr
 ```
 
 - 文档要求“声明必须覆盖实际效果，编译器检查”。
-- 当前实现只校验 effect 名字合法，并保存到 `vblock`；
-  **没有**把声明的 effects 与指令实际读写/内存效果做对比。见 §12。
-- `vasm-instr-effects` 计算的是寄存器读写集合，用于 liveness；
-  它不包含内存位置信息。
+- 当前实现已由 `0020` 落实：`vasm-instr-effects` 返回读写集合和实际效果标签，
+  `validate-asm-block` 与 `(effects ...)` 比对。
+- MEM/CSR 标签由 `backend/effects.rkt` 分类；`instruction-effects` 只提供寄存器
+  与 CSR 读写，不含内存位置。
+- A 扩展与 Zicsr 已接入；向量 V 仍待设计（`T5 §10`）。
+- asm 指令操作数只允许 vreg；物理寄存器只在 `fixed-reg` 声明里出现。vreg 名不得与物理寄存器同名（`0020`）。
 - `asm` 不是 safepoint（**R14**）；v1 asm 没有 call/alloc。
 
 ### 8.6 寄存器
@@ -903,8 +908,8 @@ out/inout: slot-store slot preg
 | 10 | struct 类型身份 | 当前 `(path S)`，不含模块 path | 跨模块同名 struct 碰撞 |
 | 11 | `object-as-layout` / `layout-as-object` | typecheck 都返回 `ptr`；lower 都是 `mov` | 语义/类型未定 |
 | 12 | `val` 的 R4 限制 | 未在 struct 字段、array 元素、形参/返回值处完整拒绝 | 可能生成 GC 不扫描的 `val` 聚合 |
-| 13 | asm effects 检查 | 只校验名字，不比对实际内存/trap 效果 | 声明与实现不一致时无错误 |
-| 14 | asm `fixed-reg` 物理寄存器限制 | 未按 `13 §3` 校验 `sp/ra/任意 preg` | 可能破坏 ABI |
+| 13 | asm effects 检查 | 已由 `0020` 修复：比对 memory/CSR/trap 实际效果 | 已修 |
+| 14 | asm `fixed-reg` 物理寄存器限制 | 已由 `0020` 修复：只接受 GPR，保留 x0/ra/sp | 已修 |
 | 15 | asm 多 `out` 的结果类型 | 取第一个 out/inout；多个 out 类型不同未定义 | 语义不明 |
 | 16 | layout module 宏/begin | 文档允许；elaborate 只扫三种声明 | 宏生成布局声明不可用 |
 | 17 | 无 layout module | 文档要求恰好一个；实现允许 0 个 | 单模块切片与目标不一致 |
@@ -971,6 +976,7 @@ asm
   静态直线块
   bind: in / out / inout / temp
   effects: :memory-read / :memory-write / :memory / :trap
+           :csr-read / :csr-write / :csr
   禁止 b/j/label/call/ret/la
   vreg 函数级；temp 同 BIR 块内可跨 asm 块
   fixed-reg 钉物理寄存器

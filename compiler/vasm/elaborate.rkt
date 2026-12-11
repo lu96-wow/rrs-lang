@@ -31,19 +31,23 @@
 (struct asm-entry (block raw vblock) #:transparent)
 
 (define (elaborate-vasm m #:effects effect-fn #:native native-fn
+                          #:physical-register? physical-register?
                           #:normalize-preg [normalize values])
   (struct-copy bir-module m
                [codes (for/list ([c (in-list (bir-module-codes m))])
                         (elaborate-code c #:effects effect-fn #:native native-fn
+                                        #:physical-register? physical-register?
                                         #:normalize-preg normalize))]))
 
-(define (elaborate-code c #:effects effect-fn #:native native-fn #:normalize-preg normalize)
+(define (elaborate-code c #:effects effect-fn #:native native-fn
+                          #:physical-register? physical-register?
+                          #:normalize-preg normalize)
   (define c* (coalesce-asm-regs c))
   (define layout (bir-code-layout c*))
   (define raw-entries (collect-asm-entries c*))
   ;; 先确定跨 asm temp 的名字，再校验；它们在后续 asm 块入口视为已定义。
   (define cross (check-temp-scope! c* raw-entries))
-  (define entries (validate-entries raw-entries cross effect-fn normalize))
+  (define entries (validate-entries raw-entries cross effect-fn physical-register? normalize))
   (define vregs (merge-vregs entries))
   (define lvs
     (for/list ([e (in-list entries)])
@@ -65,13 +69,14 @@
               #:when (i-asm? i))
     (asm-entry (bir-block-label b) i #f)))
 
-(define (validate-entries entries cross effect-fn normalize)
+(define (validate-entries entries cross effect-fn physical-register? normalize)
   (define cross-names (hash-keys cross))
   (for/list ([e (in-list entries)])
     (define raw (asm-entry-raw e))
     (asm-entry (asm-entry-block e) raw
                (validate-asm-block (i-asm-bind raw) (i-asm-effects raw) (i-asm-instrs raw)
                                    #:effects effect-fn
+                                   #:physical-register? physical-register?
                                    #:normalize-preg normalize
                                    #:initial-defined cross-names))))
 

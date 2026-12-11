@@ -61,8 +61,11 @@ BIR ──[本文 §4–§5]──> code + data-items ──[riscv-compiler]─�
 | `ra` | 不用于调用/返回（`04` 用 `SFP[0]`） | — |
 
 - **E3** 选择器**不得**分配 `s7–s11`、`sp`、`ra`；`asm` 块的 `(fixed-reg vreg preg)` 与本文表格不一致即为编译错误。同一 `asm` 块内两个 vreg 钉同一 `preg` 也是编译错误（`07 §5.1`）。
+- `fixed-reg` 当前只接受 GPR；`x0`/`ra`/`sp` 保留，不能钉住。`x3`–`x31` 可钉，包括 `s7–s11`；钉到固定角色寄存器时由使用者保证不破坏该角色。
+- asm 指令操作数只允许 vreg；物理寄存器只能出现在 `fixed-reg` 声明里。vreg 名不得与物理寄存器同名。分配器只处理 vreg，`fixed-reg` 把 vreg 钉到物理寄存器，避免“指令文本一个身份、效果分析另一个身份”的不一致。`x0`/`zero` 作为常量零是唯一例外。
 - `ra` 不参与调用/返回：link 操作数一律写 `x0`，返回地址进 `SFP[0]`（**C4**），因此 `ra` 不承载活值。
-- vasm 声明的 `uses`/`defs`/`effects` 在降到 native 后，用 `instruction-effect` / `instruction-read-registers` / `instruction-write-registers` 逐条复核（`07 §5.4`）；不透明 vreg 名原样透传，因此 vasm 的虚拟名可以直接查。
+- vasm 声明的 `uses`/`defs`/`effects` 在降到 native 后，用 `instruction-effect` / `instruction-read-registers` / `instruction-write-registers` / `instruction-csr-reads` / `instruction-csr-writes` 逐条复核（`07 §5.4`）；不透明 vreg 名原样透传，因此 vasm 的虚拟名可以直接查。
+- A 扩展和 Zicsr 走同一 GPR/vasm 路径：AMO、LR/SC、CSR、`fence`/`fence.i`、`ecall`/`ebreak` 直接编码，`(effects ...)` 必须覆盖内存/CSR/trap 实际效果。向量 V 不在这条路径上，见 `T5`。
 - 调用点的 clobber 集合 = 上表 scratch 全体 ∪ `asm` 块声明的 effects；因为 `C2` 规定没有 callee-saved scratch，不需要保存/恢复。
 
 ---
@@ -144,7 +147,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(resume k v)`、`(prompt-push/-pop)`、`(abort-to-prompt)` | `(call rt.<op> …)` | `04 §7`；这些入口都不返回或只改全局链 |
 | `(make-foreign/foreign-ptr)` | `ori` / `andi`（`02 §1` tag `100`） | 各 1 条 |
 | `(trap code)` | `(call rt.trap code)` | `never`；截断到 prompt（**C11**）；`rt.trap` 永不返回 |
-| `(asm bind effects instr…)` | 直插；`fixed-reg` 按 §3 校验 | 不是 safepoint（**R14**） |
+| `(asm bind effects instr…)` | 直插；`fixed-reg` 按 §3 校验；effects 与实际指令比对 | 不是 safepoint（**R14**） |
 
 - **`capture` 不能是一条 `call`**：它要复制**当前帧**（也就是发出 capture 的那个函数自己的帧），然后改 `seg`/`slim`/`sfp` 并继续在原返回点执行（`04 §7.2`）。若做成调用，被调帧在将被冻结的旧段上，返回时就回到冻结段了。因此它是内联序列：先调用段分配路径（与 `04 §6.3` 同一入口，暂名 `rt.new-segment`；`03 §3.2` 要求段由 GC 统一管理，不另设分配器），此时还未冻结，safepoint 合法；然后整帧复制到新段、写段头、把副本的 `SFP[2]` 置 0 并把 `SFP[0]` 置为 `underflow_entry`（**C7**），最后改 `seg`/`slim`/`sfp`。
 - 返回地址（`04 §3` 第 5 步的 `new[0]`）= `la-pcrel t (call-site-label)` 后 `sd t 0(new)`。因此**每个调用点需要一个 label**；capture/resume 点同理（`resume-addr` 是 `C10` 的链接期常量）。

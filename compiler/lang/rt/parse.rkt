@@ -378,7 +378,8 @@
     [(and ee (eq? (stx-e (car ee)) 'effects))
      (define es (map stx-e (cdr ee)))
      (for ([e (in-list es)])
-       (unless (memq e '(:memory-read :memory-write :memory :trap))
+       (unless (memq e '(:memory-read :memory-write :memory :trap
+                      :csr-read :csr-write :csr))
          (errorf "unknown asm effect: ~a" e)))
      es]
     [else (errorf "bad asm effects: ~a" (stx->datum effects-form))]))

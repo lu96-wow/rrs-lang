@@ -2,7 +2,7 @@
 
 rt consumer: consume syntax + interface; declare types/functions/globals and binders; parse/typecheck; fill value/type signatures.
 
-No language-specific code may be called from `v1/syntax/`.
+No language-specific code may be called from `compiler/syntax/`.
 
 
 ## Implemented
@@ -37,16 +37,16 @@ Not implemented yet:
 
 ## BIR
 
-`v1/bir/lower-rt.rkt` consumes the checked `rt-module` and produces BIR.
+`compiler/bir/lower-rt.rkt` consumes the checked `rt-module` and produces BIR.
 It was copied from the historical snapshot and re-pointed at
-`v1/lang/rt/api.rkt`.  `v1/bir` also contains `bir-cfg`, `slot-regs` and
+`compiler/lang/rt/api.rkt`.  `compiler/bir` also contains `bir-cfg`, `slot-regs` and
 `verify`.
 
 
 ## Example parity
 
 All single-module `examples/rt/*.rt` now compile through
-`v1/driver/program.rkt` and run in QEMU with the historical serial output
+`compiler/driver/program.rkt` and run in QEMU with the historical serial output
 (`alloc` A, `array` abc, `asm` A, `asm-cross` A, `asm-global` AB,
 `asm-coalesce` B, `count` D, `lambda-ptr` 6;5, `mem` B, `scope-order` AB,
 `tail` A, `width` 4q92A).  `app.rt` and `uart-bind.rt` multi-module programs

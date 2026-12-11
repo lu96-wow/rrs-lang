@@ -46,7 +46,7 @@ section 按 `layout` 的 section 顺序紧排，`place` 规则把 section 头/�
 - data/bss 按 `bir-global.type` 的 align/size 编码，`i-global-get/set` 按类型访问；
 - asm：`emit-asm` 发射已分配的 native 指令，in/out/inout 边界 load/store
   在同一 home 寄存器时省略；
-- `effects.rkt`：vasm 表面指令 → native + 指令读写集合；
+- `effects.rkt`：vasm 表面指令 → native + 寄存器读写集合 + 实际效果标签（`memory`/`csr`/`trap`）；
 - `collect-sections` 按 module 一次分组，section 头插入与 data section 构造共用辅助函数；
 - `build-program` 统一 `emit-image` / `emit-program` 的编排，ordered sections 只算一次。
 

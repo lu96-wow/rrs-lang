@@ -8,13 +8,13 @@
 
   (define (main) void
     (let (((s64 x) 0))
-      (asm (bind ((in a t1)
+      (asm (bind ((in a tmp)
                   (out x u1)))
            (effects)
-           (move u1 t1))
-      (asm (bind ((out a t2)))
+           (move u1 tmp))
+      (asm (bind ((out a tmp2)))
            (effects)
-           (li t2 66))
+           (li tmp2 66))
       (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 x))
       (set! (field-ref (b64->ptr #x10000000) Uart thr) (truncate b8 a))
       (return)))

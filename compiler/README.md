@@ -1,4 +1,4 @@
-# v1/ — 0019 three-stream front-end
+# compiler/ — 0019 three-stream front-end
 
 Clean rebuild of the front end described in
 `design/changes/0019-three-stream-frontend.md`.
@@ -9,7 +9,7 @@ The previous implementation is archived in git:
 git show archive/pre-three-stream:compiler/api.rkt
 ```
 
-`v1/` is intentionally independent of the archived compiler.  Do not add a `profile`
+`compiler/` is intentionally independent of the archived compiler.  Do not add a `profile`
 callback that lets the common expander call a language parser/type checker.
 The boundary is data:
 
@@ -64,7 +64,7 @@ Implemented:
 - `lang/rt/flow.rkt` / `core-cfg.rkt`: flow blocks, reachability, definite
   assignment, full-path return and tail-shape checks.
 - `bir/`: BIR lower/verify/CFG/slot-regs copied from the historical snapshot,
-  re-pointed at `v1/lang/rt`.
+  re-pointed at `compiler/lang/rt`.
 - `vasm/`, `layout/`, `backend/`: copied from the historical snapshot; BIR
   slot allocation, vasm elaboration and flat-image generation are exercised by
   `rt-vasm-test` and `image-test`.
@@ -102,10 +102,10 @@ Not implemented yet:
 ## Run
 
 ```sh
-racket v1/tests/run.rkt
+racket compiler/tests/run.rkt
 
 # compile + run in QEMU
-racket v1/driver/cli-rt.rkt -o /tmp/app.bin \
+racket compiler/driver/cli-rt.rkt -o /tmp/app.bin \
   examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
 timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/app.bin
 ```

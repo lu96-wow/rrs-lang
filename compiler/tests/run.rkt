@@ -17,6 +17,7 @@
         "analyze-program-test.rkt"
         "rt-lower-test.rkt"
         "rt-vasm-test.rkt"
+        "rt-asm-ext-test.rkt"
         "image-test.rkt"
         "program-test.rkt"))
 

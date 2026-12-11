@@ -110,3 +110,26 @@
 | O2 | `addi` 融合、`mv` 消除 | 实现自由度 |
 | O3 | 尾调用与返回点的共享 label | 与 §2 的返回点表示耦合 |
 | O4 | 直接调用 vs 经 `code-desc` 的间接调用 | `04 §3` 第 2 步目前每次读闭包；直呼可省两次 `ld`，需要"被调静态已知"的前置分析 |
+
+## 10. asm 标准扩展：向量 V
+
+**状态**：A 扩展与 Zicsr 已接入 GPR/vasm 路径（`0020`）。向量 V 仍需设计，不能沿用当前的单寄存器类透传。
+
+**要定**：
+
+- 支持的 V 子集：SEW/LMUL 范围、mask、tail/mask agnostic、是否含向量浮点；
+- 表面语法：继续 native 顺序，还是引入 GAS-like 顺序；
+- `vtype` 写法：原始 `zimm11` 整数，还是 `(vtype e64 m1 ta ma)` 之类可读形式；
+- vector 寄存器类：`v0..v31`、LMUL > 1 的寄存器组、`v0` mask 隐式读；
+- 状态：`vl` / `vtype` / `mstatus.VS` 的进入、跨 asm 块和跨调用约定；
+- ABI：向量寄存器 caller-saved；向量值是否允许进入 `rt` 槽；不能进入时如何跨 asm 块携带；
+- 内存：向量 load/store 的对齐、越界和 trap 语义；
+- 测试：QEMU 的 V-capable CPU，以及 `mstatus.VS` 初始化。
+
+**当前不可用的原因**：
+
+- `riscv-compiler` 编码层没有 vector operand，`(vadd.vv 1 v2 v1 v3)` 会报 `not a register or integer`；
+- vasm 的 `vreg` 只有一套 GPR 分配，没有 vector 类、组和 `vl/vtype` 状态；
+- `mstatus.VS` 未使能时向量指令直接 illegal instruction。
+
+**退出条件**：上述各项定稿并写入 `07` / `13` 后，才新增 vector 的 vasm 模型与测试。

@@ -32,6 +32,7 @@
 (define native (elaborate-vasm allocated
                                #:effects vasm-instr-effects
                                #:native vasm-instr->native
+                               #:physical-register? vasm-physical-register?
                                #:normalize-preg normalize-physical-register))
 (for-each bir-check! (bir-module-codes native))
 

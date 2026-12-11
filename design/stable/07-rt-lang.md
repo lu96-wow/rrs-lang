@@ -264,16 +264,62 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 - `load`/`store` 的 `size ∈ {1,2,4,8}`，必须与类型匹配。
 - vreg 是**函数级**身份：同一个 vreg 名出现在多个 asm 块里，使用同一个物理寄存器；干涉图与 `fixed-reg` 约束在函数级合并。
 - `(fixed-reg vreg preg)` 把 vreg 钉到物理寄存器，用于 `ecall`、CSR、以及 `sfp`/`seg`/`slim`/`ap`/`lim` 这些固定寄存器。同块内不得把两个 vreg 钉到同一 `preg`。
+- `fixed-reg` 当前只接受 GPR；`x0`、`x1`（`ra`）、`x2`（`sp`）是保留寄存器，不能钉住。`x3`–`x31` 可钉，包括 `s7`–`s11` 的固定角色；角色一致性由使用者保证。
+- **vreg 名不得与物理寄存器同名**（`x0`–`x31`、ABI 别名、以及未来的 `f*`/`v*`）；`bind` 里出现 `t0`、`s10` 这类名字直接报错。vreg 名用 `a`、`tmp`、`seg`、`ap` 这类普通符号。
+- **指令操作数只能写 vreg**。物理寄存器只能出现在 `fixed-reg` 的第二个参数；指令里出现未声明的物理寄存器（如 `(add a s10 n)`）直接报错。`x0`/`zero` 例外，作为常量零使用。
+- 访问上下文寄存器时，先建一个 vreg，再 `fixed-reg`：
+
+```scheme
+(asm
+  (bind ((temp seg (ptr))
+         (temp ap  (ptr))))
+  (fixed-reg seg s7)
+  (fixed-reg ap  s10)
+  (effects)
+  (add ap ap seg))
+```
+
 - `temp` 可以在**同一个 BIR 基本块内**的多个 asm 块之间携带值；这类 temp 使用保留寄存器 `s2`–`s6`，且该基本块内不能有 `call`/`tailcall`。跨 BIR 块的 temp 仍不支持，跨块值请用 `in`/`out`/`inout` 经过 rt 槽。
-- `ecall`/CSR 的操作数由块内自行搬到 `a0-a7`。
+- `ecall` 的操作数由块内自行搬到 `a0-a7`；CSR 指令的 `rd`/`rs1` 就是普通 GPR vreg。
+- vasm 指令块禁止任何控制转移：普通/压缩分支、跳转、调用、返回，以及 `mret`/`sret` 等特权返回。asm 内部是直线块，控制流只来自 BIR CFG。
+
+### 5.1.1 A 扩展与 Zicsr
+
+当前直接支持 GPR-only 的 A 扩展和 Zicsr 指令；指令仍用 `riscv-opcodes` 的 **native 操作数顺序**，不是 GAS 顺序。
+
+```scheme
+;; A 扩展（suffix .aq/.rl/.aqrl 属于助记符）
+(amoadd.d.aqrl rd rs1 rs2)     ; rd=旧值，rs1=地址，rs2=操作数
+(lr.d.aq rd rs1)
+(sc.d.rl rd rs1 rs2)
+
+;; CSR
+(csrr  rd csr)
+(csrw  rs1 csr)
+(csrrw rd rs1 csr)
+(csrrs rd rs1 csr)
+(csrrc rd rs1 csr)
+(csrrwi rd csr zimm5)
+(csrwi csr zimm5)
+
+(fence) (fence.i) (ecall) (ebreak)
+```
+
+- CSR 名可用 `riscv-compiler` 的表（如 `mstatus`、`mscratch`），也可用 `0..4095` 整数。
+- `lr/sc` 的失败重试不在 asm 块内做；用 BIR `while` 包住 asm 块，`sc` 的状态经 `out`/`inout` 返回。
+- 原子/CSR 的寄存器读写仍由 `instruction-effects` 计算；内存/CSR/trap 效果由 `(effects ...)` 声明并在 vasm 校验。
+- 向量（V）尚未支持：需要独立的 vector 寄存器类、LMUL 分组、`vl`/`vtype` 状态与 `mstatus.VS` 策略，不能只按 GPR 透传。
 
 ### 5.2 effects
 
 ```
 :memory-read | :memory-write | :memory | :trap
+:csr-read | :csr-write | :csr
 ```
 
-声明必须覆盖指令实际效果，编译器检查。
+- `:memory` = `:memory-read` + `:memory-write`；`:csr` = `:csr-read` + `:csr-write`。
+- 声明必须覆盖指令实际效果，编译器检查；多声明允许。
+- AMO 要求 `:memory`；LR 要求 `:memory-read`；SC 要求 `:memory-write`；`fence`/`fence.i` 要求 `:memory`；`ecall`/`ebreak` 要求 `:trap`；CSR 指令要求 `:csr` 或对应的 read/write。
 
 ### 5.3 读写扫描
 

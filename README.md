@@ -1,12 +1,11 @@
 # lang — RISC-V 编译器与运行时
 
-RISC-V 编译器项目。仓库现在分成两个实现：
+RISC-V 编译器项目。当前实现位于 `compiler/`，旧实现归档在 git tag。
 
 ```text
-v1/     当前实现（0019 三流前端）
+compiler/   当前实现（0019 三流前端）
 
-旧 compiler/ 实现已归档到 git tag：
-  archive/pre-three-stream
+旧 compiler/ 实现 -> git tag archive/pre-three-stream
 ```
 
 共享的资源：
@@ -23,7 +22,7 @@ refs/      本机资料（不入库）
 ## 目录
 
 ```text
-v1/
+compiler/
   common/    通用纯数据（syntax、scope、type、key、module-symbol、BIR）
   syntax/    语言无关 reader + 宏展开器 + phase-1
   modules/   interface / require-spec / protocol
@@ -37,10 +36,10 @@ v1/
   vasm/      vasm 校验 / liveness / 图着色 / native 化
   layout/    region/symbol/place/link/layout datum
   backend/   section / measure / emit
-  tests/     v1 测试入口
+  tests/     compiler 测试入口
 ```
 
-## v1 当前状态
+## compiler 当前状态
 
 - ✔ 所有 module profile 共用宏展开器；无 profile 回调。
 - ✔ syntax / interface / protocol 三路数据。
@@ -50,6 +49,8 @@ v1/
 - ✔ layout / link / asm section / flat image。
 - ✔ runtime 自动链接：`rt.mem`、`rt`、按需 `alloc`、`rt.boot`。
 - ✔ `layout-bind` pinned globals。
+- ✔ asm：A 扩展（AMO/LR/SC）、Zicsr、`fence`/`ecall`、effects 校验；指令只认 vreg，物理寄存器只经 `fixed-reg` 进入分配。
+- ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §10`）。
 - ✔ `examples/rt/*.rt` 单模块样例均编译并在 QEMU 上输出历史结果。
 - ✔ 多模块 `app.rt`、`uart-bind.rt` 可运行。
 - ✘ scheme consumer（parse/static）尚未迁移；当前先忽略 scheme。
@@ -57,11 +58,11 @@ v1/
 ## 跑
 
 ```sh
-# v1 测试
-racket v1/tests/run.rkt
+# compiler 测试
+racket compiler/tests/run.rkt
 
 # 编译 + QEMU
-racket v1/driver/cli-rt.rkt -o /tmp/app.bin \
+racket compiler/driver/cli-rt.rkt -o /tmp/app.bin \
   examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
 timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/app.bin
 ```
@@ -74,4 +75,4 @@ git worktree add ../lang-old archive/pre-three-stream
 ```
 
 外部依赖：`../racket-s-compiler/riscv/riscv-compiler`（含 `riscv-asm`、`riscv-help`、
-`tools/instruction-effects`）。只有 `v1/backend/` 直接依赖它。
+`tools/instruction-effects`）。只有 `compiler/backend/` 直接依赖它。
