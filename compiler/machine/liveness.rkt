@@ -20,11 +20,15 @@
 (define (minstr-use-def m)
   (values (hash-of (minstr-uses m)) (hash-of (minstr-defs m))))
 
+;; block use 必须是 upward-exposed use：只算“在本块首次 def 之前”的 use。
+;; 先 def 后 use 的局部槽不能进入 IN[b]，否则每个块内临时量都会看起来从
+;; 块入口就 live，干涉图和 spill 都会被放大。
 (define (block-use-def b)
   (for/fold ([u (make-hash)] [d (make-hash)])
             ([m (in-list (mblock-instrs b))])
     (define-values (mu md) (minstr-use-def m))
-    (values (hash-union u mu) (hash-union d md))))
+    (values (hash-union u (hash-minus mu d))
+            (hash-union d md))))
 
 (define (machine-liveness m)
   (define blocks (mfunc-blocks m))
@@ -55,13 +59,16 @@
   (define before (make-vector (vector-length positions)))
   (define after (make-vector (vector-length positions)))
   (for ([b (in-list blocks)])
-    (define live (hash-ref live-in (mblock-label b)))
-    (for ([mi (in-list (mblock-instrs b))])
+    ;; 逐指令活跃集从 live-out 反向计算：
+    ;;   before = use ∪ (after - def)
+    ;; 正向从 live-in 推进会把块的最终活跃集错误地扩展到前面的指令。
+    (define live (hash-ref live-out (mblock-label b)))
+    (for ([mi (in-list (reverse (mblock-instrs b)))])
       (define pos (minstr-pos mi))
-      (vector-set! before pos live)
+      (vector-set! after pos live)
       (define-values (u d) (minstr-use-def mi))
       (set! live (hash-union u (hash-minus live d)))
-      (vector-set! after pos live)))
+      (vector-set! before pos live)))
   (mliveness live-in live-out before after))
 
 ;; 位置 p 是否属于该 slot 的 live range。
@@ -97,6 +104,9 @@
          [(and prev-range
                prev-block
                (not (eq? prev-block b))
+               ;; b 必须是布局上的下一个块；否则中间块即使没有该 slot
+               ;; 的 range，也会被错误地并进区间。
+               (= (mblock-start b) (mblock-end prev-block))
                (= (cdr prev-range) (sub1 (mblock-end prev-block)))
                (= (car r) (mblock-start b))
                (memq (mblock-label b) (mblock-succs prev-block)))

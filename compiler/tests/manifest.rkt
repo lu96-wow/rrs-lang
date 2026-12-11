@@ -48,6 +48,9 @@
 
    ;; -- backend -------------------------------------------------------------
    (test 'rt-vasm               'backend  "rt-vasm-test.rkt")
+   (test 'liveness              'backend  "liveness-test.rkt")
+   (test 'regalloc              'backend  "regalloc-test.rkt")
+   (test 'local-spill           'backend  "local-spill-test.rkt")
    (test 'machine               'backend  "machine-test.rkt")
    (test 'srcloc                'backend  "srcloc-test.rkt")
    (test 'rt-asm-ext            'backend  "rt-asm-ext-test.rkt")

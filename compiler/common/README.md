@@ -15,5 +15,6 @@
 | `module-form.rkt` | `(module path lang body …)` 的 datum 访问（`12 §2`） |
 | `hash.rkt` | hash/set 小工具（union/minus/keep/set->hash）；CFG 与 liveness 共用 |
 | `graph.rkt` | 通用无向图、可达性、度序、贪心着色；BIR/vasm 分配器共用 |
+| `registers.rkt` | 物理寄存器分区：槽 home / asm-region / emitter scratch / 固定角色；测试检查不相交约束 |
 
 阶段 2 已完成：`rt/model.rkt` 只剩 core-expr，`backend/` 只依赖 `common/` + `bir/`。

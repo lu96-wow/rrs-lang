@@ -104,4 +104,12 @@
 (check-pred source? (code-position-src mapped-asm))
 (check-pred srcloc? (source-resolve-loc (code-position-src mapped-asm)))
 
+;; vasm 会替换 i-asm 对象；per-instruction home 表必须跟着新对象走。
+(define asm-homes (bir-code-instr-homes code))
+(when asm-homes
+  (for* ([b (in-list (bir-code-blocks code))]
+         [i (in-list (bir-block-instrs b))]
+         #:when (i-asm? i))
+    (check-true (hash-has-key? asm-homes i))))
+
 (printf "machine-test: ok\n")

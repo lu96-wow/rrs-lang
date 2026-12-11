@@ -129,7 +129,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
   ```
 - 插入只发生在模块展开期；provider 先写入，dependent 后查询。link 之后可冻结为只读。
 - **规范身份仍是 `label-chain`，不是 hash**：hash 只是查询加速器。`type`/`module-symbol` 里不存 hash；`layout` 也不序列化 hash。
-- **不得遍历 hash 生成输出**：嵌套 hash 的迭代顺序不确定。`provide`/`require`/link/`.map` 的顺序一律来自声明顺序、module 拓扑序或显式排序；hash 只做 lookup（**S10/L3**）。
+- **不得遍历 hash 生成输出**：嵌套 hash 的迭代顺序不确定。`provide`/`require`/link/调试 listing 的顺序一律来自声明顺序、module 拓扑序或显式排序；hash 只做 lookup（**S10/L3**）。
 - `label-index` 只索引非空 label chain；结构类型（`labels = ()`）按结构相等，不进 hash。
 - `label-index` 可从 module 声明重建；不进入纯数据契约。
 
@@ -183,7 +183,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 | procedure | `params` / `result` 相等（`rt`）；`scheme` 动态签名统一 |
 | macro | `phase` 相等 |
 
-**纯数据序列化**（用于 `layout`、`.map`、测试）：
+**纯数据形式**（用于 `layout`、调试 listing、测试）：
 
 ```scheme
 type-datum := (type <labels> <kind> <size> <align> <gc> <info-datum>)
@@ -523,7 +523,7 @@ read all modules
 
 - syscall 接口、启动顺序、特权核（`T3 §3`–`§5`）；
 - `define-struct` 的具体导出糖（`struct-out`）与 T1 的语言细节；
-- 具体链接器符号表格式、`.map` 文件格式（实现自由度，遵守 `11 §4.4` 纯数据）。
+- 具体链接器符号表格式、调试 listing 的 s-expression 形式（实现自由度，遵守 `11 §4.4` 纯数据）。
 
 ---
 

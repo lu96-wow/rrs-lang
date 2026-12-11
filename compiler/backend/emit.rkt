@@ -87,9 +87,21 @@
 ;; #f 表示所有槽按内存处理。
 (define current-slot-regs (make-parameter #f))
 
-(define (slot-home s)
+;; 当前 BIR 指令处的 home 表；#f 回退到 current-slot-regs。
+;; 表里 slot -> #f 表示该 interval 走帧槽。
+(define current-instr-homes (make-parameter #f))
+
+(define (slot-global-home s)
   (define regs (current-slot-regs))
   (and regs (hash-ref regs s #f)))
+
+(define (slot-home-in homes s)
+  (if homes
+      (hash-ref homes s #f)
+      (slot-global-home s)))
+
+(define (slot-home s)
+  (slot-home-in (current-instr-homes) s))
 
 (define (load-mnemonic t)
   (cond
@@ -584,12 +596,20 @@
     (define val-prologue
       (append* (for/list ([s (in-list val-slots)])
                  (append (li-or-addi 't0 UNDEFINED) (slot-store s 't0)))))
-    ;; 参数槽如果分配了 home 寄存器，入口从帧槽装入。
+    ;; 参数槽只在入口处 home 仍生效时从帧槽装入。
+    (define entry-homes
+      (let ([instr-homes (bir-code-instr-homes c)])
+        (and instr-homes
+             (let* ([b (and (pair? (bir-code-blocks c)) (car (bir-code-blocks c)))]
+                    [is (and b (bir-block-instrs b))]
+                    [t (and b (bir-block-term b))])
+               (or (and (pair? is) (hash-ref instr-homes (car is) #f))
+                   (and t (hash-ref instr-homes t #f)))))))
     (define param-prologue
       (append*
        (for/list ([off (in-list (frame-layout-param-slots layout))])
          (define s (findf (lambda (sl) (= (slot-off sl) off)) all-slots))
-         (define p (and s (slot-home s)))
+         (define p (and s (slot-home-in entry-homes s)))
          (if p (slot-load-mem p s) '()))))
     (define prologue (append val-prologue param-prologue))
     (define offset
@@ -606,13 +626,14 @@
                 marks-rev))
     (for ([i (in-list (bir-code-instrs c))] [ordinal (in-naturals)])
       (define-values (ins lines)
-        (if (i-asm? i)
-            (emit-asm-lines i)
-            (let ([ins (emit-bir i size by-global by-sym desc-of label-chain image has-image?)])
-              (values ins
-                      (native-lines
-                       (for/list ([x (in-list ins)])
-                         (cons x (i-src i))))))))
+        (parameterize ([current-instr-homes (bir-code-home-map-at c i)])
+          (if (i-asm? i)
+              (emit-asm-lines i)
+              (let ([ins (emit-bir i size by-global by-sym desc-of label-chain image has-image?)])
+                (values ins
+                        (native-lines
+                         (for/list ([x (in-list ins)])
+                           (cons x (i-src i)))))))))
       (set! body-rev (append body-rev ins))
       (define src (i-src i))
       (set! marks-rev
@@ -696,11 +717,11 @@
     [(i-asm? i) (emit-asm i)]
     [(i-spill? i)
      (define s (i-spill-slot i))
-     (define p (slot-home s))
+     (define p (slot-global-home s))
      (if p (slot-store-mem s p) '())]
     [(i-reload? i)
      (define s (i-reload-slot i))
-     (define p (slot-home s))
+     (define p (slot-global-home s))
      (if p (slot-load-mem p s) '())]
     [else (errorf "cannot emit: ~a" i)]))
 

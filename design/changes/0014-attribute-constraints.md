@@ -3,7 +3,7 @@
 - **状态**：已接受
 - **日期**：2026-12-10
 - **修改**：`stable/07-rt-lang.md`、`stable/08-pipeline.md`、`stable/12-modules.md`
-- **关联**：`07 §2`、`08 §3`、`T5 §6`、`notes/rt-syntax-ast-reference.md` 第 18/19 条
+- **关联**：`07 §2`、`08 §3`、`T5 §6`、`notes/archive/rt-syntax-ast-reference.md` 第 18/19 条
 
 ## 决定
 

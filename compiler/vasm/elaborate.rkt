@@ -33,19 +33,33 @@
                           #:normalize-preg normalize)
   (define c* (coalesce-asm-regs c #:normalize-preg normalize))
   (define layout (bir-code-layout c*))
+  ;; instr-homes 以指令对象为 key；i-asm 会被替换成新的对象，
+  ;; 这里把 home 表复制并同步到新 i-asm 上。
+  (define old-homes (bir-code-instr-homes c*))
+  (define homes
+    (and old-homes
+         (let ([h (make-hasheq)])
+           (for ([(k v) (in-hash old-homes)]) (hash-set! h k v))
+           h)))
   (struct-copy bir-code c*
+               [instr-homes homes]
                [blocks
                 (for/list ([b (in-list (bir-code-blocks c*))])
                   (struct-copy bir-block b
                                [instrs
                                 (for/list ([i (in-list (bir-block-instrs b))]
                                            [idx (in-naturals)])
-                                  (elaborate-instr i layout
-                                                   #:region-id (list (bir-block-label b) idx)
-                                                   #:effects effect-fn
-                                                   #:native native-fn
-                                                   #:physical-register? physical-register?
-                                                   #:normalize-preg normalize))]))]))
+                                  (define i*
+                                    (elaborate-instr i layout
+                                                     #:region-id (list (bir-block-label b) idx)
+                                                     #:effects effect-fn
+                                                     #:native native-fn
+                                                     #:physical-register? physical-register?
+                                                     #:normalize-preg normalize))
+                                  (when (and homes (i-asm? i) (i-asm? i*))
+                                    (define h (hash-ref old-homes i #f))
+                                    (when h (hash-set! homes i* h)))
+                                  i*)]))]))
 
 ;; ---------------------------------------------------------------------------
 ;; coalesce：out/inout 的 BIR home 变成 region 级 fixed
@@ -55,11 +69,25 @@
   (cond
     [(not slot-regs) c]
     [else
+     ;; coalesce 会替换 i-asm 对象；同步复制 instr-homes。
+     (define old-homes (bir-code-instr-homes c))
+     (define homes
+       (and old-homes
+            (let ([h (make-hasheq)])
+              (for ([(k v) (in-hash old-homes)]) (hash-set! h k v))
+              h)))
      (struct-copy bir-code c
-                  [blocks (for/list ([b (in-list (bir-code-blocks c))])
-                            (struct-copy bir-block b
-                                         [instrs (for/list ([i (in-list (bir-block-instrs b))])
-                                                   (coalesce-instr i slot-regs normalize))]))])]))
+                  [instr-homes homes]
+                  [blocks
+                   (for/list ([b (in-list (bir-code-blocks c))])
+                     (struct-copy bir-block b
+                                  [instrs
+                                   (for/list ([i (in-list (bir-block-instrs b))])
+                                     (define i* (coalesce-instr c i normalize))
+                                     (when (and homes (i-asm? i) (i-asm? i*))
+                                       (define h (hash-ref old-homes i #f))
+                                       (when h (hash-set! homes i* h)))
+                                     i*)]))])]))
 
 (define (fixed-reg-names instrs)
   (for/fold ([h (make-hash)]) ([ins (in-list instrs)])
@@ -67,7 +95,7 @@
       [(list 'fixed-reg v _preg) (hash-set! h v #t) h]
       [_ h])))
 
-(define (coalesce-instr i slot-regs normalize)
+(define (coalesce-instr c i normalize)
   (cond
     [(not (i-asm? i)) i]
     [else
@@ -81,9 +109,11 @@
      (define adds
        (for/list ([bind (in-list (i-asm-bind i))])
          (match-define (list v mode source _type) bind)
+         ;; 只有该 asm 指令处 home 仍生效时才 coalesce；局部 spill 的
+         ;; memory interval 必须保留边界 load/store。
          (define preg (and (memq mode '(out inout))
                            (slot? source)
-                           (hash-ref slot-regs source #f)))
+                           (bir-code-home-at c i source)))
          (and preg
               (not (hash-has-key? existing v))
               (not (hash-has-key? used-pregs preg))

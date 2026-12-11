@@ -38,8 +38,12 @@ BIR block × 指令顺序
   -> CFG liveness
   -> live intervals
   -> interval 干涉图
-  -> slot-regs 着色 / spill
+  -> slot-regs 着色 / 局部 spill
 ```
+
+`slot-regs` 以一个 live interval 为分配单位：同一个槽仍只选一个 home 寄存器；
+未着色的 interval 留在帧槽，并在 home/memory 边界插入 `i-spill` / `i-reload`。
+每条指令处 home 是否生效由 `bir-code.instr-homes` 表示。
 
 `i-asm` 在 machine 视图中是一个位置；asm 内部由 `asm-region` 做 region 局部 liveness/着色。
 
@@ -202,7 +206,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 - `…path` 表示把模块 path 的各级**拍平**进同一个 chain：`(app start)` 的模块里的 `main` 的 `code-desc` 是 `(app start main desc)`。label chain 不能嵌套（`riscv-compiler` 的 `chain := (name ...)`）。
 
 - 数据项只用 `(label …)` / `(value w expr)` / `(bytes …)` / `(fill …)` / `(pad …)` / `(align …)` / `(reserve n)`（`reserve` 只在 hole 段）。
-- `code-desc.name` 在 v1 写 0；调试名走 `.map`，不进镜像字节。
+- `code-desc.name` 在 v1 写 0；调试名走 s-expression listing，不进镜像字节。
 
 ### 6.3 描述符的 v1 编码
 

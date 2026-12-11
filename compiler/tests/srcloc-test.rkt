@@ -34,6 +34,9 @@
          (set! a (f a)))
        (asm (bind ((temp t (s64))))
             (effects)
+            ;; 固定一个槽 home 候选寄存器，强制 a 在 asm 前后 spill/reload，
+            ;; 用来检查 RA 生成的指令也带 derived source。
+            (fixed-reg t s0)
             (li t 1)
             (add t t t))
        (set! g a)

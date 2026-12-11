@@ -1,17 +1,6 @@
-# compiler/ — 0019 three-stream front-end
+# compiler/
 
-Clean rebuild of the front end described in
-`design/changes/0019-three-stream-frontend.md`.
-
-The previous implementation is archived in git:
-
-```
-git show archive/pre-three-stream:compiler/api.rkt
-```
-
-`compiler/` is intentionally independent of the archived compiler.  Do not add a `profile`
-callback that lets the common expander call a language parser/type checker.
-The boundary is data:
+RISC-V 编译器当前实现。前端是 0019 三流前端：
 
 ```text
 read
@@ -20,129 +9,73 @@ read
        -> interface-stream
        -> protocol-stream
   -> scheme / rt / asm / layout consumers
+  -> BIR
+  -> machine view
+  -> vasm / asm-region
+  -> backend
+  -> flat image
 ```
 
-## Current state
+`compiler/` 不依赖旧的 `archive/pre-three-stream` 实现。
 
-Implemented:
+## 目录
 
-- `common/`: copied from the historical snapshot; language-neutral scope,
-  syntax, key, type, module-symbol, hash/graph helpers.
-- `common/source.rkt`: source provenance (`loc` / `origin` / `parent`),
-  carried by core-expr, flow, BIR, machine, and code positions.
-- `common/check-type.rkt`: check-time core projection and equality.  Front-end
-  types (`addr`, struct labels, lambda signatures) remain distinct; `addr` and
-  `b64` share the same bnum check core.
-- `syntax/reader.rkt`: copied; text -> syntax.
-- `syntax/phase1-env.rkt`, `syntax/eval.rkt`, `syntax/prim.rkt`,
-  `syntax/syntax-pattern.rkt`, `syntax/syntax-rules.rkt`,
-  `syntax/syntax-case.rkt`: copied; phase-1 macro language.
-- `syntax/env.rkt`: new language-neutral phase-0 environment.  Phase 0 only
-  knows the module protocol and `define-syntax`; phase 1 keeps the Scheme-like
-  macro language.
-- `syntax/prelude.rkt`: phase-0 installation is restricted to
-  `define-syntax` / `define-syntax/override`; language sugar stays out of the
-  common expander.
-- `syntax/expand.rkt`: new generic macro expander.  It expands macros in
-  arbitrary s-expression positions, handles module protocol, and leaves all
-  language forms untouched.
-- `modules/interface.rkt`: macro exports, provide-spec resolution,
-  `module-interface`.
-- `modules/require-spec.rkt`: require-spec parsing, macro-space resolution,
-  `require-spec-may-import-macro?`.
-- `modules/protocol.rkt`: explicit `link-protocol` / `protocol-entry`
-  aggregation.
-- `driver/expand-program.rkt`: expand-driven module graph, on-demand provider
-  expansion, macro import installation, macro-cycle detection, deterministic
-  expansion order.
-- `tests/generic-expand-test.rkt`, `tests/expand-program-test.rkt`: first
-  vertical slices.
-- `lang/rt/declare.rkt`: first language consumer slice.  It consumes the
-  syntax stream, collects rt declarations, parses type expressions, and
-  creates module-level bindings.
-- `lang/rt/provide.rkt`: rt value/type export resolution.
-- `lang/rt/scope.rkt`: rt local binder scopes (`define-fun` formals, `let`,
-  block-local `define-var`, `lambda`).
-- `lang/rt/parse.rkt`: rt body parser (core forms, field/index, get-addr,
-  load/store, conversions, lambda-ptr, layout-addr, asm).
-- `lang/rt/prelude.rkt`: rt prelude macro data (`cond`), installed by `lang`
-  through the common expander's prelude-scope mechanism.
-- `lang/rt/typecheck.rkt`: rt typechecker slice.
-- `lang/rt/optimize.rkt`: constant folding after typecheck (pure primitives,
-  `sizeof` family); constant `cond`/`if` tests are eliminated before BIR.
-- `lang/rt/flow.rkt` / `core-cfg.rkt`: flow blocks, reachability, definite
-  assignment, full-path return and tail-shape checks.
-- `bir/`: BIR lower/verify/CFG/slot-regs copied from the historical snapshot,
-  re-pointed at `compiler/lang/rt`.
-- `machine/`: BIR -> flat positions, CFG liveness and live intervals; BIR slot
-  allocation uses machine intervals.
-- `asm-region/`: per-asm region local validation/liveness/colouring; `vasm/`
-  connects each `i-asm` to it and rewrites vregs to physical registers.
-- `vasm/`, `layout/`, `backend/`: BIR slot allocation, asm elaboration and
-  flat-image generation are exercised by `rt-vasm-test`, `rt-asm-ext-test`,
-  `machine-test` and `image-test`.
-- `driver/image.rkt`: first full-image driver.  It consumes
-  `program-analysis`, lowers/allocates/elaborates BIR, handles `layout-bind`
-  pinned globals, includes asm text sections, collects and measures sections,
-  elaborates the expanded layout module, resolves `(entry …)`, and emits a flat
-  image.
-- `driver/program.rkt`: file-level entry with runtime auto-linking
-  (`rt.mem`, `rt`, optional `alloc`, optional `rt.boot`).  `examples/rt/app.rt`
-  compiles through the new front end and runs in QEMU.
-- `driver/cli-rt.rkt`: rt CLI (`-o`, `--qemu`).
-- Full rt example audit: all single-module `examples/rt/*.rt` compile and run
-  under QEMU with the expected serial output; `app.rt` and `uart-bind.rt`
-  multi-module programs also run.  Only `scheme` consumer parity is still
-  missing.
-- `lang/asm/`: asm module consumer (labels + historical instruction subset).
-- `driver/analyze-program.rkt`: fills value/type exports into interfaces,
-  annotates rt bodies, parses/typechecks rt, computes runtime order, checks
-  `layout-bind` / `bind-rt-entry` targets, and detects runtime value/type
-  cycles.
+```text
+common/     syntax / scope / type / key / module-symbol / BIR / source
+syntax/     reader + 通用宏展开器 + phase-1
+modules/    interface / require-spec / protocol
+driver/     expand-program / analyze-program / image / CLI
+lang/
+  rt/       rt consumer：declare / scope / parse / typecheck / flow / optimize
+  asm/      asm module consumer
+  layout/   layout consumer（待迁移）
+  scheme/   scheme consumer（待迁移）
+bir/        lower / verify / CFG / slot-regs
+machine/    BIR -> 扁平 SlotIndex / CFG liveness / live interval
+vasm/       i-asm -> asm-region 接入
+asm-region/ 内嵌 asm 的 region 局部校验/分配
+layout/     region / place / symbol / link
+backend/    section / measure / emit / source marks
+tests/      测试入口
+```
 
-Not implemented yet:
+## 当前状态
 
-- runtime value/type graph: language consumers must resolve actual value/type
-  imports and order declaration/typecheck/init.
-- `lang/scheme`, `lang/asm`, `lang/layout`: consumers of the three streams;
-  binder scopes; language declaration/parse/typecheck.
-- scheme consumer.
-- full asm instruction set (branch/load/store).
-- deeper runtime/layout-bind procedure support.
-- `lang/rt`: field/index/asm/lambda-ptr parsing.
-- `layout` / `link` / backend integration.
+- 通用展开器、模块协议、三路数据；
+- `rt` declaration / bind / parse / typecheck / optimize / flow / BIR；
+- BIR 槽分配：CFG liveness（upward-exposed use、逐指令反向活跃集）、live interval、图着色、局部 interval spill、call/asm clobber spill；
+- 物理寄存器分区集中在 `common/registers.rkt`（槽 home / asm-region / emitter scratch / 固定角色）；
+- 内嵌 asm：region 局部 vreg、fixed 约束、A 扩展 / Zicsr / effects 校验；
+- layout / link / asm section / flat image / QEMU 样例；
+- source provenance：core-expr、flow、BIR、machine、`code-position`、native asm listing；
+- runtime 自动链接：`rt.mem`、`rt`、按需 `alloc`、`rt.boot`。
 
-## Run
+## 未完成
 
-`compiler/tests/run.rkt` precompiles the selected tests with `raco make`, then
-runs every test in its own process with a bounded worker pool.  Each test has a
-hard 30s wall-clock limit; the runner kills the process group on timeout.  Test
-categories live in `compiler/tests/manifest.rkt`.
+- `scheme` consumer（parse/static）；
+- 独立 `asm` module 的完整指令集与 source mapping；
+- 向量 V；
+- address → source 查询和稳定输出入口。
+
+## 跑
 
 ```sh
-# all tests: precompile + run in parallel
+# 全部测试（manifest 分类，raco make 预编译，多进程）
 racket compiler/tests/run.rkt
-
-# inspect / focus the classification
 racket compiler/tests/run.rkt --list
-racket compiler/tests/run.rkt -c syntax,rt          # categories
-racket compiler/tests/run.rkt -j 4 rt-cond image    # individual tests
-racket compiler/tests/run.rkt --no-compile -v       # assume compiled, show output
+racket compiler/tests/run.rkt -c ir,backend -j 4
+racket compiler/tests/run.rkt -j 4 rt-cond image machine srcloc
 
-# compile + run in QEMU
+# 编译 + QEMU
 racket compiler/driver/cli-rt.rkt -o /tmp/app.bin \
   examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
 timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/app.bin
 ```
 
-## Rules
+## 规则
 
-1. The phase-0 expander must not require `scheme/`, `rt/`, `asm/`, or
-   `layout/`.
-2. `syntax-stream` contains no macro calls and no module protocol forms.
-3. Language binders are scoped by the language declaration pass, not by the
-   common expander.
-4. `require` / `provide` may be macro-generated.  The module dependency graph
-   is discovered during expansion; a static pre-scan is only an optimization
-   for literal `require`.
-5. Macro and runtime dependency graphs are separate.
+1. phase-0 展开器不得 require `scheme/`、`rt/`、`asm/` 或 `layout/`。
+2. `syntax-stream` 不含宏调用和模块协议形式。
+3. 语言 binder 由语言声明阶段建立，不由通用展开器建立。
+4. `require` / `provide` 可由宏生成；宏图与运行期图分开。
+5. 跨层只传纯数据或“记录 + s-expression 形式”，不传闭包/AST/编译期对象。

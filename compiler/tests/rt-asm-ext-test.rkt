@@ -163,6 +163,15 @@
 (check-true (bytes? (image-result-image r)))
 (check-true (> (bytes-length (image-result-image r)) 0))
 
+;; coalesce / vasm 会替换 i-asm 对象；instr-homes 必须同步到最终对象。
+(for* ([c (in-list (bir-module-codes (image-result-bir r)))]
+       [b (in-list (bir-code-blocks c))]
+       [i (in-list (bir-block-instrs b))]
+       #:when (i-asm? i))
+  (define homes (bir-code-instr-homes c))
+  (when homes
+    (check-true (hash-has-key? homes i))))
+
 ;; ---------------------------------------------------------------------------
 ;; BIR 槽命中 asm fixed clobber：在 asm 前后插入 spill/reload
 

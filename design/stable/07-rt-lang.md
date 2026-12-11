@@ -295,7 +295,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 - asm **不提供 `la`**：取地址用 rt 的 `get-addr`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
 - asm 属于一个 BIR 基本块；解析器只解析 `bind` / `effects`，指令保持原样，不为指令做地址/名字解析。
 - `in` / `out` 是**操作数约束**，不是 asm 的局部变量：rt 变量与 vreg 可以复用同一个物理寄存器；asm 是所在基本块的一部分，不是单独的作用域。
-- 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7/t4/t5`，跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 region vreg 固定到同一寄存器，边界 load/store 可省略。asm 的 fixed/clobber 不再整函数禁用 home，而是在 live 槽命中 clobber 时于 asm 前后 spill/reload。未着色/`value`/聚合/取址槽仍走帧内 load/store。
+- 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7`（`t0–t6`/`a0` 是 backend scratch，`s7–s11` 是固定角色），跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 region vreg 固定到同一寄存器，边界 load/store 可省略。asm 的 fixed/clobber 不再整函数禁用 home，而是在 live 槽命中 clobber 时于 asm 前后 spill/reload。未着色/`value`/聚合/取址槽仍走帧内 load/store。
 - `temp` 没有 rt 绑定，类型必须显式写成 `(temp asm-var (τ))`。
 - `load`/`store` 的 `size ∈ {1,2,4,8}`，必须与类型匹配。
 - vreg 是 **region 级**身份：一个 `(asm ...)` 是一个独立作用域；不同 asm 块不共享 vreg、temp、fixed 或颜色保留。

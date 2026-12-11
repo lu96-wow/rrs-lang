@@ -340,7 +340,7 @@ layout-datum :=
   - `symbol`：region 自动符号、placement 自动符号、显式 `symbol`、`layout-bind` 推断符号；各自按创建顺序；
   - `bind`：module 拓扑序，再按 `layout-bind` 源码顺序。
 - `layout->datum` / `datum->layout` 必须往返一致；`layout=?` 比较纯数据。
-- 可写出 `.map` 调试文件；该文件不是运行期对象，也不参与链接。
+- 可写出 s-expression 调试 listing；该 listing 不是运行期对象，也不参与链接。
 
 例子：
 

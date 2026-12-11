@@ -18,7 +18,8 @@
          (all-from-out "bir.rkt")
          (all-from-out "module-form.rkt")
          (all-from-out "hash.rkt")
-         (all-from-out "graph.rkt"))
+         (all-from-out "graph.rkt")
+         (all-from-out "registers.rkt"))
 
 (require "module-form.rkt"
          "syntax.rkt"
@@ -31,4 +32,5 @@
          "frame.rkt"
          "bir.rkt"
          "hash.rkt"
-         "graph.rkt")
+         "graph.rkt"
+         "registers.rkt")

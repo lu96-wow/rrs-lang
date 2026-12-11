@@ -23,7 +23,8 @@
  (struct-out i-trap) (struct-out i-asm)
  (struct-out asm-instr)
  (struct-out i-spill) (struct-out i-reload)
- bir-code? i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-call-ptr? i-tailcall? i-tailcall-ptr?
+ bir-code? bir-code-home-map-at bir-code-home-at
+ i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-call-ptr? i-tailcall? i-tailcall-ptr?
  i-trap? i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
  i-alloc? i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id
  i-src)
@@ -38,8 +39,11 @@
 ;; blocks = (listof bir-block)，entry 是入口 block label。
 ;; term 为 i-jump / i-brz / i-brnz / i-ret / i-tailcall / i-trap，或 #f（fallthrough）。
 ;; regs = hash slot -> preg，或 #f：槽的寄存器 home（BIR 级槽分配）。
+;; instr-homes = hash (eq?) BIR instr/term -> hash slot -> preg | #f，或 #f：
+;;   该指令处 home 是否生效；#f 表示槽在这一段走帧槽。
+;;   map 覆盖 regs 里的所有 home 槽，缺失的指令/槽回退到 regs。
 ;; src = 函数定义来源（prologue / label 的 synthetic parent）。
-(struct bir-code (label sym params ret layout entry blocks regs src) #:transparent)
+(struct bir-code (label sym params ret layout entry blocks regs instr-homes src) #:transparent)
 (struct bir-block (label instrs term src) #:transparent)
 
 ;; 兼容层：backend/测试仍可把 blocks 展平成带 label 的指令列。
@@ -52,6 +56,18 @@
              (if (bir-block-term b) (list (bir-block-term b)) '())))))
 
 (struct bir-module (path globals codes) #:transparent)
+
+;; 当前指令处的 home 表；没有表则回退到 regs。
+(define (bir-code-home-map-at c i)
+  (and (bir-code-instr-homes c)
+       (hash-ref (bir-code-instr-homes c) i #f)))
+
+;; 当前指令处的 slot home；#f = 该区间走帧槽。
+(define (bir-code-home-at c i s)
+  (define h (bir-code-home-map-at c i))
+  (if h
+      (hash-ref h s #f)
+      (hash-ref (bir-code-regs c) s #f)))
 
 ;; 指令（src : source | #f，见 design/notes/srcloc-mapping.md）
 ;; i-mov / i-norm / i-store / i-global-set 已经有名为 src 的操作数；

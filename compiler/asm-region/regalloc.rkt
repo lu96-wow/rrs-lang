@@ -18,8 +18,7 @@
          "model.rkt"
          "analysis.rkt")
 
-(define default-available-registers
-  '(x5 x6 x7 x10 x18 x19 x20 x21 x22 x28))
+(define default-available-registers asm-region-registers)
 
 (struct ar-allocation (id colors fixed forbidden instrs effects binds)
   #:transparent)
