@@ -11,7 +11,7 @@
 ;;   - 自动符号：r/r-end/r-size/r-align、m/s…、x/x-end/x-size/x-align
 ;;   - `#:pre-place`：driver 用来放 boot 段（(d boot) text/bss）
 ;;
-;; sizes : hash (list module-path kind) -> 字节数（由 backend/emit 的 measure 提供）
+;; sizes : hash (list module-path kind) -> 字节数（由 backend/sections 的 measure 提供）
 
 (provide (struct-out region)
          (struct-out section)

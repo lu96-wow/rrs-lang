@@ -1,3 +1,9 @@
+> **后端分配现状（重要）**：默认且唯一 backend 是 MIR（见 `notes/mir.md`）。
+> 本文下方关于 `liveness/`、`regalloc/slot`、`asm-region/allocate`、
+> `slot-allocation`、`instr-homes`、`i-spill`、`i-reload` 的图与表是**历史记录**，
+> 对应实现已删除。当前路径是：
+> `BIR -> mir/select -> barrier -> ABI -> MIR liveness/RA/spill -> finalize -> mir/emit -> mir/sections`。
+
 # 15 · 架构重整：功能域、主干数据流与 scheme 接入
 
 > 本文把当前实现固定成 **8 个功能域 + 支撑层**，给出主干图和每个域的局部设计图，
@@ -23,7 +29,7 @@
 | F4 | 类型检查 | unify/join/ivar/字面量收口；不含语言 AST | `typecheck/` |
 | F5 | 核心语法 | core-expr、flow、BIR、machine IR、verify | `lang/*/core-expr`、`core/` |
 | F6 | 活跃性分析 | machine view → use/def → CFG liveness → live interval | `liveness/` |
-| F7 | 图着色 | alloc-node → 干涉图 → 贪心着色 → slot home / spill | `regalloc/` |
+| F7 | 图着色 | alloc-node → 干涉图 → 贪心着色 → spawn home / spill；默认路径是 MIR vreg（legacy 仍有 slot home） | `regalloc/`、`mir/` |
 | F8 | 后端 | machine-module → section/measure → link → encode → image | `backend/` |
 
 支撑层：
@@ -164,7 +170,7 @@
 | **F4 typecheck** | unify/join、ivar 收口、期望类型、literal 范围 | check-core + ivar → 收口结论 | 语言 AST、节点遍历、BIR、分配 | `typecheck/engine.rkt` |
 | **F5 core syntax** | core-expr 生命周期、BIR、machine IR、frame/slot、BIR CFG、verify | 语言 flow/core-expr → BIR → 校验 | reader/宏/类型规则/着色 | `lang/*/core-expr`、`core/*` |
 | **F6 liveness** | machine view、use/def/clobber、CFG liveness、live interval、干涉关系 | BIR/asm events → live 集/interval | 选颜色、spill、发射 | `liveness/*` |
-| **F7 graph coloring** | alloc-node、干涉图、degree order、greedy、home、spill 边界 | 节点 + 候选 + 分区 → `slot-allocation` / asm plan | asm 语法、section、编码 | `regalloc/*`、`asm-region/allocate` |
+| **F7 graph coloring** | alloc-node、干涉图、degree order、greedy、vreg home、spill 改写；legacy 保留 slot home | MIR vreg + 候选 + 分区 → final MIR locations（legacy → `slot-allocation`） | asm 语法、section、编码 | `mir/allocate`、`regalloc/*`；legacy: `asm-region/allocate` |
 | **F8 backend** | effects、section/measure、BIR→native、image、source map | machine-module + layout → 字节/镜像 | 前端、类型、liveness、着色 | `backend/*` |
 | **lang consumer** | 语言 core-expr、binders、parse、语言规则、lower | syntax-stream → BIR | liveness/regalloc/backend | `lang/rt/*`，目标 `lang/scheme/*` |
 | **layout** | region/section/symbol/place/link、layout datum | layout-form + sizes → `layout` | 运行期 code/data、BIR | `layout/*` |
@@ -551,6 +557,7 @@ colors
   │
   ├─ BIR：choose-slot-homes → range-states → build-instr-homes
   │         insert-local-spills / insert-clobber-spills
+  │         rebuild-instr-homes
   │
   └─ asm：asm-region/allocate → asm-colors / asm-plans
   ▼
@@ -565,6 +572,13 @@ slot-allocation { regs, instr-homes } + machine-code
 | asm vreg | 身份只在 region 内；跨 region 的值走 rt 槽 |
 | 确定性 | 相同输入 ⇒ 相同着色（E2/S10） |
 | 不负责 | liveness、asm 语法、section、编码 |
+| spill 后 | `i-spill`/`i-reload` 写进 BIR 后必须重建 `instr-homes`；不能继续用插入前的 home 表 |
+
+**SP1–SP6**：每个最终指令（含插入的 spill/reload）都有位置敏感 home；
+`i-spill` 的 map 是 spill 前状态，`i-reload` 的 map 是恢复后状态；
+call/asm 之后被 clobber 的 home 在 reload 前不得作为有效 home；
+block 入口状态来自第一条原始指令或全局 `regs`。
+细节与回归测试见 `notes/regalloc-spill-home.md`。
 
 `regalloc` 与 `asm-region` 的分工：
 

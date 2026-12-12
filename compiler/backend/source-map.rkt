@@ -11,7 +11,8 @@
 (require racket/list
          racket/match
          "../core/api.rkt"
-         "emit.rkt"
+         "../mir/mir.rkt"
+         "native.rkt"
          "sections.rkt"
          "image.rkt")
 
@@ -52,8 +53,15 @@
                        (- addr section-addr)
                        (- addr base)
                        src))
-      ;; 兼容旧 key：只有真实 BIR 指令（prologue mark 的 instr = #f）。
-      (when instr (hash-set! out (list code instr) pos))))
+      ;; key 统一为 BIR 指令：MIR 指令用 origin；prologue/spill 等 #f 跳过。
+      ;; 同一个 BIR 指令展开成多条 MIR 时保留第一条地址。
+      (define key-instr
+        (if (mir-instr? instr)
+            (mir-instr-origin instr)
+            instr))
+      (when key-instr
+        (unless (hash-has-key? out (list code key-instr))
+          (hash-set! out (list code key-instr) pos)))))
   out)
 
 ;; 全部位置，按 section 顺序 + 指令顺序（确定性；SRC8）。

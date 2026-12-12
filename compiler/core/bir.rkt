@@ -23,12 +23,11 @@
  (struct-out i-global-get) (struct-out i-global-set)
  (struct-out i-asm)
  (struct-out asm-instr)
- (struct-out i-spill) (struct-out i-reload)
  bir-code?
  i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-tailcall?
  i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
  i-copy-at? i-zero?
- i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id
+ i-global-get? i-global-set? i-asm? i-label-id
  i-src)
 
 
@@ -42,8 +41,7 @@
 ;; term 为 i-jump / i-brz / i-brnz / i-ret / i-tailcall，或 #f（fallthrough）。
 ;; src = 函数定义来源（prologue / label 的 synthetic parent）。
 ;;
-;; BIR 不携带寄存器分配状态：regs / instr-homes / asm-colors / asm-plans
-;; 由分配阶段产生，放在 core/machine.rkt 的 slot-allocation / machine-code 中。
+;; BIR 不携带寄存器分配状态；MIR 分配结果直接写在 final MIR 操作数里。
 (struct bir-code (label sym params ret layout entry blocks src) #:transparent)
 (struct bir-block (label instrs term src) #:transparent)
 
@@ -87,15 +85,13 @@
 (struct i-global-get (dst label src) #:transparent)
 (struct i-global-set (label src osrc) #:transparent)
 ;; asm region 里的一条 raw/native 指令及其来源。
-;; parse 时创建；asm-region/lower 把 raw datum 展开成 native 时，每条 native 继承该
+;; parse 时创建；mir/select 把 raw datum 降成 MIR 时，每条 raw 指令保留该
 ;; raw 指令的 src。
 (struct asm-instr (datum src) #:transparent)
 
 (struct i-asm (bind effects instrs src) #:transparent)
 ;; 全函数寄存器分配插入：把 home 寄存器溢出到帧槽 / 从帧槽恢复。
 ;; 不改变语言语义，只影响 backend 发射。
-(struct i-spill (slot src) #:transparent)
-(struct i-reload (slot src) #:transparent)
 
 ;; 通用来源访问器：source | #f。
 (define (i-src i)
@@ -121,6 +117,4 @@
     [(i-global-get? i) (i-global-get-src i)]
     [(i-global-set? i) (i-global-set-osrc i)]
     [(i-asm? i) (i-asm-src i)]
-    [(i-spill? i) (i-spill-src i)]
-    [(i-reload? i) (i-reload-src i)]
     [else #f]))

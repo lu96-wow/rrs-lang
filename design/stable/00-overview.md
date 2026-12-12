@@ -17,12 +17,13 @@
 | text | — | `frontend/reader` | 读入后不再直接读文本 |
 | syntax | reader / expander | expander / `lang/rt/parse` | **scope 在 parse 后消失** |
 | core-expr | `lang/rt/parse` | typecheck / optimize / flow | **语法在 lower 后消失** |
-| BIR | `lang/rt/lower` | verify / liveness / regalloc / backend | 分配状态独立于 BIR |
-| native | `backend/emit` | `riscv-compiler` link/encode | 地址在 layout link 后确定 |
+| BIR | `lang/rt/lower` | verify / mir/select | 语言语法消失 |
+| MIR | `mir/select` + `mir/allocate` | `mir/emit` / source map | 最终位置在 MIR 操作数里 |
+| native | `mir/emit` | `riscv-compiler` link/encode | 地址在 layout link 后确定 |
 | image | `backend/image` | 宿主 / QEMU | 无运行期重定位 |
 
-配套的纯数据：`program-expansion`（frontend）、`layout`（layout 层）、`slot-allocation` /
-`machine-module`（分配后）。层间只传纯数据或可序列化记录，不传闭包/AST/分配中间态。
+配套的纯数据：`program-expansion`（frontend）、`layout`（layout 层）、`mir-module`
+（分配后）。层间只传纯数据或可序列化记录，不传闭包/AST/分配中间态。
 
 ### 1.2 主流程
 
@@ -47,8 +48,9 @@ driver/compile-image
   layout module + entry + bind-rt-entry + layout-bind requests
     → lang/rt/lower（BIR）
     → core/verify
-    → asm-region/prepare → asm-region/allocate → asm-region/lower
-    → backend/sections（collect + measure）
+    → asm-region/prepare
+    → mir/select → barrier → ABI → MIR liveness/RA/spill → finalize
+    → mir/emit → mir/sections（collect + measure）
     → layout/elaborate → layout/link
     → backend/image（build → flat image）
     → backend/source-map（code-map / positions / asm listing）
@@ -63,9 +65,9 @@ driver/compile-image
 | lower | `lang/rt/lower` | checked rt module + pinned → `bir-module` |
 | 验证 | `core/verify` | BIR → 校验后的 BIR |
 | asm 准备 | `asm-region/prepare` + `validate` | BIR 中的 `i-asm` → checked region |
-| 分配 | `asm-region/allocate` + `liveness` + `regalloc` | BIR + asm → `allocated-module` |
-| asm lower | `asm-region/lower` + `spill-plan` | allocated → `machine-module` |
-| 成段/度量 | `backend/sections` + `backend/emit` | machine-module → `b-section` + sizes |
+| 选择/分配 | `mir/select` + `mir/allocate` + `regalloc` | BIR + asm → final MIR |
+| 发射 | `mir/emit` | final MIR → native + marks |
+| 成段/度量 | `mir/sections` + `backend/sections` | MIR → `b-section` + sizes |
 | 布局 | `layout/elaborate` + `layout/link` | layout-form + sizes → `layout` + pinned |
 | 编码/产物 | `backend/image` + `riscv-compiler` | build → 段字节 / flat image |
 | 来源映射 | `backend/source-map` | build + sections → code-map / listing |
@@ -78,11 +80,11 @@ driver/compile-image
 | `frontend` | reader、phase-0/1 展开、模块 interface/require/provide/protocol | 文本 → `program-expansion` | 语言 core form、类型、BIR |
 | `types` | 前端 `type`、`check-core`、`label-chain`、`module-symbol`、IntVar | 类型表示/投影/相等 | 检查算法、IR、分配 |
 | `typecheck` | unify/join/ivar 收口/literal 范围 | check core + ivar → 收口 | 语言 AST、BIR |
-| `core` | BIR、machine IR、frame/slot、BIR CFG、verify | flow-core → BIR → 校验 | reader/宏/类型检查规则/着色 |
-| `liveness` | machine view、use/def/clobber、CFG liveness、live interval | BIR/region → live 集/interval | 颜色、spill、发射 |
-| `regalloc` | `alloc-node`、干涉图、贪心着色、slot home、local/clobber spill | 节点 + 候选 + 分区 → `slot-allocation` | asm 语法、section、编码 |
-| `backend` | effects、section/measure、emit、image、source-map | `machine-module` + layout → 字节/镜像 | 前端、宏、类型检查、着色算法 |
-| `asm-region` | region 模型、校验、machine events、统一分配编排、spill plan、native 化 | BIR + `i-asm` → `machine-module` | region 内 CFG、地址布局 |
+| `core` | BIR、frame/slot、BIR CFG、verify | flow-core → BIR → 校验 | reader/宏/类型检查规则/着色 |
+| `regalloc` | `alloc-node`、干涉图、贪心着色 | 节点 + 候选 → 颜色 | MIR、asm 语法、section |
+| `mir` | select、liveness、barrier、ABI、RA/spill、finalize、emit、sections | BIR + asm → native/mir-module | 语言语义、地址链接 |
+| `backend` | effects、section/measure、image、source-map | MIR + layout → 字节/镜像 | 前端、宏、着色算法 |
+| `asm-region` | region 模型、校验、prepare | BIR `i-asm` → checked region | 分配、发射 |
 | `lang/rt` | declare/binders/parse/typecheck/optimize/flow/lower | syntax-stream → BIR | liveness/regalloc/backend |
 | `lang/asm` | asm module 数据与 parse | 展开后的 asm form → `asm-module` | rt 类型系统、分配 |
 | `layout` | region/section/symbol、mexpr、link、layout datum | layout-form + sizes → `layout` | 运行期 code/data、BIR |
@@ -91,7 +93,7 @@ driver/compile-image
 四条硬规则：
 
 1. **BIR 是唯一收敛点**（**R13**）：`rt` 与未来 `scheme` 只在 BIR 之前分叉；BIR 之后不按 profile 复制后端（**E1**）。
-2. **分配状态不写回 BIR**：BIR 只描述代码形状；`slot-allocation` / `asm-allocation` 是独立数据，backend 只消费 `machine-module`。
+2. **分配状态不写回 BIR**：BIR 只描述代码形状；最终位置在 MIR 操作数里，backend 只消费 final MIR。
 3. **layout 是地址唯一真值**（**E7**）：section 只有大小；地址由 layout link 决定，`layout-spec` 只是投影。
 4. **每层一个门面**：层外只 require `api.rkt`；`frontend` 不 import 任何语言，语言 prelude 是数据。
 

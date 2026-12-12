@@ -1,5 +1,6 @@
 #lang racket/base
-(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../layout/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../types/api.rkt" "../driver/api.rkt" "../core/api.rkt" "../asm-region/api.rkt" "../backend/api.rkt")
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../regalloc/api.rkt" "../layout/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../types/api.rkt" "../driver/api.rkt" "../core/api.rkt" "../asm-region/api.rkt" "../backend/api.rkt"
+         "../mir/api.rkt")
 
 
 
@@ -29,14 +30,10 @@
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define allocated (allocate-registers bm asm-prep))
-(define native (lower-asm-regions allocated asm-prep
-                                  #:native vasm-instr->native
-                                  #:spill-load asm-spill-load
-                                  #:spill-store asm-spill-store
-                                  #:normalize-preg normalize-physical-register))
-(define codes (map machine-code-code (machine-module-codes native)))
-(for-each bir-check! codes)
-(check-equal? (length codes) 3)
+(define mir0 (select-module bm #:asm-prep asm-prep))
+(verify-mir-module mir0)
+(define mir1 (allocate-mir-module (expand-mir-abi (insert-barrier-saves-module mir0))))
+(verify-mir-module mir1 #:final? #t)
+(check-equal? (length (mir-module-codes mir1)) 3)
 
 (printf "rt-forms-test: ok\n")

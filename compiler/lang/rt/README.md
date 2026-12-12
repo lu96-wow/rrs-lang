@@ -22,4 +22,4 @@ expanded syntax-stream
 | `prims.rkt` | 原语目录 |
 | `api.rkt` | 层门面 + `expand-rt-program` |
 
-rt 依赖 common/frontend/types/typecheck/core；不 require liveness/regalloc/backend。
+rt 依赖 common/frontend/types/typecheck/core；不 require mir/regalloc/backend。

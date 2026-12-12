@@ -233,7 +233,6 @@ operand    := slot | imm | global-sym | code-sym | label
 | `(i-ret v?)` | 标量经 `a0`；聚合经 hidden sret 指针 | 两方 |
 | `(i-global-get dst sym)` / `(i-global-set sym v)` | | 两方 |
 | `(i-asm bind effects instrs)` | 直插 vasm 块 | rt |
-| `(i-spill slot)` / `(i-reload slot)` | RA 边界 | 两方 |
 | `(box-new dst v)` / `(box-get dst b)` / `(box-set b v)` | | scheme |
 | `(closure dst code free…)` | 捕获模式来自 `free-entry` | scheme |
 | `(capture dst prompt)` / `(resume k v)` / `(prompt-push p h)` / `(prompt-pop)` | | scheme |

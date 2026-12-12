@@ -1,5 +1,5 @@
 #lang racket/base
-(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../core/api.rkt" "../types/api.rkt" "../driver/api.rkt")
+(require rackunit racket/list "../frontend/api.rkt" "../typecheck/api.rkt" "../regalloc/api.rkt" "../asm-region/api.rkt" "../layout/api.rkt" "../backend/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../common/api.rkt" "../core/api.rkt" "../types/api.rkt" "../driver/api.rkt")
 
 
 
@@ -112,11 +112,9 @@
      (entry (m main)))")
 (define r4 (compile-image (analyze-program (expand-rt-program (read-syntax-string src-layout-const)))))
 (define ops
-  (for*/list ([mc (in-list (machine-module-codes (image-result-machine r4)))]
-              [b (in-list (bir-code-blocks (machine-code-code mc)))]
-              [i (in-list (bir-block-instrs b))]
-              #:when (i-const? i))
-    (i-const-op i)))
+  (for/list ([k (in-hash-keys (image-result-code-map r4))]
+             #:when (and (pair? k) (i-const? (cadr k))))
+    (i-const-op (cadr k))))
 (for ([kind (in-list '(addr end size align))])
   (check-true (and (member (list 'layout 'uart kind) ops) #t)))
 (define sizes4 (image-result-sizes r4))

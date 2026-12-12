@@ -174,8 +174,6 @@
     [(i-tailcall? i) (verify-tailcall c i by-sym)]
     [(i-ret? i) (verify-ret c i)]
     [(i-asm? i) (verify-asm c i)]
-    [(i-spill? i) (void)]       ; 由 RA 插入；slot.type 已在别处校验
-    [(i-reload? i) (void)]
     [else (err c "unknown BIR instruction: ~a" i)]))
 
 ;; ---------------------------------------------------------------------------

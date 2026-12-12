@@ -11,9 +11,9 @@ compiler/
   frontend/    reader + 宏展开 + 模块协议 + program-expansion
   types/       前端 type / check core / module-symbol / IntVar
   typecheck/   与语言无关的检查引擎（unify/join/ivar/literal）
-  core/        BIR、machine IR（slot-allocation/machine-code）、frame/slot、BIR CFG、verify
-  liveness/    machine view、CFG liveness、live interval、region liveness
-  regalloc/    通用 alloc-node、图着色、slot home、local/clobber spill
+  core/        BIR、frame/slot、BIR CFG、verify
+  regalloc/    通用 alloc-node、干涉图、图着色
+  mir/         BIR 之后的 MIR：select/liveness/barrier/RA/spill/ABI/emit/sections
   backend/     section/measure、emit、image、source-map、effects
   lang/
     rt/        rt consumer：declare / binders / parse / typecheck / flow / lower
@@ -51,6 +51,7 @@ refs/         本机资料（不入库）
 - ✔ `layout-bind` pinned globals。
 - ✔ asm：A 扩展（AMO/LR/SC）、Zicsr、`fence`/`ecall`、effects 校验；指令只认 vreg，物理寄存器只经 `fixed-reg` 进入分配。
 - ✔ asm 分配为 region 局部：asm 块之间不共享 vreg，跨块值走 rt 槽。
+- ✔ MIR 后端：BIR→MIR→barrier→ABI→RA/spill→emit→image；旧 slot-allocation 路径已删除。
 - ✔ machine 视图：扁平 SlotIndex、CFG liveness、live interval；BIR 指令到镜像地址的 `code-map`。
 - ✔ source provenance 主链路：core-expr / flow / BIR / machine / `code-position` / native asm listing；当前缺口见 `design/notes/srcloc-mapping.md`。
 - ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §7`）。
@@ -67,7 +68,7 @@ racket compiler/tests/run.rkt
 racket compiler/tests/run.rkt --list
 racket compiler/tests/run.rkt -c ir,backend -j 4
 
-# 编译 + QEMU
+# 编译 + QEMU（MIR backend）
 racket compiler/driver/cli.rkt -o /tmp/app.bin \
   examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
 timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/app.bin

@@ -52,18 +52,12 @@
    (test 'rt-aggregate-lower     'ir      "rt-aggregate-lower-test.rkt")
 
    ;; -- backend -------------------------------------------------------------
-   (test 'rt-vasm               'backend  "rt-vasm-test.rkt")
-   (test 'liveness              'backend  "liveness-test.rkt")
-   (test 'regalloc              'backend  "regalloc-test.rkt")
-   (test 'local-spill           'backend  "local-spill-test.rkt")
-   (test 'machine               'backend  "machine-test.rkt")
-   (test 'prologue              'backend  "prologue-test.rkt")
-   (test 'srcloc                'backend  "srcloc-test.rkt")
+   (test 'mir                   'backend  "mir-test.rkt")
    (test 'rt-asm-ext            'backend  "rt-asm-ext-test.rkt")
    (test 'asm-region            'backend  "asm-region-test.rkt")
-   (test 'asm-unified           'backend  "asm-unified-test.rkt")
    (test 'image                 'backend  "image-test.rkt")
 
    ;; -- end-to-end ----------------------------------------------------------
    (test 'runtime-base          'program  "runtime-base-test.rkt")
+   (test 'mir-image             'program  "mir-image-test.rkt")
    (test 'program               'program  "program-test.rkt")))

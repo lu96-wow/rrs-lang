@@ -19,8 +19,7 @@
          "../types/api.rkt"
          "../core/api.rkt"
          "../layout/api.rkt"
-         "sections.rkt"
-         "emit.rkt")
+         "sections.rkt")
 
 (define (errorf fmt . args) (apply error 'backend-image fmt args))
 
@@ -28,11 +27,7 @@
   (define secs
     (cond
       [sections (append sections extra-sections)]
-      [else (let-values ([(collected _order)
-                         (collect-sections m params (and image #t) image
-                                           #:extra-sections extra-sections
-                                           #:rt-entry rt-entry)])
-              collected)]))
+      [else (errorf "build-program requires collected sections")]))
   (define ordered (ordered-sections secs image))
   (define spec (make-final-spec params image ordered))
   (define code

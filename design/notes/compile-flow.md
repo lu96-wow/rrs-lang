@@ -1,3 +1,7 @@
+> **现状提示（2026-12）**：默认 backend 已切到 MIR。本文保留的是旧
+> `slot-allocation` / `asm-region/allocate` 流程记录；当前流程见
+> `design/notes/mir.md` 与 `compiler/mir/`。
+
 # 编译流图（当前工作树）
 
 > 本文只描述**当前实现**，以 `compiler/` 下的代码为准；`design/stable/` 仍是语义与边界规范。

@@ -3,7 +3,7 @@
 ;; asm region 的预分配阶段：只做校验。
 ;;
 ;; 产出 checked region：binds/fixed/effects/raw instrs/end-live 都是纯数据。
-;; liveness 由 liveness/linearize + cfg 统一处理；分配由 regalloc 处理。
+;; checked region 由 mir/select 降到 MIR；liveness/RA 都在 MIR 上完成。
 ;; 这一层不做 liveness、不分配颜色。
 
 (provide (struct-out asm-preparation)

@@ -7,7 +7,7 @@
 ;;   - 可达性 / 不可达块
 ;;   - successors
 ;;
-;; liveness 在 liveness/ 层；这里只保持 CFG 结构。
+;; liveness 在 MIR 层；这里只保持 BIR CFG 结构。
 
 (provide bir-successors
          bir-reachable

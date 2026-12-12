@@ -41,15 +41,26 @@ BIR block × 指令顺序
   -> slot-regs 着色 / 局部 spill
 ```
 
-`slot-regs` 以一个 live interval 为分配单位：同一个槽仍只选一个 home 寄存器；
-未着色的 interval 留在帧槽，并在 home/memory 边界插入 `i-spill` / `i-reload`。
-分配结果放在 `slot-allocation`（`regs` + `instr-homes`），不回写 BIR。
+**当前 backend 是 MIR**（`design/notes/mir.md`）：
 
-`i-asm` 在 machine 视图中展开为 `asm` 主事件 + `asm-start`/`asm-sub`/`asm-end`
-事件；asm vreg 与 BIR 槽进入同一个 live interval / 图着色问题。vreg 身份仍只属于
-当前 asm 表达式，跨 asm 的值走 rt 槽。统一分配编排在 `asm-region/allocate`，
-结果分成 `slot-allocation` 与 `asm-allocation`（colors/plans）；
-`asm-region/lower` 消费它们并产出 `machine-code`。
+```text
+BIR
+  -> mir/select
+  -> barrier save/restore
+  -> ABI 展开（call / tailcall）
+  -> MIR liveness
+  -> spill 循环 + 图着色
+  -> finalize（MIR 操作数直接是 preg / frame）
+  -> mir/emit
+```
+
+MIR vreg 分四类：`value` / `asm` / `temp` / `fixed`。`temp` 是 unspillable；
+`fixed` 是 precolored unspillable。spill 通过显式 load/store 改写，不存在
+`slot-allocation` / `instr-homes` 旁路表，也不存在 `i-spill` / `i-reload`。
+
+asm region 在 `asm-region/prepare` 校验后由 `mir/select` 降成逐 raw 指令的
+MIR `asm` op；bind/fixed 都变成 MIR vreg，和普通 value vreg 进入同一个
+liveness/RA/spill。跨 asm 的值仍走 rt 槽。
 
 每条 BIR 指令在发射时记录 `(code, instruction, code-relative-offset)` mark；`code-offset-map` 在 link 后把它解析为：
 
@@ -173,7 +184,6 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(i-global-get dst label)` | `la-pcrel` + 按类型 load | 模块全局 |
 | `(i-global-set label src)` | `la-pcrel` + 按类型 store | 模块全局 |
 | `(i-asm bind effects instrs)` | 直插 native；`fixed-reg` 按 §3 校验 | effects 与实际指令比对 |
-| `(i-spill slot)` / `(i-reload slot)` | 访问帧槽 | RA 边界 |
 | scheme 的 `alloc/box/closure/capture/resume/prompt/trap` | 见 `05`、`04 §7` | scheme consumer |
 
 - **`capture` 不能是一条 `call`**：它要复制**当前帧**（也就是发出 capture 的那个函数自己的帧），然后改 `seg`/`slim`/`sfp` 并继续在原返回点执行（`04 §7.2`）。若做成调用，被调帧在将被冻结的旧段上，返回时就回到冻结段了。因此它是内联序列：先调用段分配路径（与 `04 §6.3` 同一入口，暂名 `rt.new-segment`；`03 §3.2` 要求段由 GC 统一管理，不另设分配器），此时还未冻结，safepoint 合法；然后整帧复制到新段、写段头、把副本的 `SFP[2]` 置 0 并把 `SFP[0]` 置为 `underflow_entry`（**C7**），最后改 `seg`/`slim`/`sfp`。

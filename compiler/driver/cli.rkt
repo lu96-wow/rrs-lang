@@ -23,7 +23,7 @@
      #:once-each
      [("-o" "--output") p "output image" (set! out-path p)]
      [("--qemu") "run qemu-system-riscv64" (set! qemu? #t)]
-     #:args fs fs))
+          #:args fs fs))
   (define paths (map (lambda (f) (if (path? f) f (string->path f))) files))
   (unless (pair? paths) (error 'cli "expected at least one source file"))
   (define pc (compile-program-files paths))

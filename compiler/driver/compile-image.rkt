@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; Image driver: rt/asm modules + one layout module + bind-rt-entry.
-;; Unified allocation (asm-region/allocate) -> machine-module -> backend.
+;; BIR -> MIR select/barrier/ABI/RA/spill -> MIR sections -> backend.
 
 (provide (struct-out image-result)
          compile-image)
@@ -17,6 +17,8 @@
          "../asm-region/api.rkt"
          "../layout/api.rkt"
          "../backend/api.rkt"
+         "../mir/api.rkt"
+         "../mir/sections.rkt"
          "analyze-program.rkt")
 
 (struct image-result
@@ -128,7 +130,7 @@
                        (asm-block-label b)))
              '()))
 
-(define (compile-image pa [params (default-image-params)])
+(define (compile-image-common pa params backend)
   (define layout-exp (find-layout-expansion pa))
   (unless layout-exp
     (error 'image "full image requires exactly one layout module"))
@@ -158,26 +160,22 @@
 
   (define bir0 (lower-program checked #:pinned pinned))
   (verify-module bir0)
-  ;; asm 先校验并准备 checked/liveness；随后统一分配把 slot interval 和
-  ;; asm vreg 放进同一个 machine 分配图；最后只做 native 化。
   (define asm-prep
     (prepare-asm-regions bir0
                          #:effects vasm-instr-effects
                          #:physical-register? vasm-physical-register?
                          #:normalize-preg normalize-physical-register))
-  (define allocated (allocate-registers bir0 asm-prep))
-  (define machine
-    (lower-asm-regions allocated asm-prep
-                       #:native vasm-instr->native
-                       #:spill-load asm-spill-load
-                       #:spill-store asm-spill-store
-                       #:normalize-preg normalize-physical-register))
 
+  (define mir0 (select-module bir0 #:asm-prep asm-prep))
+  (define mir1 (expand-mir-abi (insert-barrier-saves-module mir0)))
+  (define machine (allocate-mir-module mir1))
   (define-values (sections collect-order)
-    (collect-sections machine params #t
-                      #:extra-sections asm-sections
-                      #:extra-modules asm-paths
-                      #:rt-entry rt-entry-key))
+    (collect-mir-sections machine params #t
+                          #:extra-sections asm-sections
+                          #:extra-modules asm-paths
+                          #:rt-entry rt-entry-key
+                          #:asm-native vasm-instr->native))
+
   (define sizes (measure-sections sections params (image-params-target params)))
   (define layout0
     (elaborate-layout layout-form
@@ -186,13 +184,26 @@
                       #:pre-place '()))
   (define-values (layout _layout-pinned)
     (resolve-layout-bindings layout0 requests))
+  ;; MIR section 的 data 初值/pinned 地址需要 layout；按旧 backend 的顺序，
+  ;; 在 layout 解析后用 image 再收集一次。legacy 的 emit-image 会自己重收集。
+  (define final-sections
+    (let-values ([(secs _order)
+                  (collect-mir-sections machine params (and layout #t) layout
+                                        #:extra-sections asm-sections
+                                        #:extra-modules asm-paths
+                                        #:rt-entry rt-entry-key
+                                        #:asm-native vasm-instr->native)])
+      secs))
   (define-values (image entry-addr build)
     (emit-image machine params
                 #:image layout
-                #:extra-sections asm-sections
+                #:sections final-sections
                 #:entry-chain entry-chain
                 #:rt-entry rt-entry-key))
-  (image-result pa machine sections sizes layout image entry-addr build
-                 (code-offset-map build sections)
-                 (code-positions build sections)
-                 (asm-listing build sections)))
+  (image-result pa machine final-sections sizes layout image entry-addr build
+                 (code-offset-map build final-sections)
+                 (code-positions build final-sections)
+                 (asm-listing build final-sections)))
+
+(define (compile-image pa [params (default-image-params)])
+  (compile-image-common pa params 'mir))

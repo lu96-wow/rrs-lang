@@ -1,5 +1,6 @@
 #lang racket/base
-(require rackunit racket/list racket/match "../frontend/api.rkt" "../typecheck/api.rkt" "../liveness/api.rkt" "../regalloc/api.rkt" "../layout/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../types/api.rkt" "../common/api.rkt" "../core/api.rkt" "../driver/api.rkt" "../asm-region/api.rkt" "../backend/api.rkt")
+(require rackunit racket/list racket/match "../frontend/api.rkt" "../typecheck/api.rkt" "../regalloc/api.rkt" "../layout/api.rkt" "../lang/rt/api.rkt" "../lang/asm/api.rkt" "../types/api.rkt" "../common/api.rkt" "../core/api.rkt" "../driver/api.rkt" "../asm-region/api.rkt" "../backend/api.rkt"
+         "../mir/api.rkt")
 
 
 
@@ -156,15 +157,10 @@
 (check-true (bytes? (image-result-image r)))
 (check-true (> (bytes-length (image-result-image r)) 0))
 
-;; coalesce / vasm 会替换 i-asm 对象；instr-homes 必须同步到最终对象。
-(for* ([mc (in-list (machine-module-codes (image-result-machine r)))]
-       [c (in-list (list (machine-code-code mc)))]
-       [b (in-list (bir-code-blocks c))]
-       [i (in-list (bir-block-instrs b))]
-       #:when (i-asm? i))
-  (define homes (slot-allocation-instr-homes (machine-code-slot-alloc mc)))
-  (when homes
-    (check-true (hash-has-key? homes i))))
+;; MIR asm 的 BIR i-asm 通过 origin 进入 code-map。
+(check-true
+ (for/or ([k (in-hash-keys (image-result-code-map r))])
+   (and (pair? k) (i-asm? (cadr k)))))
 
 ;; ---------------------------------------------------------------------------
 ;; BIR 槽命中 asm fixed clobber：在 asm 前后插入 spill/reload
@@ -195,22 +191,16 @@
 
 (define r-spill
   (compile-image (analyze-program (expand-rt-program (read-syntax-string src-spill)))))
-(define spill-machine (image-result-machine r-spill))
-(define spill-codes
-  (map machine-code-code (machine-module-codes spill-machine)))
-(define has-spill?
-  (for*/or ([c (in-list spill-codes)]
-            [b (in-list (bir-code-blocks c))]
-            [i (in-list (bir-block-instrs b))])
-    (i-spill? i)))
-(define has-reload?
-  (for*/or ([c (in-list spill-codes)]
-            [b (in-list (bir-code-blocks c))]
-            [i (in-list (bir-block-instrs b))])
-    (i-reload? i)))
-;; B 方案：asm vreg 与 BIR 槽在同一个分配图里。live 槽会直接避开
-;; asm 的 fixed-reg，因此这个样例不再需要 asm 前后 spill/reload。
-(check-false has-spill?)
-(check-false has-reload?)
+(check-true (bytes? (image-result-image r-spill)))
+;; MIR asm fixed-reg 在 finalize 后必须是预着色 preg，而不是 vreg。
+(check-not-false
+ (for*/or ([c (in-list (mir-module-codes (image-result-machine r-spill)))]
+           [b (in-list (mir-code-blocks c))]
+           [i (in-list (mir-block-instrs b))]
+           #:when (eq? (mir-instr-op i) 'asm))
+   (define args (mir-instr-args i))
+   (define name->vreg (list-ref args 1))
+   (for/or ([v (in-hash-values name->vreg)])
+     (and (m-preg? v) (memq (m-preg-p v) '(s0 x8))))))
 
 (printf "rt-asm-ext-test: ok\n")

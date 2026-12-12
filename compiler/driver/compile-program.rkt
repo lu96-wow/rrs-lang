@@ -16,6 +16,8 @@
 (provide (struct-out program-compilation)
          compile-program
          compile-program-files
+         compile-program-mir
+         compile-program-files-mir
          read-program-files)
 
 (require racket/list
@@ -41,7 +43,7 @@
                         (program-expansion-protocol pe)))])
     (eq? (protocol-entry-kind e) 'bind-rt-entry)))
 
-(define (compile-program forms0 [params (default-image-params)])
+(define (compile-program-common forms0 params backend)
   (define runtime-forms
     (append* (for/list ([p (in-list runtime-source-files)])
                (read-syntax-file p))))
@@ -50,7 +52,17 @@
   (unless (program-has-bind-rt-entry? pe)
     (error 'modules "full image requires exactly one bind-rt-entry"))
   (define pa (analyze-program pe))
-  (program-compilation (compile-image pa params) forms))
+  (define r (compile-image pa params))
+  (program-compilation r forms))
+
+(define (compile-program forms0 [params (default-image-params)])
+  (compile-program-common forms0 params 'mir))
 
 (define (compile-program-files paths [params (default-image-params)])
   (compile-program (read-program-files (if (path? paths) (list paths) paths)) params))
+
+(define (compile-program-mir forms0 [params (default-image-params)])
+  (compile-program-common forms0 params 'mir))
+
+(define (compile-program-files-mir paths [params (default-image-params)])
+  (compile-program-mir (read-program-files (if (path? paths) (list paths) paths)) params))

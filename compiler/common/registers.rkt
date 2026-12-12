@@ -9,8 +9,7 @@
 ;;     slot-regs，非 fixed vreg 的写入不能碰到任何 BIR 槽 home。
 ;;   - s7-s11 是固定角色寄存器，不进入自动分配。
 ;;
-;; 这些约束以前分散在 regalloc/slot、旧 region 分配和 backend/emit
-;; 三处；集中到这里后测试可以直接检查。
+;; MIR RA 和 asm checked region 共用这张表。
 
 (provide slot-home-registers
          asm-region-registers

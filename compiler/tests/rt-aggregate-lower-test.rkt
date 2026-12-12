@@ -3,8 +3,7 @@
          racket/list
          "../frontend/api.rkt"
          "../typecheck/api.rkt"
-         "../liveness/api.rkt"
-         "../regalloc/api.rkt"
+                  "../regalloc/api.rkt"
          "../layout/api.rkt"
          "../lang/rt/api.rkt"
          "../lang/asm/api.rkt"
@@ -13,7 +12,8 @@
          "../driver/api.rkt"
          "../core/api.rkt"
          "../asm-region/api.rkt"
-         "../backend/api.rkt")
+         "../backend/api.rkt"
+         "../mir/api.rkt")
 
 ;; Step 4 of 0034: aggregate values lower to frame slots; whole assignment,
 ;; field/index place copies, aggregate parameters and hidden-sret returns.
@@ -78,19 +78,9 @@
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define allocated (allocate-registers bm asm-prep))
-(define native (lower-asm-regions allocated asm-prep
-                                  #:native vasm-instr->native
-                                  #:spill-load asm-spill-load
-                                  #:spill-store asm-spill-store
-                                  #:normalize-preg normalize-physical-register))
-(define mcs (machine-module-codes native))
-(for-each bir-check! (map machine-code-code mcs))
-(for ([mc (in-list mcs)])
-  (define c (machine-code-code mc))
-  (define regs (slot-allocation-regs (machine-code-slot-alloc mc)))
-  (for ([s (in-list (frame-layout-slots (bir-code-layout c)))])
-    (when (or (type-struct? (slot-type s)) (type-array? (slot-type s)))
-      (check-false (hash-ref regs s #f)))))
+(define mir0 (select-module bm #:asm-prep asm-prep))
+(verify-mir-module mir0)
+(define mir1 (allocate-mir-module (expand-mir-abi (insert-barrier-saves-module mir0))))
+(verify-mir-module mir1 #:final? #t)
 
 (printf "rt-aggregate-lower-test: ok\n")
