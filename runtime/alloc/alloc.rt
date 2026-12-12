@@ -38,11 +38,7 @@
       (return p)))
 
   (define-fun alloc-zero ((b64 n)) addr
-    ;; 临时：强制 n 落帧槽。n 要活过 alloc/memset 两次调用；runtime 不能依赖
-    ;; 调用后仍然有效的寄存器 home。regalloc 的跨调用 home 处理后删掉这个
-    ;; address-taken 占位。
-    (let (((addr p) (alloc n))
-          (((ptr b64) pn) (get-addr n)))
+    (let (((addr p) (alloc n)))
       (memset p (truncate b8 0) n)
       (return p)))
 )

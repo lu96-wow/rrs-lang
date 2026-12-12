@@ -227,13 +227,23 @@
       (append* (for/list ([s (in-list val-slots)])
                  (append (li-or-addi 't0 UNDEFINED) (slot-store s 't0)))))
     ;; 参数槽只在入口处 home 仍生效时从帧槽装入。
+    ;;
+    ;; 注意：regalloc 的 clobber spill 会在 call 前插入 i-spill/i-reload，
+    ;; 这些指令不在 build-instr-homes 的表里。如果函数的第一条指令正好是
+    ;; 插入的 i-spill（例如函数体第一句就是调用），不能因此认为入口没有
+    ;; home；否则所有参数 prologue 都会被跳过，参数寄存器留下调用者的
+    ;; scratch 值。这里跳过插入的 spill/reload，取第一条有 home 表的原始
+    ;; 指令；实在没有就回退到全局 regs。
     (define entry-homes
       (let* ([instr-homes (slot-allocation-instr-homes alloc)]
              [b (and (pair? (bir-code-blocks c)) (car (bir-code-blocks c)))]
              [is (and b (bir-block-instrs b))]
              [t (and b (bir-block-term b))])
-        (or (and (pair? is) (hash-ref instr-homes (car is) #f))
-            (and t (hash-ref instr-homes t #f)))))
+        (or (for/first ([i (in-list (or is '()))]
+                        #:unless (or (i-spill? i) (i-reload? i)))
+              (hash-ref instr-homes i #f))
+            (and t (hash-ref instr-homes t #f))
+            (slot-allocation-regs alloc))))
     (define param-prologue
       (append*
        (for/list ([off (in-list (frame-layout-param-slots layout))])
