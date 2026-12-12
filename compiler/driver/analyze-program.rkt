@@ -142,13 +142,15 @@
                       [(label) (void)]
                       [(macro) (void)]))))))
 
+          (define stream
+            (normalize-rt-forms (module-expansion-syntax-stream expansion)))
           (define decls
             (declare-rt-module path
-                               (module-expansion-syntax-stream expansion)
+                               stream
                                #:imports imported-values
                                #:type-imports imported-types))
           (define annotated
-            (annotate-rt-body (module-expansion-syntax-stream expansion)
+            (annotate-rt-body stream
                               (rt-declarations-types decls)
                               #:funs (rt-declarations-funs decls)))
           (define-values (value-exports type-exports)

@@ -11,7 +11,9 @@
          emit-bir
          segments->blocks
          native-insns-size
-         native-lines)
+         native-lines
+         asm-spill-load
+         asm-spill-store)
 
 (require racket/list
          racket/match
@@ -139,6 +141,11 @@
 
 (define (slot-load-mem r s) (slot-load-mem-at r 's11 s))
 (define (slot-store-mem s r) (slot-store-mem-at 's11 s r))
+
+;; asm vreg frame spill 使用的纯内存 load/store（不看 instr-homes）。
+;; asm-region/lower 用它们把 spill slot 与 scratch 之间搬运。
+(define (asm-spill-load r s) (slot-load-mem r s))
+(define (asm-spill-store s r) (slot-store-mem s r))
 
 (define (slot-load r s)
   (define p (slot-home s))
@@ -301,6 +308,8 @@
                         [else (errorf "bad layout constant kind: ~a" (caddr op))])
                       0))
                 (emit-address-const addr)]
+               [(eq? (car op) 'entry)
+                (list (list 'la-pcrel 't0 (cdr op)))]
                [(eq? (car op) 'image)
                 ;; v1 兼容：旧 (image . symbol) 只表示地址。
                 (unless has-image?
@@ -337,9 +346,7 @@
              (list (list 'la-pcrel 't0 (i-global-set-label i)))
              (store-scalar-at 't0 t 't1))]
     [(i-call? i) (emit-call i size by-sym desc-of label-chain)]
-    [(i-call-ptr? i) (emit-call-ptr i size label-chain)]
-    [(i-tailcall? i) (emit-tailcall i size by-sym)]
-    [(i-tailcall-ptr? i) (emit-tailcall-ptr i size label-chain)]
+    [(i-tailcall? i) (emit-tailcall i size by-sym label-chain)]
     [(i-ret? i)
      (append (if (i-ret-value i) (slot-load 'a0 (i-ret-value i)) '())
              (list (list 'ld 't1 's11 0)
@@ -513,110 +520,40 @@
   (define-values (ins _lines) (emit-asm-lines i))
   ins)
 
-(define (emit-tailcall i size by-sym)
+(define (emit-tailcall i size by-sym label-chain)
   (define callee (hash-ref by-sym (i-tailcall-sym i)
                            (lambda () (errorf "tailcall to unknown code ~a" (i-tailcall-sym i)))))
   (define target-layout (bir-code-layout callee))
   (define target-size (frame-layout-size target-layout))
-  (when (> target-size size)
-    (errorf "tailcall target frame ~a > caller frame ~a" target-size size))
-  (append
-   ;; 覆盖本帧 layout；返回地址与父帧偏移属于目标帧，保持不变。
-   (list (list 'la-pcrel 't1 (append (bir-code-label callee) '(layout)))
-         (list 'sd 8 's11 't1))
-   ;; 参数已由 lower 搬到高位临时槽；升序写入 callee 参数槽。
-   (append*
-    (for/list ([r (in-list (i-tailcall-rands i))]
-               [p (in-list (bir-code-params callee))])
-      (append (slot-load 't1 r)
-              (plus 't2 's11 (slot-off p))
-              (store-scalar-at 't2 (slot-type p) 't1))))
-   (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))))
-
-;; 间接调用：target 是 code-desc 地址（lambda-ptr）。
-;; code-desc: entry +0, frame-size +8, layout-ptr +16
-;; layout:    n-param +64, param-slot[0] +80, param-slot[i] +80+8*i
-(define (layout-param-offset-insns dst rlay idx)
-  (define off (+ 80 (* 8 idx)))
-  (cond
-    [(fits12? off) (list (list 'ld dst rlay off))]
-    [else (append (li-or-addi dst off)
-                  (list (list 'add dst rlay dst))
-                  (list (list 'ld dst dst 0)))]))
-
-(define (lambda-ptr-param-types s)
-  (define t (slot-type s))
-  (unless (type-lambda-ptr? t)
-    (errorf "indirect call target is not lambda-ptr: ~a" (type->string t)))
-  (lambda-ptr-params t))
-
-(define (emit-call-ptr i size label-chain)
-  (define ret-chain (label-chain (i-call-ptr-ret-id i)))
-  (define ptys (lambda-ptr-param-types (i-call-ptr-target i)))
-  (append
-   (slot-load 't4 (i-call-ptr-target i))
-   (plus 't0 's11 size)
-   (list (list 'la-pcrel 't1 ret-chain)
-         (list 'sd 0 't0 't1)
-         (list 'ld 't5 't4 16)
-         (list 'sd 8 't0 't5)
-         (list 'sub 't1 's11 's7)
-         (list 'sd 16 't0 't1))
-   (append*
-    (for/list ([r (in-list (i-call-ptr-rands i))]
-               [pty (in-list ptys)]
-               [idx (in-naturals)])
-      (append (slot-load 't1 r)
-              (layout-param-offset-insns 't2 't5 idx)
-              (list (list 'add 't2 't0 't2))
-              (store-scalar-at 't2 pty 't1))))
-   (list (list 'addi 's11 't0 0)
-         (list 'ld 't3 't4 0)
-         (list 'jalr 'x0 't3 0)
-         (i-label (i-call-ptr-ret-id i) (synthetic-source (i-src i))))
-   (if (i-call-ptr-dst i) (slot-store (i-call-ptr-dst i) 'a0) '())))
-
-(define (emit-tailcall-ptr i size label-chain)
-  (define fallback-chain (label-chain (i-tailcall-ptr-fallback-id i)))
-  (define ret-chain (label-chain (i-tailcall-ptr-ret-id i)))
-  (define ptys (lambda-ptr-param-types (i-tailcall-ptr-target i)))
   (define (copy-args base)
     (append*
-     (for/list ([r (in-list (i-tailcall-ptr-rands i))]
-                [pty (in-list ptys)]
-                [idx (in-naturals)])
+     (for/list ([r (in-list (i-tailcall-rands i))]
+                [p (in-list (bir-code-params callee))])
        (append (slot-load 't1 r)
-               (layout-param-offset-insns 't2 't5 idx)
-               (list (list 'add 't2 base 't2))
-               (store-scalar-at 't2 pty 't1)))))
-  (append
-   ;; t4 = code-desc, t5 = layout, t0 = target frame size, t1 = my frame size
-   (slot-load 't4 (i-tailcall-ptr-target i))
-   (list (list 'ld 't5 't4 16)
-         (list 'ld 't0 't4 8))
-   (li-or-addi 't1 size)
-   (list (list 'sltu 't2 't1 't0)
-         (list 'branch-auipc-jalr 't6 'bne 't2 'x0 fallback-chain))
-   ;; 目标帧 <= 当前帧：就地重建。
-   (list (list 'sd 8 's11 't5))
-   (copy-args 's11)
-   (list (list 'ld 't3 't4 0)
-         (list 'jalr 'x0 't3 0))
-   ;; 目标帧更大：普通调用，返回后再执行当前函数的返回。
-   (list (i-label (i-tailcall-ptr-fallback-id i) (synthetic-source (i-src i))))
-   (plus 't0 's11 size)
-   (list (list 'la-pcrel 't1 ret-chain)
-         (list 'sd 0 't0 't1)
-         (list 'sd 8 't0 't5)
-         (list 'sub 't1 's11 's7)
-         (list 'sd 16 't0 't1))
-   (copy-args 't0)
-   (list (list 'addi 's11 't0 0)
-         (list 'ld 't3 't4 0)
-         (list 'jalr 'x0 't3 0)
-         (i-label (i-tailcall-ptr-ret-id i) (synthetic-source (i-src i)))
-         (list 'ld 't1 's11 0)
-         (list 'ld 't2 's11 16)
-         (list 'add 's11 's7 't2)
-         (list 'jalr 'x0 't1 0))))
-
+               (plus 't2 base (slot-off p))
+               (store-scalar-at 't2 (slot-type p) 't1)))))
+  (if (<= target-size size)
+      (append
+       ;; 覆盖本帧 layout；返回地址与父帧偏移属于目标帧，保持不变。
+       (list (list 'la-pcrel 't1 (append (bir-code-label callee) '(layout)))
+             (list 'sd 8 's11 't1))
+       (copy-args 's11)
+       (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee))))
+      ;; 目标帧更大：v1 退化为普通调用 + 当前帧返回。语义仍是尾调用。
+      (let ([ret-chain (label-chain (i-tailcall-ret-id i))])
+        (append
+         (plus 't0 's11 size)
+         (list (list 'la-pcrel 't1 ret-chain)
+               (list 'sd 0 't0 't1)
+               (list 'la-pcrel 't1 (append (bir-code-label callee) '(layout)))
+               (list 'sd 8 't0 't1)
+               (list 'sub 't1 's11 's7)
+               (list 'sd 16 't0 't1))
+         (copy-args 't0)
+         (list (list 'addi 's11 't0 0)
+               (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee))
+               (i-label (i-tailcall-ret-id i) (synthetic-source (i-src i)))
+               (list 'ld 't1 's11 0)
+               (list 'ld 't2 's11 16)
+               (list 'add 's11 's7 't2)
+               (list 'jalr 'x0 't1 0))))))

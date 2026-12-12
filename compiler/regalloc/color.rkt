@@ -25,13 +25,15 @@
               (> da db)))))
 
 ;; 贪心着色。
-;;   available : 可用颜色（按优先级）
+;;   available : 默认可用颜色（按优先级）
+;;   available-for : 可选，vertex -> 该顶点的可用颜色（按优先级）
 ;;   fixed     : vertex -> color，预着色；不参与自动选择
 ;;   forbidden : vertex -> hash color -> #t，该顶点不能用的颜色
 ;;   reserved  : 额外全局保留色（例如 asm 已固定给别的 vreg 的物理寄存器）
 ;;   vertices  : 参与自动着色的顶点（默认图里全部顶点）
 ;; 返回 hash vertex -> color；无法着色的顶点不会出现在结果里，由调用方决定报错或 spill。
 (define (greedy-color g available
+                      #:available-for [available-for (lambda (_v) available)]
                       #:fixed [fixed (hash)]
                       #:forbidden [forbidden (hash)]
                       #:reserved [reserved '()]
@@ -53,6 +55,8 @@
         (hash-set! bad c #t))
       (for ([(c _) (in-hash reserved-set)])
         (hash-set! bad c #t))
-      (define pick (findf (lambda (p) (not (hash-has-key? bad p))) available))
+      (define pick
+        (findf (lambda (p) (not (hash-has-key? bad p)))
+               (available-for v)))
       (when pick (hash-set! colors v pick))))
   colors)

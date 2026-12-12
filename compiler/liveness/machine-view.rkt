@@ -16,7 +16,7 @@
          (struct-out mliveness)
          (struct-out live-interval))
 
-;; kind : 'bir | 'term | 'asm
+;; kind : 'bir | 'term | 'asm | 'asm-start | 'asm-sub | 'asm-end
 ;; src  : source | #f（从 BIR 指令复制）
 (struct minstr (pos block datum kind uses defs clobbers src) #:transparent)
 

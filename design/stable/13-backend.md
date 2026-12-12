@@ -45,7 +45,10 @@ BIR block × 指令顺序
 未着色的 interval 留在帧槽，并在 home/memory 边界插入 `i-spill` / `i-reload`。
 每条指令处 home 是否生效由 `bir-code.instr-homes` 表示。
 
-`i-asm` 在 machine 视图中是一个位置；asm 内部由 `asm-region` 做 region 局部 liveness/着色。
+`i-asm` 在 machine 视图中展开为 `asm` 主事件 + `asm-start`/`asm-sub`/`asm-end`
+事件；asm vreg 与 BIR 槽进入同一个 live interval / 图着色问题。vreg 身份仍只属于
+当前 asm 表达式，跨 asm 的值走 rt 槽。配色结果写入 `bir-code.asm-colors`，
+由 `asm-region/lower` 做 native 化。
 
 每条 BIR 指令在发射时记录 `(code, instruction, code-relative-offset)` mark；`code-offset-map` 在 link 后把它解析为：
 
@@ -164,9 +167,9 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(jump l)` | `jump-auipc-jalr x0 t (l)` | §8 P1：v1 全远形式；`t` 是 auipc 基址 scratch |
 | `(br cc l)` | `branch-auipc-jalr t cc a b (l)` | 条件按上表取反后跳 |
 | `(call sym …)` | `04 §3` 六步 + `jump-auipc-jalr x0 t (entry)` | 需要 4 个 scratch（rdesc/rsize/rlay/rentry） |
-| `(call-ptr target …)` | 从 `target`（code-desc 地址）读 entry/frame-size/layout；用 layout 的 `param-slot[i]` 复制参数 | 同静态 call |
+| `(call-ptr target …)` | rt 不再生成；`lambda-ptr` 调用由类型确定目标，走静态 call | — |
 | `(tailcall sym …)` | `04 §5` | 需要同一组 scratch |
-| `(tailcall-ptr target …)` | 运行期比较 `frame-size`；≤ 当前帧就地重建，否则普通 call + return | 多一个分支与回退返回序列 |
+| `(tailcall-ptr target …)` | rt 不再生成；尾位置直接 `(tailcall f …)` | — |
 | `(ret v?)` | `04 §4` 四条 | `ld r 0(sfp); ld p 16(sfp); add sfp seg p; jalr x0 r 0` |
 | `(alloc dst size)` | scheme only：内联 bump + 慢路径；rt 不生成 `i-alloc`（分配器是 runtime 库的 asm，`0030`） | `alloc` 是 scheme 侧 safepoint（`03 §2`） |
 | `(box-new/-get/-set)`、`(closure …)`、`(global-get/-set)` | 按 `05` 的对象布局做 `alloc` + 存取 | scheme 侧 |
@@ -218,7 +221,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `layout` | `80 + 8·n-param` | `size, align, ptr-base, ptr-n, raw-base, raw-n, val-base, val-n, n-param, flags`，随后 `param-slot[i]` |
 | `type-desc` | 32 | `kind, ptr-off, n-ptr, name` |
 
-- `param-slot[i]` 是该形参槽**相对 `sfp`** 的字节偏移（已含 24 字节帧头），`04 §3` 第 5 步直接使用；`lambda-ptr` 间接调用通过 `code-desc.layout-ptr` 在运行期读这张表。
+- `param-slot[i]` 是该形参槽**相对 `sfp`** 的字节偏移（已含 24 字节帧头），`04 §3` 第 5 步直接使用；`lambda-ptr` 调用目标由类型确定，不再通过 `code-desc` 读这张表。
 - 所有描述符进 `rodata`（`09 §1.1`），`immutable`；GC 只读（**M16**）。
 
 ### 6.4 段与 place

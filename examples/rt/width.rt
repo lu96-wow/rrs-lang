@@ -14,7 +14,7 @@
   (define-fun add8 ((b8 a) (b8 b)) b8
     (return (+ a b)))
 
-  (define-var ((lambda-ptr (b8 b8) b8) op) (lambda-ptr add8))
+  (lambda-ptr op add8)
 
   (define-fun main () void
     (let (((b8 a) 1) ((b8 b) 2) ((bool t) #t))

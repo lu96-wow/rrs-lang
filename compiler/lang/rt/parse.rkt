@@ -240,13 +240,17 @@
         (define name (stx->datum f))
         (define info (hash-ref (ctx-funs c) name #f))
         (unless info (errorf "lambda-ptr expects a function name: ~a" name))
-        (lambda-ptr-expr #f (fun-info-key info) (src-of s))]
+        (lambda-ptr-expr
+         (lambda-ptr-type (fun-info-label info))
+         (fun-info-key info)
+         (src-of s))]
        [_ (errorf "bad lambda-ptr: ~a" (stx->datum s))])]
     [(lambda-ptr-call)
      (match e
        [(list _ fp arg ...)
         (call-ptr-expr #f (parse-expr fp c)
                        (for/list ([a (in-list arg)]) (parse-expr a c))
+                       #f
                        (src-of s))]
        [_ (errorf "bad lambda-ptr-call: ~a" (stx->datum s))])]
     [(get-addr)
@@ -259,7 +263,7 @@
     [(field-ref field-addr)
      (match e
        [(list _ base tname fld)
-        (define bt (parse-type-expr (ctx-types c) (type-datum tname)))
+        (define bt (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
         (unless (type-struct? bt) (errorf "~a needs a struct type: ~a" head (stx->datum tname)))
         (unless (struct-field bt (stx->datum fld))
           (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
@@ -269,7 +273,7 @@
     [(index-ref index-addr)
      (match e
        [(list _ base tname idx)
-        (define bt (parse-type-expr (ctx-types c) (type-datum tname)))
+        (define bt (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
         (unless (type-array? bt) (errorf "~a needs an array type: ~a" head (stx->datum tname)))
         (index-ref-expr #f (parse-expr base c) bt (parse-expr idx c)
                         (eq? head 'index-addr) (src-of s))]
@@ -277,12 +281,12 @@
     [(sizeof alignof)
      (match e
        [(list _ tname)
-        (prim-app-expr #f head (list (parse-type-expr (ctx-types c) (type-datum tname))) (src-of s))]
+        (prim-app-expr #f head (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))) (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(offsetof)
      (match e
        [(list _ tname fld)
-        (define bt (parse-type-expr (ctx-types c) (type-datum tname)))
+        (define bt (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
         (unless (type-struct? bt) (errorf "offsetof needs a struct type: ~a" (stx->datum tname)))
         (unless (struct-field bt (stx->datum fld))
           (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
@@ -291,7 +295,7 @@
     [(array-bytes)
      (match e
        [(list _ tname)
-        (prim-app-expr #f 'array-bytes (list (parse-type-expr (ctx-types c) (type-datum tname))) (src-of s))]
+        (prim-app-expr #f 'array-bytes (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))) (src-of s))]
        [_ (errorf "bad array-bytes: ~a" (stx->datum s))])]
     [(layout-addr layout-end layout-size layout-align)
      (match e
@@ -304,12 +308,12 @@
      (match e
        [(list _ tname p off)
         (prim-app-expr #f 'load
-                       (list (parse-type-expr (ctx-types c) (type-datum tname))
+                       (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))
                              (parse-expr p c) (parse-expr off c))
                        (src-of s))]
        [(list _ tname p off v)
         (prim-app-expr #f 'store
-                       (list (parse-type-expr (ctx-types c) (type-datum tname))
+                       (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))
                              (parse-expr p c) (parse-expr off c) (parse-expr v c))
                        (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
@@ -317,7 +321,7 @@
      (match e
        [(list _ tname x)
         (prim-app-expr #f head
-                       (list (parse-type-expr (ctx-types c) (type-datum tname))
+                       (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))
                              (parse-expr x c))
                        (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
@@ -326,7 +330,7 @@
        [(list _ x tname)
         (prim-app-expr #f head
                        (list (parse-expr x c)
-                             (parse-type-expr (ctx-types c) (type-datum tname)))
+                             (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
                        (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(asm) (parse-asm s c)]
@@ -385,7 +389,7 @@
              (match te
                [(list tname)
                 (asm-bind-spec (stx->datum v) 'temp #f
-                               (parse-type-expr (ctx-types c) (type-datum tname)))]
+                               (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))]
                [_ (errorf "bad asm temp type: ~a" (stx->datum tform))])]
             [_ (errorf "bad asm temp bind: ~a" (stx->datum entry))])]
          [else

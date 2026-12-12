@@ -20,9 +20,10 @@
 
 (define (errorf fmt . args) (apply error 'rt-typecheck fmt args))
 
-(struct tctx (keys funs ret ivars locals) #:transparent)
+(struct tctx (keys funs fun-labels ret ivars locals) #:transparent)
 ;; keys   : hash key -> type
 ;; funs   : hash key -> fun-info
+;; fun-labels : hash code-label -> fun-info
 ;; ret    : 当前函数返回类型
 ;; ivars  : box of (listof ivar)
 ;; locals : hash key -> #t（局部变量；全局不在其中）
@@ -33,9 +34,18 @@
 (define (typecheck-module m #:funs [imported-funs (hash)] #:globals [imported-globals (hash)])
   (define funs (make-hash))
   (for ([(k v) (in-hash imported-funs)]) (hash-set! funs k v))
+  (define module-path
+    (let ([p (rt-module-path m)]) (if (symbol? p) (list p) p)))
   (for ([d (rt-module-defs m)] #:when (define-fun-expr? d))
     (define key (define-fun-expr-key d))
-    (hash-set! funs key (fun-info key (define-fun-expr-formals d) (define-fun-expr-ret d))))
+    (hash-set! funs key
+               (fun-info key
+                         (define-fun-expr-formals d)
+                         (define-fun-expr-ret d)
+                         (append module-path (list (key-name key))))))
+  (define fun-labels
+    (for/hash ([(k v) (in-hash funs)])
+      (values (make-label-chain (fun-info-label v)) v)))
 
   (define globals (make-hash))
   (for ([(k t) (in-hash imported-globals)]) (hash-set! globals k t))
@@ -46,7 +56,7 @@
     (for/list ([d (rt-module-defs m)])
       (cond
         [(define-var-expr? d)
-         (define ctx (tctx (hash-copy globals) funs void-type (box '()) (make-hash)))
+         (define ctx (tctx (hash-copy globals) funs fun-labels void-type (box '()) (make-hash)))
          (define init (and (define-var-expr-init d) (check-expr ctx (define-var-expr-init d))))
          (tc:default-ivars! (tctx-ivars ctx))
          (struct-copy define-var-expr d [init init])]
@@ -57,7 +67,7 @@
            (match-define (list t k _) f)
            (hash-set! keys k t)
            (hash-set! locals k #t))
-         (define ctx (tctx keys funs (define-fun-expr-ret d) (box '()) locals))
+         (define ctx (tctx keys funs fun-labels (define-fun-expr-ret d) (box '()) locals))
          (define body (define-fun-expr-body d))
          (define checked (check-stmts ctx (begin-expr-exprs body)))
          (tc:default-ivars! (tctx-ivars ctx))
@@ -144,20 +154,28 @@
     [(lambda-ptr-expr? e)
      (define k (lambda-ptr-expr-target e))
      (define info (hash-ref (tctx-funs ctx) k (lambda () (errorf "lambda-ptr: unknown function: ~a" k))))
-     (lambda-ptr-expr (lambda-ptr-type (map car (fun-info-formals info)) (fun-info-ret info)) k (expr-src e))]
+     (lambda-ptr-expr
+      (lambda-ptr-type (fun-info-label info))
+      k (expr-src e))]
     [(call-ptr-expr? e)
      (define target (check-expr ctx (call-ptr-expr-target e)))
      (define tt (ivar-resolved (expr-type target)))
      (unless (type-lambda-ptr? tt)
        (errorf "lambda-ptr-call target must be lambda-ptr, got ~a" (type->string tt)))
-     (define params (lambda-ptr-params tt))
-     (define ret (lambda-ptr-result tt))
+     (define target-label (lambda-ptr-target tt))
+     (define info (hash-ref (tctx-fun-labels ctx) target-label #f))
+     (unless info
+       (errorf "lambda-ptr-call target function not found: ~a" (type->string tt)))
+     (define params (map car (fun-info-formals info)))
+     (define ret (fun-info-ret info))
      (define rands (for/list ([r (call-ptr-expr-rands e)]) (check-expr ctx r)))
      (unless (= (length rands) (length params))
        (errorf "lambda-ptr-call arity mismatch: ~a vs ~a" (length rands) (length params)))
      (for ([r rands] [p params])
        (tc:unify! p (expr-type r) "lambda-ptr-call argument"))
-     (call-ptr-expr ret target rands (expr-src e))]
+     ;; Target is known from the static lambda-ptr type.  Keep the target
+     ;; expression for effects; flow/lower turn the call into a direct call.
+     (call-ptr-expr ret target rands (fun-info-key info) (expr-src e))]
     [(call-expr? e)
      (define k (call-expr-target e))
      (define info (hash-ref (tctx-funs ctx) k (lambda () (errorf "call to unknown function: ~a" k))))
@@ -281,9 +299,10 @@
     [(truncate zext sext bitcast)
      ;; 第一参数是目标类型；转换的宽度/符号关系按 check core 检查。
      (define target (car rands))
+     (define target-lp? (and (type? target) (type-lambda-ptr? target)))
      (define tc (and (type? target) (type->check-core target)))
-     (unless (and tc (check-bnum? tc))
-       (errorf "~a: target must be an integer-compatible type, got ~a"
+     (unless (or target-lp? (and tc (check-bnum? tc)))
+       (errorf "~a: target must be an integer-compatible or lambda-ptr type, got ~a"
                prim (if (type? target) (type->string target) target)))
      (define v (check-expr ctx (cadr rands)))
      (define vt0 (ivar-resolved (expr-type v)))
@@ -301,11 +320,13 @@
              target]
             [else
              (errorf "~a: source type must be explicit (unconstrained literal)" prim)])]
+         [(and (eq? prim 'bitcast) (type-lambda-ptr? vt0)) vt0]
          [(check-bnum? (type->check-core vt0)) vt0]
-         [else (errorf "~a: source must be an integer, got ~a" prim (type->string vt0))]))
-     (define vc (type->check-core vt))
-     (define tw (check-bnum-width tc))
-     (define sw (check-bnum-width vc))
+         [else (errorf "~a: source must be an integer or lambda-ptr, got ~a"
+                       prim (type->string vt0))]))
+     (define vc (and (not (type-lambda-ptr? vt)) (type->check-core vt)))
+     (define tw (and tc (check-bnum-width tc)))
+     (define sw (and vc (check-bnum-width vc)))
      (case prim
        [(truncate)
         (unless (<= tw sw)
@@ -324,9 +345,20 @@
           (errorf "sext: target ~a must be wider than source ~a"
                   (type->string target) (type->string vt)))]
        [(bitcast)
-        (unless (= tw sw)
-          (errorf "bitcast: target ~a and source ~a must have the same width"
-                  (type->string target) (type->string vt)))])
+        (cond
+          [target-lp?
+           (unless (or (type-lambda-ptr? vt)
+                       (and vc (check-bnum? vc) (= 64 (check-bnum-width vc))))
+             (errorf "bitcast: lambda-ptr target ~a needs a lambda-ptr or 64-bit source, got ~a"
+                     (type->string target) (type->string vt)))]
+          [(type-lambda-ptr? vt)
+           (unless (and tw (= 64 tw))
+             (errorf "bitcast: lambda-ptr source needs a 64-bit target, got ~a"
+                     (type->string target)))]
+          [else
+           (unless (= tw sw)
+             (errorf "bitcast: target ~a and source ~a must have the same width"
+                     (type->string target) (type->string vt)))])])
      (prim-app-expr target prim (list target v) (expr-src e))]
     [(ptr->b64)
      (define rs (checked))

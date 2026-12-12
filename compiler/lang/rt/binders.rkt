@@ -112,19 +112,21 @@
            [(list t v)
             (and (identifier? v)
                  (with-handlers ([exn:fail? (lambda (_) #f)])
-                   (parse-type-expr types (stx->datum t)) #t))]
+                   (parse-type-expr types (stx->datum t) #:funs funs) #t))]
            [_ #f])))
 
   (define (annotate-block-forms body types)
+    ;; Surface lambda-ptr declarations are sugar for define-var.
+    (define body0 (map normalize-lambda-ptr-form body))
     ;; Collect block-local variable declarations first (letrec binding).
-    (define defs (for/list ([f (in-list body)] #:when (block-decl? f)) f))
+    (define defs (for/list ([f (in-list body0)] #:when (block-decl? f)) f))
     (define sc (new-scope 'local))
-    (define body* (for/list ([f (in-list body)]) (add-scope-to f sc)))
+    (define body* (for/list ([f (in-list body0)]) (add-scope-to f sc)))
     (for ([f (in-list body*)] #:when (block-decl? f))
       (match (block-decl-parts f)
         [(list t v)
          (define id (add-scope-to v sc))
-         (bind-local! id (parse-type-expr types (stx->datum t)))]
+         (bind-local! id (parse-type-expr types (stx->datum t) #:funs funs))]
         [_ (errorf "bad local declaration: ~a" (stx->datum f))]))
     (for/list ([f (in-list body*)]) (annotate f)))
 
@@ -142,7 +144,7 @@
          (define-values (t v) (formal-parts f))
          (define fi (and info-formals (< i (length info-formals)) (list-ref info-formals i)))
          (bind-local! v
-                      (if fi (car fi) (parse-type-expr types (stx->datum t)))
+                      (if fi (car fi) (parse-type-expr types (stx->datum t) #:funs funs))
                       (and fi (cadr fi))))
        (define body* (for/list ([b (in-list body)]) (add-scope-to b sc)))
        (make-form-syntax 'define-fun (stx-srcloc s) (stx-scopes s)
@@ -167,7 +169,7 @@
          (define-values (t v) (formal-parts f))
          (define fi (and info-formals (< i (length info-formals)) (list-ref info-formals i)))
          (bind-local! v
-                      (if fi (car fi) (parse-type-expr types (stx->datum t)))
+                      (if fi (car fi) (parse-type-expr types (stx->datum t) #:funs funs))
                       (and fi (cadr fi))))
        (define body* (for/list ([b (in-list body)]) (add-scope-to b sc)))
        (make-form-syntax 'lambda (stx-srcloc s) (stx-scopes s)
@@ -194,7 +196,7 @@
             (match bparts
               [(list t v)
                (define id (add-scope-to v sc))
-               (bind-local! id (parse-type-expr types (stx->datum t)))]
+               (bind-local! id (parse-type-expr types (stx->datum t) #:funs funs))]
               [_ (errorf "bad let binding shape: ~a" (stx->datum b))])]
            [_ (errorf "bad let binding: ~a" (stx->datum b))]))
        (define body* (for/list ([b (in-list body)]) (add-scope-to b sc)))
@@ -233,7 +235,7 @@
                (define-values (t v) (formal-parts f))
                (define fi (and info-formals (< i (length info-formals)) (list-ref info-formals i)))
                (bind-local! v
-                            (if fi (car fi) (parse-type-expr types (stx->datum t)))
+                            (if fi (car fi) (parse-type-expr types (stx->datum t) #:funs funs))
                             (and fi (cadr fi))))
              (define body* (for/list ([b (in-list (cdr rest))]) (add-scope-to b sc)))
              (make-form-syntax 'define (stx-srcloc s) (stx-scopes s)

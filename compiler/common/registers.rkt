@@ -14,6 +14,7 @@
 
 (provide slot-home-registers
          asm-region-registers
+         asm-spill-scratch-registers
          emitter-scratch-registers
          fixed-role-registers
          register-sets-disjoint?)
@@ -27,6 +28,12 @@
 ;; 允许使用 emitter scratch，因为 asm 是直线块，块内没有 emitter 序列。
 (define asm-region-registers
   '(x5 x6 x7 x10 x18 x19 x20 x21 x22 x28))
+
+;; asm vreg 溢出时可用的额外 scratch。实际 scratch 由 asm 局部 spill plan
+;; 从“当前指令处空闲的 slot-home/asm-region + 这组寄存器”中动态选择；
+;; 若某个 region 用 fixed-reg 钉住了其中之一，分配器会避开。
+(define asm-spill-scratch-registers
+  '(x29 x30))                           ; t4-t5; t6 留给地址 scratch
 
 ;; backend 在展开 BIR 指令时使用的短生命期 scratch。
 (define emitter-scratch-registers

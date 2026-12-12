@@ -18,13 +18,13 @@
  (struct-out i-const) (struct-out i-mov) (struct-out i-binop) (struct-out i-norm) (struct-out i-cmp)
  (struct-out i-load) (struct-out i-store) (struct-out i-addrof) (struct-out i-addr)
  (struct-out i-label) (struct-out i-jump) (struct-out i-brz) (struct-out i-brnz)
- (struct-out i-call) (struct-out i-call-ptr) (struct-out i-tailcall) (struct-out i-tailcall-ptr) (struct-out i-ret)
+ (struct-out i-call) (struct-out i-tailcall) (struct-out i-ret)
  (struct-out i-global-get) (struct-out i-global-set)
  (struct-out i-asm)
  (struct-out asm-instr)
  (struct-out i-spill) (struct-out i-reload)
  bir-code? bir-code-home-map-at bir-code-home-at
- i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-call-ptr? i-tailcall? i-tailcall-ptr?
+ i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-tailcall?
  i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
  i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id
  i-src)
@@ -42,8 +42,11 @@
 ;; instr-homes = hash (eq?) BIR instr/term -> hash slot -> preg | #f，或 #f：
 ;;   该指令处 home 是否生效；#f 表示槽在这一段走帧槽。
 ;;   map 覆盖 regs 里的所有 home 槽，缺失的指令/槽回退到 regs。
+;; asm-colors = hash (eq?) i-asm -> hash vreg-name -> preg | slot，或 #f：
+;;   preg = 已着色的 asm vreg；slot = frame spill home。
+;;   由统一分配写入，lower 消费。
 ;; src = 函数定义来源（prologue / label 的 synthetic parent）。
-(struct bir-code (label sym params ret layout entry blocks regs instr-homes src) #:transparent)
+(struct bir-code (label sym params ret layout entry blocks regs instr-homes src asm-colors) #:transparent)
 (struct bir-block (label instrs term src) #:transparent)
 
 ;; 兼容层：backend/测试仍可把 blocks 展平成带 label 的指令列。
@@ -87,9 +90,7 @@
 (struct i-brz (a id src) #:transparent)               ; a == 0 → id
 (struct i-brnz (a id src) #:transparent)              ; a != 0 → id
 (struct i-call (dst sym rands ret-id src) #:transparent) ; dst : slot | #f；ret-id : 返回点 label
-(struct i-call-ptr (dst target rands ret-id src) #:transparent) ; target : lambda-ptr slot
-(struct i-tailcall (sym rands src) #:transparent)
-(struct i-tailcall-ptr (target rands fallback-id ret-id src) #:transparent)
+(struct i-tailcall (sym rands ret-id src) #:transparent)
 (struct i-ret (value src) #:transparent)              ; value : slot | #f
 (struct i-global-get (dst label src) #:transparent)
 (struct i-global-set (label src osrc) #:transparent)
@@ -121,9 +122,7 @@
     [(i-brz? i) (i-brz-src i)]
     [(i-brnz? i) (i-brnz-src i)]
     [(i-call? i) (i-call-src i)]
-    [(i-call-ptr? i) (i-call-ptr-src i)]
     [(i-tailcall? i) (i-tailcall-src i)]
-    [(i-tailcall-ptr? i) (i-tailcall-ptr-src i)]
     [(i-ret? i) (i-ret-src i)]
     [(i-global-get? i) (i-global-get-src i)]
     [(i-global-set? i) (i-global-set-osrc i)]

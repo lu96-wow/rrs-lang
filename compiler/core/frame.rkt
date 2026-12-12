@@ -18,7 +18,8 @@
          layout-add-temp!
          layout-free-temp!
          layout-finish!
-         layout-slot)
+         layout-slot
+         frame-layout-add-raw-slots)
 
 (require racket/list
          "../types/api.rkt")
@@ -95,3 +96,38 @@
                 val-base val-n (length params) (map slot-off params) 0 smap all))
 
 (define (layout-slot l k) (hash-ref (frame-layout-slot-map l) k #f))
+
+;; 在 raw 区尾部、value 区之前插入 n 个 8 字节 spill 槽。
+;; 现有 raw 槽偏移不变；value 槽整体后移，槽对象本身被更新，BIR 引用仍然有效。
+;; 返回 (values new-layout new-slots)。只应在后端 emit 之前调用（regalloc 阶段）。
+(define (frame-layout-add-raw-slots l n)
+  (cond
+    [(zero? n) (values l '())]
+    [else
+     (define old-val-base (frame-layout-val-base l))
+     (define new-val-base (+ old-val-base (* 8 n)))
+     (define raw-slots
+       (for/list ([s (in-list (frame-layout-slots l))]
+                  #:when (eq? (slot-region s) 'raw))
+         s))
+     (define val-slots
+       (for/list ([s (in-list (frame-layout-slots l))]
+                  #:when (eq? (slot-region s) 'value))
+         s))
+     (define spill-type (int-type-by-name 's64))
+     (define spill-slots
+       (for/list ([i (in-range n)])
+         (slot 'raw spill-type #f #t 'asm-spill
+               (+ old-val-base (* 8 i)) 8 8)))
+     (for ([s (in-list val-slots)] [i (in-naturals)])
+       (set-slot-off! s (+ old-val-base (* 8 (+ n i)))))
+     (define raw-size (- new-val-base 24))
+     (define size
+       (align-up (+ new-val-base (* 8 (frame-layout-val-n l))) frame-align))
+     (values
+      (struct-copy frame-layout l
+                   [size size]
+                   [raw-n (quotient (+ raw-size 7) 8)]
+                   [val-base new-val-base]
+                   [slots (append raw-slots spill-slots val-slots)])
+      spill-slots)]))

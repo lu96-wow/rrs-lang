@@ -96,8 +96,9 @@
            (define type*
              (cond [(define-var-expr? def) (define-var-expr-type def)]
                    [(define-fun-expr? def)
-                    (lambda-ptr-type (map car (define-fun-expr-formals def))
-                                     (define-fun-expr-ret def))]
+                    (lambda-ptr-type
+                     (append (if (symbol? path) (list path) path)
+                             (list (key-name (define-fun-expr-key def)))))]
                    [else #f]))
            (define key*
              (cond [(define-var-expr? def) (define-var-expr-key def)]
@@ -157,12 +158,19 @@
 
   (define bir0 (lower-program checked #:pinned pinned))
   (verify-module bir0)
-  (define bir1 (assign-slot-registers bir0))
-  (define bir (lower-asm-regions bir1
-                              #:effects vasm-instr-effects
-                              #:native vasm-instr->native
-                              #:physical-register? vasm-physical-register?
-                              #:normalize-preg normalize-physical-register))
+  ;; asm 先校验并准备 checked/liveness；随后统一分配把 slot interval 和
+  ;; asm vreg 放进同一个 machine 分配图；最后只做 native 化。
+  (define asm-prep
+    (prepare-asm-regions bir0
+                         #:effects vasm-instr-effects
+                         #:physical-register? vasm-physical-register?
+                         #:normalize-preg normalize-physical-register))
+  (define bir1 (assign-slot-registers bir0 #:asm asm-prep))
+  (define bir (finish-asm-regions bir1 asm-prep
+                                  #:native vasm-instr->native
+                                  #:spill-load asm-spill-load
+                                  #:spill-store asm-spill-store
+                                  #:normalize-preg normalize-physical-register))
 
   (define-values (sections collect-order)
     (collect-sections bir params #t

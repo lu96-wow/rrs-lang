@@ -6,21 +6,21 @@
   (define (add (s64 a) (s64 b)) s64 (return (+ a b)))
   (define (sub (s64 a) (s64 b)) s64 (return (- a b)))
 
-  ;; 模块级函数指针：初始化为 add 的 code-desc 地址。
-  (define ((lambda-ptr (s64 s64) s64) op) (lambda-ptr add))
+  ;; 模块级 lambda-ptr：类型由目标函数 add 决定。
+  (lambda-ptr op add)
 
-  ;; 尾位置调用 -> 间接尾调用（目标帧 <= 当前帧时就地重建）。
+  ;; 尾位置调用 -> 编译期直接尾调用。
   (define (tail-sub (s64 a) (s64 b)) s64
-    (define ((lambda-ptr (s64 s64) s64) f) (lambda-ptr sub))
+    (lambda-ptr f sub)
     (return (lambda-ptr-call f a b)))
 
-  ;; 目标帧更大，走普通调用 + 返回的回退路径。
+  ;; 目标帧更大；backend 在 v1 退化为普通调用 + 返回。
   (define (big (s64 a)) s64
     (let (((s64 x) 1) ((s64 y) 2) ((s64 z) 3) ((s64 w) 4))
       (return (+ a (+ x (+ y (+ z w)))))))
 
   (define (tail-big (s64 a)) s64
-    (define ((lambda-ptr (s64) s64) f) (lambda-ptr big))
+    (lambda-ptr f big)
     (return (lambda-ptr-call f a)))
 
   (define (main) void

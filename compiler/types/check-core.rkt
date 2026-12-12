@@ -24,8 +24,7 @@
          check-array-elem
          check-array-len
          check-lambda-ptr?
-         check-lambda-params
-         check-lambda-result
+         check-lambda-target
          check-load-store?)
 
 (require racket/list
@@ -38,7 +37,7 @@
 ;;   'bnum | 'bool | 'value | 'void | 'never
 ;;   'struct (payload = nominal label-chain labels)
 ;;   'array  (payload = (cons elem-core len))
-;;   'lambda-ptr (payload = (list params ret))
+;;   'lambda-ptr (payload = target label-chain labels)
 (struct check-type (kind width signed? payload) #:transparent)
 
 (define (make-bnum width signed?) (check-type 'bnum width signed? #f))
@@ -62,8 +61,7 @@
                  (cons (type->check-core (array-elem t)) (array-len t)))]
     [(type-lambda-ptr? t)
      (check-type 'lambda-ptr #f #f
-                 (list (map type->check-core (lambda-ptr-params t))
-                       (type->check-core (lambda-ptr-result t))))]
+                 (label-chain-labels (lambda-ptr-target t)))]
     [else
      (error 'type->check-core "unsupported front-end type: ~a" (type->string t))]))
 
@@ -82,12 +80,7 @@
        [(array)
         (and (= (check-array-len a) (check-array-len b))
              (check-core-equal? (check-array-elem a) (check-array-elem b)))]
-       [(lambda-ptr)
-        (define pa (check-lambda-params a))
-        (define pb (check-lambda-params b))
-        (and (= (length pa) (length pb))
-             (andmap check-core-equal? pa pb)
-             (check-core-equal? (check-lambda-result a) (check-lambda-result b)))]
+       [(lambda-ptr) (equal? (check-lambda-target a) (check-lambda-target b))]
        [else #f])]))
 
 (define (check-bnum? c)
@@ -117,10 +110,8 @@
   (and (check-array? c) (car (check-type-payload c))))
 (define (check-array-len c)
   (and (check-array? c) (cdr (check-type-payload c))))
-(define (check-lambda-params c)
-  (and (check-lambda-ptr? c) (car (check-type-payload c))))
-(define (check-lambda-result c)
-  (and (check-lambda-ptr? c) (cadr (check-type-payload c))))
+(define (check-lambda-target c)
+  (and (check-lambda-ptr? c) (check-type-payload c)))
 
 ;; Values that can be loaded/stored by value.  Aggregates and `val` are not.
 (define (check-load-store? c)

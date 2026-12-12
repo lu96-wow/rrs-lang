@@ -155,9 +155,7 @@
      (same-type! c gt (slot-type! c (i-global-set-src i) "global-set src") "global-set src")]
 
     [(i-call? i) (verify-call c i by-sym)]
-    [(i-call-ptr? i) (verify-call-ptr c i)]
     [(i-tailcall? i) (verify-tailcall c i by-sym)]
-    [(i-tailcall-ptr? i) (verify-tailcall-ptr c i)]
     [(i-ret? i) (verify-ret c i)]
     [(i-asm? i) (verify-asm c i)]
     [(i-spill? i) (void)]       ; 由 RA 插入；slot.type 已在别处校验
@@ -185,7 +183,7 @@
        (err c "bad layout const: ~a" op))
      (unless (= 8 (storage-width! c dt "const address"))
        (err c "address const requires an 8-byte slot, got ~a" (type->str dt)))]
-    [(and (pair? op) (memq (car op) '(image lambda-desc)))
+    [(and (pair? op) (memq (car op) '(entry image lambda-desc)))
      (unless (= 8 (storage-width! c dt "const address"))
        (err c "address const requires an 8-byte slot, got ~a" (type->str dt)))]
     [else (unless (= 8 (storage-width! c dt "const label"))
@@ -295,40 +293,10 @@
   (check-params! c callee (i-call-rands i))
   (check-result! c callee (i-call-dst i)))
 
-(define (verify-call-ptr c i)
-  (define tt (slot-type! c (i-call-ptr-target i) "call-ptr target"))
-  (unless (type-lambda-ptr? tt)
-    (err c "call-ptr target is not lambda-ptr: ~a" (type->str tt)))
-  (define params (lambda-ptr-params tt))
-  (define rands (i-call-ptr-rands i))
-  (unless (= (length params) (length rands))
-    (err c "call-ptr arity mismatch: ~a vs ~a" (length rands) (length params)))
-  (for ([r (in-list rands)] [p (in-list params)])
-    (same-type! c p (slot-type! c r "call-ptr rand") "call-ptr argument"))
-  (define ret (lambda-ptr-result tt))
-  (define dst (i-call-ptr-dst i))
-  (cond
-    [(void-or-never? ret)
-     (when dst (err c "call-ptr returns ~a but has a result slot" (type->str ret)))]
-    [else
-     (unless dst (err c "call-ptr returns ~a but has no result slot" (type->str ret)))
-     (same-type! c ret (slot-type! c dst "call-ptr dst") "call-ptr result")]))
-
 (define (verify-tailcall c i by-sym)
   (define callee (or (hash-ref by-sym (i-tailcall-sym i) #f)
                      (err c "tailcall to unknown code ~a" (i-tailcall-sym i))))
   (check-params! c callee (i-tailcall-rands i)))
-
-(define (verify-tailcall-ptr c i)
-  (define tt (slot-type! c (i-tailcall-ptr-target i) "tailcall-ptr target"))
-  (unless (type-lambda-ptr? tt)
-    (err c "tailcall-ptr target is not lambda-ptr: ~a" (type->str tt)))
-  (define params (lambda-ptr-params tt))
-  (define rands (i-tailcall-ptr-rands i))
-  (unless (= (length params) (length rands))
-    (err c "tailcall-ptr arity mismatch: ~a vs ~a" (length rands) (length params)))
-  (for ([r (in-list rands)] [p (in-list params)])
-    (same-type! c p (slot-type! c r "tailcall-ptr rand") "tailcall-ptr argument")))
 
 (define (verify-ret c i)
   (define ret (bir-code-ret c))

@@ -57,6 +57,7 @@
    (test 'srcloc                'backend  "srcloc-test.rkt")
    (test 'rt-asm-ext            'backend  "rt-asm-ext-test.rkt")
    (test 'asm-region            'backend  "asm-region-test.rkt")
+   (test 'asm-unified           'backend  "asm-unified-test.rkt")
    (test 'image                 'backend  "image-test.rkt")
 
    ;; -- end-to-end ----------------------------------------------------------

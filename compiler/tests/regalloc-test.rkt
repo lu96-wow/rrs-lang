@@ -5,8 +5,7 @@
 
 ;; 寄存器分区与槽分配不变量。
 ;;
-;; 重点是防止 t4/t5 这类 emitter scratch 再次被当作槽 home：backend 的
-;; call-ptr / tailcall-ptr 会在读取实参前覆盖它们。
+;; 重点是防止 t4/t5/t6 这类 emitter scratch 再次被当作槽 home。
 
 
 
@@ -15,6 +14,7 @@
 
 (check-true (distinct? slot-home-registers))
 (check-true (distinct? asm-region-registers))
+(check-true (distinct? asm-spill-scratch-registers))
 (check-true (distinct? emitter-scratch-registers))
 (check-true (distinct? fixed-role-registers))
 
@@ -22,6 +22,9 @@
 (check-true (register-sets-disjoint? slot-home-registers asm-region-registers))
 (check-true (register-sets-disjoint? slot-home-registers fixed-role-registers))
 (check-true (register-sets-disjoint? asm-region-registers fixed-role-registers))
+(check-true (register-sets-disjoint? asm-spill-scratch-registers fixed-role-registers))
+(check-true (register-sets-disjoint? asm-spill-scratch-registers slot-home-registers))
+(check-true (register-sets-disjoint? asm-spill-scratch-registers asm-region-registers))
 (check-true (register-sets-disjoint? emitter-scratch-registers fixed-role-registers))
 
 ;; t4/t5 明确属于 emitter scratch。

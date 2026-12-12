@@ -6,7 +6,8 @@
 text -> frontend (reader / expander / modules) -> program-expansion
      -> lang/rt (declare / binders / parse / typecheck / optimize / flow)
      -> lang/rt/lower -> core (BIR / frame)
-     -> liveness -> regalloc -> asm-region/lower
+     -> asm-region/prepare -> liveness -> regalloc (slot + asm vreg 统一)
+     -> asm-region/lower (native)
      -> backend (section / measure / link / emit / image / source map)
      -> flat image
 ```
@@ -23,7 +24,7 @@ text -> frontend (reader / expander / modules) -> program-expansion
 | `typecheck/` | 与语言无关的 unify/join/ivar/literal 引擎 |
 | `core/` | BIR、frame/slot、BIR CFG、verify |
 | `liveness/` | machine view、use/def/clobber、CFG liveness、live interval、region liveness |
-| `regalloc/` | 图着色、slot home 分配、local/clobber spill、region 分配 |
+| `regalloc/` | 图着色、slot home 分配、local/clobber spill、asm vreg 统一分配 |
 | `backend/` | section/measure、emit、image、source-map、effects |
 | `lang/rt/` | rt consumer：declare/binders/parse/typecheck/optimize/flow/lower |
 | `lang/asm/` | asm module consumer |

@@ -17,7 +17,7 @@
        (return (+ (field-ref p Point x) (load s64 (get-addr buf) 0))))
      (define-fun id ((s64 x)) s64 (return x))
      (define-fun use () s64
-       (define-var ((lambda-ptr (s64) s64) fp) (lambda-ptr id))
+       (define-var ((lambda-ptr id) fp) (lambda-ptr id))
        (return (lambda-ptr-call fp (truncate s64 1))))
      (provide f id use buf g))")
 

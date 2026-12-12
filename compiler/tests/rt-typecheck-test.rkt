@@ -95,4 +95,82 @@
                               (return (if c 1 false)))
                             (provide bad))")))
 
+
+;; lambda-ptr carries the target function in its type.  It can be stored and
+;; passed, but only the exact target type is assignable.
+(check-true
+ (program-analysis?
+  (analyze-program
+   (expand-rt-program
+    (read-syntax-string
+     "(module m rt
+        (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+        (define-fun sub ((s64 a) (s64 b)) s64 (return (- a b)))
+        (lambda-ptr op add)
+        (define-fun call (((lambda-ptr add) f)) s64
+          (return (lambda-ptr-call f 1 2)))
+        (define-fun use () s64 (return (call op)))
+        (provide call use))")))))
+
+;; Same signature but different target is a type error.
+(check-exn exn:fail?
+           (lambda ()
+             (compile-rt
+              "(module m rt
+                 (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+                 (define-fun sub ((s64 a) (s64 b)) s64 (return (- a b)))
+                 (lambda-ptr op add)
+                 (define-fun bad () s64
+                   (set! op (lambda-ptr sub))
+                   (return 0))
+                 (provide bad))")))
+
+;; lambda-ptr is a 64-bit raw value; bitcast to/from b64 keeps the target type.
+(check-true
+ (program-analysis?
+  (analyze-program
+   (expand-rt-program
+    (read-syntax-string
+     "(module m rt
+        (define-fun add ((s64 a) (s64 b)) s64 (return (+ a b)))
+        (lambda-ptr op add)
+        (define-fun call ((b64 raw)) s64
+          (return (lambda-ptr-call (bitcast (lambda-ptr add) raw) 1 2)))
+        (define-fun use () s64
+          (return (call (bitcast b64 op))))
+        (provide use))")))))
+
+
+;; lambda-ptr type carries target identity and serializes as pure data.
+(define lpt (lambda-ptr-type '(m add)))
+(check-true (type-equal? (datum->type (type->datum lpt)) lpt))
+(check-false (type-equal? lpt (lambda-ptr-type '(m sub))))
+
+
+;; Function signatures are letrec: all function labels are pre-bound, so
+;; mutually recursive lambda-ptr signatures resolve regardless of source order.
+(check-true
+ (program-analysis?
+  (analyze-program
+   (expand-rt-program
+    (read-syntax-string
+     "(module m rt
+        (define-fun f (((lambda-ptr g) cb)) s64
+          (return 0))
+        (define-fun g (((lambda-ptr f) cb)) s64
+          (return 1))
+        (provide f g))")))))
+
+;; A struct field may name a function declared later; lambda-ptr stores only the
+;; target label, so there is no type/signature cycle.
+(check-true
+ (program-analysis?
+  (analyze-program
+   (expand-rt-program
+    (read-syntax-string
+     "(module m rt
+        (struct S ((cb (lambda-ptr f))))
+        (define-fun f (((struct S) s)) s64 (return 0))
+        (provide f S))")))))
+
 (printf "rt-typecheck-test: ok\n")

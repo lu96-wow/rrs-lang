@@ -20,7 +20,6 @@
          (struct-out f-lindex)
          (struct-out f-call)
          (struct-out f-lambda-ptr)
-         (struct-out f-call-ptr)
          (struct-out f-prim)
          (struct-out f-field)
          (struct-out f-index)
@@ -32,7 +31,6 @@
          (struct-out f-branch)
          (struct-out f-return)
          (struct-out f-tailcall)
-         (struct-out f-tailcall-ptr)
          flow-function
          f-src
          atom?)
@@ -62,7 +60,6 @@
 
 (struct f-call (type target rands src) #:transparent)
 (struct f-lambda-ptr (type target src) #:transparent)
-(struct f-call-ptr (type target rands src) #:transparent)
 (struct f-prim (type prim rands src) #:transparent)
 (struct f-field (type base struct field addr? src) #:transparent)
 (struct f-index (type base array idx addr? src) #:transparent)
@@ -76,7 +73,6 @@
 (struct f-branch (cond then else src) #:transparent)
 (struct f-return (value src) #:transparent)              ; value : atom | #f
 (struct f-tailcall (type target rands src) #:transparent)
-(struct f-tailcall-ptr (type target rands src) #:transparent)
 
 (define (atom? a) (or (f-var? a) (f-lit? a) (f-void? a)))
 
@@ -90,7 +86,6 @@
     [(f-lindex? s) (f-lindex-src s)]
     [(f-call? s) (f-call-src s)]
     [(f-lambda-ptr? s) (f-lambda-ptr-src s)]
-    [(f-call-ptr? s) (f-call-ptr-src s)]
     [(f-prim? s) (f-prim-src s)]
     [(f-field? s) (f-field-src s)]
     [(f-index? s) (f-index-src s)]
@@ -102,7 +97,6 @@
     [(f-branch? s) (f-branch-src s)]
     [(f-return? s) (f-return-src s)]
     [(f-tailcall? s) (f-tailcall-src s)]
-    [(f-tailcall-ptr? s) (f-tailcall-ptr-src s)]
     [else #f]))
 
 ;; ---------------------------------------------------------------------------
@@ -296,12 +290,6 @@
   (terminate! b (f-tailcall (expr-type* e) (call-expr-target e) rands (current-src)))
   (f-void (current-src)))
 
-(define (flow-tailcall-ptr b e)
-  (define target (flow-expr b (call-ptr-expr-target e)))
-  (define rands (for/list ([r (call-ptr-expr-rands e)]) (flow-expr b r)))
-  (terminate! b (f-tailcall-ptr (expr-type* e) target rands (current-src)))
-  (f-void (current-src)))
-
 ;; ---------------------------------------------------------------------------
 ;; 表达式
 
@@ -322,10 +310,10 @@
     [(return-expr? e) (flow-return b e)]
     [(call-expr? e) (flow-call b e)]
     [(lambda-ptr-expr? e) (flow-lambda-ptr b e)]
-    [(call-ptr-expr? e) (flow-call-ptr b e)]
     [(prim-app-expr? e) (flow-prim b e)]
     [(field-ref-expr? e) (flow-field b e)]
     [(index-ref-expr? e) (flow-index b e)]
+    [(call-ptr-expr? e) (flow-call-ptr b e)]
     [(asm-expr? e) (flow-asm b e)]
     [else (errorf "cannot flow: ~a" e)]))
 
@@ -450,11 +438,19 @@
                      (dst-of result) (current-src)))
   result)
 
+
+(define (flow-tailcall-ptr b e)
+  ;; Target expression is evaluated for effects; the call itself is direct.
+  (flow-expr b (call-ptr-expr-target e))
+  (define rands (for/list ([r (call-ptr-expr-rands e)]) (flow-expr b r)))
+  (terminate! b (f-tailcall (expr-type* e) (call-ptr-expr-key e) rands (current-src)))
+  (f-void (current-src)))
+
 (define (flow-call-ptr b e)
-  (define target (flow-expr b (call-ptr-expr-target e)))
+  (flow-expr b (call-ptr-expr-target e))
   (define rands (for/list ([r (call-ptr-expr-rands e)]) (flow-expr b r)))
   (define result (value-temp! (expr-type* e) "call*"))
-  (emit! b (f-eval (f-call-ptr (expr-type* e) target rands (current-src))
+  (emit! b (f-eval (f-call (expr-type* e) (call-ptr-expr-key e) rands (current-src))
                      (dst-of result) (current-src)))
   result)
 

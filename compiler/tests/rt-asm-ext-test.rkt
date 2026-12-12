@@ -205,7 +205,9 @@
             [b (in-list (bir-code-blocks c))]
             [i (in-list (bir-block-instrs b))])
     (i-reload? i)))
-(check-true has-spill?)
-(check-true has-reload?)
+;; B 方案：asm vreg 与 BIR 槽在同一个分配图里。live 槽会直接避开
+;; asm 的 fixed-reg，因此这个样例不再需要 asm 前后 spill/reload。
+(check-false has-spill?)
+(check-false has-reload?)
 
 (printf "rt-asm-ext-test: ok\n")

@@ -37,7 +37,7 @@
     | ptr                  ; `addr` 的兼容别名（源码仍可用）
     | val                  ; tagged word；编译器不扫描，供运行时 GC 读取
     | bool | void | never
-    | (lambda-ptr (τ ...) τ)   ; b64 code-desc 地址
+    | (lambda-ptr f)           ; 指向函数 f 的 raw 8B 变量
     | (struct <label-chain>)
     | (array τ n)
 ```
@@ -64,7 +64,7 @@
 - 没有 `any`：不可动态分派、不可对 `val` 做算术。
 - `val` 是与 `b64` **严格区分**的类型：`b64` 是 raw 标量，`val` 是可能持有 GC 指针的 tagged word。旧设计把两者混为 `b64`，GC 无法正确处理。
 - `addr` 与 `b64` 是**不同的前端类型**，但检查 core 相同；`addr` 的信息只在前端/接口层保留。`b64` 可直接作为 `field-ref`/`load` 的基址，因为检查 core 与 `addr` 相同。
-- `(lambda-ptr (τ ...) τ)` 是独立的 raw 8B 类型，表示 `code-desc` 地址；检查 core 是函数签名，不能与 `b64`/`addr` 隐式互转，GC 不扫描。
+- `(lambda-ptr f)` 是独立的 raw 8B 类型，目标函数 f 在类型中；8B 值是 f 的入口地址。调用点在编译期由类型确定目标，不读运行时描述符；GC 不扫描。
 - **R3** 静态类型决定槽类别：`val` → `value`；`addr` 与所有标量 → `raw`。禁止隐式降级。
 - **R4** `val` 只允许：赋值/传参/返回、`value-tag`、无分配区内的借用。禁止算术、比较、字段访问；不得作为 `struct` 字段或 `array` 元素。
 
@@ -109,8 +109,8 @@
 (define-fun name ((τ x) ...) τ body ...)
 (lambda ((τ x) ...) τ body ...)
 (set! name expr)
-(lambda-ptr f)                  ; 取静态函数 f 的 code-desc 地址
-(lambda-ptr-call fp expr ...)   ; 经函数指针调用
+(lambda-ptr p f)                ; 定义 p : (lambda-ptr f)
+(lambda-ptr-call p expr ...)    ; 编译期直接调用 f
 ```
 
 - `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块顶层的任意位置；同一 block 内所有 `define-var` 名字先绑定，initializer 按源码顺序在声明位置执行。声明前允许 `set!`；读取未初始化仍报错。模块级名字生成 module-symbol，其 `type` 是 τ 对应的 `type` struct。
@@ -118,9 +118,10 @@
 - `lambda`：**只允许作为 `define-fun` 的 RHS**。不存在用户可见的 lambda 值，不逃逸、不捕获自由变量。
 - `case-lambda` / 多 arity 函数：**不做**。`rt` 没有一等函数，直接调用在编译期已知 arity；多入口用不同 `define-fun` 名字或显式 wrapper。`lambda-ptr` 仍只携带单一签名；`scheme` profile 的 `case-lambda` 不进入 `rt`（`0013`）。
 - `set!`：左值必须是变量名、`field-ref` 或 `index-ref`；变量类型由声明决定，`expr` 类型必须等于声明类型。不再接受 `(set! (τ x) e)`。
-- `(lambda-ptr f)`：`f` 必须是静态 `define-fun`；结果类型是 `(lambda-ptr (τarg ...) τret)`，值是被调 `code-desc` 的地址（b64，raw 8B）。没有捕获环境。
-- `(lambda-ptr-call fp arg ...)`：`fp` 必须是 `lambda-ptr`；实参和返回值按签名检查。调用时从 `fp` 读 `code-desc`，用其中的 `frame-size`/`layout-ptr`/`entry` 建帧；`layout` 里的 `param-slot[i]` 给出参数槽偏移。
-- `lambda-ptr-call` 在尾位置就是间接尾调用：目标帧 ≤ 当前帧时就地重建；目标帧更大时退化为普通 call + return，语义仍是尾调用。
+- `(lambda-ptr p f)`：定义变量 `p`，类型是 `(lambda-ptr f)`；f 在定义点按模块/词法作用域解析。8B 值是 f 的入口地址。
+- `(lambda-ptr-call e arg ...)`：`e` 的静态类型必须是 `(lambda-ptr f)`；目标函数 f 由类型确定，调用点直接发射普通 call/tailcall，不读 `code-desc`。
+- `lambda-ptr` 值可以在变量/参数/返回/struct 字段/array 中传递；赋值要求目标函数类型相同。
+- `bitcast` 允许 `lambda-ptr <-> b64`，因为运行时只是 8B 地址；调用仍由静态类型决定目标。
 
 ### 3.1 糖
 
@@ -188,13 +189,13 @@ clause 形状展开到 `if` / `begin` / `let`：
 `rt` **不提供闭包**，也不支持捕获自由变量：
 
 - `lambda` 只允许作为 `define-fun` 的 RHS，不产生一等函数值；
-- `lambda-ptr` 只携带 `code-desc` 地址，没有环境；
+- `lambda-ptr` 只保存目标函数的入口地址，没有环境；
 - `set!` 不会触发变量装箱，也不存在“被捕获变量的 box”。
 
-需要上下文时显式传：
+需要上下文时显式传 `ctx`；`lambda-ptr` 的目标函数必须在类型中具体，不能写成“任意同签名函数”：
 
 ```scheme
-(define-fun apply-with-ctx ((lambda-ptr (ptr s64) s64) f) ((ptr ctx) (s64 x)) s64
+(define-fun call-add (((lambda-ptr add) f)) ((ptr ctx) (s64 x)) s64
   (return (lambda-ptr-call f ctx x)))
 ```
 
@@ -295,10 +296,10 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 - asm **不提供 `la`**：取地址用 rt 的 `get-addr`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
 - asm 属于一个 BIR 基本块；解析器只解析 `bind` / `effects`，指令保持原样，不为指令做地址/名字解析。
 - `in` / `out` 是**操作数约束**，不是 asm 的局部变量：rt 变量与 vreg 可以复用同一个物理寄存器；asm 是所在基本块的一部分，不是单独的作用域。
-- 当前实现做全函数 BIR 槽寄存器分配：raw 8B 标量槽（含参数）分配到 `s0/s1/a1–a7`（`t0–t6`/`a0` 是 backend scratch，`s7–s11` 是固定角色），跨 call 用 spill/reload；asm bind 指向有 home 的槽时，对应 region vreg 固定到同一寄存器，边界 load/store 可省略。asm 的 fixed/clobber 不再整函数禁用 home，而是在 live 槽命中 clobber 时于 asm 前后 spill/reload。未着色/`value`/聚合/取址槽仍走帧内 load/store。
+- 当前实现做全函数统一寄存器分配：BIR 槽和 asm vreg 进入同一个 machine 分配图。raw 8B 标量槽（含参数）只使用 `s0/s1/a1–a7`（`t0–t6`/`a0` 是 backend scratch，`s7–s11` 是固定角色），跨 call 用 spill/reload；asm vreg 优先用 asm-region 寄存器，其次用当前点空闲的 slot home。asm bind 指向有 home 的槽时，对应 vreg 与槽同色，边界 load/store 可省略；asm fixed 与 live 槽在配色阶段就避开冲突。未着色/`value`/聚合/取址槽仍走帧内 load/store。
 - `temp` 没有 rt 绑定，类型必须显式写成 `(temp asm-var (τ))`。
 - `load`/`store` 的 `size ∈ {1,2,4,8}`，必须与类型匹配。
-- vreg 是 **region 级**身份：一个 `(asm ...)` 是一个独立作用域；不同 asm 块不共享 vreg、temp、fixed 或颜色保留。
+- vreg 是 **region 级身份**：一个 `(asm ...)` 是一个独立名字作用域；不同 asm 块不共享 vreg/temp。分配作用域则是所在 BIR 基本块/函数：不同 asm 表达式的 vreg 只要 live range 不重叠，就可以复用同一个物理寄存器。
 - `(fixed-reg vreg preg)` 把 vreg 钉到物理寄存器，用于 `ecall`、CSR、以及 `sfp`/`seg`/`slim`/`ap`/`lim` 这些固定寄存器。同块内不得把两个 vreg 钉到同一 `preg`。
 - `fixed-reg` 当前只接受 GPR；`x0`、`x1`（`ra`）、`x2`（`sp`）是保留寄存器，不能钉住。`x3`–`x31` 可钉，包括 `s7`–`s11` 的固定角色；角色一致性由使用者保证。fixed vreg 默认 live 到 region 结束，不分析它的最后使用点。
 - **vreg 名不得与物理寄存器同名**（`x0`–`x31`、ABI 别名、以及未来的 `f*`/`v*`）；`bind` 里出现 `t0`、`s10` 这类名字直接报错。vreg 名用 `a`、`tmp`、`seg`、`ap` 这类普通符号。

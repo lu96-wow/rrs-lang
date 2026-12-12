@@ -179,7 +179,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 | 其他 scalar / ptr / val / value / bool / void / never | `labels` 相等 |
 | struct | `labels` 相等（nominal）；`info` 布局必须与定义一致 |
 | array | `elem` 与 `count` 相等（结构相等） |
-| lambda-ptr | `params` / `result` 相等（结构相等） |
+| lambda-ptr | 目标函数身份 + `params` / `result` 相等 |
 | procedure | `params` / `result` 相等（`rt`）；`scheme` 动态签名统一 |
 | macro | `phase` 相等 |
 

@@ -53,7 +53,7 @@
 (struct begin-expr (type exprs src) #:transparent)
 (struct call-expr (type target rands src) #:transparent)
 (struct lambda-ptr-expr (type target src) #:transparent) ; target : define-fun key
-(struct call-ptr-expr (type target rands src) #:transparent) ; target : lambda-ptr expr
+(struct call-ptr-expr (type target rands key src) #:transparent) ; key : target function key (filled by typecheck)
 (struct prim-app-expr (type prim rands src) #:transparent)
 (struct asm-expr (type bind effects instrs src) #:transparent)
 (struct var-ref-expr (type key src) #:transparent)

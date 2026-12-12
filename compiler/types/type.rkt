@@ -37,8 +37,7 @@
  make-struct-type
  make-array-type
  lambda-ptr-type
- lambda-ptr-params
- lambda-ptr-result
+ lambda-ptr-target
  mk-int-type
  ptr-type bool-type val-type void-type never-type
  int-type-by-name
@@ -92,9 +91,8 @@
                [_ (raise-argument-error 'type->datum "struct field datum" f)])))]
     [(list 'array elem n)
      (list 'array (type->datum elem) n)]
-    [(list 'lambda-ptr params ret)
-     (list 'lambda-ptr (for/list ([p (in-list params)]) (type->datum p))
-           (type->datum ret))]
+    [(list 'lambda-ptr target)
+     (list 'lambda-ptr (label-chain->datum target))]
     [_ info]))
 
 (define (type-info<-datum info)
@@ -108,9 +106,8 @@
                [_ (raise-argument-error 'datum->type "struct field datum" f)])))]
     [(list 'array elem n)
      (list 'array (datum->type elem) n)]
-    [(list 'lambda-ptr params ret)
-     (list 'lambda-ptr (for/list ([p (in-list params)]) (datum->type p))
-           (datum->type ret))]
+    [(list 'lambda-ptr target)
+     (list 'lambda-ptr (datum->label-chain target))]
     [_ info]))
 
 (define (type->datum t)
@@ -213,21 +210,22 @@
 (define (type-raw? t)
   (and (type? t) (memq (type-kind t) '(scalar struct array lambda-ptr))))
 
-(define (lambda-ptr-type params result)
+;; target : label-chain，指向目标函数（code label / module-level function）。
+;; 签名不在 lambda-ptr 类型里展开；按 target 查签名环境。
+(define (lambda-ptr-type target)
+  (define target* (if (label-chain? target) target (make-label-chain target)))
   (type (make-label-chain '()) 'lambda-ptr 8 8 'raw
-        (list 'lambda-ptr params result)))
+        (list 'lambda-ptr target*)))
 
-(define (lambda-ptr-params t) (cadr (type-info t)))
-(define (lambda-ptr-result t) (caddr (type-info t)))
+(define (lambda-ptr-target t) (cadr (type-info t)))
 
 (define (type-equal? a b)
   (cond
     [(eq? a b) #t]
     [(or (not (type? a)) (not (type? b))) #f]
     [(and (type-lambda-ptr? a) (type-lambda-ptr? b))
-     (and (= (length (lambda-ptr-params a)) (length (lambda-ptr-params b)))
-          (andmap type-equal? (lambda-ptr-params a) (lambda-ptr-params b))
-          (type-equal? (lambda-ptr-result a) (lambda-ptr-result b)))]
+     (equal? (label-chain-labels (lambda-ptr-target a))
+             (label-chain-labels (lambda-ptr-target b)))]
     [(or (type-lambda-ptr? a) (type-lambda-ptr? b)) #f]
     [else
      (and (eq? (type-kind a) (type-kind b))
@@ -245,9 +243,10 @@
     [(type-void? t) "void"]
     [(type-never? t) "never"]
     [(type-lambda-ptr? t)
-     (format "(lambda-ptr (~a) ~a)"
-             (string-join (map type->string (lambda-ptr-params t)) " ")
-             (type->string (lambda-ptr-result t)))]
+     (format "(lambda-ptr ~a)"
+             (string-join (map symbol->string
+                               (label-chain-labels (lambda-ptr-target t)))
+                          " "))]
     [(type-struct? t)
      (define ls (label-chain-labels (type-labels t)))
      (format "(struct ~a)"

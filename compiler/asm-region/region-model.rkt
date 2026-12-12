@@ -14,7 +14,12 @@
          (struct-out ar-fixed)
          (struct-out ar-region)
          (struct-out ar-instr)
-         (struct-out ar-checked-region))
+         (struct-out ar-checked-region)
+         (struct-out asm-vreg))
+
+;; asm vreg 在统一分配图中的身份。asm-id 由接入层给出（函数/块/指令位置），
+;; name 是 region 内部的 bind 名字；不同 asm region 的同名 vreg 身份不同。
+(struct asm-vreg (asm-id name) #:transparent)
 
 ;; mode : 'in | 'out | 'inout | 'temp
 ;; source : 由接入层解释的边界键；temp 为 #f

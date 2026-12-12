@@ -48,7 +48,6 @@
     [(f-branch _ t e _) (list t e)]
     [(f-return _ _) '()]
     [(f-tailcall _ _ _ _) '()]
-    [(f-tailcall-ptr _ _ _ _) '()]
     [_ (errorf "block ~a: bad terminator ~a"
                (f-block-id b) (f-block-term b))]))
 
@@ -125,7 +124,6 @@
                  (f-block-id b) then next))]
       [(f-return _ _) (void)]
       [(f-tailcall _ _ _ _) (void)]
-      [(f-tailcall-ptr _ _ _ _) (void)]
       [term (errorf "block ~a: bad terminator ~a" (f-block-id b) term)]))
   (void))
 
@@ -139,8 +137,6 @@
   (cond
     [(f-call? e) (append* (map atom-uses (f-call-rands e)))]
     [(f-lambda-ptr? e) '()]
-    [(f-call-ptr? e) (append (atom-uses (f-call-ptr-target e))
-                             (append* (map atom-uses (f-call-ptr-rands e))))]
     [(f-prim? e)
      ;; (get-addr x) 只取地址，不读取 x 的存储值；未初始化变量也可以取址。
      (if (eq? (f-prim-prim e) 'get-addr)
@@ -193,8 +189,6 @@
     [(f-branch c _ _ _) (atom-uses c)]
     [(f-return v _) (if v (atom-uses v) '())]
     [(f-tailcall _ _ rands _) (append* (map atom-uses rands))]
-    [(f-tailcall-ptr _ target rands _) (append (atom-uses target)
-                                             (append* (map atom-uses rands)))]
     [_ '()]))
 
 (define (local-keys code) (flow-code-locals code))
@@ -284,8 +278,6 @@
                       (type->string ret)
                       (if vt (type->string (ivar-resolved vt)) "?")))])]
         [(f-tailcall t _ _ _)
-         (check-tailcall-type! ret t)]
-        [(f-tailcall-ptr t _ _ _)
          (check-tailcall-type! ret t)]
         [_ (void)]))))
 

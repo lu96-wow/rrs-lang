@@ -1,6 +1,8 @@
 # 0012 · `lambda-ptr`：函数指针
 
-- **状态**：已接受
+- **状态**：已被 `0031` 取代（lambda-ptr 不再读运行时 code-desc）
+
+> 本文保留为历史记录；当前语义见 `0031-lambda-ptr-compile-time.md`。
 - **日期**：2026-12-10
 - **修改**：`stable/03-frames.md`、`stable/07-rt-lang.md`、`stable/08-pipeline.md`、
   `stable/12-modules.md`、`stable/13-backend.md`

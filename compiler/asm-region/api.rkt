@@ -7,9 +7,11 @@
 (provide (all-from-out "region-model.rkt")
          (all-from-out "validate.rkt")
          (all-from-out "elaborate.rkt")
+         (all-from-out "prepare.rkt")
          (all-from-out "lower.rkt"))
 
 (require "region-model.rkt"
          "validate.rkt"
          "elaborate.rkt"
+         "prepare.rkt"
          "lower.rkt")

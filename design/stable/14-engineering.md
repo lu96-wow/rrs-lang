@@ -98,7 +98,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `regalloc/api` | interval/range + candidates + 分区 | `regs + instr-homes` / `ar-allocation` | 不计算 liveness |
 | `backend/api` | BIR（regs+homes）+ layout + asm | 段字节 / 镜像 / source map | 只读注解；无重定位 |
 | `layout/api` | layout-form + sizes | `layout` / bind | 纯数据（L12） |
-| `asm-region/api` | BIR `i-asm` | 已 native 的 BIR（instr-homes 已同步） | region 内不 spill |
+| `asm-region/api` | BIR `i-asm` | 已 native 的 BIR（instr-homes 已同步） | 不做 region 内 CFG；spill 走统一 frame home |
 
 时间顺序（`13 §7`）：**度量 -> link -> bind-labels -> encode**。`driver/` 固定这个顺序。
 

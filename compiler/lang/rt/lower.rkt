@@ -140,7 +140,7 @@
     [(lambda-ptr-expr? init)
      (define label (hash-ref code-labels (lambda-ptr-expr-target init)
                              (lambda () (errorf "lambda-ptr: unknown function"))))
-     (append label '(desc))]
+     label]
     [else (errorf "module-level initializer must be a literal or lambda-ptr")]))
 
 (define (lower-code m d globals code-labels)
@@ -164,7 +164,8 @@
             blocks
             #f
             #f
-            (define-fun-expr-src d)))
+            (define-fun-expr-src d)
+            #f))
 
 ;; ---------------------------------------------------------------------------
 ;; flow-core blocks
@@ -224,12 +225,7 @@
          (values '() (i-ret #f (current-src))))]
     [(f-tailcall _ target rands src)
      (let-values ([(is vs) (stage-tail-args ctx rands)])
-       (values is (i-tailcall target vs (current-src))))]
-    [(f-tailcall-ptr _ target rands src)
-     (define-values (tis tv) (lower-atom ctx target))
-     (let-values ([(is vs) (stage-tail-args ctx rands)])
-       (values (append tis is)
-               (i-tailcall-ptr tv vs (new-label! ctx) (new-label! ctx) (current-src))))]))
+       (values is (i-tailcall target vs (new-label! ctx) (current-src))))]))
 
 ;; ---------------------------------------------------------------------------
 ;; 槽与引用
@@ -323,14 +319,7 @@
      (define label (hash-ref (lctx-code-labels ctx) target
                              (lambda () (errorf "lambda-ptr: unknown function key"))))
      (define d (temp! ctx t "lptr"))
-     (values (list (i-const d (cons 'lambda-desc (append label '(desc))) (current-src))) d)]
-    [(f-call-ptr t target rands src)
-     (define-values (is vs) (lower-atoms ctx (cons target rands)))
-     (define dst
-       (if (or (type-void? (resolved t)) (type-never? (resolved t)))
-           #f
-           (temp! ctx t "ret*")))
-     (values (append is (list (i-call-ptr dst (car vs) (cdr vs) (new-label! ctx) (current-src)))) dst)]
+     (values (list (i-const d (cons 'entry label) (current-src))) d)]
     [(f-field t base struct field addr? src)
      (define-values (is a ft) (lower-field-address ctx base struct field))
      (cond

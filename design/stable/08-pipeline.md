@@ -44,8 +44,8 @@
 (struct return-expr      (type value))               ; value 可为 #f（void 函数）
 (struct begin-expr       (type exprs))               ; 块：顶层所有 define-var 构成定义区
 (struct call-expr        (type target rands))        ; target = define-fun 的 module symbol（静态）
-(struct lambda-ptr-expr  (type target))             ; target = define-fun key；产出 code-desc 地址
-(struct call-ptr-expr    (type target rands))        ; target : lambda-ptr 表达式；间接调用
+(struct lambda-ptr-expr  (type target))             ; target = define-fun key；产出入口地址
+(struct call-ptr-expr    (type target rands key))   ; target : (lambda-ptr f)；key = f（typecheck 填充）
 (struct prim-app-expr    (type prim rands))          ; 04 §6.2
 (struct asm-expr         (type bind effects instrs))
 (struct var-ref-expr     (type key))
@@ -55,7 +55,7 @@
 
 - 每个表达式节点有 `type` 字段，由 `parse` 置 `#f`、由 `typecheck` 填满。
 - **没有 lambda 表达式节点**：`lambda` 只出现在 `define-fun-expr` 的 RHS 位置，`parse` 直接把它折进 `define-fun-expr`。
-- **没有闭包**：`call-expr` 的 `target` 是编译期已知的 `define-fun` key；间接调用走 `call-ptr-expr`，不是闭包调用。`lambda-ptr` 只携带代码，不携带环境。需要上下文的回调显式传 `ctx` 参数（`07 §3.3`）。
+- **没有闭包**：`call-expr` 的 `target` 是编译期已知的 `define-fun` key；`call-ptr-expr` 的目标由 `(lambda-ptr f)` 静态类型确定，lower 为直接调用，不读运行时描述符。`lambda-ptr` 不携带环境。
 - 模块级 `key` 是 `module-symbol` struct `(labels space kind type)`（`12 §3`）；块内局部 `key` 仍是唯一 fixnum/gensym。导入绑定解析到原始 module-symbol，不产生新 key。
 - 模块体 = `structs` + `defs` + `inits`；`defs` 的顺序即本模块全局槽的初始化顺序。多个模块按 `12 §8` 的拓扑序初始化（provider 先于 dependent）。
 
@@ -93,8 +93,8 @@
 | `return` | 有值：类型必须等于 `define-fun` 的返回类型；无值：返回类型必须是 `void` |
 | `begin` | 非末项任意（丢弃）；结果 = 末项类型 |
 | `call` | `rands` 类型必须与 `define-fun` 的形参类型逐一相等；结果 = 其返回类型 |
-| `lambda-ptr` | `target` 是静态 `define-fun`；结果类型 = `(lambda-ptr (τformals ...) τret)` |
-| `call-ptr` | `target : (lambda-ptr (τarg ...) τret)`；实参逐一相等；结果 = `τret` |
+| `lambda-ptr` | `target` 是静态 `define-fun`；结果类型 = `(lambda-ptr f)` |
+| `call-ptr` | `target : (lambda-ptr f)`；实参按 f 的签名逐一相等；结果 = f.ret；lower 为直接 call |
 | `prim-app` | 按 `06 §1.2` 的签名表 |
 | `truncate`/`zext`/`sext`/`bitcast` | 目标/源都是 bnum；宽度/符号关系按 `07 §2.3`（`0014`） |
 | `asm` | 由 `bind` 的 vreg 类型决定；`out` 变量类型必须与结果类型匹配 |
@@ -204,7 +204,7 @@ operand    := slot | imm | global-sym | code-sym | label
 | `(norm dst src type)` | 按 `type` 的 width/signedness 规范化窄整数 | 两方（`0015`） |
 | `(jump l)` / `(br cc l)` / `(label l)` | | 两方 |
 | `(call sym new-frame)` / `(tailcall sym new-frame)` | 调用者已建好帧 | 两方 |
-| `(call-ptr target new-frame)` / `(tailcall-ptr target new-frame)` | `target : lambda-ptr`；间接调用/尾调用 | 两方 |
+| `(call-ptr target new-frame)` / `(tailcall-ptr target new-frame)` | 已废弃：rt lambda-ptr 调用 lower 为直接 call/tailcall | — |
 | `(ret v?)` | | 两方 |
 | `(box-new dst v)` / `(box-get dst b)` / `(box-set b v)` | | scheme |
 | `(closure dst code free…)` | 捕获模式来自 `free-entry` | scheme |
@@ -239,8 +239,8 @@ BIR 的 `call` 只是普通帧调用；`asm` 只是机器效果块。scheme 侧�
 | `while` | 头 label + test + `(br)` + body + `(jump head)` + exit label |
 | `return` | `(ret v?)` → 返回序列（`04 §4`） |
 | `call` | 建帧 6 步（`04 §3`）后 `(jump entry)`；尾位置 → `(tailcall …)`（`04 §5`） |
-| `lambda-ptr` | 产出 `code-desc` 地址常量（`(const dst (lambda-desc . label))`） |
-| `call-ptr` | 从 `lambda-ptr` 读 `code-desc`，用运行期 `layout` 的 `param-slot[i]` 建帧；尾位置 → `(tailcall-ptr …)` |
+| `lambda-ptr` | 产出函数入口地址常量（`(const dst entry-label)`） |
+| `call-ptr` | 目标由 `(lambda-ptr f)` 类型确定；直接 lower 为 `(call f …)` / `(tailcall f …)` |
 | `prim-app` | 按签名展开为 `binop`/`load`/`store`/`call rt.*`；整数按 `0014` 属性选 `divu/remu`、`ltu/leu/gtu/geu`，窄整数插入 `norm`（`0015`） |
 | `asm` | 直插 `(asm …)`，`fixed-reg` 绑定 `s7`–`s11` |
 | `begin` | 顺序展开 |
