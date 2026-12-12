@@ -64,14 +64,14 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `compiler/frontend/` | `01`/`12` | reader、phase-0/1 展开、模块 interface/require/provide/protocol、expand-program |
 | `compiler/types/` | `07 §2`、`12 §3` | 前端 `type`、`check-core`、label-chain、module-symbol、IntVar |
 | `compiler/typecheck/` | `08 §3` | unify/join/ivar/literal 引擎 |
-| `compiler/core/` | `08 §5` | BIR、frame/slot、BIR CFG、verify |
+| `compiler/core/` | `08 §5` | BIR、machine IR（`slot-allocation`/`machine-code`）、frame/slot、BIR CFG、verify |
 | `compiler/liveness/` | `08 §5` | machine view、CFG liveness、live interval、region liveness |
-| `compiler/regalloc/` | `08 §5` | 图着色、slot home、local/clobber spill、region 分配 |
+| `compiler/regalloc/` | `08 §5` | 通用 `alloc-node`、图着色、slot home、local/clobber spill |
 | `compiler/backend/` | `13` | effects、section/measure、emit、image、source-map |
 | `compiler/lang/rt/` | `07`/`08` | declare/binders/parse/typecheck/optimize/flow/lower |
 | `compiler/lang/asm/` | `07 §5`、`12 §2.3` | asm module consumer |
 | `compiler/layout/` | `11` | region/section/symbol、mexpr、link、layout datum |
-| `compiler/asm-region/` | `07 §5`、`13` | asm region 校验、分配编排、lower（原 vasm） |
+| `compiler/asm-region/` | `07 §5`、`13` | asm region 校验、统一分配编排、spill plan、lower（原 vasm） |
 | `compiler/driver/` | `08 §1`、`12 §7` | 组合根：runtime 文件列表、analyze/compile-image/compile-program/CLI |
 | `compiler/tests/` | — | 单元 + 集成（runner：`compiler/tests/run.rkt`） |
 | `runtime/` | `06`/`07`、`T2`/`T3` | 用 `rt` 写的运行时库（`rt`/`rt.mem`/`alloc`/`boot.asm` 固定源文件列表；init/GC/syscall 待建） |
@@ -93,12 +93,12 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `frontend/api` | 文本/路径/forms + language-preludes | `program-expansion` / `module-interface` | 语法树可 `stx->datum`；不 import 语言 |
 | `types/api` | 前端 type | type/check-core/module-symbol | 不做 unify/join |
 | `typecheck/api` | type/check-core + ivar | unify/join/ivar 收口 | 不含语言 AST |
-| `core/api` | flow-core | BIR / frame / CFG / verify | **语法消失**（R13） |
+| `core/api` | flow-core | BIR / machine IR / frame / CFG / verify | **语法消失**（R13） |
 | `liveness/api` | BIR / region | live 集 / interval / 干涉关系 | 不选颜色、不 spill |
-| `regalloc/api` | interval/range + candidates + 分区 | `regs + instr-homes` / `ar-allocation` | 不计算 liveness |
-| `backend/api` | BIR（regs+homes）+ layout + asm | 段字节 / 镜像 / source map | 只读注解；无重定位 |
+| `regalloc/api` | 通用 alloc-node + candidates + 分区 | `slot-allocation`；BIR-only 便捷入口产出 `machine-module` | 不认识 asm；不计算 liveness |
+| `backend/api` | `machine-module`（BIR + slot-allocation）+ layout | 段字节 / 镜像 / source map | 只读分配结果；无重定位 |
 | `layout/api` | layout-form + sizes | `layout` / bind | 纯数据（L12） |
-| `asm-region/api` | BIR `i-asm` | 已 native 的 BIR（instr-homes 已同步） | 不做 region 内 CFG；spill 走统一 frame home |
+| `asm-region/api` | BIR + `asm-preparation` | `allocated-module` / `machine-module` | 负责统一分配编排与 lower；不做 region 内 CFG |
 
 时间顺序（`13 §7`）：**度量 -> link -> bind-labels -> encode**。`driver/` 固定这个顺序。
 

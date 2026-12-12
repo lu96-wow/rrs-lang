@@ -157,11 +157,12 @@
 (check-true (> (bytes-length (image-result-image r)) 0))
 
 ;; coalesce / vasm 会替换 i-asm 对象；instr-homes 必须同步到最终对象。
-(for* ([c (in-list (bir-module-codes (image-result-bir r)))]
+(for* ([mc (in-list (machine-module-codes (image-result-machine r)))]
+       [c (in-list (list (machine-code-code mc)))]
        [b (in-list (bir-code-blocks c))]
        [i (in-list (bir-block-instrs b))]
        #:when (i-asm? i))
-  (define homes (bir-code-instr-homes c))
+  (define homes (slot-allocation-instr-homes (machine-code-slot-alloc mc)))
   (when homes
     (check-true (hash-has-key? homes i))))
 
@@ -194,14 +195,16 @@
 
 (define r-spill
   (compile-image (analyze-program (expand-rt-program (read-syntax-string src-spill)))))
-(define spill-bir (image-result-bir r-spill))
+(define spill-machine (image-result-machine r-spill))
+(define spill-codes
+  (map machine-code-code (machine-module-codes spill-machine)))
 (define has-spill?
-  (for*/or ([c (in-list (bir-module-codes spill-bir))]
+  (for*/or ([c (in-list spill-codes)]
             [b (in-list (bir-code-blocks c))]
             [i (in-list (bir-block-instrs b))])
     (i-spill? i)))
 (define has-reload?
-  (for*/or ([c (in-list (bir-module-codes spill-bir))]
+  (for*/or ([c (in-list spill-codes)]
             [b (in-list (bir-code-blocks c))]
             [i (in-list (bir-block-instrs b))])
     (i-reload? i)))

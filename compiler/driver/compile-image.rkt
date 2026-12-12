@@ -1,7 +1,7 @@
 #lang racket/base
 
-;; Image driver for the 0019 front end.  First slice: rt modules + one layout
-;; module + bind-rt-entry.  asm modules and layout-bind requests are next.
+;; Image driver: rt/asm modules + one layout module + bind-rt-entry.
+;; Unified allocation (asm-region/allocate) -> machine-module -> backend.
 
 (provide (struct-out image-result)
          compile-image)
@@ -11,7 +11,6 @@
          "../common/api.rkt"
          "../types/api.rkt"
          "../core/api.rkt"
-         "../regalloc/api.rkt"
          "../frontend/api.rkt"
          "../lang/rt/api.rkt"
          "../lang/asm/api.rkt"
@@ -21,7 +20,7 @@
          "analyze-program.rkt")
 
 (struct image-result
-  (analysis bir sections sizes layout image entry build code-map positions asm-listing)
+  (analysis machine sections sizes layout image entry build code-map positions asm-listing)
   #:transparent)
 
 (define (layout-module? exp)
@@ -166,15 +165,16 @@
                          #:effects vasm-instr-effects
                          #:physical-register? vasm-physical-register?
                          #:normalize-preg normalize-physical-register))
-  (define bir1 (assign-slot-registers bir0 #:asm asm-prep))
-  (define bir (finish-asm-regions bir1 asm-prep
-                                  #:native vasm-instr->native
-                                  #:spill-load asm-spill-load
-                                  #:spill-store asm-spill-store
-                                  #:normalize-preg normalize-physical-register))
+  (define allocated (allocate-registers bir0 asm-prep))
+  (define machine
+    (lower-asm-regions allocated asm-prep
+                       #:native vasm-instr->native
+                       #:spill-load asm-spill-load
+                       #:spill-store asm-spill-store
+                       #:normalize-preg normalize-physical-register))
 
   (define-values (sections collect-order)
-    (collect-sections bir params #t
+    (collect-sections machine params #t
                       #:extra-sections asm-sections
                       #:extra-modules asm-paths
                       #:rt-entry rt-entry-key))
@@ -187,12 +187,12 @@
   (define-values (layout _layout-pinned)
     (resolve-layout-bindings layout0 requests))
   (define-values (image entry-addr build)
-    (emit-image bir params
+    (emit-image machine params
                 #:image layout
                 #:extra-sections asm-sections
                 #:entry-chain entry-chain
                 #:rt-entry rt-entry-key))
-  (image-result pa bir sections sizes layout image entry-addr build
+  (image-result pa machine sections sizes layout image entry-addr build
                  (code-offset-map build sections)
                  (code-positions build sections)
                  (asm-listing build sections)))

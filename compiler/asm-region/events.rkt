@@ -11,7 +11,7 @@
 (require racket/list
          "../common/api.rkt"
          "../core/api.rkt"
-         "../liveness/machine-view.rkt"
+         "../liveness/api.rkt"
          "region-model.rkt")
 
 (define (asm-vreg-map cr)

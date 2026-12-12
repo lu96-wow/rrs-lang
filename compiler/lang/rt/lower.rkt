@@ -173,11 +173,7 @@
             (layout-finish! (lctx-layout ctx))
             (flow-code-entry fc)
             blocks
-            #f
-            #f
-            (define-fun-expr-src d)
-            #f
-            #f))
+            (define-fun-expr-src d)))
 
 ;; ---------------------------------------------------------------------------
 ;; flow-core blocks

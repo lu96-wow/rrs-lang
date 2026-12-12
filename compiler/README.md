@@ -7,8 +7,8 @@ text -> frontend (reader / expander / modules) -> program-expansion
      -> lang/rt (declare / binders / parse / typecheck / optimize / flow)
      -> lang/rt/lower -> core (BIR / frame)
      -> asm-region/prepare -> asm-region/events -> liveness
-     -> regalloc (slot + asm vreg 统一 + spill plan)
-     -> asm-region/lower (materialize)
+     -> asm-region/allocate (统一分配；regalloc 提供通用节点/着色)
+     -> asm-region/lower (materialize -> machine-module)
      -> backend (section / measure / link / emit / image / source map)
      -> flat image
 ```
@@ -23,14 +23,14 @@ text -> frontend (reader / expander / modules) -> program-expansion
 | `frontend/` | reader、phase-0/1 展开、模块 interface/require/provide/protocol、expand-program |
 | `types/` | 前端 `type`、`check-core`、`label-chain`、`module-symbol`、IntVar |
 | `typecheck/` | 与语言无关的 unify/join/ivar/literal 引擎 |
-| `core/` | BIR、frame/slot、BIR CFG、verify |
+| `core/` | BIR、machine IR（slot-allocation / machine-code）、frame/slot、BIR CFG、verify |
 | `liveness/` | machine view、use/def/clobber、CFG liveness、live interval、region liveness |
-| `regalloc/` | 图着色、slot home 分配、local/clobber spill、asm vreg 统一分配 |
+| `regalloc/` | 通用 alloc-node、图着色、slot home、local/clobber spill |
 | `backend/` | section/measure、emit、image、source-map、effects |
 | `lang/rt/` | rt consumer：declare/binders/parse/typecheck/optimize/flow/lower |
 | `lang/asm/` | asm module consumer |
 | `layout/` | region/section/symbol、mexpr、link、layout datum |
-| `asm-region/` | asm region 校验/分配/lower（原 vasm 已并入） |
+| `asm-region/` | asm region 校验、统一分配编排、spill plan、lower |
 | `driver/` | compile-program、analyze-program、compile-image、CLI |
 | `tests/` | 统一测试入口与 manifest |
 

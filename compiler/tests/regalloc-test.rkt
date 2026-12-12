@@ -49,8 +49,9 @@
 (define allocated (assign-slot-registers (verify-module (lower-module checked))))
 (define homes
   (append*
-   (for/list ([c (in-list (bir-module-codes allocated))])
-     (for/list ([(s p) (in-hash (or (bir-code-regs c) (hash)))])
+   (for/list ([mc (in-list (machine-module-codes allocated))])
+     (for/list ([(s p) (in-hash (slot-allocation-regs
+                                 (machine-code-slot-alloc mc)))])
        p))))
 
 (check-true (pair? homes))

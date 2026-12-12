@@ -23,15 +23,16 @@
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define allocated (assign-slot-registers bm #:asm asm-prep))
-(define native (finish-asm-regions allocated asm-prep
-                                   #:native vasm-instr->native
-                                   #:spill-load asm-spill-load
-                                   #:spill-store asm-spill-store
-                                   #:normalize-preg normalize-physical-register))
-
-(check-true (bir-module? native))
-(for-each bir-check! (bir-module-codes native))
-(check-true (> (hash-count (bir-code-regs (car (bir-module-codes native)))) 0))
+(define allocated (allocate-registers bm asm-prep))
+(define native (lower-asm-regions allocated asm-prep
+                                  #:native vasm-instr->native
+                                  #:spill-load asm-spill-load
+                                  #:spill-store asm-spill-store
+                                  #:normalize-preg normalize-physical-register))
+(define codes (machine-module-codes native))
+(check-true (machine-module? native))
+(for-each bir-check! (map machine-code-code codes))
+(check-true (> (hash-count (slot-allocation-regs
+                           (machine-code-slot-alloc (car codes)))) 0))
 
 (printf "rt-vasm-test: ok\n")

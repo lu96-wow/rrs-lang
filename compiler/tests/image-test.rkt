@@ -112,8 +112,8 @@
      (entry (m main)))")
 (define r4 (compile-image (analyze-program (expand-rt-program (read-syntax-string src-layout-const)))))
 (define ops
-  (for*/list ([c (in-list (bir-module-codes (image-result-bir r4)))]
-              [b (in-list (bir-code-blocks c))]
+  (for*/list ([mc (in-list (machine-module-codes (image-result-machine r4)))]
+              [b (in-list (bir-code-blocks (machine-code-code mc)))]
               [i (in-list (bir-block-instrs b))]
               #:when (i-const? i))
     (i-const-op i)))

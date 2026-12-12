@@ -1,8 +1,9 @@
 #lang racket/base
 
-;; asm vreg 在统一分配图中的节点、约束和 spill slot。
+;; asm vreg -> 通用 alloc-node。
 ;;
-;; 这一层认识 asm-region 的 checked 数据；slot.rkt 只负责图的通用着色/槽 home。
+;; 这一层认识 asm-region 的 checked 数据，但节点本身是 regalloc 的
+;; alloc-node；统一图着色与 spill 原语由 regalloc 提供。
 
 (provide build-asm-nodes
          asm-node-index
@@ -20,27 +21,90 @@
          racket/vector
          "../common/api.rkt"
          "../core/api.rkt"
-         "../liveness/machine-view.rkt"
-         "../asm-region/prepare.rkt"
-         "../asm-region/region-model.rkt"
-         "node.rkt"
+         "../liveness/api.rkt"
+         "../regalloc/api.rkt"
+         "prepare.rkt"
+         "region-model.rkt"
          "spill-plan.rkt")
 
-(define (build-asm-nodes prep intervals)
+(define (asm-bind-map prep)
+  (for*/hash ([i (in-list (asm-preparation-order prep))]
+              [b (in-list (ar-checked-region-binds
+                           (hash-ref (asm-preparation-checked prep) i)))])
+    (values (asm-vreg (ar-checked-region-id
+                       (hash-ref (asm-preparation-checked prep) i))
+                      (ar-bind-name b))
+            b)))
+
+(define (asm-node-key v)
+  (format "a:~a:~a" (asm-vreg-asm-id v) (asm-vreg-name v)))
+
+(define (asm-node-forbidden ranges positions)
+  (define forbidden (make-hash))
+  (for ([r (in-list ranges)])
+    (for ([pos (in-range (car r) (add1 (cdr r)))])
+      (for ([p (in-hash-keys (minstr-clobbers (vector-ref positions pos)))])
+        (hash-set! forbidden p #t))))
+  forbidden)
+
+(define (count-use name xs)
+  (for/sum ([x (in-list xs)] #:when (eq? x name)) 1))
+
+(define (bind-spill-cost cr b name coalesce?)
+  (define instrs (ar-checked-region-instrs cr))
+  (define reads
+    (for/sum ([ins (in-list instrs)])
+      (count-use name (ar-instr-reads ins))))
+  (define writes
+    (for/sum ([ins (in-list instrs)])
+      (count-use name (ar-instr-writes ins))))
+  (define boundary
+    (if b
+        (case (ar-bind-mode b)
+          [(inout) 4]
+          [(in out) 2]
+          [else 0])
+        0))
+  (+ (* 2 reads) (* 2 writes) boundary (if coalesce? 4 0)))
+
+(define (build-asm-nodes prep intervals positions candidates)
   (cond
     [(not prep) '()]
     [else
      (append*
       (for/list ([i (in-list (asm-preparation-order prep))])
         (define cr (hash-ref (asm-preparation-checked prep) i))
+        (define fixed-by-name
+          (for/hash ([f (in-list (ar-checked-region-fixed cr))])
+            (values (ar-fixed-name f) (canonical-preg (ar-fixed-preg f)))))
         (for/list ([b (in-list (ar-checked-region-binds cr))])
-          (define v (asm-vreg (ar-checked-region-id cr) (ar-bind-name b)))
+          (define name (ar-bind-name b))
+          (define v (asm-vreg (ar-checked-region-id cr) name))
           (define li (hash-ref intervals v #f))
-          (asm-node v (if li (live-interval-ranges li) '())))))]))
+          (define ranges (if li (live-interval-ranges li) '()))
+          (define source (ar-bind-source b))
+          (define fixed (hash-ref fixed-by-name name #f))
+          (define coalesce
+            (and (not fixed)
+                 (memq (ar-bind-mode b) '(out inout))
+                 (slot? source)
+                 (hash-has-key? candidates source)
+                 source))
+          (define cand
+            (remove-duplicates
+             (if coalesce
+                 (append slot-registers asm-region-registers)
+                 (append asm-region-registers slot-registers))))
+          (alloc-node v v ranges cand fixed
+                      (asm-node-forbidden ranges positions)
+                      coalesce
+                      (bind-spill-cost cr b name (and coalesce #t))
+                      #t
+                      (asm-node-key v)))))]))
 
 (define (asm-node-index nodes)
-  (for/fold ([h (make-hash)]) ([n (in-list nodes)] #:when (asm-node? n))
-    (define v (asm-node-vreg n))
+  (for/fold ([h (make-hash)]) ([n (in-list nodes)])
+    (define v (node-var n))
     (define id (asm-vreg-asm-id v))
     (define by-name
       (hash-ref h id
@@ -64,16 +128,7 @@
          (when n (hash-set! fixed n (canonical-preg (ar-fixed-preg f))))
          fixed))]))
 
-(define (asm-bind-map prep)
-  (for*/hash ([i (in-list (asm-preparation-order prep))]
-              [b (in-list (ar-checked-region-binds
-                           (hash-ref (asm-preparation-checked prep) i)))])
-    (values (asm-vreg (ar-checked-region-id
-                       (hash-ref (asm-preparation-checked prep) i))
-                      (ar-bind-name b))
-            b)))
-
-(define (coalesce-map c prep nodes candidates fixed)
+(define (coalesce-map prep nodes candidates fixed)
   (cond
     [(not prep) (hash)]
     [else
@@ -95,87 +150,51 @@
            [else out])))]))
 
 (define (coalesce-preferred nodes coalesce colors)
-  (for/fold ([out (make-hash)]) ([n (in-list nodes)] #:when (asm-node? n))
+  (for/fold ([out (make-hash)]) ([n (in-list nodes)])
     (define slot (hash-ref coalesce n #f))
     (define c (and slot (hash-ref colors n #f)))
     (if (and slot c (memq c slot-registers) (not (hash-has-key? out slot)))
         (begin (hash-set! out slot c) out)
         out)))
 
-(define (count-use name xs)
-  (for/sum ([x (in-list xs)] #:when (eq? x name)) 1))
+(define (asm-spill-costs nodes)
+  (for/hash ([n (in-list nodes)])
+    (values n (node-spill-cost n))))
 
-(define (asm-spill-costs nodes prep coalesce)
-  (define bind-map (and prep (asm-bind-map prep)))
-  (for/hash ([n (in-list nodes)] #:when (asm-node? n))
-    (define v (asm-node-vreg n))
-    (define b (and bind-map (hash-ref bind-map v #f)))
-    (define i (and prep (hash-ref (asm-preparation-by-id prep)
-                                  (asm-vreg-asm-id v) #f)))
-    (define cr (and i (hash-ref (asm-preparation-checked prep) i)))
-    (define name (asm-vreg-name v))
-    (define instrs (if cr (ar-checked-region-instrs cr) '()))
-    (define reads
-      (for/sum ([ins (in-list instrs)])
-        (count-use name (ar-instr-reads ins))))
-    (define writes
-      (for/sum ([ins (in-list instrs)])
-        (count-use name (ar-instr-writes ins))))
-    (define boundary
-      (if b
-          (case (ar-bind-mode b)
-            [(inout) 4]
-            [(in out) 2]
-            [else 0])
-          0))
-    (define coalesce-bonus (if (hash-has-key? coalesce n) 4 0))
-    (values n (+ (* 2 reads) (* 2 writes) boundary coalesce-bonus))))
-
-(define (asm-node-forbidden node positions)
-  (define forbidden (make-hash))
-  (for ([r (in-list (asm-node-ranges node))])
-    (for ([pos (in-range (car r) (add1 (cdr r)))])
-      (for ([p (in-hash-keys (minstr-clobbers (vector-ref positions pos)))])
-        (hash-set! forbidden p #t))))
-  forbidden)
-
-(define (build-asm-plans c prep m lv pos-of asm-colors)
-  (cond
-    [(not asm-colors) #f]
-    [else
-     (define plans (make-hash))
-     (for ([i (in-list (asm-preparation-order prep))])
-       (define inner (hash-ref asm-colors i (hash)))
-       (define spill-targets
-         (for/hash ([(name target) (in-hash inner)] #:when (slot? target))
-           (values name target)))
-       (unless (zero? (hash-count spill-targets))
-         (define cr (hash-ref (asm-preparation-checked prep) i))
-         (hash-set! plans i
-                    (build-asm-spill-plan c i cr inner spill-targets m lv pos-of))))
-     (and (positive? (hash-count plans)) plans)]))
+(define (build-asm-plans c slot-alloc layout prep m lv pos-of asm-colors)
+  (define plans (make-hash))
+  (for ([i (in-list (asm-preparation-order prep))])
+    (define inner (hash-ref asm-colors i (hash)))
+    (define spill-targets
+      (for/hash ([(name target) (in-hash inner)] #:when (slot? target))
+        (values name target)))
+    (unless (zero? (hash-count spill-targets))
+      (define cr (hash-ref (asm-preparation-checked prep) i))
+      (hash-set! plans i
+                 (build-asm-spill-plan c slot-alloc layout i cr inner
+                                       spill-targets m lv pos-of))))
+  plans)
 
 (define (choose-asm-colors nodes colors prep c)
   (cond
-    [(not prep) (values #f (bir-code-layout c))]
+    [(not prep) (values (make-hash) (bir-code-layout c))]
     [else
      (define bind-map (asm-bind-map prep))
      (define spilled
-       (for/list ([n (in-list nodes)] #:when (and (asm-node? n)
-                                                  (not (hash-ref colors n #f))))
+       (for/list ([n (in-list nodes)] #:when (not (hash-ref colors n #f)))
          n))
      (define temp-spills
        (sort
         (for/list ([n (in-list spilled)]
                    #:when (not (slot? (ar-bind-source
-                                       (hash-ref bind-map (asm-node-vreg n))))))
+                                       (hash-ref bind-map (node-var n))))))
           n)
         string<?
         #:key node-key))
      (define slot-ranges (make-vector 0 '()))
      (define slot-of (make-hash))
      (for ([n (in-list temp-spills)])
-       (define rs (asm-node-ranges n))
+       (define rs (node-ranges n))
        (define idx
          (for/first ([used (in-vector slot-ranges)]
                      [i (in-naturals)]
@@ -196,9 +215,9 @@
      (define out
        (for/hash ([i (in-list (asm-preparation-order prep))])
          (values i (make-hash))))
-     (for ([n (in-list nodes)] #:when (asm-node? n))
+     (for ([n (in-list nodes)])
        (define c0 (hash-ref colors n #f))
-       (define v (asm-node-vreg n))
+       (define v (node-var n))
        (define i (hash-ref (asm-preparation-by-id prep)
                            (asm-vreg-asm-id v)))
        (define target

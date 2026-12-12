@@ -9,15 +9,15 @@ compiler/
   frontend/    reader + 宏展开 + 模块协议 + program-expansion
   types/       前端 type / check core / module-symbol / IntVar
   typecheck/   与语言无关的检查引擎（unify/join/ivar/literal）
-  core/        BIR、frame/slot、BIR CFG、verify
+  core/        BIR、machine IR（slot-allocation/machine-code）、frame/slot、BIR CFG、verify
   liveness/    machine view、CFG liveness、live interval、region liveness
-  regalloc/    图着色、slot home 分配、local/clobber spill、region 分配
+  regalloc/    通用 alloc-node、图着色、slot home、local/clobber spill
   backend/     section/measure、emit、image、source-map、effects
   lang/
     rt/        rt consumer：declare / binders / parse / typecheck / flow / lower
     asm/       asm module consumer
   layout/      region/symbol/place/link/layout datum
-  asm-region/  asm region 局部校验、分配与 lower（vasm 已并入）
+  asm-region/  asm region 校验、统一分配编排、spill plan、lower（vasm 已并入）
   driver/      compile-program / analyze-program / compile-image / CLI
   tests/       测试入口
 ```
@@ -42,7 +42,7 @@ refs/      本机资料（不入库）
 - ✔ 前端类型与检查 core 分离：`addr`/`b64` 前端身份不同，检查 core 相同；struct 保留 nominal core；`(ptr S)` 保留 pointee。
 - ✔ `struct` / `layout-struct` / `array` 是值聚合：`make` / `make-zero` / `array-of`、字段级定值、整体赋值、按值传参、hidden sret 返回；聚合槽不参与 RA；聚合赋值/传参/返回只允许完全相同的聚合类型。旧 3 参 field-ref/index-ref、field-addr/index-addr、裸 ptr 别名已删除。
 - ✔ rt 语言 prelude（按 `lang` 安装宏）：`cond` 展开为 `if`/`begin`/typed `let`；常量 test 的分支在 BIR 前消除。
-- ✔ BIR / slot RA / asm-region lower（原 vasm 已并入）。
+- ✔ BIR / 统一分配（asm-region allocate + regalloc 通用原语）/ asm-region lower（原 vasm 已并入）。
 - ✔ layout / link / asm section / flat image。
 - ✔ runtime 固定源文件列表：`rt.mem`、`rt`、`alloc`、`rt.boot` 作为普通模块随每次编译走完整前端。
 - ✔ `layout-bind` pinned globals。

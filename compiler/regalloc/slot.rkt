@@ -1,36 +1,29 @@
 #lang racket/base
 
-;; BIR 全函数寄存器分配 + asm region 统一分配。
+;; BIR 槽的寄存器分配。
 ;;
-;; 分配单位：
-;;   - BIR 槽：一个 live interval 段（reg-range）；
-;;   - asm vreg：一个 region 内的 live 段集合（asm-node）。
+;; 这里只认识 BIR slot 与通用 alloc-node；asm vreg 由 asm-region 转成同一
+;; alloc-node 后进入同一张图，但编排在 asm-region/allocate.rkt。
 ;;
-;; 两类节点进入同一个 machine 干涉图：
-;;   - slot range 只允许 slot-home 寄存器；
-;;   - asm vreg 优先用 asm-region 寄存器，其次用当前点空闲的 slot home；
-;;   - fixed-reg 是预着色节点，物理 clobber 是 per-vertex forbidden；
-;;   - out/inout 绑定作为 coalescing 候选：着色后优先让槽 home 与 vreg 同色；
-;;   - 未着色的 asm vreg 进入 frame spill：bind 用源槽，temp 按 live range
-;;     复用新增的 raw 槽；victim 由 spill cost 迭代选择。
+;; 槽分配结果：
+;;   slot-allocation.regs        : hash slot -> preg
+;;   slot-allocation.instr-homes : hash (eq?) instr -> hash slot -> preg | #f
 ;;
 ;; 同一个槽仍只选一个 home 寄存器；没拿到 home 的 slot interval 留在帧槽
 ;; （局部 spill），并在 home/memory 边界插入 i-spill / i-reload。
-;;
-;;   - 跨 call 的 live home：在破坏点前 i-spill、后 i-reload
-;;   - asm fixed 与 live 槽在同一个图里，配色阶段就会避开冲突；
-;;     insert-clobber-spills 仍作为保守兜底
-;;   - 参数槽：backend prologue 从帧槽装入 entry 处仍生效的 home
-;;
-;; 结果写入：
-;;   bir-code.regs        : hash slot -> preg
-;;   bir-code.instr-homes : hash (eq?) instr -> hash slot -> preg | #f
-;;   bir-code.asm-colors  : hash (eq?) i-asm -> hash vreg-name -> preg | slot | #f
-;;
-;; instr-homes 里 #f 表示该指令处槽走帧槽；缺失的指令回退到 regs
-;; （例如 RA 插入的 i-spill / i-reload）。
 
-(provide assign-slot-registers)
+(provide assign-slot-registers
+         address-taken-slots
+         candidate-slots
+         collect-slot-nodes
+         slot-node?
+         choose-slot-homes
+         range-states
+         build-instr-homes
+         insert-local-spills
+         insert-clobber-spills
+         choose-spill-victim
+         slot-order-key)
 
 (require racket/list
          racket/match
@@ -40,91 +33,7 @@
          "../core/api.rkt"
          "color.rkt"
          "../liveness/api.rkt"
-         "../core/bir-cfg.rkt"
-         "../asm-region/prepare.rkt"
-         "../asm-region/events.rkt"
-         "../asm-region/region-model.rkt"
-         "node.rkt"
-         "asm-nodes.rkt")
-
-;; 寄存器分区的单一来源在 common/registers.rkt。
-;;
-;; 统一分配时使用 asm-region-registers ∪ slot-home-registers：
-;;   - slot range 只允许 slot-home-registers（通过 per-vertex forbidden 实现）；
-;;   - asm vreg 优先用 asm-region-registers，其次才用当前点空闲的 slot home。
-(unless (and (register-sets-disjoint? slot-registers emitter-scratch-registers)
-             (register-sets-disjoint? slot-registers fixed-role-registers)
-             (register-sets-disjoint? asm-region-registers fixed-role-registers))
-  (error 'bir-slot-regs "slot/asm register sets overlap fixed-role registers"))
-
-(define (assign-slot-registers m #:asm [asm-prep #f])
-  (struct-copy bir-module m
-               [codes (for/list ([c (in-list (bir-module-codes m))])
-                        (assign-code c asm-prep))]))
-
-(define (assign-code c asm-prep)
-  (define layout (bir-code-layout c))
-  (define addr-taken (address-taken-slots c))
-  (define asm-order (and asm-prep (asm-preparation-order asm-prep)))
-  (define has-asm? (and asm-order (pair? asm-order)))
-  (define candidates (candidate-slots c layout addr-taken))
-  (cond
-    [(and (zero? (hash-count candidates)) (not has-asm?)) c]
-    [else
-     ;; machine 视图：确定顺序 + CFG liveness + live intervals。
-     ;; 传入 asm checked 信息时，i-asm 内部 raw 指令也展开成 machine 事件。
-     (define checked (and asm-prep (asm-preparation-checked asm-prep)))
-     (define (extra-events i)
-       (define cr (and checked (i-asm? i) (hash-ref checked i #f)))
-       (and cr (asm-extra-events i cr)))
-     (define m (linearize-code c #:extra-events extra-events))
-     (define lv (machine-liveness m))
-     (define intervals (live-intervals m lv))
-     (define live-in (mliveness-live-in lv))
-     (define live-out (mliveness-live-out lv))
-     (define slot-ranges (candidate-ranges candidates intervals))
-     (define asm-nodes (build-asm-nodes asm-prep intervals))
-     (define nodes (append slot-ranges asm-nodes))
-     (cond
-       [(null? nodes) c]
-       [else
-        (define asm-fixed (asm-fixed-map asm-prep asm-nodes))
-        (define coalesce (coalesce-map c asm-prep asm-nodes candidates asm-fixed))
-        (define g (node-interference nodes coalesce))
-        (define forbidden (node-forbidden nodes (mfunc-positions m)))
-        (define-values (colors spilled)
-          (color-nodes nodes g asm-fixed forbidden coalesce asm-prep))
-        (define preferred (coalesce-preferred asm-nodes coalesce colors))
-        (define regs (choose-slot-homes slot-ranges colors
-                                        allocatable-registers
-                                        #:preferred preferred))
-        (define states (range-states slot-ranges colors regs))
-        (define instr-homes (build-instr-homes m slot-ranges states regs))
-        (define-values (asm-colors layout*)
-          (if has-asm?
-              (choose-asm-colors asm-nodes colors asm-prep c)
-              (values #f (bir-code-layout c))))
-        ;; plan 需要新的 regs/instr-homes 来查 asm 点 slot home；
-        ;; 先构造 c-base，再计算 plan，再做 clobber spill。
-        (define c-base
-          (struct-copy bir-code c
-                       [layout layout*]
-                       [regs regs]
-                       [instr-homes instr-homes]
-                       [asm-colors asm-colors]
-                       [asm-plans #f]
-                       [blocks (insert-local-spills c m regs states)]))
-        (define asm-plans
-          (and has-asm?
-               (let ([pos-of (make-hasheq)])
-                 (for ([mi (in-vector (mfunc-positions m))])
-                   (define d (minstr-datum mi))
-                   (when (ar-instr? d)
-                     (hash-set! pos-of d (minstr-pos mi))))
-                 (build-asm-plans c-base asm-prep m lv pos-of asm-colors))))
-        (define c1 (struct-copy bir-code c-base [asm-plans asm-plans]))
-        (struct-copy bir-code c1
-                     [blocks (insert-clobber-spills c1 live-in live-out candidates)])])]))
+         "node.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; 候选槽
@@ -140,12 +49,6 @@
       [_ (void)]))
   h)
 
-;; 所有 raw 标量/ptr/lambda-ptr/bool 槽都可进入 RA。
-;; home 寄存器保存该类型的 64 位 canonical 值：
-;;   - slot-load 从 home 读：直接使用；
-;;   - slot-store 到 home：按类型截断/规范化；
-;;   - 内存路径由 backend 的类型感知 load/store 负责扩展/截断。
-;; 聚合/val 不参与。
 (define (register-slot? s addr-taken)
   (define t (slot-type s))
   (and (eq? (slot-region s) 'raw)
@@ -166,112 +69,85 @@
     h))
 
 ;; ---------------------------------------------------------------------------
-;; liveness / use-def
+;; slot interval -> alloc-node
 
-(define (candidate? candidates x)
-  (and (slot? x) (hash-has-key? candidates x)))
+(define (slot-order-key s)
+  (format "~a:~a" (slot-off s) (or (slot-name s) "")))
 
-(define (candidate-set candidates xs)
-  (for/fold ([h (make-hash)])
-            ([x (in-list xs)])
-    (when (candidate? candidates x) (hash-set! h x #t))
-    h))
+(define (slot-range-key slot start end)
+  (format "s:~a:~a:~a:~a"
+          (slot-off slot)
+          (or (slot-name slot) "")
+          start end))
 
-(define (instr-use-def candidates i)
-  (define-values (u d) (bir-instr-use-def i))
-  (values (candidate-set candidates u) (candidate-set candidates d)))
-
-(define (term-use-def candidates t)
-  (define-values (u d) (bir-term-use-def t))
-  (values (candidate-set candidates u) (candidate-set candidates d)))
-
-;; ---------------------------------------------------------------------------
-;; interval 干涉图 / 着色
-
-(define (candidate-ranges candidates intervals)
+(define (collect-slot-nodes candidates intervals)
   (for*/list ([slot (in-list (sort (hash-keys candidates)
                                    string<? #:key slot-order-key))]
               #:when (hash-has-key? intervals slot)
               [r (in-list (live-interval-ranges (hash-ref intervals slot)))])
-    (reg-range slot (car r) (cdr r))))
+    (alloc-node slot slot (list r) slot-registers #f slot-only-forbidden #f
+                0 #f (slot-range-key slot (car r) (cdr r)))))
 
 ;; ---------------------------------------------------------------------------
-;; asm vreg -> 统一分配图的节点
+;; BIR-only 分配
 
-(define (node-forbidden nodes positions)
-  (for/hash ([n (in-list nodes)])
-    (values n
-            (if (reg-range? n)
-                slot-only-forbidden
-                (asm-node-forbidden n positions)))))
+(define (assign-slot-registers m)
+  (machine-module (bir-module-path m)
+                  (bir-module-globals m)
+                  (for/list ([c (in-list (bir-module-codes m))])
+                    (assign-code c))))
 
-(define (choose-spill-victim candidates costs)
-  (define sorted
-    (sort (hash-keys candidates)
-          (lambda (a b)
-            (define ca (hash-ref costs a 0))
-            (define cb (hash-ref costs b 0))
-            (if (= ca cb)
-                (string<? (node-key a) (node-key b))
-                (< ca cb)))))
-  (car sorted))
+(define (assign-code c)
+  (define layout (bir-code-layout c))
+  (define addr-taken (address-taken-slots c))
+  (define candidates (candidate-slots c layout addr-taken))
+  (cond
+    [(zero? (hash-count candidates))
+     (machine-code c (slot-allocation (make-hash) (make-hash)))]
+    [else
+     (define m (linearize-code c))
+     (define lv (machine-liveness m))
+     (define intervals (live-intervals m lv))
+     (define live-in (mliveness-live-in lv))
+     (define live-out (mliveness-live-out lv))
+     (define nodes (collect-slot-nodes candidates intervals))
+     (cond
+       [(null? nodes)
+        (machine-code c (slot-allocation (make-hash) (make-hash)))]
+       [else
+        (define forbidden (for/hash ([n (in-list nodes)])
+                            (values n (node-forbidden n))))
+        (define colors
+          (greedy-color (node-interference nodes)
+                        allocatable-registers
+                        #:available-for node-candidates
+                        #:forbidden forbidden
+                        #:vertices nodes
+                        #:vertex-key node-key))
+        (define regs (choose-slot-homes nodes colors allocatable-registers))
+        (define states (range-states nodes colors regs))
+        (define instr-homes (build-instr-homes m nodes states regs))
+        (define alloc (slot-allocation regs instr-homes))
+        (define c1 (struct-copy bir-code c
+                               [blocks (insert-local-spills c m regs states)]))
+        (define c2 (struct-copy bir-code c1
+                               [blocks (insert-clobber-spills
+                                        c1 alloc live-in live-out candidates)]))
+        (machine-code c2 alloc)])]))
 
-;; 迭代 spill：先着色所有未 spill 的节点；对仍未着色的 asm vreg，
-;; 从它自身和已着色的邻居里选 spill cost 最低的作为 victim，移出图后重试。
-(define (color-nodes nodes g fixed forbidden coalesce prep)
-  (define fixed-nodes (hash-keys fixed))
-  (define asm-nodes (for/list ([n (in-list nodes)] #:when (asm-node? n)) n))
-  (define costs (asm-spill-costs asm-nodes prep coalesce))
-  ;; coalesced out/inout 优先尝试 slot-home 颜色；普通 asm vreg 优先尝试
-  ;; asm-region 颜色。这样既保留边界 move 消除，又不会让 asm vreg
-  ;; 无条件抢占 BIR 槽的 home。
-  (define (available-for v)
-    (if (and (asm-node? v) (hash-has-key? coalesce v))
-        (append slot-registers asm-region-registers)
-        allocatable-registers))
-  (let loop ([spilled (make-hash)])
-    (define vertices
-      (for/list ([n (in-list nodes)] #:unless (hash-has-key? spilled n)) n))
-    (define colors
-      (greedy-color g allocatable-registers
-                    #:available-for available-for
-                    #:fixed fixed
-                    #:forbidden forbidden
-                    #:vertices vertices
-                    #:vertex-key node-key))
-    (define uncolored
-      (for/list ([n (in-list asm-nodes)]
-                 #:unless (or (hash-has-key? spilled n)
-                              (hash-has-key? colors n)))
-        n))
-    (cond
-      [(null? uncolored)
-       (values colors spilled)]
-      [else
-       (define candidates (make-hash))
-       (for ([u (in-list uncolored)])
-         (hash-set! candidates u #t)
-         (for ([n (in-hash-keys (graph-neighbors g u))])
-           (when (and (asm-node? n)
-                      (not (hash-has-key? fixed n))
-                      (hash-has-key? colors n))
-             (hash-set! candidates n #t))))
-       (for ([n (in-list fixed-nodes)]) (hash-remove! candidates n))
-       (define victim (choose-spill-victim candidates costs))
-       (hash-set! spilled victim #t)
-       (loop spilled)])))
+;; ---------------------------------------------------------------------------
+;; slot home / instruction homes
 
-;; 同一个槽仍然只保留一个 home。
-;;   - 有 coalesced out/inout 时，优先用那个颜色，保证边界 move 被消除；
-;;   - 否则选该槽所有已着色 range 中总长度最大的颜色。
-(define (choose-slot-homes ranges colors available
+(define (choose-slot-homes nodes colors available
                            #:preferred [preferred (hash)])
   (define by-slot (make-hash))
-  (for ([r (in-list ranges)])
-    (define c (hash-ref colors r #f))
+  (for ([n (in-list nodes)] #:when (slot-node? n))
+    (define c (hash-ref colors n #f))
     (when c
-      (define slot (reg-range-slot r))
-      (define len (add1 (- (reg-range-end r) (reg-range-start r))))
+      (define slot (node-owner n))
+      (define len
+        (for/sum ([r (in-list (node-ranges n))])
+          (add1 (- (cdr r) (car r)))))
       (define by-color
         (hash-ref by-slot slot
                   (lambda ()
@@ -293,7 +169,7 @@
                (memq pref slot-registers)
                (positive? (hash-ref by-color pref 0)))
           pref
-          (let-values ([(best _home-len)
+          (let-values ([(best _best-len)
                         (for/fold ([best #f] [best-len 0])
                                   ([c (in-list available)])
                           (define len (hash-ref by-color c 0))
@@ -304,22 +180,21 @@
     (when home (hash-set! regs slot home))
     regs))
 
-(define (range-states ranges colors regs)
-  (for/hash ([r (in-list ranges)] #:when (reg-range? r))
-    (define home (hash-ref regs (reg-range-slot r) #f))
-    (values r (if (and home (eq? (hash-ref colors r #f) home))
+(define (range-states nodes colors regs)
+  (for/hash ([n (in-list nodes)] #:when (slot-node? n))
+    (define slot (node-owner n))
+    (define home (hash-ref regs slot #f))
+    (values n (if (and home (eq? (hash-ref colors n #f) home))
                   'home
                   'memory))))
 
-;; ---------------------------------------------------------------------------
-;; per-instruction home
-
-(define (build-instr-homes m ranges states regs)
+(define (build-instr-homes m nodes states regs)
   (define home-ranges (make-hash))
-  (for ([r (in-list ranges)] #:when (eq? (hash-ref states r) 'home))
-    (define slot (reg-range-slot r))
+  (for ([n (in-list nodes)] #:when (and (slot-node? n)
+                                        (eq? (hash-ref states n #f) 'home)))
+    (define slot (node-owner n))
     (hash-update! home-ranges slot
-                  (lambda (xs) (cons (cons (reg-range-start r) (reg-range-end r)) xs))
+                  (lambda (xs) (append (node-ranges n) xs))
                   '()))
   (define home-slots (sort (hash-keys regs) string<? #:key slot-order-key))
   (define instr-homes (make-hasheq))
@@ -340,15 +215,15 @@
 ;; ---------------------------------------------------------------------------
 ;; 局部 spill/reload：在 home interval 与 memory interval 的边界插入
 
-(define (state-table ranges states)
-  (for/fold ([h (make-hash)]) ([r (in-list ranges)])
-    (define slot (reg-range-slot r))
-    (hash-update! h slot
-                  (lambda (xs)
-                    (cons (list (reg-range-start r) (reg-range-end r)
-                                (hash-ref states r))
-                          xs))
-                  '())
+(define (state-table states)
+  (for/fold ([h (make-hash)]) ([n (in-list (hash-keys states))])
+    (when (slot-node? n)
+      (define slot (node-owner n))
+      (for ([r (in-list (node-ranges n))])
+        (hash-update! h slot
+                      (lambda (xs)
+                        (cons (list (car r) (cdr r) (hash-ref states n)) xs))
+                      '())))
     h))
 
 (define (state-at table slot pos)
@@ -370,7 +245,7 @@
   (define bir-blocks (list->vector (bir-code-blocks c)))
   (define mblocks (list->vector (mfunc-blocks m)))
   (define nblocks (vector-length bir-blocks))
-  (define table (state-table (hash-keys states) states))
+  (define table (state-table states))
   (define slots (sorted-slots (hash-keys regs)))
   ;; 每个 block 的每槽状态向量，索引与 BIR 级 minstr 对齐（含 term）。
   ;; asm 内部事件不改变槽 home 状态，只占位置。
@@ -500,53 +375,57 @@
     (struct-copy bir-block b [instrs out])))
 
 ;; ---------------------------------------------------------------------------
+;; use/def helpers
+
+(define (candidate? candidates x)
+  (and (slot? x) (hash-has-key? candidates x)))
+
+(define (candidate-set candidates xs)
+  (for/fold ([h (make-hash)])
+            ([x (in-list xs)])
+    (when (candidate? candidates x) (hash-set! h x #t))
+    h))
+
+(define (instr-use-def candidates i)
+  (define-values (u d) (bir-instr-use-def i))
+  (values (candidate-set candidates u) (candidate-set candidates d)))
+
+(define (term-use-def candidates t)
+  (define-values (u d) (bir-term-use-def t))
+  (values (candidate-set candidates u) (candidate-set candidates d)))
+
+;; ---------------------------------------------------------------------------
 ;; clobber spill/reload
 ;;
 ;; call 和 asm 都可能破坏物理寄存器。这里在破坏点前 spill、后 reload
 ;; 那些 home 命中 clobber 且仍然 live 的槽。
 ;;
 ;; 只有该指令处 home 生效的槽才需要保存；局部 spill 到帧槽的区间已经是 memory。
-;;
 ;; asm 的 out/inout 绑定不 spill：asm 自己负责更新该槽。
 ;; in 绑定仍按普通 live 槽处理；如果 home 被 asm 的 fixed 寄存器破坏，
-;; 由这里保存/恢复。
+;; 由 asm-region 提供的 clobber-info 决定。
 
-(define (asm-clobber-registers i)
-  (define h (make-hash))
-  (for ([ins (in-list (i-asm-instrs i))])
-    (match (asm-instr-datum ins)
-      [(list 'fixed-reg _v preg)
-       (define p (canonical-preg preg))
-       (when (memq p slot-registers)
-         (hash-set! h p #t))]
-      [_ (void)]))
-  h)
-
-(define (asm-bound-out-slots i)
-  (for/hash ([b (in-list (i-asm-bind i))]
-             #:when (memq (cadr b) '(out inout)))
-    (define source (caddr b))
-    (values source #t)))
-
-(define (clobbered-live-slots c ins live)
+(define (clobbered-live-slots alloc ins live clobber-info)
   (cond
     [(i-call? ins)
      (define dst (i-call-dst ins))
      (for/list ([s (in-hash-keys live)]
                 #:when (and (not (equal? s dst))
-                            (bir-code-home-at c ins s)))
+                            (slot-home-at alloc ins s)))
        s)]
     [(i-asm? ins)
-     (define clobbers (asm-clobber-registers ins))
-     (define exempt (asm-bound-out-slots ins))
-     (for/list ([s (in-hash-keys live)]
-                #:when (and (not (hash-has-key? exempt s))
-                            (bir-code-home-at c ins s)
-                            (hash-has-key? clobbers (bir-code-home-at c ins s))))
-       s)]
+     (define-values (clobbers exempt) (clobber-info ins))
+     (if clobbers
+         (for/list ([s (in-hash-keys live)]
+                    #:when (and (not (hash-has-key? exempt s))
+                                (slot-home-at alloc ins s)
+                                (hash-has-key? clobbers (slot-home-at alloc ins s))))
+           s)
+         '())]
     [else '()]))
 
-(define (insert-clobber-spills c live-in live-out candidates)
+(define (insert-clobber-spills c alloc live-in live-out candidates
+                               #:clobber-info [clobber-info (lambda (_i) (values #f #f))])
   (for/list ([b (in-list (bir-code-blocks c))])
     (define instrs (bir-block-instrs b))
     (define n (length instrs))
@@ -557,7 +436,7 @@
     (for ([i (in-range (sub1 n) -1 -1)])
       (define ins (list-ref instrs i))
       (define keep
-        (sort (clobbered-live-slots c ins live)
+        (sort (clobbered-live-slots alloc ins live clobber-info)
               string<? #:key slot-order-key))
       (unless (null? keep)
         (vector-set! before i (for/list ([s (in-list keep)]) (i-spill s (derived-source (i-src ins)))))
@@ -568,3 +447,17 @@
     (for ([i (in-list instrs)] [idx (in-naturals)])
       (set! out (append out (vector-ref before idx) (list i) (vector-ref after idx))))
     (struct-copy bir-block b [instrs out])))
+
+;; ---------------------------------------------------------------------------
+;; spill victim selection (generic; asm-region owns the spill loop)
+
+(define (choose-spill-victim candidates)
+  (define sorted
+    (sort (hash-keys candidates)
+          (lambda (a b)
+            (define ca (node-spill-cost a))
+            (define cb (node-spill-cost b))
+            (if (= ca cb)
+                (string<? (node-key a) (node-key b))
+                (< ca cb)))))
+  (car sorted))

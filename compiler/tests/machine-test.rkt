@@ -35,10 +35,12 @@
      (entry (m main)))")
 
 (define r (compile-image (analyze-program (expand-rt-program (read-syntax-string src)))))
-(define code
-  (for/first ([c (in-list (bir-module-codes (image-result-bir r)))]
-              #:when (equal? (bir-code-label c) '(m main)))
-    c))
+(define mc
+  (for/first ([mc (in-list (machine-module-codes (image-result-machine r)))]
+              #:when (equal? (bir-code-label (machine-code-code mc)) '(m main)))
+    mc))
+(define code (machine-code-code mc))
+(define alloc (machine-code-slot-alloc mc))
 (check-true (bir-code? code))
 
 (define m (linearize-code code))
@@ -99,7 +101,7 @@
 (check-pred srcloc? (source-resolve-loc (code-position-src mapped-asm)))
 
 ;; vasm 会替换 i-asm 对象；per-instruction home 表必须跟着新对象走。
-(define asm-homes (bir-code-instr-homes code))
+(define asm-homes (slot-allocation-instr-homes alloc))
 (when asm-homes
   (for* ([b (in-list (bir-code-blocks code))]
          [i (in-list (bir-block-instrs b))]

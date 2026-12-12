@@ -1,85 +1,80 @@
 #lang racket/base
 
-;; 把 BIR 里的 raw i-asm 变成“已校验、已分配寄存器、已 native 化”的 asm block。
+;; 把 allocated-code 里的 raw i-asm 变成“已校验、已分配寄存器、已 native 化”
+;; 的 asm block，并产出 machine-module。
 ;;
-;; 有两条路径：
-;;   - 统一分配（driver 使用）：asm-region/prepare 只校验；liveness/regalloc
-;;     把 asm vreg 与 BIR 槽放进统一 machine 分配图；finish-asm-regions
-;;     只消费 asm-colors/asm-plans 做 materialize。
-;;   - 兼容门面：lower-asm-regions 只做 prepare + finish；不再包含旧的
-;;     region liveness / region allocate。
-;;
-;; vreg 只在当前 asm 块内存在；跨块值必须走 rt 槽。
+;; 颜色和 spill plan 都已由 allocate.rkt 产出；这里只做 vreg -> preg、
+;; plan -> native、边界 i-spill/i-reload，以及 i-asm 对象替换后的
+;; instr-homes key 同步。
 
-(provide lower-asm-regions
-         finish-asm-regions
-         i-asm->region)
+(provide lower-asm-regions)
 
 (require racket/list
          "../common/api.rkt"
          "../core/api.rkt"
-         "../regalloc/api.rkt"
          "region-model.rkt"
-         "prepare.rkt")
+         "prepare.rkt"
+         "spill-plan.rkt"
+         "result.rkt")
 
 (define (errorf fmt . args) (apply error 'asm-region-lower fmt args))
 
-;; 统一分配（B 方案）后的收尾：颜色和 spill plan 都已由 regalloc 产出。
-;; 这里只做 vreg -> preg 替换、plan -> native、边界 i-spill/i-reload。
-(define (finish-asm-regions m prep #:native native-fn
-                            #:spill-load [spill-load #f]
-                            #:spill-store [spill-store #f]
-                            #:normalize-preg [normalize values])
-  (struct-copy bir-module m
-               [codes (for/list ([c (in-list (bir-module-codes m))])
-                        (finish-code c prep
-                                     #:native native-fn
-                                     #:spill-load spill-load
-                                     #:spill-store spill-store))]))
+(define (lower-asm-regions allocated prep #:native native-fn
+                           #:spill-load [spill-load #f]
+                           #:spill-store [spill-store #f]
+                           #:normalize-preg [normalize-preg values])
+  (machine-module (allocated-module-path allocated)
+                  (allocated-module-globals allocated)
+                  (for/list ([ac (in-list (allocated-module-codes allocated))])
+                    (lower-code ac prep
+                                #:native native-fn
+                                #:spill-load spill-load
+                                #:spill-store spill-store
+                                #:normalize-preg normalize-preg))))
 
-(define (finish-code c prep #:native native-fn
-                     #:spill-load spill-load #:spill-store spill-store)
+(define (lower-code ac prep #:native native-fn
+                    #:spill-load spill-load #:spill-store spill-store
+                    #:normalize-preg normalize-preg)
+  (define c (allocated-code-code ac))
   (define layout (bir-code-layout c))
-  (define colors-table (bir-code-asm-colors c))
-  (define plans-table (bir-code-asm-plans c))
-  ;; instr-homes 以指令对象为 key；i-asm 会被替换成新的对象。
-  (define old-homes (bir-code-instr-homes c))
-  (define homes
-    (and old-homes
-         (let ([h (make-hasheq)])
-           (for ([(k v) (in-hash old-homes)]) (hash-set! h k v))
-           h)))
-  (struct-copy bir-code c
-               [instr-homes homes]
-               [asm-colors #f]
-               [asm-plans #f]
-               [blocks
-                (for/list ([b (in-list (bir-code-blocks c))])
-                  (struct-copy bir-block b
-                               [instrs
-                                (append*
-                                 (for/list ([i (in-list (bir-block-instrs b))])
-                                   (if (and (i-asm? i) colors-table)
-                                       (let-values ([(i* pre post)
-                                                     (finish-instr c i layout prep
-                                                                   colors-table plans-table
-                                                                   #:native native-fn
-                                                                   #:spill-load spill-load
-                                                                   #:spill-store spill-store)])
-                                         (when (and homes (i-asm? i*))
-                                           (define h (hash-ref old-homes i #f))
-                                           (when h (hash-set! homes i* h)))
-                                         (append pre (list i*) post))
-                                       (list i))))]))]))
+  (define slot-alloc (allocated-code-slot-alloc ac))
+  (define asm-alloc (allocated-code-asm-alloc ac))
+  (define colors-table (asm-allocation-colors asm-alloc))
+  (define plans-table (asm-allocation-plans asm-alloc))
+  (define old-homes (slot-allocation-instr-homes slot-alloc))
+  (define homes (make-hasheq))
+  (for ([(k v) (in-hash old-homes)]) (hash-set! homes k v))
+  (define blocks
+    (for/list ([b (in-list (bir-code-blocks c))])
+      (struct-copy bir-block b
+                   [instrs
+                    (append*
+                     (for/list ([i (in-list (bir-block-instrs b))])
+                       (if (i-asm? i)
+                           (let-values ([(i* pre post)
+                                         (finish-instr c slot-alloc i layout prep
+                                                       colors-table plans-table
+                                                       #:native native-fn
+                                                       #:spill-load spill-load
+                                                       #:spill-store spill-store
+                                                       #:normalize-preg normalize-preg)])
+                             (when (i-asm? i*)
+                               (hash-remove! homes i)
+                               (define h (hash-ref old-homes i #f))
+                               (when h (hash-set! homes i* h)))
+                             (append pre (list i*) post))
+                           (list i))))])))
+  (machine-code (struct-copy bir-code c [blocks blocks])
+                (slot-allocation (slot-allocation-regs slot-alloc) homes)))
 
 (define (slot-sort slots)
   (sort (remove-duplicates slots)
         string<?
         #:key (lambda (s) (format "~a:~a" (slot-off s) (or (slot-name s) "")))))
 
-(define (finish-instr c i layout prep colors-table plans-table
+(define (finish-instr c slot-alloc i layout prep colors-table plans-table
                       #:native native-fn #:spill-load spill-load
-                      #:spill-store spill-store)
+                      #:spill-store spill-store #:normalize-preg normalize-preg)
   (define cr (hash-ref (asm-preparation-checked prep) i))
   (define colors (hash-ref colors-table i
                            (lambda ()
@@ -110,7 +105,7 @@
     (define target (hash-ref colors name #f))
     (when (slot? target)
       (define source (ar-bind-source b))
-      (when (and (slot? source) (bir-code-home-at c i source))
+      (when (and (slot? source) (slot-home-at slot-alloc i source))
         (when (memq (ar-bind-mode b) '(in inout))
           (set! pre-slots (cons source pre-slots)))
         (when (or (memq (ar-bind-mode b) '(out inout))
@@ -140,48 +135,32 @@
                                   (rewrite-vregs (ar-instr-datum ins) base-colors)))])
        (asm-instr native src)))))
 
+(define (rewrite-vregs x map)
+  (cond
+    [(symbol? x) (hash-ref map x x)]
+    [(pair? x) (cons (rewrite-vregs (car x) map)
+                     (rewrite-vregs (cdr x) map))]
+    [(vector? x) (for/vector ([y (in-vector x)]) (rewrite-vregs y map))]
+    [else x]))
+
 (define (materialize-plan plan native-fn spill-load spill-store)
   (unless (and spill-load spill-store)
-    (errorf "asm spill plan needs backend load/store callbacks"))
+    (errorf "asm spill plan requires spill-load/spill-store"))
   (append*
    (for/list ([item (in-list plan)])
      (cond
        [(asm-plan-load? item)
         (for/list ([native (in-list (spill-load (asm-plan-load-scratch item)
-                                                 (asm-plan-load-slot item)))])
+                                                (asm-plan-load-slot item)))])
           (asm-instr native (asm-plan-load-src item)))]
        [(asm-plan-store? item)
         (for/list ([native (in-list (spill-store (asm-plan-store-slot item)
-                                                  (asm-plan-store-scratch item)))])
+                                                 (asm-plan-store-scratch item)))])
           (asm-instr native (asm-plan-store-src item)))]
        [(asm-plan-instr? item)
         (define ai (asm-plan-instr-ai item))
-        (define src (ar-instr-src ai))
-        (for/list ([native (in-list
-                            (native-fn
-                             (rewrite-vregs (ar-instr-datum ai)
-                                            (asm-plan-instr-rewrite-map item))))])
-          (asm-instr native src))]
+        (for/list ([native (in-list (native-fn
+                                     (rewrite-vregs (ar-instr-datum ai)
+                                                    (asm-plan-instr-rewrite-map item))))])
+          (asm-instr native (ar-instr-src ai)))]
        [else (errorf "bad asm plan item: ~a" item)]))))
-
-(define (lower-asm-regions m #:effects effect-fn #:native native-fn
-                          #:physical-register? physical-register?
-                          #:spill-load [spill-load #f]
-                          #:spill-store [spill-store #f]
-                          #:normalize-preg [normalize values])
-  ;; 兼容门面：统一分配必须已经写入 asm-colors；这里只 prepare checked
-  ;; 并 materialize。没有 unified allocation 时由 finish 报错。
-  (define prep (prepare-asm-regions m
-                                    #:effects effect-fn
-                                    #:physical-register? physical-register?
-                                    #:normalize-preg normalize))
-  (finish-asm-regions m prep #:native native-fn
-                      #:spill-load spill-load
-                      #:spill-store spill-store
-                      #:normalize-preg normalize))
-
-(define (rewrite-vregs x colors)
-  (cond
-    [(symbol? x) (hash-ref colors x x)]
-    [(list? x) (map (lambda (e) (rewrite-vregs e colors)) x)]
-    [else x]))

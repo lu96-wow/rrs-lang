@@ -29,14 +29,14 @@
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define allocated (assign-slot-registers bm #:asm asm-prep))
-(define native (finish-asm-regions allocated asm-prep
-                                   #:native vasm-instr->native
-                                   #:spill-load asm-spill-load
-                                   #:spill-store asm-spill-store
-                                   #:normalize-preg normalize-physical-register))
-(for-each bir-check! (bir-module-codes native))
-
-(check-equal? (length (bir-module-codes native)) 3)
+(define allocated (allocate-registers bm asm-prep))
+(define native (lower-asm-regions allocated asm-prep
+                                  #:native vasm-instr->native
+                                  #:spill-load asm-spill-load
+                                  #:spill-store asm-spill-store
+                                  #:normalize-preg normalize-physical-register))
+(define codes (map machine-code-code (machine-module-codes native)))
+(for-each bir-check! codes)
+(check-equal? (length codes) 3)
 
 (printf "rt-forms-test: ok\n")

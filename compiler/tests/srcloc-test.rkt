@@ -45,9 +45,10 @@
   (compile-image (analyze-program (expand-rt-program (read-syntax-string src)))))
 
 (define r (compile-once))
-(define bir (image-result-bir r))
-(define all-i (append* (for/list ([c (in-list (bir-module-codes bir))])
-                         (bir-code-instrs c))))
+(define machine (image-result-machine r))
+(define all-i
+  (append* (for/list ([mc (in-list (machine-module-codes machine))])
+             (bir-code-instrs (machine-code-code mc)))))
 
 ;; ---------------------------------------------------------------------------
 ;; core-expr：parse / typecheck / optimize 不丢 source
@@ -169,7 +170,8 @@
 ;; ---------------------------------------------------------------------------
 ;; machine：minstr 从 BIR 复制 source
 
-(for ([c (in-list (bir-module-codes bir))])
+(for ([mc (in-list (machine-module-codes machine))])
+  (define c (machine-code-code mc))
   (define m (linearize-code c))
   (for ([mi (in-vector (mfunc-positions m))])
     (check-equal? (minstr-src mi) (i-src (minstr-datum mi)))))

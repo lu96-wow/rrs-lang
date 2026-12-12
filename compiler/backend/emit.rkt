@@ -2,7 +2,7 @@
 
 ;; backend/emit：BIR -> RV64 native 指令。
 ;;
-;; 只读 bir-code.regs + bir-code.instr-homes；不计算 liveness/着色。
+;; 只读 machine-code 的 slot-allocation；不计算 liveness/着色。
 ;; i-spill/i-reload 永远访问帧槽；普通 slot-load/store 按当前指令处 home 选择路径。
 
 (provide (struct-out native-line)
@@ -207,7 +207,9 @@
   (or (hash-ref by-global label #f)
       (errorf "unknown global type for label ~a" label)))
 
-(define (emit-bir-code c by-global by-sym desc-of image has-image?)
+(define (emit-bir-code mc by-global by-sym desc-of image has-image?)
+  (define c (machine-code-code mc))
+  (define alloc (machine-code-slot-alloc mc))
   (define layout (bir-code-layout c))
   (define size (frame-layout-size layout))
   (define all-slots (frame-layout-slots layout))
@@ -220,19 +222,18 @@
   (define val-slots
     (sort (filter (lambda (s) (eq? (slot-region s) 'value)) all-slots)
           < #:key slot-off))
-  (parameterize ([current-slot-regs (bir-code-regs c)])
+  (parameterize ([current-slot-regs (slot-allocation-regs alloc)])
     (define val-prologue
       (append* (for/list ([s (in-list val-slots)])
                  (append (li-or-addi 't0 UNDEFINED) (slot-store s 't0)))))
     ;; 参数槽只在入口处 home 仍生效时从帧槽装入。
     (define entry-homes
-      (let ([instr-homes (bir-code-instr-homes c)])
-        (and instr-homes
-             (let* ([b (and (pair? (bir-code-blocks c)) (car (bir-code-blocks c)))]
-                    [is (and b (bir-block-instrs b))]
-                    [t (and b (bir-block-term b))])
-               (or (and (pair? is) (hash-ref instr-homes (car is) #f))
-                   (and t (hash-ref instr-homes t #f)))))))
+      (let* ([instr-homes (slot-allocation-instr-homes alloc)]
+             [b (and (pair? (bir-code-blocks c)) (car (bir-code-blocks c)))]
+             [is (and b (bir-block-instrs b))]
+             [t (and b (bir-block-term b))])
+        (or (and (pair? is) (hash-ref instr-homes (car is) #f))
+            (and t (hash-ref instr-homes t #f)))))
     (define param-prologue
       (append*
        (for/list ([off (in-list (frame-layout-param-slots layout))])
@@ -254,7 +255,7 @@
                 marks-rev))
     (for ([i (in-list (bir-code-instrs c))] [ordinal (in-naturals)])
       (define-values (ins lines)
-        (parameterize ([current-instr-homes (bir-code-home-map-at c i)])
+        (parameterize ([current-instr-homes (slot-home-map-at alloc i)])
           (if (i-asm? i)
               (emit-asm-lines i)
               (let ([ins (emit-bir i size by-global by-sym desc-of label-chain image has-image? sret-slot)])

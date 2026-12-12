@@ -78,18 +78,19 @@
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define allocated (assign-slot-registers bm #:asm asm-prep))
-(define native (finish-asm-regions allocated asm-prep
-                                   #:native vasm-instr->native
-                                   #:spill-load asm-spill-load
-                                   #:spill-store asm-spill-store
-                                   #:normalize-preg normalize-physical-register))
-(for-each bir-check! (bir-module-codes native))
-(for ([c (in-list (bir-module-codes native))])
+(define allocated (allocate-registers bm asm-prep))
+(define native (lower-asm-regions allocated asm-prep
+                                  #:native vasm-instr->native
+                                  #:spill-load asm-spill-load
+                                  #:spill-store asm-spill-store
+                                  #:normalize-preg normalize-physical-register))
+(define mcs (machine-module-codes native))
+(for-each bir-check! (map machine-code-code mcs))
+(for ([mc (in-list mcs)])
+  (define c (machine-code-code mc))
+  (define regs (slot-allocation-regs (machine-code-slot-alloc mc)))
   (for ([s (in-list (frame-layout-slots (bir-code-layout c)))])
     (when (or (type-struct? (slot-type s)) (type-array? (slot-type s)))
-      (define regs (bir-code-regs c))
-      (when regs
-        (check-false (hash-ref regs s #f))))))
+      (check-false (hash-ref regs s #f)))))
 
 (printf "rt-aggregate-lower-test: ok\n")

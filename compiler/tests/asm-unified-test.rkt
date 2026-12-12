@@ -78,15 +78,16 @@
  (for/or ([mi (in-vector (mfunc-positions m))])
    (eq? (minstr-kind mi) 'asm-sub)))
 
-(define allocated (assign-slot-registers bir0 #:asm prep))
-(define c (car (bir-module-codes allocated)))
+(define allocated (allocate-registers bir0 prep))
+(define ac (car (allocated-module-codes allocated)))
+(define c (allocated-code-code ac))
 (define asm-i
   (for*/first ([b (in-list (bir-code-blocks c))]
                [i (in-list (bir-block-instrs b))]
                #:when (i-asm? i))
     i))
 (check-true (i-asm? asm-i))
-(define colors (hash-ref (bir-code-asm-colors c) asm-i))
+(define colors (hash-ref (asm-allocation-colors (allocated-code-asm-alloc ac)) asm-i))
 (define u-color (color-for colors 'u))
 (check-true (and (memq u-color slot-home-registers) #t))
 
@@ -130,20 +131,22 @@ SRC
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define coal-alloc (assign-slot-registers coal-bir0 #:asm coal-prep))
-(define coal-c (car (bir-module-codes coal-alloc)))
+(define coal-alloc (allocate-registers coal-bir0 coal-prep))
+(define coal-ac (car (allocated-module-codes coal-alloc)))
+(define coal-c (allocated-code-code coal-ac))
+(define coal-slot-alloc (allocated-code-slot-alloc coal-ac))
 (define y-slot
-  (for/first ([s (in-hash-keys (bir-code-regs coal-c))]
+  (for/first ([s (in-hash-keys (slot-allocation-regs coal-slot-alloc))]
               #:when (eq? (slot-name s) 'y))
     s))
 (check-true (slot? y-slot))
-(define y-home (hash-ref (bir-code-regs coal-c) y-slot))
+(define y-home (hash-ref (slot-allocation-regs coal-slot-alloc) y-slot))
 (define coal-asm
   (for*/first ([b (in-list (bir-code-blocks coal-c))]
                [i (in-list (bir-block-instrs b))]
                #:when (i-asm? i))
     i))
-(define coal-colors (hash-ref (bir-code-asm-colors coal-c) coal-asm))
+(define coal-colors (hash-ref (asm-allocation-colors (allocated-code-asm-alloc coal-ac)) coal-asm))
 (check-equal? (color-for coal-colors 'a) y-home)
 
 (printf "asm-unified coalesce: ok\n")
@@ -187,14 +190,15 @@ SRC
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define spill-alloc (assign-slot-registers spill-bir0 #:asm spill-prep))
-(define spill-c (car (bir-module-codes spill-alloc)))
+(define spill-alloc (allocate-registers spill-bir0 spill-prep))
+(define spill-ac (car (allocated-module-codes spill-alloc)))
+(define spill-c (allocated-code-code spill-ac))
 (define spill-asm
   (for*/first ([b (in-list (bir-code-blocks spill-c))]
                [i (in-list (bir-block-instrs b))]
                #:when (i-asm? i))
     i))
-(define spill-colors (hash-ref (bir-code-asm-colors spill-c) spill-asm))
+(define spill-colors (hash-ref (asm-allocation-colors (allocated-code-asm-alloc spill-ac)) spill-asm))
 (define spilled-targets
   (for/list ([(name target) (in-hash spill-colors)] #:when (slot? target)) target))
 (check-true (pair? spilled-targets))
@@ -202,13 +206,14 @@ SRC
                (frame-layout-size (bir-code-layout (car (bir-module-codes spill-bir0))))))
 
 (define spill-finished
-  (finish-asm-regions spill-alloc spill-prep
-                      #:native vasm-instr->native
-                      #:spill-load asm-spill-load
-                      #:spill-store asm-spill-store))
-(for-each bir-check! (bir-module-codes spill-finished))
+  (lower-asm-regions spill-alloc spill-prep
+                     #:native vasm-instr->native
+                     #:spill-load asm-spill-load
+                     #:spill-store asm-spill-store))
+(for-each bir-check! (map machine-code-code (machine-module-codes spill-finished)))
 (define spill-native?
-  (for*/or ([c (in-list (bir-module-codes spill-finished))]
+  (for*/or ([mc (in-list (machine-module-codes spill-finished))]
+            [c (in-list (list (machine-code-code mc)))]
             [b (in-list (bir-code-blocks c))]
             [i (in-list (bir-block-instrs b))]
             #:when (i-asm? i)
@@ -257,22 +262,23 @@ SRC
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define lazy-alloc (assign-slot-registers lazy-bir0 #:asm lazy-prep))
-(define lazy-c (car (bir-module-codes lazy-alloc)))
+(define lazy-alloc (allocate-registers lazy-bir0 lazy-prep))
+(define lazy-ac (car (allocated-module-codes lazy-alloc)))
+(define lazy-c (allocated-code-code lazy-ac))
 (define lazy-asm
   (for*/first ([b (in-list (bir-code-blocks lazy-c))]
                [i (in-list (bir-block-instrs b))]
                #:when (i-asm? i))
     i))
-(define lazy-colors (hash-ref (bir-code-asm-colors lazy-c) lazy-asm))
+(define lazy-colors (hash-ref (asm-allocation-colors (allocated-code-asm-alloc lazy-ac)) lazy-asm))
 (check-true (slot? (color-for lazy-colors 'a)))
 (define lazy-finished
-  (finish-asm-regions lazy-alloc lazy-prep
-                      #:native vasm-instr->native
-                      #:spill-load asm-spill-load
-                      #:spill-store asm-spill-store))
+  (lower-asm-regions lazy-alloc lazy-prep
+                     #:native vasm-instr->native
+                     #:spill-load asm-spill-load
+                     #:spill-store asm-spill-store))
 (define lazy-c*
-  (car (bir-module-codes lazy-finished)))
+  (machine-code-code (car (machine-module-codes lazy-finished))))
 (define lazy-asm*
   (for*/first ([b (in-list (bir-code-blocks lazy-c*))]
                [i (in-list (bir-block-instrs b))]
@@ -315,8 +321,9 @@ SRC
                        #:effects vasm-instr-effects
                        #:physical-register? vasm-physical-register?
                        #:normalize-preg normalize-physical-register))
-(define reuse-alloc (assign-slot-registers reuse-bir0 #:asm reuse-prep))
-(define reuse-c (car (bir-module-codes reuse-alloc)))
+(define reuse-alloc (allocate-registers reuse-bir0 reuse-prep))
+(define reuse-ac (car (allocated-module-codes reuse-alloc)))
+(define reuse-c (allocated-code-code reuse-ac))
 (define reuse-asms
   (for*/list ([b (in-list (bir-code-blocks reuse-c))]
               [i (in-list (bir-block-instrs b))]
@@ -325,7 +332,7 @@ SRC
 (check-equal? (length reuse-asms) 2)
 (define reuse-slots
   (for/list ([i (in-list reuse-asms)])
-    (color-for (hash-ref (bir-code-asm-colors reuse-c) i) 't)))
+    (color-for (hash-ref (asm-allocation-colors (allocated-code-asm-alloc reuse-ac)) i) 't)))
 (check-true (andmap slot? reuse-slots))
 (check-true (eq? (car reuse-slots) (cadr reuse-slots)))
 

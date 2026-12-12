@@ -44,19 +44,21 @@
   (bir-code '(test one) 'one '() s64 layout1 0
             (list (bir-block 0 (append defs1 high1 low1)
                              (i-ret (car slots1) #f) #f))
-            #f #f #f #f #f))
-(define c1
-  (car (bir-module-codes
+            #f))
+(define mc1
+  (car (machine-module-codes
         (assign-slot-registers (bir-module '(test) '() (list code1))))))
+(define c1 (machine-code-code mc1))
+(define a1 (machine-code-slot-alloc mc1))
 
-(check-true (hash? (bir-code-regs c1)))
-(check-true (positive? (hash-count (bir-code-regs c1))))
-(check-true (hash? (bir-code-instr-homes c1)))
+(check-true (hash? (slot-allocation-regs a1)))
+(check-true (positive? (hash-count (slot-allocation-regs a1))))
+(check-true (hash? (slot-allocation-instr-homes a1)))
 
 (define split-home?
-  (for/or ([slot (in-hash-keys (bir-code-regs c1))])
+  (for/or ([slot (in-hash-keys (slot-allocation-regs a1))])
     (define vals
-      (for/list ([(i h) (in-hash (bir-code-instr-homes c1))])
+      (for/list ([(i h) (in-hash (slot-allocation-instr-homes a1))])
         (hash-ref h slot #f)))
     (and (for/or ([v (in-list vals)]) v)
          (for/or ([v (in-list vals)]) (not v)))))
@@ -91,9 +93,10 @@
                 (list (use! (car ps) s)))
                (i-ret (car ps) #f) #f))
   (define code
-    (bir-code '(test cfg) 'cfg '() s64 layout 0 (list b0 b1 b2) #f #f #f #f #f))
-  (car (bir-module-codes
-        (assign-slot-registers (bir-module '(test) '() (list code))))))
+    (bir-code '(test cfg) 'cfg '() s64 layout 0 (list b0 b1 b2) #f))
+  (machine-code-code
+   (car (machine-module-codes
+         (assign-slot-registers (bir-module '(test) '() (list code)))))))
 
 ;; b0 里 s 的区间更长 -> home 选 b0，b2 区间落内存 -> spill。
 (define c-spill (cfg-code 40))
@@ -140,9 +143,10 @@
                (i-ret s #f) #f))
   (define code
     (bir-code '(test mixed) 'mixed '() s64 layout 0
-              (list b0 b1 b2 b3) #f #f #f #f #f))
-  (car (bir-module-codes
-        (assign-slot-registers (bir-module '(test) '() (list code))))))
+              (list b0 b1 b2 b3) #f))
+  (machine-code-code
+   (car (machine-module-codes
+         (assign-slot-registers (bir-module '(test) '() (list code)))))))
 
 (define c-mixed (mixed-cfg-code))
 (define (block-with label pred)

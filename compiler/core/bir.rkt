@@ -24,7 +24,7 @@
  (struct-out i-asm)
  (struct-out asm-instr)
  (struct-out i-spill) (struct-out i-reload)
- bir-code? bir-code-home-map-at bir-code-home-at
+ bir-code?
  i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-tailcall?
  i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
  i-copy-at? i-zero?
@@ -40,17 +40,11 @@
 ;; ret    = 函数返回类型（type struct）；void/never 不占值槽
 ;; blocks = (listof bir-block)，entry 是入口 block label。
 ;; term 为 i-jump / i-brz / i-brnz / i-ret / i-tailcall，或 #f（fallthrough）。
-;; regs = hash slot -> preg，或 #f：槽的寄存器 home（BIR 级槽分配）。
-;; instr-homes = hash (eq?) BIR instr/term -> hash slot -> preg | #f，或 #f：
-;;   该指令处 home 是否生效；#f 表示槽在这一段走帧槽。
-;;   map 覆盖 regs 里的所有 home 槽，缺失的指令/槽回退到 regs。
-;; asm-colors = hash (eq?) i-asm -> hash vreg-name -> preg | slot，或 #f：
-;;   preg = 已着色的 asm vreg；slot = frame spill home。
-;; asm-plans = hash (eq?) i-asm -> (listof asm-plan-*)，或 #f：
-;;   逐 raw asm 指令的 spill load/store/native rewrite 计划。
-;; 二者均由统一分配写入，lower 只消费。
 ;; src = 函数定义来源（prologue / label 的 synthetic parent）。
-(struct bir-code (label sym params ret layout entry blocks regs instr-homes src asm-colors asm-plans) #:transparent)
+;;
+;; BIR 不携带寄存器分配状态：regs / instr-homes / asm-colors / asm-plans
+;; 由分配阶段产生，放在 core/machine.rkt 的 slot-allocation / machine-code 中。
+(struct bir-code (label sym params ret layout entry blocks src) #:transparent)
 (struct bir-block (label instrs term src) #:transparent)
 
 ;; 兼容层：backend/测试仍可把 blocks 展平成带 label 的指令列。
@@ -63,18 +57,6 @@
              (if (bir-block-term b) (list (bir-block-term b)) '())))))
 
 (struct bir-module (path globals codes) #:transparent)
-
-;; 当前指令处的 home 表；没有表则回退到 regs。
-(define (bir-code-home-map-at c i)
-  (and (bir-code-instr-homes c)
-       (hash-ref (bir-code-instr-homes c) i #f)))
-
-;; 当前指令处的 slot home；#f = 该区间走帧槽。
-(define (bir-code-home-at c i s)
-  (define h (bir-code-home-map-at c i))
-  (if h
-      (hash-ref h s #f)
-      (hash-ref (bir-code-regs c) s #f)))
 
 ;; 指令（src : source | #f，见 design/notes/srcloc-mapping.md）
 ;; i-mov / i-norm / i-store / i-global-set 已经有名为 src 的操作数；

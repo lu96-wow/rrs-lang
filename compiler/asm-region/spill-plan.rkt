@@ -5,14 +5,12 @@
 ;; 输入是已经完成统一着色的结果：
 ;;   - spilled vreg -> spill slot
 ;;   - colored vreg -> preg
-;; 以及 machine liveness/positions。
+;; 以及 machine liveness/positions 与 slot-allocation。
 ;;
 ;; 输出是纯数据 plan item：
 ;;   load scratch, spill-slot
 ;;   instr ar-instr, rewrite-map
 ;;   store scratch, spill-slot
-;;
-;; 这里不做 native 展开，也不访问 backend；asm-region/materialize 消费 plan。
 
 (provide (struct-out asm-plan-load)
          (struct-out asm-plan-store)
@@ -26,8 +24,8 @@
 (require racket/list
          "../common/api.rkt"
          "../core/api.rkt"
-         "../liveness/machine-view.rkt"
-         "../asm-region/region-model.rkt")
+         "../liveness/api.rkt"
+         "region-model.rkt")
 
 (define asm-spill-available
   (remove-duplicates
@@ -36,7 +34,7 @@
            asm-spill-scratch-registers)))
 
 ;; 当前 raw 指令处可安全用作 spill scratch 的寄存器。
-(define (asm-free-regs c i ins colors cr m lv pos-of)
+(define (asm-free-regs slot-alloc layout i ins colors cr m lv pos-of)
   (define pos (hash-ref pos-of ins))
   (define mi (vector-ref (mfunc-positions m) pos))
   (define live (hash-union (vector-ref (mliveness-live-before lv) pos)
@@ -51,7 +49,7 @@
        (define c0 (hash-ref colors (asm-vreg-name k) #f))
        (when (symbol? c0) (hash-set! occupied c0 #t))]
       [(slot? k)
-       (define home (bir-code-home-at c i k))
+       (define home (slot-home-at slot-alloc i k))
        (when home (hash-set! occupied home #t))]))
   (for ([f (in-list (ar-checked-region-fixed cr))])
     (hash-set! occupied (canonical-preg (ar-fixed-preg f)) #t))
@@ -66,11 +64,11 @@
              #:unless (hash-has-key? occupied r))
     r))
 
-(define (build-asm-spill-plan c i cr colors spill-targets m lv pos-of)
+(define (build-asm-spill-plan c slot-alloc layout i cr colors spill-targets m lv pos-of)
   (define instrs (ar-checked-region-instrs cr))
   (define free-regs
     (for/list ([ins (in-list instrs)])
-      (asm-free-regs c i ins colors cr m lv pos-of)))
+      (asm-free-regs slot-alloc layout i ins colors cr m lv pos-of)))
   (define base-colors
     (for/hash ([(name col) (in-hash colors)] #:when (symbol? col))
       (values name col)))

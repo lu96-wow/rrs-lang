@@ -43,12 +43,13 @@ BIR block × 指令顺序
 
 `slot-regs` 以一个 live interval 为分配单位：同一个槽仍只选一个 home 寄存器；
 未着色的 interval 留在帧槽，并在 home/memory 边界插入 `i-spill` / `i-reload`。
-每条指令处 home 是否生效由 `bir-code.instr-homes` 表示。
+分配结果放在 `slot-allocation`（`regs` + `instr-homes`），不回写 BIR。
 
 `i-asm` 在 machine 视图中展开为 `asm` 主事件 + `asm-start`/`asm-sub`/`asm-end`
 事件；asm vreg 与 BIR 槽进入同一个 live interval / 图着色问题。vreg 身份仍只属于
-当前 asm 表达式，跨 asm 的值走 rt 槽。配色结果写入 `bir-code.asm-colors`，
-由 `asm-region/lower` 做 native 化。
+当前 asm 表达式，跨 asm 的值走 rt 槽。统一分配编排在 `asm-region/allocate`，
+结果分成 `slot-allocation` 与 `asm-allocation`（colors/plans）；
+`asm-region/lower` 消费它们并产出 `machine-code`。
 
 每条 BIR 指令在发射时记录 `(code, instruction, code-relative-offset)` mark；`code-offset-map` 在 link 后把它解析为：
 

@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; backend/sections：BIR -> section（无地址）+ measure。
+;; backend/sections：machine-module -> section（无地址）+ measure。
 ;;
 ;; section 是 collect/measure 的纯数据；地址由 layout link 决定。
 ;; 度量先于 link，编码晚于 link（E8）。measure 与 emit 使用同一份 section 内容。
@@ -47,7 +47,7 @@
 (define (path-list p) (if (symbol? p) (list p) p))
 
 ;; ---------------------------------------------------------------------------
-;; collect：BIR -> sections（无地址）
+;; collect：machine-module -> sections（无地址）
 
 (define (code-module c) (drop-right (bir-code-label c) 1))
 (define (global-module g) (drop-right (bir-global-label g) 1))
@@ -56,8 +56,9 @@
                           #:extra-sections [extra '()]
                           #:extra-modules [extra-modules '()]
                           #:rt-entry [rt-entry-key #f])
-  (define codes (bir-module-codes m))
-  (define globals (bir-module-globals m))
+  (define machine-codes (machine-module-codes m))
+  (define codes (for/list ([mc (in-list machine-codes)]) (machine-code-code mc)))
+  (define globals (machine-module-globals m))
   (define rt-entry-code
     (and rt-entry-key
          (findf (lambda (c) (eq? (bir-code-sym c) rt-entry-key)) codes)))
@@ -67,7 +68,8 @@
   ;; 模块顺序：先 code，再只有全局槽的模块；去重并保持首次出现序。
   (define module-order
     (let ([seen (make-hash)] [out '()])
-      (for ([p (in-list (append (map code-module codes)
+      (for ([p (in-list (append (map (lambda (mc) (code-module (machine-code-code mc)))
+                                      machine-codes)
                                 (map global-module globals)))])
         (unless (hash-has-key? seen p)
           (hash-set! seen p #t)
@@ -75,8 +77,9 @@
       (reverse out)))
 
   (define codes-by-module
-    (for/fold ([h (make-hash)]) ([c (in-list codes)])
-      (hash-update! h (code-module c) (lambda (xs) (cons c xs)) '())
+    (for/fold ([h (make-hash)]) ([mc (in-list machine-codes)])
+      (hash-update! h (code-module (machine-code-code mc))
+                    (lambda (xs) (cons mc xs)) '())
       h))
   (define globals-by-module
     (for/fold ([h (make-hash)]) ([g (in-list globals)])
@@ -157,19 +160,21 @@
      (list 'align 1)))
   (make-data-b-section (list '(d boot) 'data) head items))
 
-(define (module-sections p codes globals by-global by-sym desc-of has-image? image)
+(define (module-sections p machine-codes globals by-global by-sym desc-of has-image? image)
+  (define codes (for/list ([mc (in-list machine-codes)]) (machine-code-code mc)))
   (filter values
-          (list (make-text-section p codes by-global by-sym desc-of has-image? image)
+          (list (make-text-section p machine-codes by-global by-sym desc-of has-image? image)
                 (make-rodata-section p codes desc-of)
                 (make-data-section p globals image has-image?)
                 (make-bss-section p globals))))
 
-(define (make-text-section p codes by-global by-sym desc-of has-image? image)
-  (and (pair? codes)
+(define (make-text-section p machine-codes by-global by-sym desc-of has-image? image)
+  (and (pair? machine-codes)
        (let* ([head (append p '(text))]
-              [parts (for/list ([c (in-list codes)])
+              [parts (for/list ([mc (in-list machine-codes)])
+                       (define c (machine-code-code mc))
                        (define-values (ins marks)
-                         (emit-bir-code c by-global by-sym desc-of image has-image?))
+                         (emit-bir-code mc by-global by-sym desc-of image has-image?))
                        (cons (segments->blocks (bir-code-label c) ins) marks))]
               [blocks (add-section-head head (append* (map car parts)))]
               [marks (append* (map cdr parts))])

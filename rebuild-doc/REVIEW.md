@@ -133,6 +133,7 @@ racket compiler/tests/run.rkt -j 8
 - `todo/T3-host.md`：删除已移入 `11`/`12` 的旧模块/映像细节与过时 module symbol 形式；保留仍待定的映像边界；启动顺序引用改为 `T3 §3`。
 - `README.md`（rebuild）：`T5` 条目去掉已解决的返回点/寄存器分配/标量宽度，补向量 V；`T3`/`MO9` 同步。
 - `08 §7` 的 R 编号范围、`11` 的 profile 计数、`14` 的 asm 测试/目录引用同步。
+- 完成 `regalloc ↔ asm-region` 去环：`regalloc` 只保留通用 `alloc-node`/着色/槽分配；asm 模型、`asm-nodes`、spill plan、统一分配编排全部在 `asm-region`。BIR 不再携带 `regs`/`instr-homes`/`asm-colors`/`asm-plans`；新增 `core/machine.rkt` 的 `slot-allocation`/`machine-code`/`machine-module`，backend 只消费 `machine-module`。
 - 项目根 `README.md`：`T5 §10` → `T5 §7`；`runtime/README.md`、`lib/README.md` 的旧路径与 `rt.init`/`boot.rt` 描述同步到当前 boot 路径。
 
 ### 6.2 验证
@@ -145,6 +146,5 @@ racket compiler/tests/run.rkt -j 8        # 24/24 通过
 
 ### 6.3 仍未对齐的实现/文档差异
 
-- `14 §1` 声明依赖单向，但 `regalloc/` 直接 require `asm-region/{events,prepare,region-model}.rkt`，同时 `asm-region/` 又 require `regalloc/api.rkt`，形成实际循环，违反 P4 的允许依赖表。
 - `14 §6` 写“分段编译用 `--emit`/`--from`”，当前 `driver/cli.rkt` 只有 `-o`/`--qemu`；这是目标设计，不是当前能力。
 - `09 §5`/`12 §8` 的非字面量模块初值仍是设计待定项，当前实现直接报错。
