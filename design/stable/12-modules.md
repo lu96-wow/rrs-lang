@@ -23,7 +23,7 @@
 - 每个用户 module 展开前，core form、P1、boot/prelude 宏已经就绪；用户 module 不需要 `require` 它们。
 - 它们不参与 module graph、module-symbol、label index、provide/require；§1 的“没有隐式导出”只约束**用户 module**。
 - 它们是 **S3** 的 fallback 层：用户 module 自己定义或导入的同名绑定按 scope 子集关系遮蔽 initial-env。
-- 例外：`require` / `provide` / `layout-bind` 是 module 顶层保留形式，不得被同名宏/定义遮蔽。
+- 例外：`require` / `provide` / `layout-bind` / `bind-rt-entry` 是 module 顶层保留形式，不得被同名宏/定义遮蔽。
 - in-language boot-0/boot-1 的加载机制属于实现/`T1`/`T3`，不改变上述边界。
 
 ---
@@ -34,37 +34,39 @@
 (module <path> <lang> <form> ...)
 ```
 
-`<lang>` ∈ `scheme | rt | layout`。`<form>` 中属于模块协议的形式：
+`<lang>` ∈ `scheme | rt | asm | layout`。`<form>` 中属于模块协议的形式：
 
 | 形式 | 作用域 | 处理时机 |
 |---|---|---|
-| `require` | module 顶层 | 模块体展开之前；建立依赖图 |
-| `provide` | module 顶层 | 模块体展开之后；生成导出签名 |
-| `layout-bind` | module 顶层 | 模块体展开之后；记录到 link |
-| `override` | module 顶层 | 包住一个定义/`require`/`provide`/`layout-bind`；显式替换冲突项 |
+| `require` | module 顶层 | 展开过程中遇到时安装导入并展开 provider |
+| `provide` | module 顶层 | 展开过程中处理；生成导出签名 |
+| `layout-bind` | module 顶层 | 展开过程中记录到 link |
+| `bind-rt-entry` | module 顶层 | 展开过程中记录；为 boot asm 提供 `rt-entry` 别名 |
+| `override` | module 顶层 | 展开过程中包住并处理内层形式；显式替换冲突项 |
 | `#%define-values` / `#%define-syntaxes` / `begin-for-syntax` | 模块体 | 同 `01` |
 | `struct` / `layout-struct` / `define-var` / `define-fun` | `rt` 模块体 | 生成类型/值符号 |
 
 规则：
 
-- `require` / `provide` / `override` 必须是**可静态识别的顶层形式**；除标准 prelude 糖 `define/override` / `define-syntax/override` 外，不得由用户宏生成。这样依赖图与导出顺序不依赖任意展开结果。
-- `layout-bind` 可以在展开后出现在顶层（允许宏生成），但不得嵌套在表达式里。
-- `provide` / `require` / `layout-bind` / `override` 在 module 顶层是保留形式；不得用同名宏/定义遮蔽。
+- `require` / `provide` / `layout-bind` / `bind-rt-entry` / `override` 可以在展开后的顶层出现，**允许由宏生成**；它们必须出现在 module 顶层（`begin` 可展开到同层），不得嵌套在表达式里。依赖图与导出签名按实际展开结果确定；boot asm 属于固定 runtime 文件列表，不依赖展开结果。
+- `bind-rt-entry` 是**编译期标记**，不是运行期代码；可以由宏生成，但全程序恰好一个，重复即错误。
+- `provide` / `require` / `layout-bind` / `bind-rt-entry` / `override` 在 module 顶层是保留形式；不得用同名宏/定义遮蔽。
 - `layout` module 不允许 `provide` / `require`；它不是运行期模块，不参与依赖图。运行期 module 也不能 `require` layout。
+- `asm` module 只导出/导入 label 与 code entry；label 用 label chain 表示，不进入 §4.1 的 value/type/macro 空间（§2.3）。
 - 一个程序**恰好一个** layout module；所有 module（含 layout）的 `path` 必须唯一。
 
 ### 2.1 依赖图与展开顺序
 
-1. 读取所有 module；分离出 layout module。
-2. 从所有字面 `require` spec（包括 `(override (require ...))` 的内层）提取 module path，建依赖图。
-3. 未知 path、重复 path、环 ⇒ 编译错误。
-4. 按拓扑序展开运行期 module：**provider 先于 dependent**；同一层按源码顺序。
-5. 展开一个 module 时：
+1. 读取所有 module，建 path → form 表；分离出 layout module。
+2. 从源模块展开运行期 module；遇到 `require` 时解析 provider，provider 尚未展开则先展开。未知 path、重复 path、环 ⇒ 编译错误。
+3. `require` 可以由宏生成，因此依赖图是**展开过程的一部分**，不是静态 header scan。provider 先于 dependent，同一层按源码顺序。
+4. 展开一个 module 时：
    - 先确认 initial-env（core form、P1、boot/prelude）已就绪，再安装它 `require` 进来的 value/type/macro 绑定；`override` 包住的 `require` 允许替换冲突导入；
    - 再展开模块体，建立定义与 module symbol；
    - 再处理 `provide`，生成导出签名；`override` 包住的 `provide` 允许替换冲突导出；
-   - 最后记录 `layout-bind`；`override` 包住的 `layout-bind` 允许替换冲突布局绑定。
-6. layout module 单独展开/elaborate；在 link 时与所有 module 的 `layout-bind` 合并。
+   - 最后记录 `layout-bind` 与 `bind-rt-entry`；`override` 包住的 `layout-bind` / `bind-rt-entry` 允许替换冲突项。
+5. layout module 单独展开/elaborate；在 link 时与所有 module 的 `layout-bind` 合并。
+6. `runtime/rt/boot.asm` 属于 runtime 固定源文件列表，始终随程序展开；driver 只检查 `bind-rt-entry` 的唯一性。
 
 因为 provider 已展开，dependent 导入的宏在展开期可用，导入的类型在 `rt` 类型检查时可用。
 
@@ -74,9 +76,28 @@ v1 的 `require` 只允许**同 profile**：
 
 - `scheme` module 只能 `require` `scheme` module；
 - `rt` module 只能 `require` `rt` module；
+- `asm` module 可以 `require` `rt` module 的 code entry，或 `asm` label；它不导入 value/type/macro；
 - layout module 不参与 require。
 
 理由：两边的 value type 不同（`value` vs `rt` 的 `τ`），跨 profile 调用需要 closure/primitive 包装，属于原语/跨界设计，不在模块系统 v1 内。将来若要放开，应新增显式的跨 profile 导入形式，不得靠类型文本兼容。
+
+### 2.3 `asm` profile
+
+`asm` 是独立的 module profile：
+
+```scheme
+(module rt.boot asm
+  (label start)
+  (la s7 (d arena))
+  (j rt-entry))
+```
+
+- `label` 定义本地 code label；label chain = module path + label name。
+- `provide` 导出 label；`require` 可以导入其他 asm 模块的 label，或 rt module 的 code entry。
+- asm 不产生 code-desc、layout、data 或 bss；只产生 `text` section。
+- asm 指令是扁平直线流；控制转移只允许 `j` 等模块级入口，不进入 BIR。
+- `bind-rt-entry` 为 asm 提供程序级别名 `rt-entry`。
+- `asm` 的 label 以 label chain 导出/导入，不进入 module-symbol 的 value/type/macro 空间；§5 的 name-spec 不适用于 asm label。
 
 ---
 
@@ -140,8 +161,9 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 ```racket
 (struct type
   (labels      ; type label chain；nominal/内置身份
-   kind        ; 'scalar | 'ptr | 'val | 'value | 'bool | 'void | 'never | 'lambda-ptr
+   kind        ; 'scalar | 'ptr | 'value | 'lambda-ptr | 'void | 'never
                ; | 'struct | 'array | 'procedure | 'macro；'ptr 是 typed pointer
+               ; bool 是 kind 'scalar + info (scalar bool)；val 是 kind 'value
    size        ; 存储字节数；procedure/macro 可为 #f
    align       ; 对齐；procedure/macro 可为 #f
    gc          ; 'raw | 'value；procedure/macro 可为 #f
@@ -160,9 +182,9 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 - 内置类型也是 `type` struct，例如：
   ```scheme
   s64   = (type (builtin s64) 'scalar 8 8 'raw (bnum-info 64 #t))
-  value = (type (builtin value) 'value 8 8 'value (scalar-info value))
-  addr  = (type (builtin addr) 'scalar 8 8 'raw (scalar-info addr))
-  (ptr Point) = (type () 'ptr 8 8 'raw (ptr-info Point)) ; info 指向 pointee
+  value = (type (builtin value) 'value 8 8 'value (value))
+  addr  = (type (builtin addr) 'scalar 8 8 'raw (addr))
+  (ptr Point) = (type () 'ptr 8 8 'raw (ptr Point)) ; info 指向 pointee
   ```
 - 用户 struct：
   ```scheme
@@ -191,8 +213,14 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 type-datum := (type <labels> <kind> <size> <align> <gc> <info-datum>)
 info-datum := (scalar <name>)
             | (bnum <width> <signed?>)
+            | (addr)
+            | (value)
+            | (void)
+            | (never)
             | (struct (<field-datum> ...))
             | (array <type-datum> <count>)
+            | (ptr <type-datum>)
+            | (lambda-ptr <label-chain>)
             | (procedure (<type-datum> ...) <result-datum>)
             | (procedure dynamic <result-datum>)   ; scheme 动态签名
             | (macro <phase>)
@@ -257,7 +285,7 @@ module symbol 把 **binding label chain** 和 **type struct** 嵌在一起：
 
 | 空间 | 阶段 | 内容 | type |
 |---|---|---|---|
-| `value` | 0 | 变量、函数/过程 | `type.kind`：scalar/ptr/val/value/struct/array/procedure |
+| `value` | 0 | 变量、函数/过程 | `type.kind`：scalar/ptr/value/lambda-ptr/struct/array/procedure |
 | `type` | 0 | 用户类型名（struct 等） | `(type type-decl)` |
 | `macro` | 1 | transformer | `(macro 1)` |
 
@@ -319,6 +347,8 @@ require-spec :=
 
 `<module-path>` 是模块符号中的 path，不是文件路径。`<prefix>` 是符号；改名/加前缀按符号文本拼接，module symbol 本身不变。
 
+`asm` module 的 `provide`/`require` 直接使用 label 名，不使用上面的 name-spec 空间选择器（§2.3）。
+
 ### 5.2 provide 语义
 
 - `id`：导出当前 module 中该名字存在的所有空间。
@@ -357,6 +387,7 @@ require-spec :=
 - 导出签名在编译器内使用 `module-symbol` struct；跨阶段/测试/文件输出时用 `module-symbol->datum` 序列化。
 - 顺序：provide spec 的源码顺序；用于确定性诊断。
 - `provide`/`require` 不产生运行期代码，不进入 BIR；只影响编译期绑定与链接符号解析。
+- `asm` 的 label 导出单独保存在 module interface 的 label-exports 中，不进入上面的 `module-signature`（§2.3）。
 
 ### 5.5 示例
 
@@ -391,18 +422,19 @@ override-form := (#%define-values ...)
                | (require ...)
                | (provide ...)
                | (layout-bind ...)
+               | (bind-rt-entry ...)
 ```
 
 规则：
 
-- `override` 必须出现在 module 顶层，且可静态识别；除标准 `define/override` / `define-syntax/override` 糖外不得由用户宏生成，也不得嵌套在表达式里。
+- `override` 必须出现在 module 顶层；可以由宏生成，但不得嵌套在表达式里。
 - 语义：处理 `<binding-form>` 时，如果它要安装的绑定/导入/导出/layout-binding 与已有项在**同一 phase、同一 space、同一本地名、同一 scope set** 上冲突，则替换旧项；否则等价于直接写 `<binding-form>`。
 - 没有 `override` 的冲突仍然是错误（**MO6**）；不得静默 last-wins。
 - `override` 只影响被包住的形式提到的名字；不能覆盖未提到的名字。
 - `override` 不改变词法遮蔽：内层 `lambda` / `let` 的同名绑定仍按 **S3** 遮蔽外层；这不是名字冲突，不需要 `override`。
 - 不同 space 的同名绑定不是冲突：`value` 与 `macro`/`type` 可同名共存，不需要 `override`。
 - `override` 不跨越 module/profile/phase 边界：只能覆盖当前 module 当前处理阶段的项。
-- 对 `require` / `provide` / `layout-bind`，override 的冲突判定沿用各自的现有契约；例如 `layout-bind` 的一对一约束在 override 后仍然成立。
+- 对 `require` / `provide` / `layout-bind` / `bind-rt-entry`，override 的冲突判定沿用各自的现有契约；例如 `layout-bind` 的一对一约束、`bind-rt-entry` 的全程序唯一约束在 override 后仍然成立。
 - 糖（prelude）：
   - `(define/override id rhs ...)` ≡ `(override (#%define-values (id) rhs ...))`
   - `(define/override (f args) body ...)` 同上（函数头形式）
@@ -445,18 +477,30 @@ override-form := (#%define-values ...)
 
 `layout-bind` 是模块协议形式（不是 `scheme` 表达式 core form），由模块展开器在定义建立后处理；不产生运行期代码。
 
+### 6.1 `bind-rt-entry`
+
+```scheme
+(bind-rt-entry <id>)
+```
+
+- 全程序恰好一个；只允许出现在运行期 module 顶层。
+- 是**编译期标记**，不是运行期代码；可以由宏生成（可被 `begin`/`override` 展开到顶层），重复即错误。`runtime/rt/boot.asm` 已在 runtime 固定文件列表中，本标记只提供 `rt-entry` 别名。
+- `<id>` 必须是当前 module 自己定义的零参数 `define-fun`。
+- 为 boot asm 提供程序级别名 `rt-entry`；入口地址由 `09 §2` 的 boot 路径使用。
+- 不参与 `provide`/`require`；不产生运行期代码。
+- `override` 可以替换已有的 `bind-rt-entry`，但仍须满足全程序唯一。
+
 ---
 
 ## 7. 展开与链接流程
 
 ```
-read all modules
-  -> header scan: require specs (literal) -> dependency graph -> topo order
-  -> for each runtime module in topo order:
-       install imports from provider signatures
-       expand body -> definitions / module symbols
+read runtime source files (fixed list) + user modules
+  -> expand runtime modules (source order; provider on demand)
+       on require: install imports and expand provider first
        process provide -> module-signature
        process layout-bind -> layout-binding
+       process bind-rt-entry -> rt-entry alias
   -> layout elaborate (separate)
   -> parse / typecheck each module (module symbols as keys)
   -> section size analysis
@@ -473,8 +517,10 @@ read all modules
 
 ## 8. 初始化顺序
 
-- `rt.init` → `scheme.init` → 各 module 初始化（拓扑序，provider 先于 dependent；同层按源码顺序）→ `rt.exit`。
-- `provide`/`require`/`layout-bind` 没有运行期初始化。
+- 启动路径由 `09 §2` 定义：`rt.boot.start` 设置固定寄存器后跳到 `bind-rt-entry`。
+- 模块级 `define-var` 的字面量/`lambda-ptr` 初值直接进入该 module 的 `data` section。
+- 非字面量模块初值、模块 `__init` 的拓扑序、`rt.exit` 属于未定项（`T1 §3`、`T3 §3`）。
+- `provide`/`require`/`layout-bind`/`bind-rt-entry` 没有运行期初始化。
 - `layout-bind` 到 `mmio` 的变量视为外部初始化；其余变量按普通全局变量规则初始化。
 
 ---
@@ -486,12 +532,12 @@ read all modules
 | **MO1** | module symbol 是 struct `(module-symbol labels space kind type)`；`labels` 是 binding label chain（`(path name)`），`kind` 区分 variable/procedure/type/macro，`type` 是 type struct；space/kind 必须一致；可序列化为纯数据；label chain 全局唯一；module path 唯一 |
 | **MO2** | type 是 struct `(type labels kind size align gc info)`，携带 nominal label chain、结构、尺寸、对齐、GC 类别；不是裸标签；跨模块引用使用原 type struct |
 | **MO3** | `value` / `type` / `macro` 三个命名空间分开；同名可跨空间共存；`resolve` 必须带 space；宏在 phase 1，类型在 phase 0 |
-| **MO4** | 没有隐式导出；只有 `provide` 的名字可被 `require`；import 是原始 module symbol 的别名；rename/prefix 只改名字，不改身份 |
+| **MO4** | **用户 module** 没有隐式导出；只有 `provide` 的名字可被 `require`；import 是原始 module symbol 的别名；rename/prefix 只改名字，不改身份。boot-0/boot-1/prelude 属于 initial-env，不参与 provide/require（`01 §7`、`12 §1.1`） |
 | **MO5** | 依赖图无环；provider 先于 dependent 展开与初始化；同层按源码顺序，结果确定 |
 | **MO6** | 同一本地名 + 同一 space 导入自不同 module symbol，或导入与本地定义同名同 space ⇒ 错误；不同 space 可同名；导出名在同一 space 冲突 ⇒ 错误。冲突只能由 `override` 显式替换，不得静默 last-wins |
 | **MO7** | `layout-bind` 只接受当前 module 自己定义的 value/procedure；目标必须是显式布局符号；一对一；kind/flags/size/align 必须匹配；不参与 provide/require |
 | **MO8** | `provide`/`require`/`layout-bind`/type/macro 绑定都是编译期擦除；不生成运行期模块表、动态加载或重定位 |
-| **MO9** | v1 的 `require` 只允许同 profile；layout 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
+| **MO9** | v1 的 `require` 只允许同 profile；`asm` 例外：可导入 rt code entry 或 asm label；layout 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
 | **MO10** | `label-index` 是嵌套 hash/trie，仅用于查询；规范身份是 `label-chain`；不得遍历 hash 生成输出；hash 不进入 `type`/`module-symbol`/`layout`，可从声明重建 |
 | **MO11** | 显式覆盖：只有 `(override <binding-form>)` 可以替换同 phase/space/local name/scope set 的冲突项；不得隐式 last-wins；override 不影响 S3 的词法遮蔽与跨 space 共存 |
 
@@ -501,21 +547,22 @@ read all modules
 
 | 错误 | 时机 |
 |---|---|
-| module path 重复 / 未知 require path / 依赖环 | header scan |
-| `require`/`provide` 不是字面顶层 / layout module 使用 provide/require | header scan |
+| module path 重复 / 未知 require path / 依赖环 | 展开 |
+| module 协议形式不在顶层 / layout module 使用 provide/require | 模块展开 |
 | provide 未定义名字 / 导出名冲突 / rename/only/except 未匹配 | provide |
 | require 导入名冲突 / 同一空间歧义 / 未匹配 rename/only/except | require |
 | 冲突项未用 `override` / `override` 目标非法或跨越 phase/space/module | 模块展开 |
 | module symbol 的 label chain/type 与链接表不一致 | link |
 | `layout-bind` 目标是 import/local/type/macro/未定义 | 模块展开后 |
 | `layout-bind` 目标不是显式布局符号 / 重复绑定 / kind/flags/size/align 不匹配 | link |
+| `bind-rt-entry` 目标不是当前 module 的零参数 `define-fun` / 全程序多于一个 | 模块展开 |
 | 缺少 layout module | 启动检查（**L1**） |
 
 ---
 
 ## 11. 与 `T3` 的关系
 
-本文确定了 `T3 §1` 的模块符号、provide/require、跨模块值/类型/宏解析：
+本文确定了模块符号、provide/require、跨模块值/类型/宏解析（原 `T3 §1`，已移入本文）：
 
 - 不再需要“符号即依赖、链接期按文本解析”的隐式规则；
 - 跨模块引用由 `require` 显式建立，链接按 module-symbol/binding label chain 解析；
@@ -523,7 +570,7 @@ read all modules
 
 仍待定：
 
-- syscall 接口、启动顺序、特权核（`T3 §3`–`§5`）；
+- syscall 接口、启动顺序、特权核（`T3 §2`–`§4`）；
 - `define-struct` 的具体导出糖（`struct-out`）与 T1 的语言细节；
 - 具体链接器符号表格式、调试 listing 的 s-expression 形式（实现自由度，遵守 `11 §4.4` 纯数据）。
 

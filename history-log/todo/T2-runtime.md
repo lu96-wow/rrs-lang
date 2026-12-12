@@ -61,7 +61,7 @@
 - capture / resume 变零拷贝；
 - 多 shot 需显式 opt-in（capture 时复制）。
 
-这与冻结条款冲突，届时须修订 `stable/`。
+这与冻结条款冲突，届时须走 `changes/`。
 
 ## 8. 优化项（不阻塞）
 

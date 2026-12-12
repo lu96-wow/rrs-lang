@@ -1,6 +1,7 @@
 # compiler/
 
-按 `design/changes/0028-architecture-boundaries.md` 组织的 RISC-V 编译器。
+按 `design/stable/14-engineering.md` 组织的 RISC-V 编译器；架构主干见
+`design/stable/00-overview.md`。旧设计文档归档在 `history-log/`。
 
 ```text
 text -> frontend (reader / expander / modules) -> program-expansion

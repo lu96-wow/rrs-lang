@@ -53,7 +53,7 @@ unsafe-borrow : (val) → addr   object-as-layout / layout-as-object : (addr, S)
 trap : (b64) → never
 ```
 
-`rt` 的 `/`/`rem` 不插入运行时检查：除零、`INT_MIN/-1`、溢出都按机器语义，用户自行检查（`07 §2.1`）。`scheme` 侧 fixnum 见 §1.3/R16。
+`rt` 的 `/`/`rem` 不插入运行时检查：除零、`INT_MIN/-1`、溢出都按机器语义，用户自行检查（`0016`）。`scheme` 侧 fixnum 见 §1.3/R16。
 
 ### 1.3 `scheme` 侧原语目录
 
@@ -99,7 +99,7 @@ abs       : (fixnum) → fixnum                E（溢出 trap）
 number->string : (fixnum) → string           A
 ```
 
-**R16** `scheme` 数值域只有 fixnum；算术溢出与除零一律 `trap`（不做静默回绕、不引入 bignum/flonum）。`rt` 标量按机器语义，不做运行时检查（`07 §2.1`）。
+**R16** `scheme` 数值域只有 fixnum；算术溢出与除零一律 `trap`（不做静默回绕、不引入 bignum/flonum）。`rt` 标量按机器语义，不做运行时检查（`0016`）。
 
 #### char
 

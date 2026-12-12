@@ -22,9 +22,11 @@
 
 **R2** 无重定位：地址全部由 link 文件给出，`la` 用 PC-relative ⇒ 镜像 ≤ ±2 GiB。
 
-`rt` 的模块级 `define-var` / `define-fun` 产生 module-symbol struct：变量的 `type` 是 τ 对应的 `type` struct，函数的 `type.kind` 是 `procedure`；跨模块引用必须经 `require`（`12 §5`）。`rt` 的内部运行时符号（如 `rt.init`、`d.prompt-stack`）不属于用户模块命名空间，可用固定符号表示。
+`rt` 的模块级 `define-var` / `define-fun` 产生 module-symbol struct：变量的 `type` 是 τ 对应的 `type` struct，函数的 `type.kind` 是 `procedure`；跨模块引用必须经 `require`（`12 §5`）。`rt` 的内部运行时符号（如 `d arena`、`d heap`、`rt.underflow`）不属于用户模块命名空间，可用固定符号表示。
 
 **为什么要统一 ABI**：若 `rt` 用标准 ABI，则每次跨界调用都要 marshal 参数到 `a0-a7`、管理溢出区、为每个原语生成 stub、高階控制还要丢弃机器栈。统一之后跨界就是普通调用，这些成本全部归零（`rejected`）。
+
+`rt` 与 `scheme` 的完整分工、共用 ABI 的逐项内容与设计理由见 `00 §2`/`00 §3`/`00 §4`。
 
 ---
 
@@ -44,7 +46,7 @@
 
 **内部表示**：所有 `τ` 都是 `12 §3.2` 的 `type` struct（labels + kind + size/align/gc + info），不是符号标签。上面的语法只是表面写法；解析后 `b64` 等内置类型变成 interned `type` struct，用户类型 `S` 变成带 `(path S)` label chain 的 nominal `type`。
 
-**前端类型与检查 core 分离**（`0022`）：
+**前端类型与检查 core 分离**：
 
 - 前端 `type` 保留完整身份和语言信息：`addr`、`b64`、`struct S` 各自不同；
   `addr` 可以携带 b64 没有的地址信息，struct 保留 fields/nominal label。
@@ -57,7 +59,7 @@
   保留前端 `type`，检查 core 只是检查阶段的视图。
 
 - 整数类型内部统一写成 `bnum(width, signed?)`：`width ∈ {8,16,32,64}`，`signed? ∈ {#t,#f}`；`b8/s8/...` 只是规范实例。`bnum` 是内部族名，不是表面类型。
-- 两个整数“本质相同”当且仅当 `width` 和 `signed?` 都相同；不做隐式提升、不混合宽度、不混合符号（`0014`）。
+- 两个整数“本质相同”当且仅当 `width` 和 `signed?` 都相同；不做隐式提升、不混合宽度、不混合符号（§2）。
 
 - 表面类型直接写 `S`；模块解析后，用户类型用 type label chain 表示，即 `(struct (path S))`，避免不同模块的同名 `S` 碰撞（`12 §3.2`）。内置类型名（`b64` 等）仍在 `initial-env`，不是 module symbol。
 
@@ -72,7 +74,7 @@
 ### 2.1 规则
 
 - `+ - * /` 与 `band/bor/bxor`：左右同类型，结果同类型；`/` 为整除，`rem` 分离；溢出按机器语义回绕。
-- `/`/`rem` 不插入运行时除零、`INT_MIN/-1` 或溢出检查；这些由使用者自行处理（`0016`）。
+- `/`/`rem` 不插入运行时除零、`INT_MIN/-1` 或溢出检查；这些由使用者自行处理（§2.1）。
 - 比较：操作数 check core 相同，结果 `bool`（`b*`/`addr` 无符号、`s*` 有符号）。
 - `shl/shr/sar`：左 `τ`、右 `b64` —— 同类型规则的唯一例外。
 - `addr` 上的加减保留 `ptr-add`/`ptr-sub` 名字；因为检查 core 是 bnum64，普通 `+`/`-` 在检查层同样可用。
@@ -83,7 +85,7 @@
 - 无类型后缀。整数字面量的类型是一个**整数类型变量**，由上下文（目标类型 / 同应用内其它操作数 / 字段类型）统一求解。
 - **未被约束时默认 `s64`**。因此 `(< 1 2)`、`(+ 1 2)` 合法。
 - 同一变量被约束为两种不同整数类型 → 类型错误，不做隐式提升。
-- 字面量最终绑定的 `bnum` 必须能容纳该值；超出范围要求显式 `truncate`/`bitcast`（`0014`）。
+- 字面量最终绑定的 `bnum` 必须能容纳该值；超出范围要求显式 `truncate`/`bitcast`（§2.2）。
 
 ### 2.3 显式转换
 
@@ -99,7 +101,7 @@
 
 编译器不做任何自动插入。
 
-> `0014` 只覆盖类型层；无符号比较/`divu`/`remu` 与 `b8..b32` 的宽度回绕属于 backend 阶段 B（`T5 §6`）。
+> 类型层只负责 bnum 属性约束；无符号比较/`divu`/`remu` 与 `b8..b32` 的宽度回绕属于 backend（`13 §5`）。
 
 ---
 
@@ -117,7 +119,7 @@
 - `define-var`：声明一个 `τ` 类型的存储位置；`init` 可省略（未初始化声明只分配存储）。允许出现在模块体与块顶层的任意位置；同一 block 内所有 `define-var` 名字先绑定，initializer 按源码顺序在声明位置执行。声明前允许 `set!`；读取未初始化仍报错。模块级名字生成 module-symbol，其 `type` 是 τ 对应的 `type` struct。
 - `define-fun`：静态函数，`name` 不是一等值，不能传递或存储。formals 与返回类型显式。模块级名字生成 `module-symbol`，其 `type.kind = 'procedure`，`params`/`result` 来自声明。
 - `lambda`：**只允许作为 `define-fun` 的 RHS**。不存在用户可见的 lambda 值，不逃逸、不捕获自由变量。
-- `case-lambda` / 多 arity 函数：**不做**。`rt` 没有一等函数，直接调用在编译期已知 arity；多入口用不同 `define-fun` 名字或显式 wrapper。`lambda-ptr` 仍只携带单一签名；`scheme` profile 的 `case-lambda` 不进入 `rt`（`0013`）。
+- `case-lambda` / 多 arity 函数：**不做**。`rt` 没有一等函数，直接调用在编译期已知 arity；多入口用不同 `define-fun` 名字或显式 wrapper。`lambda-ptr` 仍只携带单一签名；`scheme` profile 的 `case-lambda` 不进入 `rt`（`07 §3`）。
 - `set!`：左值是任意 place：变量、`(field-ref ...)`、`(index-ref ...)` 或 `(deref ...)`；变量类型由声明决定，`expr` 类型必须等于目标类型。聚合整体赋值是值复制。不再接受 `(set! (τ x) e)`。
 - `(lambda-ptr p f)`：定义变量 `p`，类型是 `(lambda-ptr f)`；f 在定义点按模块/词法作用域解析。8B 值是 f 的入口地址。
 - `(lambda-ptr-call e arg ...)`：`e` 的静态类型必须是 `(lambda-ptr f)`；目标函数 f 由类型确定，调用点直接发射普通 call/tailcall，不读 `code-desc`。
@@ -127,7 +129,7 @@
 ### 3.1 糖
 
 core 只有 `define-var` / `define-fun`；表面 `define` 在**声明位置**归一成它们
-（`0017`）：
+（`07 §3.1`）：
 
 ```scheme
 (define (b64 counter) [init])        ; 变量；init 可省略
@@ -143,8 +145,7 @@ core 只有 `define-var` / `define-fun`；表面 `define` 在**声明位置**归
   ══> 当前帧新增局部槽 + 依次写 init + body
 ```
 
-`cond` 是 **rt prelude 宏**，不是 core form，也不是 parser 自带语法（`0019` 的
-语言 prelude 数据按 `lang` 安装；用户模块定义可遮蔽它）。它按 Chez/Racket 的
+`cond` 是 **rt prelude 宏**，不是 core form，也不是 parser 自带语法（语言 prelude 数据按 `lang` 安装；用户模块定义可遮蔽它）。它按 Chez/Racket 的
 clause 形状展开到 `if` / `begin` / `let`：
 
 ```scheme
@@ -307,7 +308,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 
 ## 5. vasm（`asm`）
 
-虚拟寄存器的直线指令块，由后端负责寄存器分配与物理发射。
+虚拟寄存器的直线指令块，由后端负责寄存器分配与物理发射。本节只讲表达式级 `(asm ...)`；独立 `asm` module（扁平 `text`，有自己的 `label`/`la`/`j`）见 `12 §2.3`。
 
 ```scheme
 (asm
@@ -334,7 +335,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
   - `(inout io-var asm-var)`：双向。
 - `in` / `out` / `inout` 只写 rt 变量名；vreg 类型从该变量的声明类型推断，不重复写 `(τ x)`。
 - `in` / `out` / `inout` 可以引用局部变量，也可以引用本模块全局 / `require` 导入的变量 / `layout-bind` 变量；全局访问在 lower 时变成 asm 前 load、asm 后 store。
-- asm **不提供 `la`**：取地址用 rt 的 `get-addr`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
+- 表达式级 vasm **不提供 `la`**：取地址用 rt 的 `get-addr`、`layout-addr` 或 `layout-bind`。asm 只补 rt 做不到的机器操作（固定寄存器、`ecall`/`ebreak`/`fence`、CSR 等）。
 - asm 属于一个 BIR 基本块；解析器只解析 `bind` / `effects`，指令保持原样，不为指令做地址/名字解析。
 - `in` / `out` 是**操作数约束**，不是 asm 的局部变量：rt 变量与 vreg 可以复用同一个物理寄存器；asm 是所在基本块的一部分，不是单独的作用域。
 - 当前实现做全函数统一寄存器分配：BIR 槽和 asm vreg 进入同一个 machine 分配图。raw 8B 标量槽（含参数）只使用 `s0/s1/a1–a7`（`t0–t6`/`a0` 是 backend scratch，`s7–s11` 是固定角色），跨 call 用 spill/reload；asm vreg 优先用 asm-region 寄存器，其次用当前点空闲的 slot home。asm bind 指向有 home 的槽时，对应 vreg 与槽同色，边界 load/store 可省略；asm fixed 与 live 槽在配色阶段就避开冲突。未着色/`value`/聚合/取址槽仍走帧内 load/store。
@@ -359,7 +360,7 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 
 - `temp` 只在当前 asm region 内存在；不能跨 asm 块携带值。跨 region 的值请用 `in`/`out`/`inout` 经过 rt 槽，或在 rt 源码里用 `let` / `define-var`。
 - `ecall` 的操作数由块内自行搬到 `a0-a7`；CSR 指令的 `rd`/`rs1` 就是普通 GPR vreg。
-- vasm 指令块禁止任何控制转移：普通/压缩分支、跳转、调用、返回，以及 `mret`/`sret` 等特权返回。asm 内部是直线块，控制流只来自 BIR CFG。
+- 表达式级 vasm 指令块禁止任何控制转移：普通/压缩分支、跳转、调用、返回，以及 `mret`/`sret` 等特权返回。asm 内部是直线块，控制流只来自 BIR CFG（module 级 `asm` 的 `j` 是另一套语法，见 `12 §2.3`）。
 
 ### 5.1.1 A 扩展与 Zicsr
 

@@ -79,5 +79,5 @@
 ## v1 明确不做
 
 内部定义、`letrec-values`、`rt` 的 `case-lambda`、`with-continuation-mark`、多 phase、变参、`apply`、浮点（待定）、`let-syntax`（待定）。`provide`/`require` 已由 `12` 确定为模块协议形式，不属于此列。
-`case-lambda` 在 `scheme` profile 中属于后续语言能力；不得以它为由扩大 `rt` 的函数 ABI（`0013`）。
+`case-lambda` 在 `scheme` profile 中属于后续语言能力；不得以它为由扩大 `rt` 的函数 ABI。
 一律**不得**通过临时增加 core form 实现。

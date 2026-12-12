@@ -94,7 +94,7 @@ closure := { header, desc-ptr (raw), free[0..] }
 
 ### 1.5 全局槽与常量池
 
-- 每个模块级定义分配一个全局槽，键是 `module-symbol` struct `(labels space kind type)`（`12 §3`）；`global-desc { symbol : module-symbol, offset, size, kind }`，`size`/`align`/`kind` 从 `type` 读取，`kind ∈ 'value | 'raw`，写入 data 段。
+- 每个模块级定义分配一个全局槽，键是 `module-symbol` struct `(labels space kind type)`（`12 §3`）；`global-desc { symbol : module-symbol, offset, size, kind }`，`size`/`align`/`kind` 从 `type` 读取，`kind ∈ 'value | 'raw`；有初值写入 `data`，零初始化写入 `bss`（`09 §1`）。
 - 被 `(layout-bind id layout-symbol)` 钉住的定义按 `module-symbol.type.kind` 处理：非 procedure 的存储不进入模块 `data`/`bss`，`global-desc` 地址指向布局符号；procedure 的 code 块不进入 `text`，closure/global 槽仍按普通规则生成（`11 §3.7`、`12 §6`）。该定义仍按 `type.gc` 参与 GC 根扫描。
 - 常量池进 rodata，按 §1.1 的对象头布局，`immutable` 置位；同一 datum 可共享。**M16** 常量池永不回收。
 

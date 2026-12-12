@@ -81,7 +81,7 @@ seg+0   link          ptr   父段基址；0 = 栈底          （GC 字段）
 seg+8   owner         ptr   冻结时 = 延续对象；否则 0    （GC 字段）
 seg+16  limit         b64   本段总字节数
 seg+24  used          b64   冻结时的活跃字节数
-seg+32  flags         b64   bit0 frozen, bit1 bottom
+seg+32  flags         b64   bit0 bottom, bit1 frozen
 seg+40  ur.ret-addr   ptr   underflow 记录：父段中的返回地址（raw，代码地址）
 seg+48  ur.parent-sfp b64   underflow 记录：调用者帧的段内偏移
 seg+56  reserved      b64

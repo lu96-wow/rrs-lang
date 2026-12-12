@@ -1,7 +1,9 @@
-# 设计文档集
+# 设计文档集（历史归档）
 
-**目标**：一个 RISC-V 编译器，两个语言 profile —— `rt`（无 GC 的系统语言，用于实现 Scheme 运行时）与 `scheme`（完整语言）—— 用于内核实现；另有 `asm` 与 `layout` 两个非运行期 profile。
-未确定的设计见 `todo/`；实现说明见 `notes/`。
+> **已归档**：本目录是旧设计文档，已被项目根 `design/` 取代，只用于历史对比，不再作为规范。
+
+**目标**：一个 RISC-V 编译器，两个 profile —— `rt`（无 GC 的系统语言，用于实现 Scheme 运行时）与 `scheme`（完整语言）—— 用于内核实现。
+与具体实现相关的功能待定，见 `todo/`。
 
 ---
 
@@ -9,13 +11,11 @@
 
 | 区 | 含义 | 规则 |
 |---|---|---|
-| `stable/` | **已确定的设计**。实现按它进行 | 改动须同步 §5 不变量表 |
+| `stable/` | **已确定的设计**。实现按它进行 | 改动须走 `changes/`，并更新 §5 不变量表 |
 | `todo/` | **讨论中，先记录**。有些只能由实现逼出形状 | 不阻塞开工；定下后移入 `stable/`，或改写对应条款 |
 
 两区之间是**成熟度**关系，不是领域关系：`stable/` 里有内核与地址空间的内容（`10`），`todo/` 里也有纯语言问题（`T1`）。
 **"目标"通常是稳定的**（模型已定），**"实现细节"通常是待定的**（等实现来定）。
-
-入口文档是 `stable/00-overview.md`：先建立架构主干与 profile/ABI，再按需查专文。
 
 ---
 
@@ -25,7 +25,6 @@
 
 | 文件 | 内容 |
 |---|---|
-| `00-overview.md` | 入口总览：架构主干（五种表示、主流程、局部边界）、`rt` / `scheme` 定位与差异、共用 ABI 及设计原因 |
 | `01-syntax.md` | 前端：reader、scope/绑定、卫生宏、13 core form、`module`、静态展开、parse |
 | `02-values.md` | 值表示与 tag、槽三分类（`raw`/`ptr`/`value`）、`boxed?` 判定 |
 | `03-frames.md` | 帧布局、`layout` 描述符、safepoint、段头 |
@@ -34,11 +33,11 @@
 | `06-primitives.md` | 原语分类与签名、`scheme` 侧目录、无分配区、`scheme ↔ rt` 类型映射 |
 | `07-rt-lang.md` | `rt` 方言：类型、基础形式、struct/array、vasm |
 | `08-pipeline.md` | `rt` 的 core-expr、类型检查、槽分类、**BIR**、lowering |
-| `09-host.md` | 镜像、静态 boot 数据、`bind-rt-entry`、首帧、arena/heap、运行时状态 |
+| `09-host.md` | 符号、无重定位、镜像布局、初始化顺序、运行时状态全局 |
 | `10-multi-runtime.md` | **多运行时模型**：一实例一地址空间、实例内单线程、GC 每实例独立、实例可终止 |
 | `11-layout.md` | **映像布局模块**：`region`/`place`/`symbol`、`layout-bind`、静态地址常量、纯数据 link 层 |
-| `12-modules.md` | **模块系统**：type struct、label chain、module symbol、provide/require、value/type/macro 命名空间、`layout-bind`、`bind-rt-entry`、asm profile |
-| `13-backend.md` | **后端**：分工（前端自布局）、固定寄存器、帧寻址、BIR→native、代码/数据布局、与 `riscv-compiler` 的度量→link→编码顺序、当前实现选择 |
+| `12-modules.md` | **模块系统**：type struct、label chain、module symbol、provide/require、value/type/macro 命名空间、`layout-bind` |
+| `13-backend.md` | **后端**：分工（前端自布局）、固定寄存器、帧寻址、BIR→native、代码/数据布局、与 `riscv-compiler` 的度量→link→编码顺序、v1 脚手架 |
 | `14-engineering.md` | **工程结构**：目录边界（表示消失的边界）、层间契约、依赖 DAG 与架构测试、测试分层、迁移顺序 |
 
 ### 待定（`todo/`）
@@ -47,18 +46,17 @@
 |---|---|
 | `T1-language.md` | 多值/`apply`/变参、异常模型、动态绑定、`define-struct`、`let-syntax`、启动细节 |
 | `T2-runtime.md` | GC 算法、分配慢路径、VA 布局、堆上限与 OOM、段生命周期、pending、延续一次性优化、优化项 |
-| `T3-host.md` | syscall 接口、启动顺序、少量映像边界（布局/映像组织已移入 `11`；模块符号与 provide/require 已移入 `12`） |
+| `T3-host.md` | syscall 接口、启动顺序（布局/映像组织已移入 `11`；模块符号与 provide/require 已移入 `12`） |
 | `T4-kernel.md` | 实例分解粒度、IPC 值域与阻塞语义、抢占与上下文切换、共享内存 VA 约定 |
-| `T5-backend.md` | 跳转形式与松弛、镜像产物、描述符编码正式化、`gp`/`sp`/FFI、多实例共享 `text`、非阻塞优化项、向量 V |
+| `T5-backend.md` | 跳转形式与松弛、返回点表示、寄存器分配、镜像产物、描述符编码正式化、标量宽度、`gp`/`sp`、多实例共享 `text` |
 
 ### 其他
 
 | 文件 | 内容 |
 |---|---|
 | `rejected.md` | 已否决方向（防止重开讨论） |
-| `notes/` | 当前实现说明与本次重建检查；索引见 `notes/README.md` |
-
-阅读顺序：`00`（总览）→ `01`–`07`（语言与运行时）→ `08`（管道/BIR）→ `09`–`12`（宿主、多实例、布局、模块）→ `13`–`14`（后端与工程）；未定项查 `todo/`，否决项查 `rejected.md`，实现现状查 `notes/`。
+| `changes/` | 编号变更记录 |
+| `notes/` | 当前实现说明；历史讨论在 `notes/archive/` |
 
 ---
 
@@ -83,8 +81,6 @@
 ---
 
 ## 4. 管道与术语
-
-阶段顺序与当前代码落点见 `00 §1`；目录边界与依赖规则见 `14`。下面是设计层的表示与术语。
 
 ```
         ┌ scheme ─ syntax → core-expr → core-expr ─┐
@@ -112,12 +108,6 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout
 | lower | core-expr → BIR | — | 有 | — | 有（槽偏移） |
 | 指令选择 | BIR → code + data-items | — | 有（label chain） | — | 有（槽偏移） |
 | 度量 / bind-labels / encode | code × data × layout-spec → 段字节 | — | 地址 | — | — |
-
-当前实现中，`rt` 的槽/帧布局在 `lang/rt/lower` 内完成，`backend/emit` 直接把 BIR 发成
-native；表中 `槽分类` / `指令选择` 是设计阶段划分，`scheme` 路径仍待落地。
-
-`layout` 的 `elaborate` 只依赖展开后的声明，与 `parse`/lower 并行推进；`link` 要等
-section 度量结果，当前由 `driver/compile-image` 在 `measure-sections` 之后调用。
 
 两条硬边界：**scope 在 parse 后消失**，**语法在 lower 后消失**。
 
@@ -159,7 +149,7 @@ section 度量结果，当前由 `driver/compile-image` 在 `measure-sections` �
 | S6 | core form 展开器只返回 syntax，不构造 AST |
 | S7 | parse 不展开、不改 scope |
 | S8 | 阶段隔离：phase 0 代码不在展开期执行，phase 1 代码不进入输出 |
-| S9 | 语法糖不在编译器内：`scheme` 的表达式 core form 固定 13 个，运行期能力走 P1 原语；`provide`/`require`/`layout-bind`/`bind-rt-entry` 是模块协议形式，不属于表达式 core form |
+| S9 | 语法糖不在编译器内：`scheme` 的表达式 core form 固定 13 个，运行期能力走 P1 原语；`provide`/`require`/`layout-bind` 是模块协议形式，不属于表达式 core form |
 | S10 | 确定性：相同输入 → 相同输出（含 scope id、槽类别、`layout`） |
 
 ### 内存（`02` / `03` / `05`）
@@ -215,7 +205,7 @@ section 度量结果，当前由 `driver/compile-image` 在 `measure-sections` �
 | R4 | `val` 封闭：不参与算术/比较/字段访问；不得作为 struct 字段或 array 元素 |
 | R5 | 原语即 `code` 块 + `closure`；不存在 stub 层 |
 | R6 | 无分配区：块内不得出现 safepoint（编译期检查） |
-| R7 | 启动顺序：`rt.boot.start` 设置固定寄存器后跳到 `bind-rt-entry`；非字面量模块初值与模块 `__init` 顺序待定（`T3`） |
+| R7 | 初始化顺序：`rt.init` → `scheme.init` → 各 module（拓扑序，provider 先于 dependent） → `rt.exit` |
 | R8 | `rt` 帧由 `layout` 描述符描述，GC 按与 scheme 帧相同的规则扫描 |
 | R9 | 类型检查在 parse 之后、槽分类之前；每个表达式有确定静态类型；除 `IntVar` 统一外不做推断 |
 | R10 | 局部定值按前向数据流精确检查（含 `while` 定点）；struct 按字段路径，array 作为叶子存储；模块级定值只做顺序检查、不跨函数 |
@@ -224,8 +214,8 @@ section 度量结果，当前由 `driver/compile-image` 在 `measure-sections` �
 | R13 | BIR 是两 profile 的唯一共同目标（槽级 + label/branch，无虚拟寄存器） |
 | R14 | `rt` 编译器不生成 safepoint；`asm` 不参与 GC |
 | R15 | 每个原语都有 `code` 块实现（boot 层），因此天然一等；内联是优化，不得改变语义 |
-| R16 | `scheme` 数值域只有 fixnum；算术溢出与除零一律 `trap`；`rt` 标量按机器语义、不做运行时检查；无 bignum / flonum |
-| R17 | `rt` 编译器不生成 GC/safepoint/root map，也不生成语言级 trap；`rt` 只共享 scheme 的帧/调用 ABI；GC 由运行时库自行实现 |
+| R16 | `scheme` 数值域只有 fixnum；算术溢出与除零一律 `trap`；`rt` 标量按机器语义、不做运行时检查（`0016`）；无 bignum / flonum |
+| R17 | `rt` 编译器不生成 GC/safepoint/root map，也不生成语言级 trap；`rt` 只共享 scheme 的帧/调用 ABI；GC 由运行时库自行实现（`0030`） |
 | R18 | 聚合值语义：赋值/传参/返回复制；无隐式 array→ptr 退化 |
 | R19 | 聚合槽不参与 RA；`i-copy-at` / `i-zero` 是聚合整体操作 |
 
@@ -251,7 +241,7 @@ section 度量结果，当前由 `driver/compile-image` 在 `measure-sections` �
 | MO6 | 同一本地名 + 同一 space 导入自不同 module symbol，或导入与本地定义同名同 space ⇒ 错误；不同 space 可同名；导出名在同一 space 冲突 ⇒ 错误。冲突只能由 `override` 显式替换，不得静默 last-wins |
 | MO7 | `layout-bind` 只接受当前 module 自己定义的 value/procedure；目标必须是显式布局符号；一对一；kind/flags/size/align 必须匹配；不参与 provide/require |
 | MO8 | `provide`/`require`/`layout-bind`/type/macro 绑定都是编译期擦除；不生成运行期模块表、动态加载或重定位 |
-| MO9 | v1 的 `require` 只允许同 profile；`asm` 例外：可导入 rt code entry 或 asm label；layout 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
+| MO9 | v1 的 `require` 只允许同 profile；layout 不参与 require；跨 profile 调用需要显式包装，不得靠类型文本兼容 |
 | MO10 | `label-index` 是嵌套 hash/trie，仅用于查询；规范身份是 `label-chain`；不得遍历 hash 生成输出；hash 不进入 `type`/`module-symbol`/`layout`，可从声明重建 |
 | MO11 | 显式覆盖：只有 `(override <binding-form>)` 可以替换同 phase/space/local name/scope set 的冲突项；不得隐式 last-wins；override 不影响 S3 的词法遮蔽与跨 space 共存 |
 
@@ -288,9 +278,8 @@ section 度量结果，当前由 `driver/compile-image` 在 `measure-sections` �
 
 ---
 
-## 6. 修订规则
+## 6. 变更流程
 
-- `stable/` 是设计规范；未实现的设计仍保留在 `stable/`。
-- `todo/` 的条目定下来后：写成 `stable/` 的新条款（或改写既有条款），并从 `todo/` 删除该条。
-- 被推翻的方向写入 `rejected.md`，不再保留开发过程记录。
+- 偏离 `stable/` 的内容须在 `changes/` 新增编号记录（动机 / 影响范围 / 受影响的不变量），并更新 §5 对应行；被推翻的方向写入 `rejected.md`。
+- `todo/` 的条目定下来后：写成 `stable/` 的新条款（或改写既有条款），并从 `todo/` 删除该条，同时在 `changes/` 留一条记录。
 - 实现自由度（不违反 §5 即可）：哈希算法、缓存、错误文案、section 对齐、寄存器分配策略、GC 的具体数据结构。

@@ -30,12 +30,10 @@
 ## 2. core-expr
 
 ```racket
-(struct rt-module      (path types structs inits defs exports))
-;; types   : 所有 struct / layout-struct 声明，提升到模块级
-;; structs : 类型名 -> struct type
-;; inits   : 模块体中的顶层表达式；非字面量初值待定（T3）
+(struct rt-module      (path structs inits defs))
+;; structs : 所有 struct / layout-struct 声明，提升到模块级
+;; inits   : 模块体中的顶层表达式，按序执行一次（包装为 rt.__init）
 ;; defs    : define-var / define-fun
-;; exports : provide 列出的名字
 
 (struct define-var-expr  (type key init))            ; init 可为 #f
 (struct define-fun-expr  (key formals ret body))     ; formals = (listof (τ key))
@@ -75,7 +73,7 @@
 
 `begin` 是一个块：
 
-- 表面 `define` 在声明位置先归一成 `define-var` / `define-fun`（`07 §3.1`）；
+- 表面 `define` 在声明位置先归一成 `define-var` / `define-fun`（`07 §3.1`、`0017`）；
   core-expr 与以下各层只认识后两者。
 - 该 block 顶层出现的所有 `define-var` 构成**定义区**，不要求连续；
 - 定义区名字先全部绑定（letrec 绑定语义），initializer 按源码顺序在声明位置执行；
@@ -89,13 +87,13 @@
 
 ## 3. 类型检查
 
-**R9** `typecheck : rt-module → rt-module`，位于 parse 之后、槽分类之前，填满每个节点的 `type`，并检查定值。除受限 `bnum` 属性变量的统一外不做任何推断（`07 §2`）。导入的类型/值带原始 module-symbol 的 `type` struct（`12 §3`）；跨模块类型相等按 type struct（nominal label chain / 结构），不按文本名。类型引用 `(struct (base Point))` 通过 `label-index-lookup-type` 查表（`12 §3.1`）。
+**R9** `typecheck : rt-module → rt-module`，位于 parse 之后、槽分类之前，填满每个节点的 `type`，并检查定值。除受限 `bnum` 属性变量的统一外不做任何推断（`0014`）。导入的类型/值带原始 module-symbol 的 `type` struct（`12 §3`）；跨模块类型相等按 type struct（nominal label chain / 结构），不按文本名。类型引用 `(struct (base Point))` 通过 `label-index-lookup-type` 查表（`12 §3.1`）。
 
 ### 3.1 规则
 
 | 形式 | 规则 |
 |---|---|
-| 字面量整数 | 受限 `bnum` 属性变量；由上下文统一求解，未约束时默认 `s64`；收口后检查值是否落在 `(width, signed?)` 范围内（`07 §2.2`） |
+| 字面量整数 | 受限 `bnum` 属性变量；由上下文统一求解，未约束时默认 `s64`；收口后检查值是否落在 `(width, signed?)` 范围内（`07 §2.2`、`0014`） |
 | `#t`/`#f` | `bool` |
 | `var-ref` | 绑定处声明的类型 |
 | `assign` | `target` 是 place；`rhs` 类型必须等于 target 类型；结果 `void`；聚合整体赋值只允许完全相同的聚合类型 |
@@ -115,10 +113,10 @@
 | `make` | 字段恰好覆盖一次；每个字段类型相等；结果 = struct 类型 |
 | `make-zero` | 类型必须是 struct/array；结果 = 该类型 |
 | `array-of` | 元素类型相等；长度 = 数组长度；结果 = array 类型 |
-| `truncate`/`zext`/`sext`/`bitcast` | 目标/源是 bnum；`bitcast` 也允许 `addr` / `(ptr τ)` / `lambda-ptr` 的 64 位重解释；宽度/符号关系按 `07 §2.3` |
+| `truncate`/`zext`/`sext`/`bitcast` | 目标/源是 bnum；`bitcast` 也允许 `addr` / `(ptr τ)` / `lambda-ptr` 的 64 位重解释；宽度/符号关系按 `07 §2.3`（`0014`） |
 | `asm` | 由 `bind` 的 vreg 类型决定；`out` 变量类型必须与结果类型匹配 |
 
-`join`：`join(τ, τ) = τ`；`join(τ, never) = τ`；`join(never, never) = never`；否则走 `unify`。整数属性变量只能绑定 `bnum`，因此 literal 不能在 `if`/`join` 中静默变成 `bool`/`ptr`/`struct`（`07 §2`）。`never` 是每个类型的子类型（吸收规则见 `07 §3.2`）。
+`join`：`join(τ, τ) = τ`；`join(τ, never) = τ`；`join(never, never) = never`；否则走 `unify`。整数属性变量只能绑定 `bnum`，因此 literal 不能在 `if`/`join` 中静默变成 `bool`/`ptr`/`struct`（`0014`）。`never` 是每个类型的子类型（吸收规则见 `07 §3.2`）。
 
 聚合赋值/实参/返回值要求**完全相同的聚合类型**（struct nominal，array 元素+长度）。不同聚合类型即使布局相同也不做隐式转换；跨类型/跨布局复制由用户手动逐字段/逐元素实现。`i-copy-at` 只是同类型整体复制的内部实现，不提供 memmove 语义。
 
@@ -220,31 +218,30 @@ operand    := slot | imm | global-sym | code-sym | label
 
 | 指令 | 操作数 | 产出者 |
 |---|---|---|
-| `(i-const dst op)` | 立即数 / 符号 / label | 两方 |
-| `(i-mov dst src)` | | 两方 |
-| `(i-load type dst addr off)` / `(i-store type addr off src)` | `off : imm \| slot` | 两方 |
+| `(const dst op)` | 立即数 / 符号 / label | 两方 |
+| `(mov dst src)` | | 两方 |
+| `(load size dst addr off)` / `(store size addr off src)` | `off : imm \| slot` | 两方 |
 | `(i-copy-at dst src size)` | 两个地址槽指向的内存按字节复制 | 两方（聚合） |
 | `(i-zero dst type)` | 聚合槽清零 | 两方（聚合） |
-| `(i-addrof dst slot)` / `(i-addr dst base off)` | 帧槽地址 / 指针加偏移 | 两方（place） |
-| `(i-binop op dst a b)` / `(i-cmp cc dst a b)` | `op` 含 `divu`/`remu`；`cc` 含 `ltu/leu/gtu/geu` | 两方 |
-| `(i-norm dst src type)` | 按 `type` 的 width/signedness 规范化窄整数 | 两方 |
-| `(i-jump id)` / `(i-brz a id)` / `(i-brnz a id)` / `(i-label id)` | | 两方 |
-| `(i-call dst sym rands ret-id)` / `(i-tailcall sym rands ret-id)` | 调用者已建好帧；聚合参数按值复制 | 两方 |
-| `(i-ret v?)` | 标量经 `a0`；聚合经 hidden sret 指针 | 两方 |
-| `(i-global-get dst sym)` / `(i-global-set sym v)` | | 两方 |
-| `(i-asm bind effects instrs)` | 直插 vasm 块 | rt |
-| `(i-spill slot)` / `(i-reload slot)` | RA 边界 | 两方 |
+| `(binop op dst a b)` / `(cmp cc dst a b)` | `op` 含 `divu`/`remu`；`cc` 含 `ltu/leu/gtu/geu` | 两方 |
+| `(norm dst src type)` | 按 `type` 的 width/signedness 规范化窄整数 | 两方（`0015`） |
+| `(jump l)` / `(br cc l)` / `(label l)` | | 两方 |
+| `(call sym new-frame)` / `(tailcall sym new-frame)` | 调用者已建好帧；聚合参数按值复制 | 两方 |
+| `(call-ptr target new-frame)` / `(tailcall-ptr target new-frame)` | 已废弃：rt lambda-ptr 调用 lower 为直接 call/tailcall | — |
+| `(ret v?)` | 标量经 `a0`；聚合经 hidden sret 指针 | 两方 |
 | `(box-new dst v)` / `(box-get dst b)` / `(box-set b v)` | | scheme |
 | `(closure dst code free…)` | 捕获模式来自 `free-entry` | scheme |
+| `(global-get dst sym)` / `(global-set sym v)` | | 两方 |
 | `(capture dst prompt)` / `(resume k v)` / `(prompt-push p h)` / `(prompt-pop)` | | scheme |
 | `(make-foreign dst p)` / `(foreign-ptr dst v)` | | 两方（编译期内联的 1 条指令） |
+| `(asm bind effects instr…)` | 直插 vasm 块 | rt |
 
 **R13**：BIR 是两个 profile 的唯一共同目标；两者都不能绕过它直接发机器码。
 
 ### 5.1 rt 没有编译器 safepoint
 
 `rt` 不生成 `alloc`、`capture`、`resume`，也不插入 safepoint、GC root map 或语言级
-`trap`。分配器、GC 扫描和 syscall 由 `rt` 运行时库自己实现（`08 §5.1`）。
+`trap`。分配器、GC 扫描和 syscall 由 `rt` 运行时库自己实现（`0011`、`0030`）。
 BIR 的 `call` 只是普通帧调用；`asm` 只是机器效果块。scheme 侧的 safepoint/GC
 设计不得反向进入 `rt` lower。
 
@@ -256,7 +253,7 @@ BIR 的 `call` 只是普通帧调用；`asm` 只是机器效果块。scheme 侧�
 
 | core-expr | 产出 |
 |---|---|
-| 模块级 `define-var` | 全局槽（key 为 module symbol）；字面量/`lambda-ptr` 初值静态放入 `data`；非字面量初值待定（`T3`） |
+| 模块级 `define-var` | 全局槽（key 为 module symbol）；`init` 在 `rt.__init` 中按序 `(global-set sym v)` |
 | 块级 `define-var` | `slot-map` 的槽；带 `init` 则一次 `mov`/`store` |
 | `define-fun` | 一个 `code`：`code-desc`（`entry`/`frame-size`/`layout-ptr`/`n-param`/`flags`/`name`）+ `layout`，均入 rodata |
 | `assign` | 标量 `(mov slot v)` / `(store …)`；聚合整体赋值先算地址，再 `(i-copy-at …)` |
@@ -267,7 +264,7 @@ BIR 的 `call` 只是普通帧调用；`asm` 只是机器效果块。scheme 侧�
 | `call` | 建帧 6 步（`04 §3`）后 `(jump entry)`；聚合参数复制；聚合返回追加 sret 实参；尾位置 → `(tailcall …)`（`04 §5`） |
 | `lambda-ptr` | 产出函数入口地址常量（`(const dst entry-label)`） |
 | `call-ptr` | 目标由 `(lambda-ptr f)` 类型确定；直接 lower 为 `(call f …)` / `(tailcall f …)` |
-| `prim-app` | 按签名展开为 `binop`/`load`/`store`/`call rt.*`；整数按 bnum 属性选 `divu/remu`、`ltu/leu/gtu/geu`，窄整数插入 `norm` |
+| `prim-app` | 按签名展开为 `binop`/`load`/`store`/`call rt.*`；整数按 `0014` 属性选 `divu/remu`、`ltu/leu/gtu/geu`，窄整数插入 `norm`（`0015`） |
 | `field-ref` / `index-ref` | scalar：地址 + `load`/`store`；aggregate：地址 + `i-copy-at` |
 | `make` / `make-zero` / `array-of` | 临时聚合槽 + 逐字段/元素写入 / `i-zero` |
 | `deref` / `addr-of` | 指针 place；aggregate 读时复制到临时槽 |
@@ -278,8 +275,6 @@ BIR 的 `call` 只是普通帧调用；`asm` 只是机器效果块。scheme 侧�
 - 指令选择、寄存器分配、`sp`/`sfp` 的具体编码不在本文。
 
 ### 6.1 与 `scheme` 的收敛点
-
-两 profile 的定位、差异与共用 ABI 总览见 `00`；本节只列管道层的收敛项。
 
 | 项 | `scheme` | `rt` | 是否共享 |
 |---|---|---|---|
@@ -299,15 +294,15 @@ BIR 的 `call` 只是普通帧调用；`asm` 只是机器效果块。scheme 侧�
 
 ## 7. 本文新增的不变量
 
-已并入 `README §5`（R9–R14、R18–R19）：
+已并入 `README §5`（R9–R14）：
 
 | ID | 不变量 |
 |---|---|
-| R9 | 类型检查在 parse 之后、槽分类之前；每个表达式有确定静态类型；除受限 `bnum` 属性变量统一外不做推断（`07 §2`） |
+| R9 | 类型检查在 parse 之后、槽分类之前；每个表达式有确定静态类型；除受限 `bnum` 属性变量统一外不做推断（`0014`） |
 | R10 | 局部定值按前向数据流精确检查（含 `while` 定点）；模块级定值只做顺序检查，不跨函数 |
 | R11 | 聚合类型（struct/array）只占 raw 区、按 `align` 对齐；内含 `val` 为类型错误 |
+| R18 | 聚合值语义：赋值/传参/返回复制；无隐式 array→ptr 退化 |
+| R19 | 聚合槽不参与 RA；`i-copy-at` / `i-zero` 是聚合整体操作 |
 | R12 | `rt` 的 `code` 与 `scheme` 的 `code` 同构（同一 `code-desc`/`layout`/帧约定） |
 | R13 | BIR 是两 profile 的唯一共同目标（槽级 + label/branch，无虚拟寄存器） |
 | R14 | `rt` 编译器不生成 safepoint；`asm` 不参与 GC |
-| R18 | 聚合值语义：赋值/传参/返回复制；无隐式 array→ptr 退化 |
-| R19 | 聚合槽不参与 RA；`i-copy-at` / `i-zero` 是聚合整体操作 |

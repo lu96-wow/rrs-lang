@@ -1,6 +1,7 @@
-# rebuild-doc 对比检查
+# 文档重建检查（history-log → design）
 
-本文件记录 `rebuild-doc` 相对原 `design/` 的结构变化、修正与检查。原 `design/` 未改动，保留用于对比。
+本文件记录新 `design/` 相对归档的 `history-log/` 的结构变化、修正与检查。旧设计已整体移到
+`history-log/`，不再作为规范；新 `design/` 取代它。
 
 评估/生成时间：2026-12-12（当前工作树，含未提交的 aggregate 实现）。
 
@@ -8,7 +9,7 @@
 
 ## 1. 结构变化
 
-| 项 | 原 `design/` | `rebuild-doc/` |
+| 项 | `history-log/`（旧） | `design/`（新） |
 |---|---|---|
 | 文件数 | 62 | 25（含本文件） |
 | `stable/` | 14 篇 | 15 篇 |
@@ -19,7 +20,7 @@
 
 删除的是开发过程记录与历史讨论，不删除 stable 中未实现的设计。
 
-本次整理：根目录 `REVIEW.md` 移入 `notes/rebuild-review.md`（对比记录不属于设计规范）；
+本次整理：原 `rebuild-doc/REVIEW.md` 移入 `design/notes/rebuild-review.md`（对比记录不属于设计规范）；
 `stable/00-profiles.md` 扩为 `stable/00-overview.md`，增加架构主干（五种表示、主流程、局部边界）。
 
 ---
@@ -51,7 +52,7 @@
 
 ### 3.1 旧内容/悬空引用扫描
 
-在 `rebuild-doc/` 中扫描：
+在 `design/` 中扫描：
 
 ```text
 changes/
@@ -70,7 +71,7 @@ P7/P8/P10（旧脚手架编号）
 
 ### 3.2 文件/链接检查
 
-- `rebuild-doc/README.md` 的文档表覆盖 `stable/00`–`14`、`todo/T1`–`T5`、`notes/`（README、`srcloc-mapping.md`、`rebuild-review.md`）、`rejected.md`。
+- `design/README.md` 的文档表覆盖 `stable/00`–`14`、`todo/T1`–`T5`、`notes/`（README、`srcloc-mapping.md`、`rebuild-review.md`）、`rejected.md`。
 - 删除 `changes/` 后，stable/todo 中不再出现 `changes/...` 引用。
 - `09-host.md` 被其他文档引用的章节已对齐：`09 §1`（镜像）、`09 §2`（入口）、`09 §5`（初始化）。
 
@@ -144,7 +145,7 @@ racket compiler/tests/run.rkt -j 8
 racket compiler/tests/run.rkt -j 8        # 24/24 通过
 ```
 
-跨文档引用扫描无悬空 `NN §M`；`changes/`、`notes/archive`、`rt.init`、`_start`、`version 1` 在 `rebuild-doc/` 中无残留（本文件自身的扫描词除外）。
+跨文档引用扫描无悬空 `NN §M`；`changes/`、`notes/archive`、`rt.init`、`_start`、`version 1` 在 `design/` 中无残留（本文件自身的扫描词除外）。
 
 ### 6.3 仍未对齐的实现/文档差异
 

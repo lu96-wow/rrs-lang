@@ -24,7 +24,7 @@
 
 | ID | 要定 |
 |---|---|
-| D1 | boot asm 的 section 对齐、`la` 的 PC-relative 范围、符号表格式（`09 §2`） |
+| D1 | `_start` 实现、section 对齐、`la` 的 PC-relative 范围、符号表格式（`09 §1`） |
 | D2 | `rt → scheme` 的受控入口（回调 / finalizer）；finalizer 期间禁止分配（**R6**） |
 
 > 段大小/增长归 `T2`；多模块链接与映像组织归 `T3`。

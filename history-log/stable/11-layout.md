@@ -55,9 +55,7 @@ layout 描述的是**每个实例共享的 VA 模板**：
 
   (symbol kernel-entry (at #x40000000) (size #x1000) (align 16) (kind code) (flags r x))
   (symbol uart         (at #x10000000) (size #x1000) (kind mmio) (flags r w))
-  (symbol frame-buffer (region bss) (size #x400000) (align 4096) (kind bss))
-
-  (entry (boot start)))
+  (symbol frame-buffer (region bss) (size #x400000) (align 4096) (kind bss)))
 ```
 
 ### 2.1 识别与数量
@@ -69,15 +67,15 @@ layout 描述的是**每个实例共享的 VA 模板**：
 
 ### 2.2 展开规则
 
-`layout` 是编译期 module profile（与 `rt` / `scheme` / `asm` 并列）：
+`layout` 是第三种 module profile（与 `rt` / `scheme` 并列），但只存在于编译期：
 
 - 复用同一个展开器、同一套 scope/卫生宏/phase 机制。
 - 允许 `#%define-syntaxes`、`begin-for-syntax`、`begin`（在同层拼接声明）。
 - **禁止**运行期定义（`#%define-values`）、`lambda`、`set!` 等；layout 不产生运行期值。
 - **禁止** `provide`/`require`；layout 不是运行期 module，不参与依赖图（`12 §2`）。
-- `region` / `place` / `symbol` / `entry` 是 `layout` profile 专属的 core form；它们**不进入** `scheme` 的 13 个 core form（**S9** 不变）。
-- 这些 core form 的参数是**不透明数据**：展开器只展开声明头，不递归展开参数（类似 `quote`）。因此 `(base (+ #x1000 16))` 是链接脚本表达式，不是 Scheme 调用。
-- 宏可以生成整条声明；宏不能出现在参数内部。需要计算参数时，让宏生成整条 `region`/`place`/`symbol`/`entry`。
+- `region` / `place` / `symbol` 是 `layout` profile 专属的 core form；它们**不进入** `scheme` 的 13 个 core form（**S9** 不变）。
+- 这三个 core form 的参数是**不透明数据**：展开器只展开声明头，不递归展开参数（类似 `quote`）。因此 `(base (+ #x1000 16))` 是链接脚本表达式，不是 Scheme 调用。
+- 宏可以生成整条声明；宏不能出现在参数内部。需要计算参数时，让宏生成整条 `region`/`place`/`symbol`。
 
 ---
 
@@ -158,17 +156,6 @@ option：
 - `(at ...)` / `(offset ...)` 是固定符号，不推进 cursor；其范围仍参与重叠检查。
 - 符号不能跨 region；不能越出带 `size` 的 region。
 - `kind` 省略时：`(at ...)` 默认为 `mmio`，`(region ...)` 默认为 `data`。被 `layout-bind` 作为目标的符号应显式写 `kind`；若不写，按默认推断并在 link 时检查。
-
-### 3.3.1 `entry`
-
-```scheme
-(entry <label-chain>)
-```
-
-- 每个 layout module 至多一个 `entry`。
-- `entry` 是镜像入口 label chain，必须是已定义的 code label（例如 asm module 的 `(rt.boot start)`）。
-- 缺失 `entry` 时不能生成完整镜像；入口地址由 layout link 解析。
-- `entry` 不推进 cursor，不产生 section；它只记录入口地址。
 
 ### 3.4 链接脚本表达式（`mexpr`）
 
@@ -334,9 +321,8 @@ section-size(module-path, kind) -> (values size align)
 ```scheme
 layout-datum :=
   (layout
-    (version 2)
+    (version 1)
     (path    <path>)
-    (entry   <label-chain>)          ; 0 或 1 条
     (region  <name> <base> <end> <size> <align> <flags>)
     (section <module-path> <kind> <region> <base> <end> <size> <align>)
     (symbol  <name> <addr> <end> <size> <align> <kind> <flags>)
@@ -349,7 +335,6 @@ layout-datum :=
 - 所有地址/大小/对齐都是整数；`path`、`module-path`、`layout-symbol` 都是符号；`module-symbol-datum` / `type-datum` 是纯数据列表/点对。
 - 顺序固定且确定：
   - `path`：layout module 的 path；
-  - `entry`：镜像入口（若有）；
   - `region`：声明顺序；
   - `section`：显式 `place` 声明顺序，然后是默认 placement（module 源码顺序 × `text`/`rodata`/`data`/`bss` 固定顺序）；
   - `symbol`：region 自动符号、placement 自动符号、显式 `symbol`、`layout-bind` 推断符号；各自按创建顺序；
@@ -361,9 +346,8 @@ layout-datum :=
 
 ```scheme
 (layout
-  (version 2)
+  (version 1)
   (path demo)
-  (entry (boot start))
   (region  text   #x40000000 #x40100000 #x100000 4096 (r x))
   (region  data   #x40200000 #x40300000 #x100000 4096 (r w))
   (section app data data #x40200000 #x40200080 #x80 16)
@@ -474,7 +458,7 @@ read-program
 
 本文**不**确定：
 
-- syscall 接口、启动顺序、特权核（`T3 §2`–`§4`）；
+- syscall 接口、启动顺序、特权核（`T3 §3`–`§5`）；
 - 具体 VA 数值、页表格式、MMIO 映射策略（`T2`/`T4`）。
 
 ---

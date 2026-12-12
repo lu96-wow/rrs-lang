@@ -1,7 +1,8 @@
 # lang — RISC-V 编译器与运行时
 
-RISC-V 编译器项目。当前实现位于 `compiler/`，按 `design/changes/0028-architecture-boundaries.md`
-重整为八个边界 + 消费者/组合层。
+RISC-V 编译器项目。当前实现位于 `compiler/`，按 `design/stable/00-overview.md` 的架构主干与
+`design/stable/14-engineering.md` 的边界规则组织为八个边界 + 消费者/组合层。
+旧设计文档已归档到 `history-log/`，不再作为规范。
 
 ```text
 compiler/
@@ -25,12 +26,13 @@ compiler/
 共享资源：
 
 ```text
-design/    设计文档（stable / todo / changes / notes）
-runtime/   用 rt 写的运行时库（固定源文件列表，随每次编译走完整前端）
-examples/  可运行样例
-lib/       boot-0 / boot-1 / prelude（待建）
-tests/     跨层 conformance / golden（待建）
-refs/      本机资料（不入库）
+design/       当前设计文档（stable / todo / notes）
+history-log/  旧设计文档归档（只读；changes / notes / stable）
+runtime/      用 rt 写的运行时库（固定源文件列表，随每次编译走完整前端）
+examples/     可运行样例
+lib/          boot-0 / boot-1 / prelude（待建）
+tests/        跨层 conformance / golden（待建）
+refs/         本机资料（不入库）
 ```
 
 ## compiler 当前状态

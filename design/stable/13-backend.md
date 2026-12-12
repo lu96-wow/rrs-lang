@@ -7,7 +7,7 @@
 > （`07 §5.4` 已引用 `tools/instruction-effects`）。本文只定义"谁在什么时候用哪个 API、
 > 布局由谁算、地址在什么时候定下来"。
 >
-> 待定项见 `T5`；v1 的脚手架取舍见 §8 与 `changes/0010`。
+> 待定项见 `T5`；当前实现选择见 §8。
 
 ---
 
@@ -43,12 +43,13 @@ BIR block × 指令顺序
 
 `slot-regs` 以一个 live interval 为分配单位：同一个槽仍只选一个 home 寄存器；
 未着色的 interval 留在帧槽，并在 home/memory 边界插入 `i-spill` / `i-reload`。
-每条指令处 home 是否生效由 `bir-code.instr-homes` 表示。
+分配结果放在 `slot-allocation`（`regs` + `instr-homes`），不回写 BIR。
 
 `i-asm` 在 machine 视图中展开为 `asm` 主事件 + `asm-start`/`asm-sub`/`asm-end`
 事件；asm vreg 与 BIR 槽进入同一个 live interval / 图着色问题。vreg 身份仍只属于
-当前 asm 表达式，跨 asm 的值走 rt 槽。配色结果写入 `bir-code.asm-colors`，
-由 `asm-region/lower` 做 native 化。
+当前 asm 表达式，跨 asm 的值走 rt 槽。统一分配编排在 `asm-region/allocate`，
+结果分成 `slot-allocation` 与 `asm-allocation`（colors/plans）；
+`asm-region/lower` 消费它们并产出 `machine-code`。
 
 每条 BIR 指令在发射时记录 `(code, instruction, code-relative-offset)` mark；`code-offset-map` 在 link 后把它解析为：
 
@@ -86,7 +87,7 @@ absolute address | section offset | flat image offset
 | `s7` | `seg` 当前段基址 | `04` |
 | `a0–a7`、`t0–t6`、`s0–s6` | scratch（全部 caller-clobber） | 指令选择内部短生命期 |
 | `x0` | 零 | — |
-| `sp` | 预留（v1 只保证有效，不参与帧） | `rt.init` |
+| `sp` | 预留；不参与帧，boot 不依赖它 | — |
 | `ra` | 不用于调用/返回（`04` 用 `SFP[0]`） | — |
 
 - **E3** 选择器**不得**分配 `s7–s11`、`sp`、`ra`；`asm` 块的 `(fixed-reg vreg preg)` 与本文表格不一致即为编译错误。同一 `asm` 块内两个 vreg 钉同一 `preg` 也是编译错误（`07 §5.1`）。
@@ -150,42 +151,35 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 
 | BIR | native | 备注 |
 |---|---|---|
-| `(const dst imm)` | `li dst imm` | 64 位立即数 |
-| `(const dst sym)` | `la-pcrel dst (chain)` | `sym` 是 module symbol / 布局符号 |
-| `(mov dst src)` | `addi dst src 0` | |
-| `(load size dst addr off)` | `la-frame` + `ld/lw/lh/lb`（有符号）或 `lwu/lhu/lbu`（无符号），`off=0` | `size` 与类型符号性决定助记符 |
-| `(store size addr off src)` | `la-frame` + `sd/sw/sh/sb` | |
-| `(i-copy-at dst src size)` | 从两个地址槽加载地址，逐字节 `lbu`/`sb` | 聚合整体复制 |
+| `(i-const dst op)` | `li dst imm` / `la-pcrel dst chain` | 立即数或符号地址 |
+| `(i-mov dst src)` | `addi dst src 0` | 标量搬运 |
+| `(i-load type dst addr off)` | 地址计算 + `ld/lw/lh/lb` 或 `lwu/lhu/lbu` | 按 `type` 的宽度/符号性选择 |
+| `(i-store type addr off src)` | 地址计算 + `sd/sw/sh/sb` | 按 `type` 截断 |
+| `(i-addrof dst slot)` | `addi dst s11 off` | 帧槽地址 |
+| `(i-addr dst base off)` | `add` | 指针加字节偏移 |
+| `(i-copy-at dst src size)` | 从两个地址槽取地址，逐字节 `lbu`/`sb` | 聚合整体复制；不参与 RA |
 | `(i-zero dst type)` | 对聚合槽逐字节 `sb x0` | `make-zero` |
-| `(binop add/sub/and/or/xor)` | 同名 native | 回绕（`07 §2.1`；**R16 不适用于 `rt`**） |
-| `(binop mul/div/rem/divu/remu)` | `mul` / `div` / `rem` / `divu` / `remu` | 直接发 native；除零/`INT_MIN/-1`/溢出按机器结果，不插入 `rt.trap`（`0016`） |
-| `(norm dst src type)` | `slli` + `srli`/`srai` | 按 `bnum` 的 width/signedness 规范化；width=64 为 no-op |
-| `(binop shl/shr/sar)` | `sll/srl/sra` | 移位量按机器 6 位掩码（§8 P6） |
-| `(cmp eq dst a b)` | `sub t a b; sltiu dst t 1` | |
-| `(cmp ne …)` | `sub t a b; sltu dst x0 t` | |
-| `(cmp lt/ltu …)` | `slt` / `sltu` | |
-| `(cmp ge/geu …)` | `slt t a b; xori dst t 1` | |
-| `(cmp gt/gtu …)` | `slt dst b a` | |
-| `(cmp le/leu …)` | `slt t b a; xori dst t 1` | |
-| `(jump l)` | `jump-auipc-jalr x0 t (l)` | §8 P1：v1 全远形式；`t` 是 auipc 基址 scratch |
-| `(br cc l)` | `branch-auipc-jalr t cc a b (l)` | 条件按上表取反后跳 |
-| `(call sym …)` | `04 §3` 六步 + `jump-auipc-jalr x0 t (entry)` | 需要 4 个 scratch；聚合参数按字节复制，聚合返回追加 sret 实参 |
-| `(call-ptr target …)` | rt 不再生成；`lambda-ptr` 调用由类型确定目标，走静态 call | — |
-| `(tailcall sym …)` | `04 §5` | 需要同一组 scratch |
-| `(tailcall-ptr target …)` | rt 不再生成；尾位置直接 `(tailcall f …)` | — |
-| `(ret v?)` | 标量：`04 §4` 四条；聚合：先复制到 hidden sret 指向的槽，再四条返回 | 聚合返回不使用 `a0` |
-| `(alloc dst size)` | scheme only：内联 bump + 慢路径；rt 不生成 `i-alloc`（分配器是 runtime 库的 asm，`0030`） | `alloc` 是 scheme 侧 safepoint（`03 §2`） |
-| `(box-new/-get/-set)`、`(closure …)`、`(global-get/-set)` | 按 `05` 的对象布局做 `alloc` + 存取 | scheme 侧 |
-| `(capture prompt)` | **内联序列**（不以调用实现，见下） | 要复制**本帧**并改 `seg`/`slim`/`sfp` |
-| `(resume k v)`、`(prompt-push/-pop)`、`(abort-to-prompt)` | `(call rt.<op> …)` | `04 §7`；这些入口都不返回或只改全局链 |
-| `(make-foreign/foreign-ptr)` | `ori` / `andi`（`02 §1` tag `100`） | 各 1 条 |
-| `(trap code)` | scheme only；rt 没有语言级 trap（`0030`） | `never`；截断到 prompt（**C11**） |
-| `(asm bind effects instr…)` | 直插；`fixed-reg` 按 §3 校验；effects 与实际指令比对 | 不是 safepoint（**R14**） |
+| `(i-binop add/sub/and/or/xor)` | 同名 native | 回绕 |
+| `(i-binop mul/div/rem/divu/remu)` | `mul` / `div` / `rem` / `divu` / `remu` | 直接发 native |
+| `(i-binop shl/shr/sar)` | `sll/srl/sra` | 移位量按机器 6 位掩码 |
+| `(i-norm dst src type)` | `slli` + `srli`/`srai` | 窄整数规范化；width=64 为 no-op |
+| `(i-cmp cc dst a b)` | `slt/sltu/sub/xori` 组合 | `cc` 含 `ltu/leu/gtu/geu` |
+| `(i-jump id)` | `jal x0 (label)` | BIR 内跳转 |
+| `(i-brz a id)` | `beq (label) a x0` | `a == 0` 跳转 |
+| `(i-brnz a id)` | `bne (label) a x0` | `a != 0` 跳转 |
+| `(i-call dst sym rands ret-id)` | 建帧 + `jump-auipc-jalr x0 t (callee)` + 返回 label | `dst` 为 `#f` 表示忽略标量结果；聚合返回通过 sret |
+| `(i-tailcall sym rands ret-id)` | 目标帧不大于本帧时原地重建并跳转；否则普通调用后返回 | 聚合参数按字节复制；sret 转发 |
+| `(i-ret value)` | 标量：`ld a0` + 四条返回；聚合：复制到 sret + 四条返回 | `value = #f` 为 void |
+| `(i-global-get dst label)` | `la-pcrel` + 按类型 load | 模块全局 |
+| `(i-global-set label src)` | `la-pcrel` + 按类型 store | 模块全局 |
+| `(i-asm bind effects instrs)` | 直插 native；`fixed-reg` 按 §3 校验 | effects 与实际指令比对 |
+| `(i-spill slot)` / `(i-reload slot)` | 访问帧槽 | RA 边界 |
+| scheme 的 `alloc/box/closure/capture/resume/prompt/trap` | 见 `05`、`04 §7` | scheme consumer |
 
 - **`capture` 不能是一条 `call`**：它要复制**当前帧**（也就是发出 capture 的那个函数自己的帧），然后改 `seg`/`slim`/`sfp` 并继续在原返回点执行（`04 §7.2`）。若做成调用，被调帧在将被冻结的旧段上，返回时就回到冻结段了。因此它是内联序列：先调用段分配路径（与 `04 §6.3` 同一入口，暂名 `rt.new-segment`；`03 §3.2` 要求段由 GC 统一管理，不另设分配器），此时还未冻结，safepoint 合法；然后整帧复制到新段、写段头、把副本的 `SFP[2]` 置 0 并把 `SFP[0]` 置为 `underflow_entry`（**C7**），最后改 `seg`/`slim`/`sfp`。
 - 返回地址（`04 §3` 第 5 步的 `new[0]`）= `la-pcrel t (call-site-label)` 后 `sd t 0(new)`。因此**每个调用点需要一个 label**；capture/resume 点同理（`resume-addr` 是 `C10` 的链接期常量）。
 - **E6** 需要“代码内某个位置”的地址时，一律给该位置一个 label，用 `la-pcrel` 取；`resume-addr` 与该 label 同源（等价于 `code-desc.entry + offset`，但不需要算术表达式）。
-- 标量 `(call …)` 的结果按 **C9** 留在 `a0`；发射器紧跟一条 `mv dst a0`。聚合返回由 hidden sret 指针写入调用者提供的返回槽，不经过 `a0`。
+- 标量 `(i-call dst …)` 的结果按 **C9** 留在 `a0`；发射器在返回 label 后写回 `dst`。聚合返回由 hidden sret 指针写入调用者提供的返回槽，不经过 `a0`。
 - 前导 prologue 只做 `val` 区填 `undefined`（**M5**，`all-value-init` 为真时跳过）；因为调用者已经建好帧（**C3**），prologue 不做 `sfp` 调整、不保存任何寄存器。
 - 定值检查（`08 §3.3`）已在类型检查阶段完成，后端不再插入初始化。
 
@@ -216,7 +210,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 
 ### 6.3 描述符的 v1 编码
 
-字段语义见 `03 §1.3`、`04 §2.2`、`05 §1.2`；v1 的字节编码（provisional，`changes/0010 §3`）：
+字段语义见 `03 §1.3`、`04 §2.2`、`05 §1.2`；v1 的字节编码：
 
 | 描述符 | 大小 | 字段（偏移 0 起，各 8 B） |
 |---|---|---|
@@ -225,7 +219,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `type-desc` | 32 | `kind, ptr-off, n-ptr, name` |
 
 - `param-slot[i]` 是该形参槽**相对 `sfp`** 的字节偏移（已含 24 字节帧头），`04 §3` 第 5 步直接使用；`lambda-ptr` 调用目标由类型确定，不再通过 `code-desc` 读这张表。
-- 所有描述符进 `rodata`（`09 §1.1`），`immutable`；GC 只读（**M16**）。
+- 所有描述符进 `rodata`（`09 §1`），`immutable`；GC 只读（**M16**）。
 
 ### 6.4 段与 place
 
@@ -266,22 +260,20 @@ lower                     BIR
 
 ---
 
-## 8. v1 脚手架（不是最终设计）
+## 8. 当前实现选择
 
-以下取舍只为把架构跑通；每条都有退出条件，登记在 `changes/0010`，收敛去向在 `T5`。
+以下取舍用于当前实现；未定项与退出条件见 `T5`。
 
-| # | v1 做法 | 为什么先这样 | 退出条件 / 正解 |
-|---|---|---|---|
-| P1 | 所有跳转/分支用远形式（`jump-auipc-jalr` 8 B、`branch-auipc-jalr` 12 B），不做松弛 | 免掉 link 定点迭代与 `11 §4.5` 接口 | 代码尺寸成为约束时：按 `fits-*` 分级 + 可重入 link |
-| P2 | 不发射压缩指令 | 尺寸可预测，确定性简单 | 与 P1 一起做 |
-| P3 | 每个调用点/capture 点一个 label | `la-pcrel` 只接受 chain | 若 `SFP[0]` 改存段内偏移则省 label，但那动 `C6`，不在 v1 |
-| P4 | 镜像 = 段字节 + link 表 + 入口地址（flat），不做 ELF | 最小可启动面 | 需要加载器/GDB/多段权限时写 ELF 头 |
-| P5 | 除零/`INT_MIN/-1`/溢出不插入检查，按 RV64 机器结果 | 控制权交给 rt 使用者（`0016`） | 已定；需要检查时用户自己写 helper |
-| P6 | 移位量不检查范围，直接用机器 6 位掩码 | 少一条检查 | 语言层若要求 `trap`，加检查 |
-| P7 | ~~帧内标量统一 8 字节读写~~ | 已退出：改为按类型真实宽度布局（`0018`） | — |
-| P8 | 无独立寄存器分配：scratch 在指令选择内部固定轮转 | BIR 无虚拟寄存器（**R13**） | 引入 vreg 层或需要跨块分配时 |
-| P9 | `alloc` 内联 bump + `call rt.alloc` 慢路径 | scheme 侧；rt 分配器是 runtime 库 asm（`0030`） | GC 落地后按 `T2` 重做慢路径 |
-| P10 | 标量 `call` 结果按 **C9** 留在 `a0`，紧跟 `mv dst a0`；聚合返回写 hidden sret 槽 | `08 §5` 的 `(call sym new-frame)` 没有结果字段 | 给 `call` 加显式结果槽（改 `08`） |
+| 选择 | 当前做法 | 说明 / 退出条件 |
+|---|---|---|
+| 跳转形式 | BIR 内 `i-jump`/`i-brz`/`i-brnz` 发 `jal`/`beq`/`bne`；call/tailcall 发 `jump-auipc-jalr` | BIR 跳转是近形式；跨 code 调用是远形式。需要分支松弛时按 `11 §4.5` / `T5 §1` 扩展 |
+| 压缩指令 | 不发射压缩指令 | 尺寸可预测，确定性简单 |
+| 返回点 | 每个调用点/capture 点一个 label | `la-pcrel` 只接受 chain；`SFP[0]` 存绝对代码地址 |
+| 镜像 | 段字节 + link 表 + 入口地址（flat），不做 ELF | 需要加载器/GDB/多段权限时写 ELF 头 |
+| 整数语义 | 除零/`INT_MIN/-1`/溢出不插入检查，按 RV64 机器结果 | `rt` 标量语义；需要检查时用户写 helper |
+| 移位 | 移位量不检查范围，直接用机器 6 位掩码 | 语言层若要求 `trap`，再加检查 |
+| 分配 | `alloc` 内联 bump + `call rt.alloc` 慢路径 | scheme 侧；rt 分配器在 runtime 库（当前用内联 asm） |
+| 寄存器分配 | 统一 live interval 寄存器分配 | BIR 槽与 asm vreg 进入同一分配图；未着色走帧槽 |
 
 ---
 

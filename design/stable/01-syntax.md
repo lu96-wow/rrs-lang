@@ -221,7 +221,7 @@ raise-syntax-error(who, msg, stx)
 - boot-0 不得使用 `syntax-case`（此时尚未定义），只能用 `#%define-syntaxes` + P0/P1。
 - prelude 由同一展开器展开；编译器**不得**为 prelude 提供专用路径。
 - `(define (f x) body ...)` 是**库宏**，展开为 `(#%define-values (f) (lambda (x) body ...))`；编译器不认识该形状本身。
-- boot-0 / boot-1 / prelude 是 **initial-env** 的一部分，不是用户 module：每个用户 module 展开前它们已经就绪，不参与 `12` 的 provide/require、module graph 或 module-symbol。用户 module 的同名定义/导入按 **S3** 遮蔽它们；`require` / `provide` / `layout-bind` 是模块协议保留形式，不受此影响。
+- boot-0 / boot-1 / prelude 是 **initial-env** 的一部分，不是用户 module：每个用户 module 展开前它们已经就绪，不参与 `12` 的 provide/require、module graph 或 module-symbol。用户 module 的同名定义/导入按 **S3** 遮蔽它们；`require` / `provide` / `layout-bind` / `bind-rt-entry` 是模块协议保留形式，不受此影响。
 
 ---
 
@@ -252,22 +252,23 @@ if  begin  lambda  set!
 | `lambda` | `(lambda (id ...) expr ...)` | 新建 local scope 加于 formals 与 body；v1 formals 为 proper identifier list，body 内无 define |
 | `set!` | `(set! id expr)` | `id` 必须解析到 variable |
 
-`provide` / `require` / `layout-bind` / `override` 是**模块协议形式**，不是表达式 core form；它们只在 `context = 'module` 的顶层合法，由 `12` 的模块展开器处理。`scheme` 的表达式 core form 仍是上表 13 个（**S9**）。
+`provide` / `require` / `layout-bind` / `bind-rt-entry` / `override` 是**模块协议形式**，不是表达式 core form；它们只在 `context = 'module` 的顶层合法，由 `12` 的模块展开器处理。`scheme` 的表达式 core form 仍是上表 13 个（**S9**）。
 
 ### 8.1 `module`
 
-1. 要求 `context = 'top`；读取 `path`（符号，不解析）与 `lang`（`rt`、`scheme` 或 `layout`，未知 profile 报错）。`layout` 是编译期 profile，见 `11 §2`；它只被展开，不进入 parse。
-2. 运行期 module 先按 `12 §2.1` 建依赖图：`require` 必须是字面顶层形式，provider 先展开；循环/未知 path 报错。
+1. 要求 `context = 'top`；读取 `path`（符号，不解析）与 `lang`（`rt`、`scheme`、`asm` 或 `layout`，未知 profile 报错）。`layout` 是编译期 profile，见 `11 §2`；`asm` 是扁平 text profile，见 `12 §2.3`。二者都不进入 parse。
+2. 运行期 module 按 `12 §2.1` 在展开中发现 `require`：provider 先展开；循环/未知 path 报错。模块协议形式（含 `require`/`provide`/`bind-rt-entry`）可以由宏生成，但必须出现在 module 顶层；`bind-rt-entry` 是全程序唯一的编译标记，重复即错误。
 3. `msc ← new-scope('module')`；对 `body ...` 整棵树 `add-scope(msc)`。
 4. `ctx' = ctx[context := 'module, module := (module-ctx path msc)]`。
-5. **第一遍**（`only-immediate? = #t`）：initial-env（core form、P1、boot/prelude）已就绪；先安装 `require` 导入（value/type/macro，`12 §5`）；逐 form 反复展开头部直到得到 core form 或非定义表达式；按 profile 登记定义（`scheme`：`#%define-values`；`rt`：`define-var`/`define-fun`），`#%define-syntaxes` 就地求值安装，`begin` 展平到同层，`begin-for-syntax` 在 phase 1 处理，其余保留为模块体表达式。`override` 包住一个定义/`require`/`provide`/`layout-bind`，按其内层形式处理，但允许替换同 phase/space/local name/scope set 的冲突项（`12 §5.6`）。
-6. **第二遍**：在登记完成的 `ctx'` 中完整展开所有 RHS 与表达式；处理 `provide` 生成导出签名；处理 `layout-bind` 记录到 link（`12 §5`/§6）；`override` 的冲突替换在第一遍/对应协议阶段已经完成。
+5. **第一遍**（`only-immediate? = #t`）：initial-env（core form、P1、boot/prelude）已就绪；先安装 `require` 导入（value/type/macro，`12 §5`）；逐 form 反复展开头部直到得到 core form 或非定义表达式；按 profile 登记定义（`scheme`：`#%define-values`；`rt`：`define-var`/`define-fun`），`#%define-syntaxes` 就地求值安装，`begin` 展平到同层，`begin-for-syntax` 在 phase 1 处理，其余保留为模块体表达式。`override` 包住一个定义/`require`/`provide`/`layout-bind`/`bind-rt-entry`，按其内层形式处理，但允许替换同 phase/space/local name/scope set 的冲突项（`12 §5.6`）。
+6. **第二遍**：在登记完成的 `ctx'` 中完整展开所有 RHS 与表达式；处理 `provide` 生成导出签名；处理 `layout-bind` 记录到 link（`12 §5`/§6），处理 `bind-rt-entry` 记录 rt 入口；`override` 的冲突替换在第一遍/对应协议阶段已经完成。
 7. 输出 `(module path lang form** ...)`。
 
 - 模块体内不得再出现 `module`（v1 不支持嵌套）。
 - `lang` 只选择 profile，不存在 language 提供的模块体协议。
-- `provide`/`require`/`layout-bind`/`override` 是模块协议形式，不是表达式 core form；`provide`/`require`/`override` 必须在模块顶层可静态识别（允许标准 `define/override` / `define-syntax/override` 糖），`layout-bind` 在展开后顶层。冲突项只有被 `override` 包住才允许替换（**MO11**）。
-- `layout` profile 的 `region`/`place`/`symbol` 是 profile 专属 core form，参数不递归展开；它们不属于 `scheme` 的 13 个 core form（**S9**）。该 module 由 `11` 的 layout 层消费，不产生 `core-expr`。
+- `provide`/`require`/`layout-bind`/`bind-rt-entry`/`override` 是模块协议形式，不是表达式 core form；它们可以由宏生成，但必须出现在 module 顶层（`begin` 可展开到同层），不得嵌套在表达式里。`bind-rt-entry` 是编译标记，全程序唯一。冲突项只有被 `override` 包住才允许替换（**MO11**）。
+- `layout` profile 的 `region`/`place`/`symbol`/`entry` 是 profile 专属 core form，参数不递归展开；它们不属于 `scheme` 的 13 个 core form（**S9**）。该 module 由 `11` 的 layout 层消费，不产生 `core-expr`。
+- `asm` profile 的 `label` 与扁平指令由 `lang/asm` 消费；它只产生 `text` section，不产生 `core-expr`。
 
 ---
 
@@ -279,7 +280,7 @@ if  begin  lambda  set!
 program := (module path lang form ...)
 form := (#%define-values (id) expr) | (#%define-syntaxes (id ...) expr)
       | (begin-for-syntax form ...) | expr
-;; provide / require / layout-bind / override 已在模块展开期消费，不进入 form**；
+;; provide / require / layout-bind / bind-rt-entry / override 已在模块展开期消费，不进入 form**；
 ;; id 是模块级 key（module symbol）或局部 key。
 expr := (#%app expr expr ...) | (#%datum . d) | (#%top . id)
       | (quote d) | (quote-syntax s)
