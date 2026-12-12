@@ -41,6 +41,7 @@
 | `12-modules.md` | **模块系统**：type struct、label chain、module symbol、provide/require、value/type/macro 命名空间、`layout-bind`、`bind-rt-entry`、asm profile |
 | `13-backend.md` | **后端**：分工（前端自布局）、固定寄存器、帧寻址、BIR→native、代码/数据布局、与 `riscv-compiler` 的度量→link→编码顺序、当前实现选择 |
 | `14-engineering.md` | **工程结构**：目录边界（表示消失的边界）、层间契约、依赖 DAG 与架构测试、测试分层、迁移顺序 |
+| `15-architecture-map.md` | **架构重整**：8 个功能域（reader/expand/types/typecheck/core/liveness/regalloc/backend）的主干与局部设计图、代码落点、`scheme` 接入契约与实施顺序 |
 
 ### 待定（`todo/`）
 
@@ -59,7 +60,7 @@
 | `rejected.md` | 已否决方向（防止重开讨论） |
 | `notes/` | 当前实现说明与本次重建检查；索引见 `notes/README.md` |
 
-阅读顺序：`00`（总览）→ `01`–`07`（语言与运行时）→ `08`（管道/BIR）→ `09`–`12`（宿主、多实例、布局、模块）→ `13`–`14`（后端与工程）；未定项查 `todo/`，否决项查 `rejected.md`，实现现状查 `notes/`。
+阅读顺序：`00`（总览）→ `01`–`07`（语言与运行时）→ `08`（管道/BIR）→ `09`–`12`（宿主、多实例、布局、模块）→ `13`–`15`（后端、工程与架构重整）；未定项查 `todo/`，否决项查 `rejected.md`，实现现状查 `notes/`。
 
 ---
 

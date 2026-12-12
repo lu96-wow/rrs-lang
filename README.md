@@ -2,6 +2,7 @@
 
 RISC-V 编译器项目。当前实现位于 `compiler/`，按 `design/stable/00-overview.md` 的架构主干与
 `design/stable/14-engineering.md` 的边界规则组织为八个边界 + 消费者/组合层。
+功能域划分与 `scheme` 接入设计见 `design/stable/15-architecture-map.md`。
 旧设计文档已归档到 `history-log/`，不再作为规范。
 
 ```text
