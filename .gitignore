@@ -2,3 +2,6 @@ compiled/
 *.zo
 *.dep
 *.bin
+
+# local reference checkouts (nested repos)
+/refs/Carp/

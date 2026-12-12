@@ -9,7 +9,7 @@
          (all-from-out "select.rkt")
          (all-from-out "liveness.rkt")
          (all-from-out "barrier.rkt")
-         (all-from-out "spill.rkt")
+         (all-from-out "materialize.rkt")
          (all-from-out "allocate.rkt")
          (all-from-out "abi.rkt")
          (all-from-out "emit.rkt"))
@@ -19,7 +19,7 @@
          "select.rkt"
          "liveness.rkt"
          "barrier.rkt"
-         "spill.rkt"
+         "materialize.rkt"
          "allocate.rkt"
          "abi.rkt"
          "emit.rkt")

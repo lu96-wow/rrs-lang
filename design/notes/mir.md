@@ -1,5 +1,10 @@
 # MIR：机器中间表示与 Chez 式分配（实现记录）
 
+> **更新（实现已改）**：§4.4–4.5 描述的“spill 循环 + 贪心着色”已被
+> `notes/regalloc-redesign.md` 取代：分配改成 explain/select（单图、spill 即离图），
+> spill 的 load/store 移到分配之后的 `materialize`，insert-barrier-saves 仍在 RA 前。
+> 本文其余部分（MIR 数据、select、ABI、emit、不变量）仍然有效。
+
 > **状态：已实现，MIR 是唯一 backend；旧 slot-allocation / instr-homes 路径已删除。**
 >
 > 已实现：`compiler/mir/` 的 MIR 数据、verify、BIR->MIR select、MIR liveness、

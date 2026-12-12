@@ -1,257 +1,239 @@
 #lang racket/base
 
-;; MIR 寄存器分配：barrier save/restore -> spill 循环 -> finalize。
+;; MIR 寄存器分配：vreg -> preg，一次图、一次分配。
 ;;
-;; 复用 regalloc 的通用 alloc-node / 干涉图 / greedy-color；
-;; 节点身份是 mir-vreg，位置最终直接写回 MIR 操作数。
+;; 设计见 design/notes/regalloc-redesign.md。要点：
+;;
+;;   MIR0 ─liveness─> 活跃集 + 逐块区间 + 循环深度
+;;        ─explain/select─> {vreg -> preg} + spilled
+;;        ─materialize─> final MIR（spilled 变成 load/store，scratch 现挑）
+;;
+;; 与旧实现的区别：spill 不再是“改写代码后重算图”的循环，而是
+;; explain/select 里“节点离图”的一次决策；load/store 在分配之后才物化。
+;;
+;; 不变量（RA1–RA7）：
+;;   - 只读分析结果，不为了 spill 重跑 liveness；
+;;   - 每个 vreg 要么有颜色，要么进了 spilled 集合；
+;;   - scratch / fixed 永不 spill；
+;;   - value vreg 的 backup 就是 BIR 帧槽 ⇒ spill 不新增帧槽。
 
 (provide allocate-mir-module
          allocate-mir-code
+         allocate-mir-code/stats
          mir-allocatable-registers)
 
 (require racket/list
-         racket/match
          "../common/api.rkt"
          "../core/api.rkt"
          "../regalloc/api.rkt"
          "mir.rkt"
          "liveness.rkt"
-         "barrier.rkt"
-         "spill.rkt")
+         "materialize.rkt")
 
 (define (errorf fmt . args) (apply error 'mir-allocate fmt args))
 
+;; value 区未初始化标记（03 §1.4 M5）。
 (define UNDEFINED 35)
 
-;; 第一版沿用现有分区并加入 x29；x30/x31 留给 emitter 的短序列 scratch
-;; （返回、copy-bytes、调用跳转）。MIR 稳定后再评估统一使用全部非固定 GPR。
-(define mir-allocatable-registers
-  (append machine-registers '(x29)))
+;; 自动分配使用的物理寄存器 = allocation-registers（machine − spill scratch）。
+;; x29/x30/x31 是 emitter 的 scratch，x5/x6/x7 是 spill 物化的 scratch，
+;; 都不交给分配器（common/registers.rkt 的可检查关系）。
+(define mir-allocatable-registers allocation-registers)
 
-(define (all-instrs c)
-  (append*
-   (for/list ([b (in-list (mir-code-blocks c))])
-     (append (mir-block-instrs b)
-             (if (mir-block-term b) (list (mir-block-term b)) '())))))
+;; 循环内引用权重。对应 Chez `np-weight-references!` 的 `4^min(depth,5)`。
+(define (loop-weight depth) (expt 4 (min depth 5)))
 
-(define (use-def-counts c)
-  (define h (make-hash))
-  (for ([i (in-list (all-instrs c))])
-    (define-values (u d) (mir-instr-use-def i))
-    (for ([x (in-list u)]) (when (mir-vreg? x) (hash-update! h x add1 0)))
-    (for ([x (in-list d)]) (when (mir-vreg? x) (hash-update! h x add1 0))))
-  h)
+;; 跨 call 的“省一次要存一次”成本。对应 Chez `record-call-live!` 的 save-weight。
+(define save-weight 2)
 
-(define (build-nodes c ranges costs)
-  (define vs (remove-duplicates (append (hash-keys ranges) (collect-mir-vregs c))))
-  (for/list ([v (in-list (sort vs string<? #:key mir-vreg-key))])
-    (define rs (hash-ref ranges v '()))
-    (define fixed (mir-vreg-fixed v))
-    (define cand
-      (cond
-        [(symbol? fixed) (list fixed)]
-        [(eq? (mir-vreg-class v) 'gpr) mir-allocatable-registers]
-        [else '()]))
-    (alloc-node v v rs cand fixed (make-hash) #f
-                (hash-ref costs v 0)
-                (mir-vreg-spillable? v)
-                (mir-vreg-key v))))
+;; ---------------------------------------------------------------------------
+;; 1. 代价
 
-(define (choose-victim! nodes colors g spilled)
-  (define uncolored
-    (for/list ([n (in-list nodes)] #:unless (hash-has-key? colors n)) n))
-  (define uncolored-spillable
-    (for/list ([n (in-list uncolored)] #:when (node-spillable? n)) n))
-  (define uncolored-unspillable
-    (for/list ([n (in-list uncolored)] #:unless (node-spillable? n)) n))
-  (define (pick nodes*)
-    (car (sort nodes*
-               (lambda (a b)
-                 (define ca (node-spill-cost a))
-                 (define cb (node-spill-cost b))
-                 (if (= ca cb)
-                     (string<? (node-key a) (node-key b))
-                     (< ca cb))))))
-  (cond
-    [(pair? uncolored-spillable)
-     (values (node-var (pick uncolored-spillable)) 'uncolored)]
-    [(pair? uncolored-unspillable)
-     ;; 选一个与 unspillable 相邻的已着色 spillable。
-     (define cands (make-hash))
-     (for ([u (in-list uncolored-unspillable)])
-       (for ([n (in-hash-keys (graph-neighbors g u))])
-         (when (and (node-spillable? n) (hash-has-key? colors n))
-           (hash-set! cands n #t))))
-     (cond
-       [(zero? (hash-count cands))
-        (errorf "unspillable vreg cannot be colored and has no spillable neighbor: ~a"
-                (map node-key uncolored-unspillable))]
-       [else
-        (values (node-var (pick (hash-keys cands))) 'unspillable-neighbor)])]
-    [else (values #f 'none)]))
-
-(define (fresh-ids c)
-  (define h (make-hash))
-  (for ([v (in-list (collect-mir-vregs c))])
-    (define b (mir-vreg-backup v))
-    (when (m-fresh? b) (hash-set! h (m-fresh-id b) #t)))
-  (for ([i (in-list (all-instrs c))])
-    (for ([id (in-list (collect-fresh (mir-instr-args i)))])
-      (hash-set! h id #t)))
-  (sort (hash-keys h) <))
-
-(define (collect-fresh x)
-  (cond
-    [(m-fresh? x) (list (m-fresh-id x))]
-    [(pair? x) (append* (map collect-fresh x))]
-    [(vector? x) (append* (for/list ([y (in-vector x)]) (collect-fresh y)))]
-    [(hash? x) (append* (for/list ([y (in-hash-values x)]) (collect-fresh y)))]
-    [else '()]))
-
-(define (rewrite-final-value x loc fresh-map)
-  (cond
-    [(m-vreg? x)
-     (define v (m-vreg-v x))
-     (define p (hash-ref loc v #f))
-     (unless p (errorf "finalize: vreg ~a has no location" (mir-vreg-id v)))
-     (m-preg p)]
-    [(m-fresh? x)
-     (or (hash-ref fresh-map (m-fresh-id x) #f)
-         (errorf "finalize: fresh slot ~a was not assigned" (m-fresh-id x)))]
-    [(pair? x) (cons (rewrite-final-value (car x) loc fresh-map)
-                     (rewrite-final-value (cdr x) loc fresh-map))]
-    [(vector? x) (for/vector ([y (in-vector x)]) (rewrite-final-value y loc fresh-map))]
-    [(hash? x) (for/hash ([(k v) (in-hash x)])
-                 (values k (rewrite-final-value v loc fresh-map)))]
-    [else x]))
-
-(define (finalize c colors)
-  (define loc
-    (for/hash ([(n p) (in-hash colors)])
-      (values (node-var n) p)))
-  (define fids (fresh-ids c))
-  (define-values (layout* fresh-slots)
-    (frame-layout-add-raw-slots (mir-code-layout c) (length fids)))
-  (define fresh-map
-    (for/hash ([id (in-list fids)] [s (in-list fresh-slots)])
-      (values id (m-frame s))))
-
-  (define (finalize-instr i)
-    (case (mir-instr-op i)
-      [(save)
+;; vreg -> 引用权重 − 跨 call 成本。
+;;
+;; 引用按所在块的循环深度加权；barrier 的 `save v` 每条给 v 减 save-weight，
+;; 因为“跨 call 活着的值”被 spill 掉反而更省（它本来就要在调用前落内存）。
+(define (vreg-costs c lv)
+  (define depths (mir-block-depths c))
+  (define cost (make-hasheq))
+  (for ([p (in-vector (mir-liveness-info-positions lv))])
+    (define i (mir-position-instr p))
+    (define w (loop-weight (hash-ref depths (mir-position-block p) 0)))
+    (cond
+      [(eq? (mir-instr-op i) 'save)
        (define v (m-vreg-v (car (mir-instr-args i))))
-       (define p (hash-ref loc v #f))
-       (unless p (errorf "save for vreg without location: ~a" (mir-vreg-id v)))
-       (define backup (rewrite-final-value (cadr (mir-instr-args i)) loc fresh-map))
-       (mir-instr 'store
-                  (list (m-type (or (mir-vreg-type v) (errorf "save vreg has no type")))
-                        backup (m-imm 0) (m-preg p))
-                  (mir-instr-src i) (mir-instr-origin i))]
-      [(restore)
-       (define v (m-vreg-v (car (mir-instr-args i))))
-       (define p (hash-ref loc v #f))
-       (unless p (errorf "restore for vreg without location: ~a" (mir-vreg-id v)))
-       (define backup (rewrite-final-value (cadr (mir-instr-args i)) loc fresh-map))
-       (mir-instr 'load
-                  (list (m-type (or (mir-vreg-type v) (errorf "restore vreg has no type")))
-                        (m-preg p) backup (m-imm 0))
-                  (mir-instr-src i) (mir-instr-origin i))]
+       (hash-update! cost v (lambda (n) (- n save-weight)) 0)]
+      [(eq? (mir-instr-op i) 'restore) (void)]   ; 恢复不算引用
       [else
-       (struct-copy mir-instr i
-                    [args (rewrite-final-value (mir-instr-args i) loc fresh-map)])]))
+       (define-values (u d) (mir-instr-use-def i))
+       (for ([x (in-list (append u d))])
+         (when (mir-vreg? x) (hash-update! cost x (lambda (n) (+ n w)) 0)))]))
+  cost)
 
-  (define blocks
-    (for/list ([b (in-list (mir-code-blocks c))])
-      (mir-block (mir-block-label b)
-                 (for/list ([i (in-list (mir-block-instrs b))]) (finalize-instr i))
-                 (and (mir-block-term b) (finalize-instr (mir-block-term b)))
-                 (mir-block-src b))))
+;; ---------------------------------------------------------------------------
+;; 2. 节点与干涉图
 
-  ;; prologue：value 区初始化 + 参数 load（参数 vreg 若最终在寄存器）。
-  (define prologue-src (synthetic-source (mir-code-src c)))
+;; 每个 vreg 一个 alloc-node；顺序按 key 定序，保证图与着色确定（S10/E2）。
+(define (make-alloc-nodes c ranges costs)
+  (define vars
+    (sort (remove-duplicates (append (hash-keys ranges) (collect-mir-vregs c)))
+          string<? #:key mir-vreg-key))
+  (define nodes
+    (for/list ([v (in-list vars)])
+      (define fixed (mir-vreg-fixed v))
+      (define candidates
+        (cond
+          [(symbol? fixed) (list fixed)]              ; precolored：只有一个颜色
+          [(eq? (mir-vreg-class v) 'gpr) mir-allocatable-registers]
+          [else '()]))                                ; 未实现的寄存器类
+      (alloc-node v v (hash-ref ranges v '()) candidates fixed (make-hash) #f
+                  (hash-ref costs v 0)
+                  (mir-vreg-spillable? v)
+                  (mir-vreg-key v))))
+  (values nodes (for/hasheq ([n (in-list nodes)]) (values (node-var n) n))))
+
+;; 每条指令一个事件：defs × (live-after ∪ defs)。
+;;
+;; 不连 live-before：目标寄存器可以复用本条指令最后一次读的源寄存器
+;; （RISC-V 与 emit 都允许 rd == rs），否则 `mov d,s` 永远不能同色。
+;;
+;; 防御：没有任何 def 的 vreg（正常 MIR 不会出现）会漏边，这里把它并入
+;; 它出现的每个位置的 defs。
+(define (live-events c lv nodes)
+  (define positions (mir-liveness-info-positions lv))
+  (define live-before (mir-liveness-info-live-before lv))
+  (define live-after (mir-liveness-info-live-after lv))
+  (define have (for/hasheq ([n (in-list nodes)]) (values (node-var n) n)))
+  (define defs-seen (make-hasheq))
+  (for ([p (in-vector positions)])
+    (define-values (_u d) (mir-instr-use-def (mir-position-instr p)))
+    (for ([v (in-list d)]) (when (mir-vreg? v) (hash-set! defs-seen v #t))))
+  ;; 入口处已经活着、但函数内没有 def 的 vreg 就是参数：它的“定义”在 entry
+  ;; 之前（prologue 的 load 是 finalize 之后才补的），不算 orphan。
+  (define entry-live (hash-ref (mir-liveness-info-live-in lv) (mir-code-entry c) (make-hasheq)))
+  (define (orphan? v) (and (not (hash-has-key? defs-seen v)) (not (hash-has-key? entry-live v))))
+  ;; 只做去重：边的集合与插入顺序无关，图的确定性由 `nodes` 的顺序保证，
+  ;; 不必为每个位置排序（大函数上那是 5M 次字符串比较）。
+  (define (nodes-of vs)
+    (remove-duplicates
+     (for/list ([v (in-list vs)] #:when (and (mir-vreg? v) (hash-has-key? have v)))
+       (hash-ref have v))))
+  (for/list ([p (in-vector positions)])
+    (define idx (mir-position-idx p))
+    (define-values (_u d) (mir-instr-use-def (mir-position-instr p)))
+    (define defs
+      (append (filter mir-vreg? d)
+              (for/list ([v (in-hash-keys (vector-ref live-before idx))]
+                         #:when (and (mir-vreg? v) (orphan? v)))
+                v)))
+    (live-event (nodes-of defs) (nodes-of (hash-keys (vector-ref live-after idx))))))
+
+;; ---------------------------------------------------------------------------
+;; 3. 分配
+
+(define (color-nodes g nodes costs)
+  (explain-color g mir-allocatable-registers
+                 #:available-for node-candidates
+                 #:fixed (for/hasheq ([n (in-list nodes)] #:when (node-fixed n))
+                           (values n (node-fixed n)))
+                 #:forbidden (for/hasheq ([n (in-list nodes)])
+                               (values n (node-forbidden n)))
+                 #:weights (for/hasheq ([n (in-list nodes)])
+                             (values n (hash-ref costs (node-var n) 0)))
+                 #:spillable? node-spillable?
+                 #:vertices nodes
+                 #:vertex-key node-key))
+
+;; ---------------------------------------------------------------------------
+;; 4. prologue：value 区初始化 + 参数装回寄存器
+
+(define (prologue-instrs c layout loc)
+  (define src (synthetic-source (mir-code-src c)))
   (define value-slots
     (sort (filter (lambda (s) (eq? (slot-region s) 'value))
-                  (frame-layout-slots layout*))
+                  (frame-layout-slots layout))
           < #:key slot-off))
-  (define val-init
+  (define value-init
     (append
      (if (null? value-slots)
          '()
-         (list (mir-instr 'li (list (m-preg 'x31) (m-imm UNDEFINED))
-                          prologue-src #f)))
+         (list (mir-instr 'li (list (m-preg 'x31) (m-imm UNDEFINED)) src #f)))
      (append*
       (for/list ([s (in-list value-slots)])
         (list (mir-instr 'store
                          (list (m-type (slot-type s)) (m-frame s) (m-imm 0) (m-preg 'x31))
-                         prologue-src #f))))))
-  ;; 找到每个 param slot 对应的 value vreg；若它在 loc 中，则入口 load。
-  (define param-slot->vreg (make-hash))
-  (for ([v (in-list (collect-mir-vregs c))])
-    (define b (mir-vreg-backup v))
-    (when (and (eq? (mir-vreg-kind v) 'value) (m-frame? b))
-      (hash-set! param-slot->vreg (m-frame-slot b) v)))
+                         src #f))))))
+  ;; 参数 vreg 在 MIR 里有显式入口 def（select 生成）；若它拿到寄存器，这里
+  ;; 补一条从参数槽装回的 load。被 spill 的参数不需要：materialize 已经把
+  ;; 入口 def 变成了 store。
+  (define param-slot->vreg
+    (for/hash ([v (in-list (collect-mir-vregs c))]
+               #:when (and (eq? (mir-vreg-kind v) 'value)
+                           (m-frame? (mir-vreg-backup v))))
+      (values (m-frame-slot (mir-vreg-backup v)) v)))
   (define param-loads
     (append*
      (for/list ([p (in-list (mir-code-params c))])
-       (define slot (mir-param-slot p))
-       (define v (hash-ref param-slot->vreg slot #f))
+       (define v (hash-ref param-slot->vreg (mir-param-slot p) #f))
        (define preg* (and v (hash-ref loc v #f)))
        (if preg*
            (list (mir-instr 'load
                             (list (m-type (mir-param-type p))
-                                  (m-preg preg*) (m-frame slot) (m-imm 0))
-                            prologue-src #f))
+                                  (m-preg preg*) (m-frame (mir-param-slot p)) (m-imm 0))
+                            src #f))
            '()))))
-  (define prologue (append val-init param-loads))
-  (define blocks*
-    (cond
-      [(null? prologue) blocks]
-      [(null? blocks) blocks]
-      [else
-       (define entry (mir-code-entry c))
-       (for/list ([b (in-list blocks)])
-         (if (eq? (mir-block-label b) entry)
-             (struct-copy mir-block b
-                          [instrs (append prologue (mir-block-instrs b))])
-             b))]))
+  (append value-init param-loads))
 
-  (values (struct-copy mir-code c [layout layout*] [blocks blocks*]) loc))
+(define (add-prologue c prologue)
+  (cond
+    [(null? prologue) c]
+    [(null? (mir-code-blocks c)) c]
+    [else
+     (define entry (mir-code-entry c))
+     (struct-copy mir-code c
+                  [blocks
+                   (for/list ([b (in-list (mir-code-blocks c))])
+                     (if (eq? (mir-block-label b) entry)
+                         (struct-copy mir-block b
+                                      [instrs (append prologue (mir-block-instrs b))])
+                         b))])]))
+
+;; ---------------------------------------------------------------------------
+;; 5. 入口
+
+;; 返回 (values final-MIR 位置表 统计)。
+(define (allocate-mir-code/stats c)
+  (define lv (mir-liveness c))
+  (define ranges (mir-live-ranges c lv))
+  (define costs (vreg-costs c lv))
+  (define-values (nodes _node-of) (make-alloc-nodes c ranges costs))
+  (define g (node-interference-live nodes (live-events c lv nodes)))
+  (define-values (colors spilled-nodes) (color-nodes g nodes costs))
+  (define spilled (for/hasheq ([n (in-list spilled-nodes)]) (values (node-var n) #t)))
+  ;; 既没颜色也没被 spill 的节点只能是 unspillable（scratch/fixed）：
+  ;; 说明约束本身不可满足，直接报错而不是产出错误代码。
+  (define uncolorable
+    (for/list ([n (in-list nodes)]
+               #:unless (or (hash-has-key? colors n) (hash-has-key? spilled (node-var n))))
+      n))
+  (unless (null? uncolorable)
+    (errorf "unspillable vreg cannot be coloured in ~a: ~a"
+            (mir-code-label c) (map node-key uncolorable)))
+  ;; colors 以 alloc-node 为键；materialize 需要 vreg -> preg。
+  (define assignment
+    (for/hasheq ([(n p) (in-hash colors)]) (values (node-var n) p)))
+  (define-values (c1 loc) (materialize-mir c lv assignment spilled))
+  (define prologue (prologue-instrs c (mir-code-layout c1) loc))
+  (define final (add-prologue c1 prologue))
+  (values final loc
+          (hash 'nodes (length nodes)
+                'coloured (hash-count colors)
+                'spilled (hash-count spilled)
+                'spill-keys (sort (for/list ([v (in-hash-keys spilled)]) (mir-vreg-key v)) string<?))))
 
 (define (allocate-mir-code c0)
-  (define base c0)
-  (let loop ([spilled (make-hash)] [iteration 0])
-    (when (> iteration 1000)
-      (errorf "spill iteration did not converge in ~a" (mir-code-label c0)))
-    (define c1 (rewrite-spills base spilled))
-    (define lv (mir-liveness c1))
-    (define ranges (mir-live-ranges c1 lv))
-    (define costs (use-def-counts c1))
-    (define nodes (build-nodes c1 ranges costs))
-    (define fixed
-      (for/hash ([n (in-list nodes)] #:when (node-fixed n))
-        (values n (node-fixed n))))
-    (define forbidden
-      (for/hash ([n (in-list nodes)]) (values n (node-forbidden n))))
-    (define g (node-interference nodes))
-    (define colors
-      (greedy-color g mir-allocatable-registers
-                    #:available-for node-candidates
-                    #:fixed fixed
-                    #:forbidden forbidden
-                    #:vertices nodes
-                    #:vertex-key node-key))
-    (define uncolored
-      (for/list ([n (in-list nodes)] #:unless (hash-has-key? colors n)) n))
-    (cond
-      [(null? uncolored)
-       (define-values (final loc) (finalize c1 colors))
-       (values final loc)]
-      [else
-       (define-values (victim why) (choose-victim! nodes colors g spilled))
-       (unless victim
-         (errorf "cannot choose spill victim: ~a" (map node-key uncolored)))
-       (hash-set! spilled victim #t)
-       (loop spilled (add1 iteration))])))
+  (define-values (code loc _stats) (allocate-mir-code/stats c0))
+  (values code loc))
 
 (define (allocate-mir-module m)
   (mir-module (mir-module-path m)

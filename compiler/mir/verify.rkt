@@ -307,10 +307,10 @@
      (unless (symbol? fixed)
        (errorf "~a: fixed vreg ~a needs a preg" where (mir-vreg-id v)))
      (when spillable? (errorf "~a: fixed vreg ~a must not be spillable" where (mir-vreg-id v)))]
-    [(temp)
-     (when spillable? (errorf "~a: temp vreg ~a must not be spillable" where (mir-vreg-id v)))
-     (when fixed (errorf "~a: temp vreg ~a must not be fixed" where (mir-vreg-id v)))
-     (when backup (errorf "~a: temp vreg ~a must not have a backup" where (mir-vreg-id v)))]
+    [(scratch)
+     (when spillable? (errorf "~a: scratch vreg ~a must not be spillable" where (mir-vreg-id v)))
+     (when fixed (errorf "~a: scratch vreg ~a must not be fixed" where (mir-vreg-id v)))
+     (when backup (errorf "~a: scratch vreg ~a must not have a backup" where (mir-vreg-id v)))]
     [else (errorf "~a: bad vreg kind ~a" where kind)])
   (unless (eq? (mir-vreg-class v) 'gpr)
     (errorf "~a: unsupported vreg class ~a" where (mir-vreg-class v)))

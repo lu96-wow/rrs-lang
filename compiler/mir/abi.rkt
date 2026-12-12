@@ -19,17 +19,6 @@
 
 (define word-type (int-type-by-name 's64))
 
-(define (all-instrs c)
-  (append*
-   (for/list ([b (in-list (mir-code-blocks c))])
-     (append (mir-block-instrs b)
-             (if (mir-block-term b) (list (mir-block-term b)) '())))))
-
-(define (max-vreg-id c)
-  (for/fold ([m -1]) ([i (in-list (all-instrs c))])
-    (for/fold ([m m]) ([v (in-list (mir-instr-vregs i))])
-      (max m (mir-vreg-id v)))))
-
 (define (mir-type->type x)
   (and (m-type? x) (m-type-t x)))
 
@@ -49,7 +38,7 @@
   (define (new-temp!)
     (define id (unbox next-id))
     (set-box! next-id (add1 id))
-    (mir-vreg id 'temp 'gpr #f #f #f #f (format "t:~a" id)))
+    (mir-vreg id 'scratch 'gpr #f #f #f #f #f #t (format "s:~a" id)))
   (define (reg p) (m-preg p))
   (define (imm n) (m-imm n))
   (define (sym x) (m-sym x))

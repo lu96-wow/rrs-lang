@@ -11,6 +11,7 @@
          mir-instr-clobbers
          mir-successors
          mir-liveness
+         mir-block-depths
          mir-live-ranges
          mir-live-at?
          mir-block-of-pos)
@@ -31,8 +32,9 @@
   (live-in live-out live-before live-after positions block-start block-end)
   #:transparent)
 
+;; 活跃集的键是 vreg/符号（都是身份），统一用 eq? 哈希。
 (define (hash-of xs)
-  (for/hash ([x (in-list xs)]) (values x #t)))
+  (for/hasheq ([x (in-list xs)]) (values x #t)))
 
 (define (operand-defs x)
   (cond
@@ -157,26 +159,32 @@
     [(memq (mir-instr-op t) '(tailcall tailjump)) '()]
     [else '()]))
 
+;; 一个块的 use/def：
+;;   def = 块内被定义的键；
+;;   use = 块内被读、且**在该读之前**块内没有定义过的键（upward exposed）。
+;; 正向单遍：扫描到指令 i 时，d 恰好是“i 之前的定义”，所以
+;; `uses - d` 就是必须从块外带进来的值。原地 hash-set! 累积，
+;; 不要每指令 hash-union（那会把 def 集合拷贝成 O(n²)）。
 (define (block-use-def b)
-  (for/fold ([u (make-hash)] [d (make-hash)])
-            ([i (in-list (mir-block-instrs+term b))])
+  (define u (make-hasheq))
+  (define d (make-hasheq))
+  (for ([i (in-list (mir-block-instrs+term b))])
     (define-values (ui di) (mir-instr-use-def i))
-    (define uh (hash-of ui))
-    (define dh (hash-of di))
-    (values (hash-union u (hash-minus uh d))
-            (hash-union d dh))))
+    (for ([x (in-list ui)]) (unless (hash-has-key? d x) (hash-set! u x #t)))
+    (for ([x (in-list di)]) (hash-set! d x #t)))
+  (values u d))
 
 (define (mir-liveness c)
   (define blocks (mir-code-blocks c))
   (define by-label (for/hash ([b (in-list blocks)]) (values (mir-block-label b) b)))
-  (define live-in (make-hash))
-  (define live-out (make-hash))
+  (define live-in (make-hasheq))
+  (define live-out (make-hasheq))
   (for ([b (in-list blocks)])
-    (hash-set! live-in (mir-block-label b) (make-hash))
-    (hash-set! live-out (mir-block-label b) (make-hash)))
+    (hash-set! live-in (mir-block-label b) (make-hasheq))
+    (hash-set! live-out (mir-block-label b) (make-hasheq)))
   (define (succ-union b)
-    (for/fold ([h (make-hash)]) ([s (in-list (mir-successors c b))])
-      (hash-union! h (hash-ref live-in s (make-hash)))))
+    (for/fold ([h (make-hasheq)]) ([s (in-list (mir-successors c b))])
+      (hash-union! h (hash-ref live-in s (make-hasheq)))))
   (define (step!)
     (define changed? #f)
     (for ([b (in-list blocks)])
@@ -206,14 +214,17 @@
   (define positions-vec (list->vector (reverse positions)))
   (define before (make-vector next-pos))
   (define after (make-vector next-pos))
+  ;; instr -> 位置索引。反扫时逐指令查位置；用 eq? 哈希，避免每指令扫
+  ;; 一遍 positions（那是 O(P²)，大函数上会盖住分配本身）。
+  (define pos-of (make-hasheq))
+  (for ([p (in-vector positions-vec)])
+    (hash-set! pos-of (mir-position-instr p) (mir-position-idx p)))
 
   (for ([b (in-list blocks)])
     (define live (hash-ref live-out (mir-block-label b)))
     (for ([i (in-list (reverse (mir-block-instrs+term b)))])
-      (define pos (for/first ([p (in-vector positions-vec)]
-                              #:when (eq? (mir-position-instr p) i))
-                    (mir-position-idx p)))
-      (unless pos (errorf "missing position for MIR instr"))
+      (define pos (or (hash-ref pos-of i #f)
+                      (errorf "missing position for MIR instr")))
       (vector-set! after pos live)
       (define-values (u d) (mir-instr-use-def i))
       (define uh (hash-of u))
@@ -222,6 +233,51 @@
       (vector-set! before pos live)))
 
   (mir-liveness-info live-in live-out before after positions-vec block-start block-end))
+
+;; ---------------------------------------------------------------------------
+;; 循环深度（代价模型用）
+;;
+;; 判据与 Chez 的 np-compute-loop-depth! 一致：从 entry 做 DFS，遇到“目标还在
+;; 递归栈上”的边就是回边，回边目标即循环头；然后反向可达求出自然循环体。
+;; depth(b) = 包含 b 的自然循环个数。只用于给引用加权，不做别的优化，所以
+;; 用自然循环（而不是完整支配关系）已经够准，且对结构化 CFG 与支配分析等价。
+
+(define (mir-block-depths c)
+  (define blocks (mir-code-blocks c))
+  (define entry (mir-code-entry c))
+  ;; 1. DFS 找回边：目标还在递归栈上 => 回边，目标是循环头。
+  (define state (make-hash))            ; label -> 'on-stack | 'done
+  (define back-edges '())
+  (define (dfs label)
+    (hash-set! state label 'on-stack)
+    (for ([s (in-list (mir-successors c (block-by-label c label)))])
+      (case (hash-ref state s 'new)
+        [(on-stack) (set! back-edges (cons (cons label s) back-edges))]
+        [(done) (void)]
+        [else (dfs s)]))
+    (hash-set! state label 'done))
+  (when (block-by-label c entry) (dfs entry))
+  ;; 2. 自然循环体：{header} ∪ 从回边源出发、不经过 header 反向可达的块。
+  (define predecessors
+    (for/fold ([h (make-hash)]) ([b (in-list blocks)])
+      (for ([s (in-list (mir-successors c b))])
+        (hash-update! h s (lambda (xs) (cons (mir-block-label b) xs)) '()))
+      h))
+  (define count (for/hash ([b (in-list blocks)]) (values (mir-block-label b) 0)))
+  (define count+ (hash-copy count))   ; count 是 immutable，累加用可变副本
+  (for ([be (in-list (reverse back-edges))])
+    (define header (cdr be))
+    (define body (make-hash))
+    (hash-set! body (car be) #t)
+    (hash-set! body header #t)
+    (let walk ([l (car be)])
+      (unless (hash-has-key? body l)
+        (hash-set! body l #t)
+        (for ([p (in-list (hash-ref predecessors l '()))])
+          (walk p))))
+    (for ([l (in-hash-keys body)])
+      (hash-update! count+ l add1 0)))
+  count+)
 
 ;; ---------------------------------------------------------------------------
 ;; ranges
@@ -237,61 +293,62 @@
 (define (mir-block-of-pos lv pos)
   (mir-position-block (vector-ref (mir-liveness-info-positions lv) pos)))
 
-(define (block-ranges key b lv)
-  (define start (hash-ref (mir-liveness-info-block-start lv) (mir-block-label b)))
-  (define end (hash-ref (mir-liveness-info-block-end lv) (mir-block-label b)))
-  (let loop ([p start] [s #f] [ranges '()])
-    (cond
-      [(= p end)
-       (reverse (if s (cons (cons s (sub1 p)) ranges) ranges))]
-      [(mir-live-at? key p lv)
-       (loop (add1 p) (or s p) ranges)]
-      [s
-       (loop (add1 p) #f (cons (cons s (sub1 p)) ranges))]
-      [else (loop (add1 p) #f ranges)])))
+;; 位置 p 上"活"的 vreg：live-before ∪ live-after ∪ defs。
+;; use 一定在 live-before 里；只有"定义后立即死"的 def 两边都不在。
+(define (live-at-set lv pos)
+  (define s (hash-union (vector-ref (mir-liveness-info-live-before lv) pos)
+                        (vector-ref (mir-liveness-info-live-after lv) pos)))
+  (define-values (_u d) (mir-instr-use-def (mir-position-instr (vector-ref (mir-liveness-info-positions lv) pos))))
+  (for ([v (in-list d)]) (when (mir-vreg? v) (hash-set! s v #t)))
+  s)
 
-(define (merge-block-ranges c entries)
-  (let loop ([es entries] [out '()] [prev-block #f] [prev-range #f])
-    (cond
-      [(null? es)
-       (reverse (if prev-range (cons prev-range out) out))]
-      [else
-       (define b (caar es))
-       (define r (cdar es))
-       (cond
-         [(and prev-range prev-block
-               (not (eq? prev-block b))
-               ;; 布局相邻 + CFG 边
-               (let ([bs (mir-code-blocks c)])
-                 (let loop2 ([xs bs])
-                   (cond
-                     [(or (null? xs) (null? (cdr xs))) #f]
-                     [(eq? (mir-block-label (car xs)) (mir-block-label prev-block))
-                      (eq? (mir-block-label (cadr xs)) (mir-block-label b))]
-                     [else (loop2 (cdr xs))])))
-               (memq (mir-block-label b) (mir-successors c prev-block)))
-          (loop (cdr es) out b (cons (car prev-range) (cdr r)))]
-         [else
-          (loop (cdr es)
-                (if prev-range (cons prev-range out) out)
-                b r)])])))
+(define (block-by-label c label)
+  (for/first ([b (in-list (mir-code-blocks c))]
+              #:when (eq? (mir-block-label b) label))
+    b))
 
+;; 两段相邻且"布局上相连 + 有 CFG 边"时才合并。位置是扁平的，所以布局
+;; 相邻的块边界上 end+1 == start 自动成立。
+(define (join-ranges? c a b)
+  (and (not (eq? (car a) (car b)))
+       (= (add1 (cdr (cdr a))) (car (cdr b)))
+       (eq? (next-block-label c (car a)) (car b))
+       (let ([prev (block-by-label c (car a))])
+         (and prev (memq (car b) (mir-successors c prev))))))
+
+;; ranges : 按块顺序排列的 (block . (start . end))；相邻的可合并段合并。
+(define (merge-ranges c ranges)
+  (cond
+    [(null? ranges) '()]
+    [else
+     (define-values (merged rest)
+       (let loop ([cur (car ranges)] [rest (cdr ranges)])
+         (cond
+           [(and (pair? rest) (join-ranges? c cur (car rest)))
+            (loop (cons (car cur) (cons (car (cdr cur)) (cdr (cdr (car rest)))))
+                  (cdr rest))]
+           [else (values cur rest)])))
+     (cons merged (merge-ranges c rest))]))
+
+;; vreg -> (listof (cons start end))，位置号是全局扁平的。
+;;
+;; 单遍扫描位置：每个位置把 live-at 里的 vreg 追加到它自己的最后一段，
+;; 不连续就开新段。复杂度 O(P × 同时活跃数)，不再对每个 vreg 扫全部位置。
 (define (mir-live-ranges c lv)
-  (define keys (make-hash))
-  (for ([p (in-vector (mir-liveness-info-positions lv))])
-    (define i (mir-position-instr p))
-    (define-values (u d) (mir-instr-use-def i))
-    (for ([x (in-list u)]) (when (mir-vreg? x) (hash-set! keys x #t)))
-    (for ([x (in-list d)]) (when (mir-vreg? x) (hash-set! keys x #t))))
-  ;; 也收集 live-in/out 中的 vreg（参数等）
-  (for ([h (in-hash-values (mir-liveness-info-live-in lv))])
-    (for ([x (in-hash-keys h)]) (when (mir-vreg? x) (hash-set! keys x #t))))
-  (for ([h (in-hash-values (mir-liveness-info-live-out lv))])
-    (for ([x (in-hash-keys h)]) (when (mir-vreg? x) (hash-set! keys x #t))))
-  (for/hash ([v (in-hash-keys keys)])
-    (define entries
-      (append*
-       (for/list ([b (in-list (mir-code-blocks c))])
-         (for/list ([r (in-list (block-ranges v b lv))])
-           (cons b r)))))
-    (values v (merge-block-ranges c entries))))
+  (define positions (mir-liveness-info-positions lv))
+  (define acc (make-hasheq))      ; vreg -> 反向累积的 (block . (start . end))
+  (define (add! v b pos)
+    (define rs (hash-ref acc v '()))
+    (cond
+      [(and (pair? rs)
+            (eq? (car (car rs)) b)
+            (= pos (add1 (cdr (cdr (car rs))))))
+       (hash-set! acc v (cons (cons b (cons (car (cdr (car rs))) pos)) (cdr rs)))]
+      [else (hash-set! acc v (cons (cons b (cons pos pos)) rs))]))
+  (for ([p (in-vector positions)])
+    (define idx (mir-position-idx p))
+    (define b (mir-position-block p))
+    (for ([v (in-hash-keys (live-at-set lv idx))])
+      (when (mir-vreg? v) (add! v b idx))))
+  (for/hash ([(v rs) (in-hash acc)])
+    (values v (merge-ranges c (reverse rs)))))

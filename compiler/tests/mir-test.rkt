@@ -168,12 +168,14 @@
                   i))
 (define a3-vreg (m-vreg-v (car (mir-instr-args save-i))))
 (check-true (mir-vreg? a3-vreg))
-(define with-spill (rewrite-spills with-barrier (hash a3-vreg #t)))
-(verify-mir-code with-spill)
-(define spill-ops (ops with-spill))
+;; barrier 的 save/restore 在 materialize 之后是普通 store/load（被 spill 的
+;; vreg 则直接消失），最终 MIR 里不再出现 save/restore。
+(define-values (with-spill-loc _loc3b) (allocate-mir-code with-barrier))
+(verify-mir-code with-spill-loc #:final? #t)
+(define spill-ops (ops with-spill-loc))
 (check-false (memq 'save spill-ops))
 (check-false (memq 'restore spill-ops))
-(check-not-false (memq 'load spill-ops))
+(check-not-false (memq 'store spill-ops))
 
 ;; call macro 展开成显式 frame setup + call-jump。
 (define mir3-exp (expand-mir-abi mir3))
@@ -194,20 +196,22 @@
 (check-not-false (memq 'load caller3-ops))
 
 ;; ---------------------------------------------------------------------------
-;; 2c. 真实 spill 循环：30 个 value vreg 同时 live，必须 spill 一部分
+;; 2c. 高压：30 个 value vreg 同时 live，explain/select 必须 spill 一部分
 
 (define b4 (make-builder))
+(define p4 (layout-add-param! b4 (make-key 'p) s64 "p"))
 (define vs4 (for/list ([i (in-range 30)])
               (layout-add-temp! b4 s64 (string->symbol (format "q~a" i)))))
 (define layout4 (layout-finish! b4))
+;; v 由参数算出（不是常量），spill 后必须真的 load/store，而不是 remat。
 (define body4
   (append
    (for/list ([v (in-list vs4)] [i (in-naturals)])
-     (i-const v i #f))
+     (i-binop 'add v p4 i #f))
    (for/list ([v (in-list vs4)])
      (i-binop 'add (car vs4) (car vs4) v #f))))
 (define code4
-  (bir-code '(test spill) 'spill '() s64 layout4 0
+  (bir-code '(test spill) 'spill (list p4) s64 layout4 0
             (list (bir-block 0 body4 (i-ret (car vs4) #f) #f))
             #f))
 (define mir4 (select-module (bir-module '(test) '() (list code4))))

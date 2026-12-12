@@ -34,6 +34,7 @@
          mir-vreg-free?
          mir-vreg-precolored?
          mir-vreg-has-backup?
+         mir-vreg-scratch?
 
          mir-operand?
          mir-value-operand?
@@ -42,7 +43,10 @@
          mir-instr-vregs
 
          mir-code-param-slots
+         mir-code-instrs
          mir-module-code-map
+         collect-mir-vregs
+         max-vreg-id
          mir-block-term?)
 
 (require racket/list
@@ -73,14 +77,26 @@
 
 (struct mir-param (slot name type) #:transparent)
 
-;; kind       : 'value | 'asm | 'fixed | 'temp
+;; kind       : 'value | 'asm | 'fixed | 'scratch
 ;; class      : 'gpr（保留 'fpr / 'vr）
 ;; type       : type | #f；spill/save 的宽度与符号性
 ;; backup     : m-frame | m-fresh | #f
 ;; fixed      : preg | #f
 ;; spillable? : boolean
+;; bind-key   : 来源 BIR 绑定 key | #f（asm/scratch/fixed 没有绑定）
+;; temp?      : 编译器生成（BIR 临时槽或分配期 scratch）
+;; key        : 确定性字符串，排序/着色/测试用
+;;
+;; kind 就是分配类，不再混用：
+;;   value   = BIR candidate slot（用户变量或临时变量），可 spill，必有 backup
+;;   asm     = asm bind/temp，可 spill，backup 是源槽或 m-fresh
+;;   fixed   = precolored，不可 spill
+;;   scratch = 分配期短命值，没有 backup，不可 spill
+;;
+;; 旧实现在 kind='temp' 里同时表达“BIR 临时变量”和“分配期 scratch”，
+;; 两者恰好一个可 spill、一个不可，混在一起会让 spill 策略和诊断都含糊。
 (struct mir-vreg
-  (id kind class type backup fixed spillable? key)
+  (id kind class type backup fixed spillable? bind-key temp? key)
   #:transparent)
 
 ;; kind  : 'reg | 'frame
@@ -130,6 +146,10 @@
        (not (mir-vreg-fixed v))
        (not (eq? (mir-vreg-kind v) 'fixed))))
 
+;; 分配期 scratch：不可 spill，且不承载语言层变量。
+(define (mir-vreg-scratch? v)
+  (and (mir-vreg? v) (eq? (mir-vreg-kind v) 'scratch)))
+
 (define (mir-vreg-precolored? v)
   (and (mir-vreg? v)
        (or (mir-vreg-fixed v)
@@ -154,6 +174,27 @@
 
 (define (mir-code-param-slots c)
   (for/list ([p (in-list (mir-code-params c))]) (mir-param-slot p)))
+
+;; 函数内全部 vreg（去重）。分配、materialize、ABI 展开都要问“这个函数里
+;; 有哪些 vreg”，统一在这里回答，避免每个 pass 各写一份。
+(define (collect-mir-vregs c)
+  (define h (make-hash))
+  (for ([i (in-list (mir-code-instrs c))])
+    (for ([v (in-list (mir-instr-vregs i))])
+      (hash-set! h v #t)))
+  (hash-keys h))
+
+(define (max-vreg-id c)
+  (for/fold ([m -1]) ([v (in-list (collect-mir-vregs c))])
+    (max m (mir-vreg-id v))))
+
+;; 函数内全部指令（每个 block 的 instrs + term），按布局顺序展平。
+;; 分配/改正/发射前的分析都从这里取指令，避免各文件各写一份 all-instrs。
+(define (mir-code-instrs c)
+  (append*
+   (for/list ([b (in-list (mir-code-blocks c))])
+     (append (mir-block-instrs b)
+             (if (mir-block-term b) (list (mir-block-term b)) '())))))
 
 (define (mir-module-code-map m)
   (for/hash ([c (in-list (mir-module-codes m))])

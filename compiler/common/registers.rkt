@@ -14,6 +14,8 @@
 (provide slot-home-registers
          asm-region-registers
          machine-registers
+         allocation-registers
+         spill-scratch-registers
          asm-spill-scratch-registers
          emitter-scratch-registers
          fixed-role-registers
@@ -34,6 +36,17 @@
 (define machine-registers
   (append slot-home-registers asm-region-registers))
 
+;; spill 物化保留的 scratch：分配器不可用，materialize 在“该指令处空闲”的
+;; 前提下把 spilled 操作数装进这里（RA5）。保留 3 个是因为一条 MIR 最多有 3 个
+;; 值操作数（store 的 base/off/src），它们可能同时被 spill。
+(define spill-scratch-registers
+  '(x5 x6 x7))                          ; t0-t2
+
+;; MIR 分配器真正可用的颜色 = machine-registers - spill scratch。
+;; 这样“spilled 操作数一定有空闲 scratch”由构造保证，而不是靠运气。
+(define allocation-registers
+  (remove* spill-scratch-registers machine-registers))
+
 ;; asm vreg 溢出时可用的额外 scratch。实际 scratch 由 asm 局部 spill plan
 ;; 从“当前指令处空闲的 slot-home/asm-region + 这组寄存器”中动态选择；
 ;; 若某个 region 用 fixed-reg 钉住了其中之一，分配器会避开。
@@ -41,8 +54,9 @@
   '(x29 x30))                           ; t4-t5; t6 留给地址 scratch
 
 ;; backend 在展开 BIR 指令时使用的短生命期 scratch。
+;; 只列 emit 真正会写的寄存器：binop/cmp 的立即数、帧地址、聚合返回。
 (define emitter-scratch-registers
-  '(x5 x6 x7 x10 x28 x29 x30 x31))     ; t0-t6 + a0
+  '(x29 x30 x31))                       ; t4-t6
 
 ;; s7-s11：sfp/seg/slim/lim/ap，固定角色，不参与自动分配。
 (define fixed-role-registers

@@ -18,14 +18,15 @@
 
 (require racket/list)
 
-(struct graph (adj order) #:transparent #:mutable) ; adj : hash vertex -> hash neighbor -> #t
+(struct graph (adj order) #:transparent #:mutable) ; adj : hasheq vertex -> hasheq neighbor -> #t
                                                    ; order : 插入序，仅用于确定性遍历
 
-(define (make-graph) (graph (make-hash) '()))
+;; 顶点是「身份」：图容器用 eq? 哈希（节点/区间对象只在分配器里建一次）。
+(define (make-graph) (graph (make-hasheq) '()))
 
 (define (graph-add-vertex! g v)
   (unless (hash-has-key? (graph-adj g) v)
-    (hash-set! (graph-adj g) v (make-hash))
+    (hash-set! (graph-adj g) v (make-hasheq))
     (set-graph-order! g (append (graph-order g) (list v))))
   g)
 

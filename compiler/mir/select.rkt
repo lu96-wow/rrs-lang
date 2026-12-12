@@ -84,6 +84,7 @@
   (for ([s (in-list (sort (hash-keys candidates) string<? #:key slot-order-key))])
     (define id (fresh-id!))
     (define v (mir-vreg id 'value 'gpr (slot-type s) (m-frame s) #f #t
+                        (slot-key s) (slot-temp? s)
                         (format "v:~a:~a" (slot-off s) (or (slot-name s) ""))))
     (hash-set! slot->vreg s v))
 
@@ -111,7 +112,7 @@
 
   (define (temp-vreg!)
     (define id (fresh-id!))
-    (mir-vreg id 'temp 'gpr #f #f #f #f (format "t:~a" id)))
+    (mir-vreg id 'scratch 'gpr #f #f #f #f #f #t (format "s:~a" id)))
 
   (define (fresh-temp!) (temp-vreg!))
 
@@ -162,6 +163,7 @@
            (define id (fresh-id!))
            (mir-vreg id 'fixed 'gpr (ar-bind-type b) #f
                      (canonical-preg* (ar-fixed-preg fixed)) #f
+                     #f #t
                      (format "a:~a" name))]
           [else
            (define id (fresh-id!))
@@ -170,6 +172,7 @@
                  (m-frame source)
                  (m-fresh id)))
            (mir-vreg id 'asm 'gpr (ar-bind-type b) backup #f #t
+                     #f #t
                      (format "a:~a" name))]))
       (hash-set! bind-map name v))
     (define name->vreg

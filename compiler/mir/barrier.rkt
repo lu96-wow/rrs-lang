@@ -28,7 +28,7 @@
                #:when (and (mir-vreg? k)
                            (not (hash-has-key? defs k))
                            (mir-vreg-has-backup? k)
-                           (not (eq? (mir-vreg-kind k) 'temp))
+                           (not (eq? (mir-vreg-kind k) 'scratch))
                            (not (eq? (mir-vreg-kind k) 'fixed))))
       k))
   (sort vs < #:key mir-vreg-id))
