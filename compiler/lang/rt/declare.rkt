@@ -31,7 +31,8 @@
 (struct rt-fun-decl (form name info body) #:transparent)
 
 (struct rt-declarations
-  (path types structs funs globals decls)
+  (path types structs funs globals decls
+        fun-by-hname global-by-hname type-by-hname)
   #:transparent)
 
 (define (errorf fmt . args) (apply error 'rt-declare fmt args))
@@ -55,6 +56,24 @@
 (define (type-datum s) (stx->datum s))
 
 (define (path-list p) (if (symbol? p) (list p) p))
+
+(define (value-hname key spelling)
+  (make-hname 'value key spelling))
+
+(define (type-hname t spelling)
+  (make-hname 'type (type-labels t) spelling))
+
+(define (resolve-value-hname id)
+  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+  (cond [(eq? b 'ambiguous) (errorf "ambiguous module-level name: ~a" (stx-e id))]
+        [(binding? b) (binding-hname b)]
+        [else #f]))
+
+(define (resolve-type-hname id)
+  (define b (resolve id 0 'type (lambda (_p _s _n) #f)))
+  (cond [(eq? b 'ambiguous) (errorf "ambiguous type name: ~a" (stx-e id))]
+        [(binding? b) (binding-hname b)]
+        [else #f]))
 
 ;; Surface `(lambda-ptr <name> <function>)` is sugar for a typed variable:
 ;;
@@ -129,25 +148,45 @@
        [_ #f])]
     [else #f]))
 
-(define (function-header-name-of-form f)
-  (define h (function-header-of-form f))
-  (and h (stx-e (fun-header-name-id h))))
-
 ;; imports : hash name -> (cons 'variable var-binding) | (cons 'procedure fun-info)
 (define (declare-rt-module path forms
                            #:imports [imports (hash)]
                            #:type-imports [type-imports (hash)])
   (define forms* (normalize-rt-forms forms))
   (define types (make-type-env))
-  (define funs (make-hash))
-  (define globals (make-hash))
+  (define funs (make-hash))                 ; spelling -> fun-info (compat/display)
+  (define globals (make-hash))              ; spelling -> var-binding (compat/display)
+  (define fun-by-hname (make-hash))
+  (define global-by-hname (make-hash))
+  (define type-by-hname (make-hash))
+  (define module-scopes
+    (if (pair? forms*) (stx-scopes (car forms*)) empty-scope-set))
+
+  (define (install-import-binding! name space b)
+    (unless (scope-set-empty? module-scopes)
+      (add-binding! module-scopes space name b 0)))
 
   (for ([(name t) (in-hash type-imports)])
-    (type-env-add! types name t))
+    (type-env-add! types name t)
+    (define h (type-hname t name))
+    (hash-set! type-by-hname h t)
+    (install-import-binding! name 'type (make-binding 'variable t h)))
   (for ([(name entry) (in-hash imports)])
     (case (car entry)
-      [(variable) (hash-set! globals name (cdr entry))]
-      [(procedure) (hash-set! funs name (cdr entry))]
+      [(variable)
+       (define vb (cdr entry))
+       (define h (value-hname (var-binding-key vb) name))
+       (hash-set! globals name vb)
+       (hash-set! global-by-hname h vb)
+       (install-import-binding! name 'value
+                                (make-binding 'variable (var-binding-key vb) h))]
+      [(procedure)
+       (define info (cdr entry))
+       (define h (value-hname (fun-info-key info) name))
+       (hash-set! funs name info)
+       (hash-set! fun-by-hname h info)
+       (install-import-binding! name 'value
+                                (make-binding 'variable (fun-info-key info) h))]
       [else (errorf "bad import entry for ~a" name)]))
 
   ;; Pre-bind all module-level function names/labels before parsing any type.
@@ -155,22 +194,26 @@
   ;; target label, so mutually recursive signatures are finite and source-order
   ;; independent.
   (define header-list-rev '())
-  (define headers (make-hash))
+  (define headers (make-hash))              ; hname -> fun-header
   (for ([f (in-list forms*)])
     (define h (function-header-of-form f))
     (when h
-      (define name (stx-e (fun-header-name-id h)))
-      (when (hash-has-key? headers name)
-        (errorf "duplicate function declaration ~a" name))
-      (when (hash-has-key? globals name)
-        (errorf "duplicate module-level name ~a" name))
-      (when (hash-has-key? funs name)
-        (errorf "duplicate module-level name ~a" name))
-      (set-fun-header-key! h (make-key name))
+      (define name-id (fun-header-name-id h))
+      (define name (stx-e name-id))
+      (define key (make-key name))
+      (define hn (value-hname key name))
+      (set-fun-header-key! h key)
       (set-fun-header-label! h (append (path-list path) (list name)))
-      (hash-set! headers name h)
+      ;; Install the letrec binding now so later forms (and macro-introduced
+      ;; identifiers with the same spelling) resolve to this exact key.
+      (add-binding! (stx-scopes name-id) 'value name
+                    (make-binding 'variable key hn) 0)
+      (hash-set! headers hn h)
       ;; Placeholder: parse-type-expr only uses the target label.
-      (hash-set! funs name (fun-info (fun-header-key h) '() void-type (fun-header-label h)))
+      (define placeholder
+        (fun-info (fun-header-key h) '() void-type (fun-header-label h)))
+      (hash-set! funs name placeholder)
+      (hash-set! fun-by-hname hn placeholder)
       (set! header-list-rev (cons h header-list-rev))))
   (define header-list (reverse header-list-rev))
 
@@ -187,8 +230,10 @@
     (define name (stx-e name-id))
     (define t (type-env-lookup types name))
     (when t
+      (define h (type-hname t name))
+      (hash-set! type-by-hname h t)
       (add-binding! (stx-scopes name-id) 'type name
-                    (binding 'variable t) 0)))
+                    (make-binding 'variable t h) 0)))
 
   ;; 2) resolve function signatures in source order.
   (for ([h (in-list header-list)])
@@ -198,40 +243,42 @@
         (match (formal-els f)
           [(list t v)
            (unless (identifier? v) (errorf "formal name must be an identifier: ~a" (stx->datum v)))
-           (list (parse-type-expr types (type-datum t) #:funs funs)
+           (list (parse-type-expr types t #:funs funs
+                                     #:type-by-hname type-by-hname
+                                     #:fun-by-hname fun-by-hname)
                  (make-key (stx-e v))
                  (stx-e v))]
           [_ (errorf "bad formal: ~a" (stx->datum f))])))
     (define info (fun-info (fun-header-key h) fmls
-                           (parse-type-expr types (type-datum (fun-header-ret h)) #:funs funs)
+                           (parse-type-expr types (fun-header-ret h) #:funs funs
+                                 #:type-by-hname type-by-hname
+                                 #:fun-by-hname fun-by-hname)
                            (fun-header-label h)))
-    (hash-set! funs name info))
+    (define hn (value-hname (fun-header-key h) name))
+    (hash-set! funs name info)
+    (hash-set! fun-by-hname hn info))
 
   ;; 3) value declarations in source order.  Function bodies are emitted with
   ;; their pre-resolved signature; variables use the now-complete function table.
   (define decls-rev '())
-  (define (check-value-duplicate! name)
-    (when (or (hash-has-key? globals name)
-              (hash-has-key? funs name)
-              (type-env-has? types name))
-      (errorf "duplicate module-level name ~a" name)))
-  (define (bind-value! name-id key)
-    (add-binding! (stx-scopes name-id) 'value (stx-e name-id)
-                  (binding 'variable key) 0))
   (define (declare-var! form name-id type-syn init-syn)
     (define name (stx-e name-id))
-    (define t (parse-type-expr types (type-datum type-syn) #:funs funs))
-    (check-value-duplicate! name)
-    (define b (var-binding (make-key name) t))
+    (define t (parse-type-expr types type-syn #:funs funs
+                              #:type-by-hname type-by-hname
+                              #:fun-by-hname fun-by-hname))
+    (define key (make-key name))
+    (define hn (value-hname key name))
+    (define b (var-binding key t))
+    (add-binding! (stx-scopes name-id) 'value name
+                  (make-binding 'variable key hn) 0)
     (hash-set! globals name b)
-    (bind-value! name-id (var-binding-key b))
+    (hash-set! global-by-hname hn b)
     (set! decls-rev (cons (rt-var-decl form name b init-syn) decls-rev)))
   (define (declare-fun! form h)
     (define name (stx-e (fun-header-name-id h)))
-    (when (type-env-has? types name)
-      (errorf "duplicate module-level name ~a" name))
-    (define info (hash-ref funs name))
-    (bind-value! (fun-header-name-id h) (fun-info-key info))
+    (define hn (value-hname (fun-header-key h) name))
+    (define info (hash-ref fun-by-hname hn))
+    ;; Function names were installed during pre-binding (letrec).
     (set! decls-rev (cons (rt-fun-decl form name info (fun-header-body h)) decls-rev)))
 
   ;; Normalize the surface `define` form.  Core define-var / define-fun are
@@ -249,10 +296,12 @@
           (cond
             ;; variable: (define (τ name) [init])
             [(and te (= 2 (length te)) (identifier? (cadr te)))
-             (define tname (type-datum (car te)))
+             (define tname (car te))
              (define ok?
                (with-handlers ([exn:fail? (lambda (_) #f)])
-                 (parse-type-expr types tname #:funs funs) #t))
+                 (parse-type-expr types tname #:funs funs
+                                  #:type-by-hname type-by-hname
+                                  #:fun-by-hname fun-by-hname) #t))
              (if ok?
                  (declare-var! form (cadr te) (car te) (and (pair? rest) (car rest)))
                  (errorf "define: ~a is not a declared type name: ~a"
@@ -261,10 +310,11 @@
       [_ (errorf "bad define: ~a" (stx->datum form))]))
 
   (for ([f (in-list forms*)])
-    (define name (function-header-name-of-form f))
+    (define h (function-header-of-form f))
+    (define hn (and h (resolve-value-hname (fun-header-name-id h))))
     (cond
-      [(and name (hash-ref headers name #f))
-       (declare-fun! f (hash-ref headers name))]
+      [(and h hn (hash-ref headers hn #f))
+       (declare-fun! f (hash-ref headers hn))]
       [else
        (case (head-name f)
          [(struct layout-struct) (void)]
@@ -280,7 +330,8 @@
          [else
           (errorf "v1 consumer: unsupported module-level form: ~a" (stx->datum f))])]))
 
-  (rt-declarations path types structs funs globals (reverse decls-rev)))
+  (rt-declarations path types structs funs globals (reverse decls-rev)
+                   fun-by-hname global-by-hname type-by-hname))
 
 ;; ---------------------------------------------------------------------------
 ;; type declarations and layout (adapted from the historical rt scope pass)
@@ -406,30 +457,69 @@
   (when (> end size)
     (errorf "layout-struct ~a: fields need ~a bytes > declared size ~a" name end size)))
 
-(define (parse-type-expr types form #:funs [funs (hash)])
+(define (type-parts form)
+  (if (stx? form)
+      (let ([xs (syntax-list-elements form)])
+        (and xs (cons (stx-e (car xs)) (cdr xs))))
+      (and (pair? form) form)))
+
+(define (type-name-id? x) (or (identifier? x) (symbol? x)))
+(define (type-name-of x) (if (identifier? x) (stx-e x) x))
+
+(define (lookup-type-name types id #:type-by-hname [type-by-hname #f])
+  (define name (type-name-of id))
+  (define bound-t
+    (and type-by-hname
+         (identifier? id)
+         (let ([b (resolve id 0 'type (lambda (_p _s _n) #f))])
+           (cond [(eq? b 'ambiguous)
+                  (errorf "ambiguous type name: ~a" name)]
+                 [(binding? b)
+                  (hash-ref type-by-hname (binding-hname b) #f)]
+                 [else #f]))))
+  (or bound-t
+      (type-env-lookup types name)
+      (errorf "unknown type: ~a" name)))
+
+(define (parse-type-expr types form
+                         #:funs [funs (hash)]
+                         #:type-by-hname [type-by-hname #f]
+                         #:fun-by-hname [fun-by-hname #f])
+  (define p (type-parts form))
   (cond
-    [(symbol? form)
-     (or (type-env-lookup types form) (errorf "unknown type: ~a" form))]
-    [(and (pair? form) (eq? (car form) 'struct))
-     (match form
-       [(list 'struct name)
-        (or (type-env-lookup types name) (errorf "unknown struct type: ~a" name))]
-       [_ (errorf "bad struct type: ~a" form)])]
-    [(and (pair? form) (eq? (car form) 'array))
-     (match form
-       [(list 'array elem n)
-        (unless (exact-nonnegative-integer? n)
-          (errorf "array length must be a literal nonnegative integer: ~a" n))
-        (make-array-type (parse-type-expr types elem #:funs funs) n)]
-       [_ (errorf "bad array type: ~a" form)])]
-    [(and (pair? form) (eq? (car form) 'lambda-ptr))
-     (match form
-       [(list 'lambda-ptr fname)
-        (unless (symbol? fname)
-          (errorf "lambda-ptr target must be a function name: ~a" form))
-        (define info (hash-ref funs fname #f))
-        (unless info
-          (errorf "lambda-ptr target is not a function: ~a" fname))
-        (lambda-ptr-type (fun-info-label info))]
-       [_ (errorf "bad lambda-ptr type: ~a" form)])]
-    [else (errorf "bad type expression: ~a" form)]))
+    [(type-name-id? form)
+     (lookup-type-name types form #:type-by-hname type-by-hname)]
+    [(and p (eq? (car p) 'struct))
+     (match p
+       [(list _ name)
+        (lookup-type-name types name #:type-by-hname type-by-hname)]
+       [_ (errorf "bad struct type: ~a" (stx->datum form))])]
+    [(and p (eq? (car p) 'array))
+     (match p
+       [(list _ elem n)
+        (define n* (if (stx? n) (stx-e n) n))
+        (unless (exact-nonnegative-integer? n*)
+          (errorf "array length must be a literal nonnegative integer: ~a" n*))
+        (make-array-type
+         (parse-type-expr types elem #:funs funs
+                          #:type-by-hname type-by-hname
+                          #:fun-by-hname fun-by-hname)
+         n*)]
+       [_ (errorf "bad array type: ~a" (stx->datum form))])]
+    [(and p (eq? (car p) 'lambda-ptr))
+     (match p
+       [(list _ fname)
+        (unless (type-name-id? fname)
+          (errorf "lambda-ptr target must be a function name: ~a" (stx->datum form)))
+        (define name (type-name-of fname))
+        (define info
+          (and fun-by-hname (identifier? fname)
+               (let ([b (resolve fname 0 'value (lambda (_p _s _n) #f))])
+                 (and (binding? b)
+                      (hash-ref fun-by-hname (binding-hname b) #f)))))
+        (define info* (or info (hash-ref funs name #f)))
+        (unless info*
+          (errorf "lambda-ptr target is not a function: ~a" name))
+        (lambda-ptr-type (fun-info-label info*))]
+       [_ (errorf "bad lambda-ptr type: ~a" (stx->datum form))])]
+    [else (errorf "bad type expression: ~a" (stx->datum form))]))

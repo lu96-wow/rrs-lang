@@ -152,7 +152,9 @@
           (define annotated
             (annotate-rt-body stream
                               (rt-declarations-types decls)
-                              #:funs (rt-declarations-funs decls)))
+                              #:funs (rt-declarations-funs decls)
+                              #:type-by-hname (rt-declarations-type-by-hname decls)
+                              #:fun-by-hname (rt-declarations-fun-by-hname decls)))
           (define-values (value-exports type-exports)
             (resolve-rt-provides decls
                                  (module-interface-provides old-iface)
@@ -166,21 +168,37 @@
                                    (module-interface-protocol old-iface)
                                    #:value-exports value-exports
                                    #:type-exports type-exports))
-          (define imported-globals
-            (for/hash ([(name payload) (in-hash imported-values)]
-                       #:when (eq? (car payload) 'variable))
-              (values (var-binding-key (cdr payload))
-                      (var-binding-type (cdr payload)))))
+          ;; Program-wide hygienic environment.  Macro-introduced free
+          ;; identifiers may resolve to a provider's private binding; that
+          ;; binding's hname must be usable from this module's parse/typecheck.
+          (define program-fun-by-hname (make-hash))
+          (define program-global-by-hname (make-hash))
+          (define program-type-by-hname (make-hash))
+          (define (collect-decls! d)
+            (for ([(hn info) (in-hash (rt-declarations-fun-by-hname d))])
+              (hash-set! program-fun-by-hname hn info))
+            (for ([(hn b) (in-hash (rt-declarations-global-by-hname d))])
+              (hash-set! program-global-by-hname hn b))
+            (for ([(hn t) (in-hash (rt-declarations-type-by-hname d))])
+              (hash-set! program-type-by-hname hn t)))
+          (for ([(p d) (in-hash declarations)]) (collect-decls! d))
+          (collect-decls! decls)
           (define parsed
             (parse-rt-module path decls annotated
-                             #:exports (module-interface-value-exports new-iface)))
+                             #:exports (module-interface-value-exports new-iface)
+                             #:fun-by-hname program-fun-by-hname
+                             #:global-by-hname program-global-by-hname
+                             #:type-by-hname program-type-by-hname))
           (define all-funs
-            (for/hash ([(name info) (in-hash (rt-declarations-funs decls))])
-              (values (fun-info-key info) info)))
+            (for/hash ([(hn info) (in-hash program-fun-by-hname)])
+              (values (hname-id hn) info)))
+          (define program-globals
+            (for/hash ([(hn b) (in-hash program-global-by-hname)])
+              (values (hname-id hn) (var-binding-type b))))
           (define typechecked-module
             (typecheck-module parsed
                               #:funs all-funs
-                              #:globals imported-globals))
+                              #:globals program-globals))
           ;; Constant-fold pure expressions (including cond tests) before the
           ;; CFG checks, so a compile-time-selected cond branch also removes
           ;; that branch's dead-block obligations.
@@ -204,22 +222,32 @@
 
   ;; Protocol target checks need declarations, so they run after analysis.
   (define rt-entry-count (box 0))
-  (define (local-value-names decls)
-    (for/hash ([d (in-list (rt-declarations-decls decls))])
-      (values (cond [(rt-var-decl? d) (rt-var-decl-name d)]
-                    [(rt-fun-decl? d) (rt-fun-decl-name d)]
-                    [else (error 'modules "bad declaration")])
-              #t)))
-  (define (local-funs decls)
-    (for/hash ([d (in-list (rt-declarations-decls decls))]
-               #:when (rt-fun-decl? d))
-      (values (rt-fun-decl-name d) (rt-fun-decl-info d))))
+
+  (define (protocol-id x form)
+    (cond
+      [(identifier? x) x]
+      [else
+       (define els (syntax-list-elements x))
+       (cond
+         [(and els (memq (stx-e (car els)) '(value type macro))
+               (identifier? (cadr els)))
+          (cadr els)]
+         [else (error 'modules "bad protocol identifier: ~a" (stx->datum form))])]))
+
+  (define (protocol-value-hname id form)
+    (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+    (cond
+      [(eq? b 'ambiguous)
+       (error 'modules "ambiguous protocol target: ~a" (stx->datum form))]
+      [(binding? b) (binding-hname b)]
+      [else
+       (error 'modules "protocol target is unbound: ~a" (stx->datum form))]))
   (define (check-protocol! path)
     (define expansion (hash-ref (program-expansion-expansions pe) path))
     (define decls (hash-ref declarations path #f))
     (when decls
-      (define values (local-value-names decls))
-      (define funs (local-funs decls))
+      (define fun-by-hname (rt-declarations-fun-by-hname decls))
+      (define global-by-hname (rt-declarations-global-by-hname decls))
       (for ([item (in-list (module-expansion-protocol expansion))])
         (match-define (list kind form) item)
         (define e (syntax-list-elements form))
@@ -227,26 +255,27 @@
           [(layout-bind override-layout-bind)
            (match e
              [(list _ id sym)
-              (define name
-                (cond [(symbol? (stx->datum id)) (stx->datum id)]
-                      [(and (pair? (stx->datum id))
-                            (memq (car (stx->datum id)) '(value type macro)))
-                       (cadr (stx->datum id))]
-                      [else (error 'modules "bad layout-bind target: ~a" (stx->datum form))]))
-              (unless (hash-has-key? values name)
-                (error 'modules "layout-bind target ~a is not a value defined in this module" name))
-              (unless (symbol? (stx->datum sym))
+              (define id* (protocol-id id form))
+              (define hn (protocol-value-hname id* form))
+              (unless (or (hash-has-key? fun-by-hname hn)
+                          (hash-has-key? global-by-hname hn))
+                (error 'modules "layout-bind target ~a is not a value defined in this module"
+                       (stx-e id*)))
+              (unless (symbol? (stx-e sym))
                 (error 'modules "layout-bind symbol must be a symbol: ~a" (stx->datum form)))]
              [_ (error 'modules "bad layout-bind: ~a" (stx->datum form))])]
           [(bind-rt-entry override-bind-rt-entry)
            (match e
              [(list _ id)
-              (define name (stx->datum id))
-              (define info (hash-ref funs name #f))
+              (define id* (protocol-id id form))
+              (define hn (protocol-value-hname id* form))
+              (define info (hash-ref fun-by-hname hn #f))
               (unless info
-                (error 'modules "bind-rt-entry ~a: must name a define-fun in this module" name))
+                (error 'modules "bind-rt-entry ~a: must name a define-fun in this module"
+                       (stx-e id*)))
               (unless (null? (fun-info-formals info))
-                (error 'modules "bind-rt-entry ~a: entry function must take no parameters" name))
+                (error 'modules "bind-rt-entry ~a: entry function must take no parameters"
+                       (stx-e id*)))
               (set-box! rt-entry-count (add1 (unbox rt-entry-count)))]
              [_ (error 'modules "bad bind-rt-entry: ~a" (stx->datum form))])]
           [else (void)]))))

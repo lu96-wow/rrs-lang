@@ -22,8 +22,6 @@
 
 (define (els s) (syntax-list-elements s))
 
-(define (type-datum s) (stx->datum s))
-
 (define (head-name s)
   (define e (els s))
   (and e (identifier? (car e)) (stx-e (car e))))
@@ -38,7 +36,9 @@
     [(current-src) (derived-source (current-src))]
     [else #f]))
 
-(struct ctx (funs globals types) #:transparent)
+(struct ctx (funs globals types
+             fun-by-hname global-by-hname type-by-hname)
+  #:transparent)
 
 (define (formal-shape? f)
   (match (els f)
@@ -48,21 +48,53 @@
 (define (resolve-var! id c)
   (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
   (cond
+    [(eq? b 'ambiguous)
+     (errorf "ambiguous variable: ~a" (stx-e id))]
     [(and (binding? b) (var-binding? (binding-payload b)))
      (binding-payload b)]
+    [(binding? b)
+     (or (hash-ref (ctx-global-by-hname c) (binding-hname b) #f)
+         (errorf "unbound variable binding: ~a" (stx-e id)))]
     [else
-     (define name (stx-e id))
-     (or (hash-ref (ctx-globals c) name #f)
-         (errorf "unbound variable: ~a" name))]))
+     (errorf "unbound variable: ~a" (stx-e id))]))
 
-(define (lookup-fun head c)
-  (hash-ref (ctx-funs c) head #f))
+;; Function heads are identifiers too.  Resolve them through the same scope
+;; tables as variables; never fall back to the spelling.
+(define (lookup-fun id c)
+  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+  (cond
+    [(eq? b 'ambiguous)
+     (errorf "ambiguous function: ~a" (stx-e id))]
+    [(binding? b)
+     (hash-ref (ctx-fun-by-hname c) (binding-hname b) #f)]
+    [else #f]))
+
+(define (parse-type* form c)
+  (parse-type-expr (ctx-types c) form
+                   #:funs (ctx-funs c)
+                   #:type-by-hname (ctx-type-by-hname c)
+                   #:fun-by-hname (ctx-fun-by-hname c)))
+
+(define (merge-hash* a b)
+  (define out (make-hash))
+  (for ([(k v) (in-hash a)]) (hash-set! out k v))
+  (when b (for ([(k v) (in-hash b)]) (hash-set! out k v)))
+  out)
 
 (define (parse-rt-module path decls annotated-forms
-                          #:exports [exports (hash)])
+                          #:exports [exports (hash)]
+                          #:fun-by-hname [extra-fun-by-hname #f]
+                          #:global-by-hname [extra-global-by-hname #f]
+                          #:type-by-hname [extra-type-by-hname #f])
   (define c (ctx (rt-declarations-funs decls)
                  (rt-declarations-globals decls)
-                 (rt-declarations-types decls)))
+                 (rt-declarations-types decls)
+                 (merge-hash* (rt-declarations-fun-by-hname decls)
+                              extra-fun-by-hname)
+                 (merge-hash* (rt-declarations-global-by-hname decls)
+                              extra-global-by-hname)
+                 (merge-hash* (rt-declarations-type-by-hname decls)
+                              extra-type-by-hname)))
   (define defs
     (for/list ([f (in-list annotated-forms)])
       ;; 顶层 form 也作为来源上下文，宏生成的无 srcloc 子节点可以继承。
@@ -124,7 +156,7 @@
   (define e (els form))
   (match e
     [(list _ name formals _ret body ...)
-     (define info (or (lookup-fun (stx-e name) c)
+     (define info (or (lookup-fun name c)
                       (errorf "missing function declaration for ~a" (stx-e name))))
      (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
                       (fun-info-ret info)
@@ -140,7 +172,7 @@
        [(identifier? target)
         (match rest
           [(list lam)
-           (define info (or (lookup-fun (stx-e target) c)
+           (define info (or (lookup-fun target c)
                             (errorf "missing function declaration for ~a" (stx-e target))))
            (define le (els lam))
            (define body (cdddr le))
@@ -154,7 +186,7 @@
         (cond
           [(and te (identifier? (car te)) (andmap formal-shape? (cdr te)) (pair? rest))
            (define name (stx-e (car te)))
-           (define info (or (lookup-fun name c)
+           (define info (or (lookup-fun (car te) c)
                             (errorf "missing function declaration for ~a" name)))
            (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
                             (fun-info-ret info)
@@ -162,8 +194,7 @@
                             (src-of form))]
           [(and te (= 2 (length te)) (identifier? (cadr te)))
            (define name (stx-e (cadr te)))
-           (define b (or (hash-ref (ctx-globals c) name #f)
-                         (errorf "missing variable declaration for ~a" name)))
+           (define b (resolve-var! (cadr te) c))
            (define init* (and (pair? rest) (parse-expr (car rest) c)))
            (define-var-expr (var-binding-type b) (var-binding-key b) init* (src-of form))]
           [else (errorf "unsupported define: ~a" (stx->datum form))])])]
@@ -237,8 +268,8 @@
     [(lambda-ptr)
      (match e
        [(list _ f)
-        (define name (stx->datum f))
-        (define info (hash-ref (ctx-funs c) name #f))
+        (define name (stx-e f))
+        (define info (lookup-fun f c))
         (unless info (errorf "lambda-ptr expects a function name: ~a" name))
         (lambda-ptr-expr
          (lambda-ptr-type (fun-info-label info))
@@ -263,7 +294,7 @@
     [(field-ref field-addr)
      (match e
        [(list _ base tname fld)
-        (define bt (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
+        (define bt (parse-type* tname c))
         (unless (type-struct? bt) (errorf "~a needs a struct type: ~a" head (stx->datum tname)))
         (unless (struct-field bt (stx->datum fld))
           (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
@@ -273,7 +304,7 @@
     [(index-ref index-addr)
      (match e
        [(list _ base tname idx)
-        (define bt (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
+        (define bt (parse-type* tname c))
         (unless (type-array? bt) (errorf "~a needs an array type: ~a" head (stx->datum tname)))
         (index-ref-expr #f (parse-expr base c) bt (parse-expr idx c)
                         (eq? head 'index-addr) (src-of s))]
@@ -281,12 +312,12 @@
     [(sizeof alignof)
      (match e
        [(list _ tname)
-        (prim-app-expr #f head (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))) (src-of s))]
+        (prim-app-expr #f head (list (parse-type* tname c)) (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(offsetof)
      (match e
        [(list _ tname fld)
-        (define bt (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
+        (define bt (parse-type* tname c))
         (unless (type-struct? bt) (errorf "offsetof needs a struct type: ~a" (stx->datum tname)))
         (unless (struct-field bt (stx->datum fld))
           (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
@@ -295,7 +326,7 @@
     [(array-bytes)
      (match e
        [(list _ tname)
-        (prim-app-expr #f 'array-bytes (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))) (src-of s))]
+        (prim-app-expr #f 'array-bytes (list (parse-type* tname c)) (src-of s))]
        [_ (errorf "bad array-bytes: ~a" (stx->datum s))])]
     [(layout-addr layout-end layout-size layout-align)
      (match e
@@ -308,12 +339,12 @@
      (match e
        [(list _ tname p off)
         (prim-app-expr #f 'load
-                       (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))
+                       (list (parse-type* tname c)
                              (parse-expr p c) (parse-expr off c))
                        (src-of s))]
        [(list _ tname p off v)
         (prim-app-expr #f 'store
-                       (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))
+                       (list (parse-type* tname c)
                              (parse-expr p c) (parse-expr off c) (parse-expr v c))
                        (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
@@ -321,7 +352,7 @@
      (match e
        [(list _ tname x)
         (prim-app-expr #f head
-                       (list (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c))
+                       (list (parse-type* tname c)
                              (parse-expr x c))
                        (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
@@ -330,7 +361,7 @@
        [(list _ x tname)
         (prim-app-expr #f head
                        (list (parse-expr x c)
-                             (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))
+                             (parse-type* tname c))
                        (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(asm) (parse-asm s c)]
@@ -338,8 +369,8 @@
     [(define-fun define lambda) (errorf "definition/lambda not allowed here: ~a" (stx->datum s))]
     [else
      (cond
-       [(lookup-fun head c)
-        (define info (lookup-fun head c))
+       [(and (identifier? (car e)) (lookup-fun (car e) c))
+        (define info (lookup-fun (car e) c))
         (call-expr #f (fun-info-key info)
                    (for/list ([a (in-list (cdr e))]) (parse-expr a c))
                    (src-of s))]
@@ -389,7 +420,7 @@
              (match te
                [(list tname)
                 (asm-bind-spec (stx->datum v) 'temp #f
-                               (parse-type-expr (ctx-types c) (type-datum tname) #:funs (ctx-funs c)))]
+                               (parse-type* tname c))]
                [_ (errorf "bad asm temp type: ~a" (stx->datum tform))])]
             [_ (errorf "bad asm temp bind: ~a" (stx->datum entry))])]
          [else

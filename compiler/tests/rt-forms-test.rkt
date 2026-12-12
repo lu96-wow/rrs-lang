@@ -24,12 +24,17 @@
 (define pa (analyze-program (expand-rt-program (read-syntax-string src))))
 (define checked (hash-ref (program-analysis-checked pa) 'm))
 (define bm (verify-module (lower-module checked)))
-(define allocated (assign-slot-registers bm))
-(define native (lower-asm-regions allocated
-                               #:effects vasm-instr-effects
-                               #:native vasm-instr->native
-                               #:physical-register? vasm-physical-register?
-                               #:normalize-preg normalize-physical-register))
+(define asm-prep
+  (prepare-asm-regions bm
+                       #:effects vasm-instr-effects
+                       #:physical-register? vasm-physical-register?
+                       #:normalize-preg normalize-physical-register))
+(define allocated (assign-slot-registers bm #:asm asm-prep))
+(define native (finish-asm-regions allocated asm-prep
+                                   #:native vasm-instr->native
+                                   #:spill-load asm-spill-load
+                                   #:spill-store asm-spill-store
+                                   #:normalize-preg normalize-physical-register))
 (for-each bir-check! (bir-module-codes native))
 
 (check-equal? (length (bir-module-codes native)) 3)

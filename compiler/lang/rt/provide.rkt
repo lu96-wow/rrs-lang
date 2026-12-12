@@ -2,20 +2,45 @@
 (require "../../types/api.rkt")
 
 ;; Resolve rt `provide` specs into value/type export tables for module-interface.
+;;
+;; Export names are deliberately textual.  Local lookup, however, resolves the
+;; provided identifier through its scopes to an hname first, so a macro-
+;; introduced definition with the same spelling is not accidentally exported.
 
 (provide resolve-rt-provides)
 
 (require racket/list
          racket/match
          "../../common/api.rkt"
+         "../../frontend/api.rkt"
          "../../frontend/modules/api.rkt"
          "declare.rkt")
 
+(define (spec-symbol s)
+  (cond [(identifier? s) (stx-e s)]
+        [(symbol? s) s]
+        [else #f]))
+
 (define (name-spec-name n)
+  (or (spec-symbol n)
+      (cond
+        [(and (pair? n) (memq (car n) '(value type macro))) (cadr n)]
+        [else (error 'rt-provide "bad name-spec: ~a" n)])))
+
+(define (spec-elements s)
+  (and (stx? s) (syntax-list-elements s)))
+
+(define (specs-of-provide form)
+  (define els (spec-elements form))
   (cond
-    [(symbol? n) n]
-    [(and (pair? n) (memq (car n) '(value type macro))) (cadr n)]
-    [else (error 'rt-provide "bad name-spec: ~a" n)]))
+    [(and els (eq? (stx-e (car els)) 'provide)) (cdr els)]
+    [(and els (eq? (stx-e (car els)) 'override))
+     (define inner (cadr els))
+     (specs-of-provide inner)]
+    [else '()]))
+
+(define (provide-specs provides)
+  (append* (for/list ([f (in-list provides)]) (specs-of-provide f))))
 
 (define (resolve-rt-provides decls provides
                              #:imported-values [imported-values (hash)]
@@ -23,15 +48,51 @@
   (define funs (rt-declarations-funs decls))
   (define globals (rt-declarations-globals decls))
   (define types (rt-declarations-types decls))
+  (define fun-by-hname (rt-declarations-fun-by-hname decls))
+  (define global-by-hname (rt-declarations-global-by-hname decls))
+  (define type-by-hname (rt-declarations-type-by-hname decls))
 
-  (define (value-payload name)
+  (define (resolve-value-id id)
     (cond
-      [(hash-ref funs name #f) (cons 'procedure (hash-ref funs name))]
-      [(hash-ref globals name #f) (cons 'variable (hash-ref globals name))]
-      [else #f]))
+      [(identifier? id)
+       (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+       (cond
+         [(eq? b 'ambiguous)
+          (error 'rt-provide "ambiguous provided value: ~a" (stx-e id))]
+         [(binding? b)
+          (define hn (binding-hname b))
+          (cond
+            [(hash-ref fun-by-hname hn #f) => (lambda (info) (cons 'procedure info))]
+            [(hash-ref global-by-hname hn #f) => (lambda (b) (cons 'variable b))]
+            [else #f])]
+         [else #f])]
+      [else
+       (cond
+         [(hash-ref funs id #f) => (lambda (info) (cons 'procedure info))]
+         [(hash-ref globals id #f) => (lambda (b) (cons 'variable b))]
+         [else #f])]))
 
-  (define (type-payload name)
-    (type-env-lookup types name))
+  (define (resolve-type-id id)
+    (cond
+      [(identifier? id)
+       (define b (resolve id 0 'type (lambda (_p _s _n) #f)))
+       (cond
+         [(eq? b 'ambiguous)
+          (error 'rt-provide "ambiguous provided type: ~a" (stx-e id))]
+         [(binding? b) (hash-ref type-by-hname (binding-hname b) #f)]
+         [else #f])]
+      [else (type-env-lookup types id)]))
+
+  (define (lookup-space id space)
+    (define name (or (spec-symbol id) (name-spec-name id)))
+    (case space
+      [(value)
+       (define v (resolve-value-id id))
+       (if v (list (list 'value name v)) '())]
+      [(type)
+       (define t (resolve-type-id id))
+       (if t (list (list 'type name t)) '())]
+      [else '()]))
 
   (define (all-defined)
     (append
@@ -50,30 +111,24 @@
            (list 'type (last ls) t)
            '()))))
 
-  (define (lookup name)
-    (append
-     (let ([v (value-payload name)]) (if v (list (list 'value name v)) '()))
-     (let ([t (type-payload name)]) (if t (list (list 'type name t)) '()))))
+  (define (lookup id)
+    (append (lookup-space id 'value) (lookup-space id 'type)))
 
   (define (materialize spec)
     (cond
-      [(symbol? spec) (lookup spec)]
-      [(pair? spec)
-       (case (car spec)
+      [(or (identifier? spec) (symbol? spec)) (lookup spec)]
+      [(pair? (stx-e spec))
+       (define els (spec-elements spec))
+       (define head (and els (stx-e (car els))))
+       (case head
          [(value)
-          (match spec
-            [(list 'value id)
-             (define name (name-spec-name id))
-             (define v (value-payload name))
-             (if v (list (list 'value name v)) '())]
-            [_ (error 'rt-provide "bad value provide: ~a" spec)])]
+          (match els
+            [(list _ id) (lookup-space id 'value)]
+            [_ (error 'rt-provide "bad value provide: ~a" (stx->datum spec))])]
          [(type)
-          (match spec
-            [(list 'type id)
-             (define name (name-spec-name id))
-             (define t (type-payload name))
-             (if t (list (list 'type name t)) '())]
-            [_ (error 'rt-provide "bad type provide: ~a" spec)])]
+          (match els
+            [(list _ id) (lookup-space id 'type)]
+            [_ (error 'rt-provide "bad type provide: ~a" (stx->datum spec))])]
          [(macro) '()]
          [(all-defined-out) (all-defined)]
          [(all-from-out)
@@ -84,37 +139,38 @@
              (list 'type n t)))]
          [(rename-out)
           (append*
-           (for/list ([pr (in-list (cdr spec))])
-             (match pr
+           (for/list ([pr (in-list (cdr els))])
+             (define pe (spec-elements pr))
+             (match pe
                [(list old new)
-                (define old-name (name-spec-name old))
-                (define new-name (name-spec-name new))
-                (for/list ([e (in-list (lookup old-name))])
+                (define old-name (spec-symbol old))
+                (define new-name (or (spec-symbol new) (name-spec-name new)))
+                (for/list ([e (in-list (lookup old))])
                   (list (car e) new-name (caddr e)))]
-               [_ (error 'rt-provide "bad rename-out pair: ~a" pr)])))]
+               [_ (error 'rt-provide "bad rename-out pair: ~a" (stx->datum pr))])))]
          [(prefix-out)
-          (match spec
-            [(list 'prefix-out prefix sub ...)
-             (define p (name-spec-name prefix))
+          (match els
+            [(list _ prefix sub ...)
+             (define p (or (spec-symbol prefix) (name-spec-name prefix)))
              (for/list ([e (in-list (append* (map materialize sub)))])
                (list (car e)
                      (string->symbol (format "~a~a" p (cadr e)))
                      (caddr e)))]
-            [_ (error 'rt-provide "bad prefix-out: ~a" spec)])]
+            [_ (error 'rt-provide "bad prefix-out: ~a" (stx->datum spec))])]
          [(except-out)
-          (match spec
-            [(list 'except-out sub names ...)
-             (define drop (map name-spec-name names))
+          (match els
+            [(list _ sub names ...)
+             (define drop (map (lambda (n) (or (spec-symbol n) (name-spec-name n))) names))
              (for/list ([e (in-list (materialize sub))]
                         #:unless (memq (cadr e) drop))
                e)]
-            [_ (error 'rt-provide "bad except-out: ~a" spec)])]
-         [else (error 'rt-provide "bad provide spec: ~a" spec)])]
-      [else (error 'rt-provide "bad provide spec: ~a" spec)]))
+            [_ (error 'rt-provide "bad except-out: ~a" (stx->datum spec))])]
+         [else (error 'rt-provide "bad provide spec: ~a" (stx->datum spec))])]
+      [else (error 'rt-provide "bad provide spec: ~a" (stx->datum spec))]))
 
   (define value-out (make-hash))
   (define type-out (make-hash))
-  (for ([e (in-list (append* (map materialize (provide-form-datums provides))))])
+  (for ([e (in-list (append* (map materialize (provide-specs provides))))])
     (define space (car e))
     (define name (cadr e))
     (define payload (caddr e))

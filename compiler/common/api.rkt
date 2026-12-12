@@ -9,6 +9,7 @@
 (provide (all-from-out "syntax.rkt")
          (all-from-out "source.rkt")
          (all-from-out "scope.rkt")
+         (all-from-out "hname.rkt")
          (all-from-out "module-form.rkt")
          (all-from-out "key.rkt")
          (all-from-out "hash.rkt")
@@ -18,6 +19,7 @@
 (require "syntax.rkt"
          "source.rkt"
          "scope.rkt"
+         "hname.rkt"
          "module-form.rkt"
          "key.rkt"
          "hash.rkt"

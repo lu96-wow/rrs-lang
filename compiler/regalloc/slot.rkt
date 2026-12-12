@@ -42,30 +42,20 @@
          "../liveness/api.rkt"
          "../core/bir-cfg.rkt"
          "../asm-region/prepare.rkt"
-         "../asm-region/region-model.rkt")
+         "../asm-region/events.rkt"
+         "../asm-region/region-model.rkt"
+         "node.rkt"
+         "asm-nodes.rkt")
 
 ;; 寄存器分区的单一来源在 common/registers.rkt。
 ;;
 ;; 统一分配时使用 asm-region-registers ∪ slot-home-registers：
 ;;   - slot range 只允许 slot-home-registers（通过 per-vertex forbidden 实现）；
 ;;   - asm vreg 优先用 asm-region-registers，其次才用当前点空闲的 slot home。
-(define slot-registers slot-home-registers)
-(define allocatable-registers
-  (remove-duplicates (append asm-region-registers slot-registers)))
-(define slot-only-forbidden
-  (for/hash ([c (in-list allocatable-registers)]
-             #:unless (memq c slot-registers))
-    (values c #t)))
-
 (unless (and (register-sets-disjoint? slot-registers emitter-scratch-registers)
              (register-sets-disjoint? slot-registers fixed-role-registers)
              (register-sets-disjoint? asm-region-registers fixed-role-registers))
   (error 'bir-slot-regs "slot/asm register sets overlap fixed-role registers"))
-
-;; 一个槽的 live interval 段 = 一个着色单位。
-(struct reg-range (slot start end) #:transparent)
-;; 一个 asm vreg = 一个着色单位；ranges 是该 vreg 在 region 内的 live 段。
-(struct asm-node (vreg ranges) #:transparent)
 
 (define (assign-slot-registers m #:asm [asm-prep #f])
   (struct-copy bir-module m
@@ -83,9 +73,11 @@
     [else
      ;; machine 视图：确定顺序 + CFG liveness + live intervals。
      ;; 传入 asm checked 信息时，i-asm 内部 raw 指令也展开成 machine 事件。
-     (define m (linearize-code c
-                               #:asm-checked
-                               (and asm-prep (asm-preparation-checked asm-prep))))
+     (define checked (and asm-prep (asm-preparation-checked asm-prep)))
+     (define (extra-events i)
+       (define cr (and checked (i-asm? i) (hash-ref checked i #f)))
+       (and cr (asm-extra-events i cr)))
+     (define m (linearize-code c #:extra-events extra-events))
      (define lv (machine-liveness m))
      (define intervals (live-intervals m lv))
      (define live-in (mliveness-live-in lv))
@@ -99,7 +91,7 @@
         (define asm-fixed (asm-fixed-map asm-prep asm-nodes))
         (define coalesce (coalesce-map c asm-prep asm-nodes candidates asm-fixed))
         (define g (node-interference nodes coalesce))
-        (define forbidden (node-forbidden asm-prep nodes))
+        (define forbidden (node-forbidden nodes (mfunc-positions m)))
         (define-values (colors spilled)
           (color-nodes nodes g asm-fixed forbidden coalesce asm-prep))
         (define preferred (coalesce-preferred asm-nodes coalesce colors))
@@ -112,13 +104,25 @@
           (if has-asm?
               (choose-asm-colors asm-nodes colors asm-prep c)
               (values #f (bir-code-layout c))))
-        (define c1
+        ;; plan 需要新的 regs/instr-homes 来查 asm 点 slot home；
+        ;; 先构造 c-base，再计算 plan，再做 clobber spill。
+        (define c-base
           (struct-copy bir-code c
                        [layout layout*]
                        [regs regs]
                        [instr-homes instr-homes]
                        [asm-colors asm-colors]
+                       [asm-plans #f]
                        [blocks (insert-local-spills c m regs states)]))
+        (define asm-plans
+          (and has-asm?
+               (let ([pos-of (make-hasheq)])
+                 (for ([mi (in-vector (mfunc-positions m))])
+                   (define d (minstr-datum mi))
+                   (when (ar-instr? d)
+                     (hash-set! pos-of d (minstr-pos mi))))
+                 (build-asm-plans c-base asm-prep m lv pos-of asm-colors))))
+        (define c1 (struct-copy bir-code c-base [asm-plans asm-plans]))
         (struct-copy bir-code c1
                      [blocks (insert-clobber-spills c1 live-in live-out candidates)])])]))
 
@@ -181,16 +185,6 @@
 ;; ---------------------------------------------------------------------------
 ;; interval 干涉图 / 着色
 
-(define (slot-order-key s)
-  (format "~a:~a" (slot-off s) (or (slot-name s) "")))
-
-(define (range-key r)
-  (format "~a:~a:~a:~a"
-          (slot-off (reg-range-slot r))
-          (or (slot-name (reg-range-slot r)) "")
-          (reg-range-start r)
-          (reg-range-end r)))
-
 (define (candidate-ranges candidates intervals)
   (for*/list ([slot (in-list (sort (hash-keys candidates)
                                    string<? #:key slot-order-key))]
@@ -201,154 +195,12 @@
 ;; ---------------------------------------------------------------------------
 ;; asm vreg -> 统一分配图的节点
 
-(define (build-asm-nodes prep intervals)
-  (cond
-    [(not prep) '()]
-    [else
-     (append*
-      (for/list ([i (in-list (asm-preparation-order prep))])
-        (define cr (hash-ref (asm-preparation-checked prep) i))
-        (for/list ([b (in-list (ar-checked-region-binds cr))])
-          (define v (asm-vreg (ar-checked-region-id cr) (ar-bind-name b)))
-          (define li (hash-ref intervals v #f))
-          (asm-node v (if li (live-interval-ranges li) '())))))]))
-
-(define (asm-node-index nodes)
-  (for/fold ([h (make-hash)]) ([n (in-list nodes)] #:when (asm-node? n))
-    (define v (asm-node-vreg n))
-    (define id (asm-vreg-asm-id v))
-    (define by-name
-      (hash-ref h id
-                (lambda ()
-                  (define hh (make-hash))
-                  (hash-set! h id hh)
-                  hh)))
-    (hash-set! by-name (asm-vreg-name v) n)
-    h))
-
-(define (asm-fixed-map prep nodes)
-  (cond
-    [(not prep) (hash)]
-    [else
-     (define idx (asm-node-index nodes))
-     (for/fold ([fixed (make-hash)]) ([i (in-list (asm-preparation-order prep))])
-       (define cr (hash-ref (asm-preparation-checked prep) i))
-       (define lv (hash-ref (asm-preparation-liveness prep) i))
-       (define by-name (hash-ref idx (ar-checked-region-id cr) (make-hash)))
-       (for/fold ([fixed fixed]) ([(name p) (in-hash (ar-liveness-fixed lv))])
-         (define n (hash-ref by-name name #f))
-         (when n (hash-set! fixed n p))
-         fixed))]))
-
-;; out/inout 绑定到候选槽时，允许 asm vreg 与这个槽共用颜色。
-;; 真正的 home 选择在着色之后通过 preferred 完成；这里只记录候选关系。
-(define (coalesce-map c prep nodes candidates fixed)
-  (cond
-    [(not prep) (hash)]
-    [else
-     (define idx (asm-node-index nodes))
-     (for/fold ([out (make-hash)]) ([i (in-list (asm-preparation-order prep))])
-       (define cr (hash-ref (asm-preparation-checked prep) i))
-       (define by-name (hash-ref idx (ar-checked-region-id cr) (make-hash)))
-       (for/fold ([out out]) ([b (in-list (ar-checked-region-binds cr))])
-         (define name (ar-bind-name b))
-         (define n (hash-ref by-name name #f))
-         (cond
-           [(and n
-                 (memq (ar-bind-mode b) '(out inout))
-                 (slot? (ar-bind-source b))
-                 (hash-has-key? candidates (ar-bind-source b))
-                 (not (hash-has-key? fixed n)))
-            (hash-set! out n (ar-bind-source b))
-            out]
-           [else out])))]))
-
-(define (coalesce-slot n coalesce)
-  (and (asm-node? n) (hash-ref coalesce n #f)))
-
-(define (coalesced-pair? a b coalesce)
-  (define sa (coalesce-slot a coalesce))
-  (define sb (coalesce-slot b coalesce))
-  (or (and sa (reg-range? b) (eq? sa (reg-range-slot b)))
-      (and sb (reg-range? a) (eq? sb (reg-range-slot a)))))
-
-(define (node-var n)
-  (if (reg-range? n) (reg-range-slot n) (asm-node-vreg n)))
-
-(define (node-ranges n)
-  (if (reg-range? n)
-      (list (cons (reg-range-start n) (reg-range-end n)))
-      (asm-node-ranges n)))
-
-(define (ranges-overlap? a b)
-  (for*/or ([ra (in-list a)] [rb (in-list b)])
-    (and (<= (car ra) (cdr rb))
-         (<= (car rb) (cdr ra)))))
-
-(define (node-overlap? a b)
-  (ranges-overlap? (node-ranges a) (node-ranges b)))
-
-(define (node-key n)
-  (if (reg-range? n)
-      (format "s:~a" (range-key n))
-      (format "a:~a:~a"
-              (asm-vreg-asm-id (asm-node-vreg n))
-              (asm-vreg-name (asm-node-vreg n)))))
-
-(define (node-interference nodes coalesce)
-  (define g (make-graph))
-  (for ([n (in-list nodes)]) (graph-add-vertex! g n))
-  (for* ([a (in-list nodes)] [b (in-list nodes)]
-         #:unless (equal? (node-var a) (node-var b)))
-    (unless (coalesced-pair? a b coalesce)
-      (when (node-overlap? a b)
-        (graph-add-edge! g a b))))
-  g)
-
-(define (node-forbidden prep nodes)
+(define (node-forbidden nodes positions)
   (for/hash ([n (in-list nodes)])
     (values n
-            (cond
-              [(reg-range? n) slot-only-forbidden]
-              [else
-               (define v (asm-node-vreg n))
-               (define i (hash-ref (asm-preparation-by-id prep)
-                                   (asm-vreg-asm-id v)))
-               (define lv (hash-ref (asm-preparation-liveness prep) i))
-               (hash-ref (ar-liveness-forbidden lv)
-                         (asm-vreg-name v)
-                         (make-hash))]))))
-
-(define (count-use name xs)
-  (for/sum ([x (in-list xs)] #:when (eq? x name)) 1))
-
-;; Chez 式 spill 代价：读/写次数 + 边界绑定 + coalescing 保护。
-;; asm 是直线块，没有循环深度；用使用频度和是否值得保留作为权重。
-(define (asm-spill-costs nodes prep coalesce)
-  (define bind-map (and prep (asm-bind-map prep)))
-  (for/hash ([n (in-list nodes)] #:when (asm-node? n))
-    (define v (asm-node-vreg n))
-    (define b (and bind-map (hash-ref bind-map v #f)))
-    (define i (and prep (hash-ref (asm-preparation-by-id prep)
-                                  (asm-vreg-asm-id v) #f)))
-    (define cr (and i (hash-ref (asm-preparation-checked prep) i)))
-    (define name (asm-vreg-name v))
-    (define instrs (if cr (ar-checked-region-instrs cr) '()))
-    (define reads
-      (for/sum ([ins (in-list instrs)])
-        (count-use name (ar-instr-reads ins))))
-    (define writes
-      (for/sum ([ins (in-list instrs)])
-        (count-use name (ar-instr-writes ins))))
-    (define boundary
-      (if b
-          (case (ar-bind-mode b)
-            [(inout) 4]
-            [(in out) 2]
-            [else 0])
-          0))
-    (define coalesce-bonus (if (hash-has-key? coalesce n) 4 0))
-    (values n (+ (* 2 reads) (* 2 writes) boundary coalesce-bonus))))
+            (if (reg-range? n)
+                slot-only-forbidden
+                (asm-node-forbidden n positions)))))
 
 (define (choose-spill-victim candidates costs)
   (define sorted
@@ -448,94 +300,6 @@
             best)))
     (when home (hash-set! regs slot home))
     regs))
-
-(define (coalesce-preferred nodes coalesce colors)
-  (for/fold ([out (make-hash)]) ([n (in-list nodes)] #:when (asm-node? n))
-    (define slot (hash-ref coalesce n #f))
-    (define c (and slot (hash-ref colors n #f)))
-    (if (and slot c (memq c slot-registers) (not (hash-has-key? out slot)))
-        (begin (hash-set! out slot c) out)
-        out)))
-
-(define (asm-bind-map prep)
-  (for*/hash ([i (in-list (asm-preparation-order prep))]
-              [b (in-list (ar-checked-region-binds
-                           (hash-ref (asm-preparation-checked prep) i)))])
-    (values (asm-vreg (ar-checked-region-id
-                       (hash-ref (asm-preparation-checked prep) i))
-                      (ar-bind-name b))
-            b)))
-
-;; 未着色的 asm vreg 进入 frame spill：
-;;   - bind 有源槽时直接用该槽作为 spill home；
-;;   - temp（source = #f）在 frame raw 区新增 8 字节槽。
-;; asm-colors 的 value 因此是 preg 或 slot；lower 用 slot? 区分。
-(define (choose-asm-colors nodes colors prep c)
-  (cond
-    [(not prep) (values #f (bir-code-layout c))]
-    [else
-     (define bind-map (asm-bind-map prep))
-     (define spilled
-       (for/list ([n (in-list nodes)] #:when (and (asm-node? n)
-                                                  (not (hash-ref colors n #f))))
-         n))
-     ;; temp spill 槽按 live range 复用：不重叠的 temp vreg 共享同一个
-     ;; 8 字节 spill 槽。bind 仍复用源槽。
-     (define temp-spills
-       (sort
-        (for/list ([n (in-list spilled)]
-                   #:when (not (slot? (ar-bind-source
-                                       (hash-ref bind-map (asm-node-vreg n))))))
-          n)
-        string<?
-        #:key node-key))
-     (define slot-ranges (make-vector 0 '()))
-     (define slot-of (make-hash))
-     (for ([n (in-list temp-spills)])
-       (define rs (asm-node-ranges n))
-       (define idx
-         (for/first ([used (in-vector slot-ranges)]
-                     [i (in-naturals)]
-                     #:unless (ranges-overlap? rs used))
-           i))
-       (cond
-         [idx
-          (vector-set! slot-ranges idx
-                       (append rs (vector-ref slot-ranges idx)))
-          (hash-set! slot-of n idx)]
-         [else
-          (define i (vector-length slot-ranges))
-          (set! slot-ranges (vector-append slot-ranges (vector rs)))
-          (hash-set! slot-of n i)]))
-     (define new-slot-count (vector-length slot-ranges))
-     (define-values (layout* fresh)
-       (frame-layout-add-raw-slots (bir-code-layout c) new-slot-count))
-     ;; 每个 i-asm 都要有 entry，即使它没有任何 bind/vreg。
-     (define out
-       (for/hash ([i (in-list (asm-preparation-order prep))])
-         (values i (make-hash))))
-     (for ([n (in-list nodes)] #:when (asm-node? n))
-       (define c0 (hash-ref colors n #f))
-       (define v (asm-node-vreg n))
-       (define i (hash-ref (asm-preparation-by-id prep)
-                           (asm-vreg-asm-id v)))
-       (define target
-         (cond
-           [c0 c0]
-           [else
-            (define b (hash-ref bind-map v))
-            (define source (ar-bind-source b))
-            (if (slot? source)
-                source
-                (list-ref fresh (hash-ref slot-of n)))]))
-       (define h
-         (hash-ref out i
-                   (lambda ()
-                     (define hh (make-hash))
-                     (hash-set! out i hh)
-                     hh)))
-       (hash-set! h (asm-vreg-name v) target))
-     (values out layout*)]))
 
 (define (range-states ranges colors regs)
   (for/hash ([r (in-list ranges)] #:when (reg-range? r))

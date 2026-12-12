@@ -33,15 +33,20 @@
  resolve
  free-identifier=?
  bound-identifier=?
+ make-binding
  binding?
  binding-kind
  binding-payload
+ binding-hname
  binding-identity=?
+ identifier-hname
+ binding-name=?
  datum->syntax
 )
 
 (require racket/list
-         "syntax.rkt")
+         "syntax.rkt"
+         "hname.rkt")
 
 ;; Scope ids are monotonically increasing and never reused (S2).
 (define scope-counter 0)
@@ -150,25 +155,46 @@
 ;; ---------------------------------------------------------------------------
 ;; bindings and resolution
 
-(struct binding (kind payload)
+(struct binding (kind payload hname)
   #:transparent
+  #:constructor-name raw-binding
   #:property prop:custom-write
   (lambda (b port mode)
     (if (binding? b)
-        (fprintf port "#<binding:~a>" (binding-kind b))
+        (fprintf port "#<binding:~a:~a>" (binding-kind b) (binding-hname b))
         (display b port))))
 
-;; Binding identity for free-identifier=?.
+;; The optional hname keeps the old two-argument constructor usable for boot
+;; bindings (core forms, primitives, transformers).  Value/type binders should
+;; pass an explicit hname so downstream passes never have to inspect payload.
+(define (make-binding kind payload [hname #f])
+  (raw-binding kind payload
+               (or hname
+                   (make-hname (case kind
+                                 [(transformer) 'macro]
+                                 [(type) 'type]
+                                 [(core-form) 'core]
+                                 [(primitive) 'primitive]
+                                 [else 'value])
+                               payload
+                               #f))))
+
+;; Binding identity for free-identifier=? and backend name lookup.
 (define (binding-identity=? a b)
-  (define (identity= a b)
-    (cond
-      [(and (procedure? a) (procedure? b)) (eq? a b)]
-      [(and (pair? a) (pair? b)) (equal? a b)]
-      [else (equal? a b)]))
   (and (binding? a) (binding? b)
-       (eq? (binding-kind a) (binding-kind b))
-       (let ([a* (binding-payload a)] [b* (binding-payload b)])
-         (identity= a* b*))))
+       (hname=? (binding-hname a) (binding-hname b))))
+
+(define (binding-name=? a b)
+  (binding-identity=? a b))
+
+;; resolve an identifier to its hygienic name.  `initial-lookup` is the same
+;; procedure accepted by resolve.
+(define (identifier-hname id phase space initial-lookup)
+  (define b (resolve id phase space initial-lookup))
+  (cond
+    [(eq? b 'ambiguous) 'ambiguous]
+    [(binding? b) (binding-hname b)]
+    [else #f]))
 
 ;; add-binding! : scope-set × symbol × binding × phase -> binding
 ;;

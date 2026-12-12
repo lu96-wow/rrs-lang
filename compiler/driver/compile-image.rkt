@@ -40,31 +40,51 @@
               #:when (and (pair? d) (eq? (car d) 'entry)))
     (cadr d)))
 
+(define (protocol-target-id x form)
+  (cond
+    [(identifier? x) x]
+    [else
+     (define els (syntax-list-elements x))
+     (cond
+       [(and els (memq (stx-e (car els)) '(value type macro))
+             (identifier? (cadr els)))
+        (cadr els)]
+       [else (error 'image "bad protocol target: ~a" (stx->datum form))])]))
+
+(define (resolve-protocol-key id form)
+  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+  (cond
+    [(eq? b 'ambiguous) (error 'image "ambiguous protocol target: ~a" (stx->datum form))]
+    [(binding? b) (hname-id (binding-hname b))]
+    [else (error 'image "unbound protocol target: ~a" (stx->datum form))]))
+
 (define (pick-rt-entry pa)
   (define entries (link-protocol-entries (program-expansion-protocol
                                           (program-analysis-expansion pa))))
   (define e (findf (lambda (x) (eq? (protocol-entry-kind x) 'bind-rt-entry)) entries))
   (unless e
     (error 'image "full image requires exactly one bind-rt-entry"))
-  (match (stx->datum (protocol-entry-form e))
-    [(list 'bind-rt-entry name) name]
+  (define form (protocol-entry-form e))
+  (define els (syntax-list-elements form))
+  (match els
+    [(list _ id)
+     (resolve-protocol-key (protocol-target-id id form) form)]
     [_ (error 'image "bad bind-rt-entry")]))
 
-(define (find-fun-key pa name)
+(define (find-fun-key pa key)
   (define checked (program-analysis-checked pa))
   (for*/first ([p (in-list (program-analysis-runtime-order pa))]
                #:when (hash-has-key? checked p)
                [d (in-list (rt-module-defs (hash-ref checked p)))]
                #:when (define-fun-expr? d)
-               #:when (eq? (key-name (define-fun-expr-key d)) name))
+               #:when (equal? (define-fun-expr-key d) key))
     (define-fun-expr-key d)))
 
-
-(define (local-def checked name)
+(define (local-def checked key)
   (findf (lambda (d)
            (cond
-             [(define-var-expr? d) (eq? (key-name (define-var-expr-key d)) name)]
-             [(define-fun-expr? d) (eq? (key-name (define-fun-expr-key d)) name)]
+             [(define-var-expr? d) (equal? (define-var-expr-key d) key)]
+             [(define-fun-expr? d) (equal? (define-fun-expr-key d) key)]
              [else #f]))
          (rt-module-defs checked)))
 
@@ -79,16 +99,14 @@
       (define kind (car item))
       (define form (cadr item))
       (when (memq kind '(layout-bind override-layout-bind))
-        (define d (stx->datum form))
-        (match d
-          [(list _ id-sym sym)
-           (define target
-             (cond [(symbol? id-sym) id-sym]
-                   [(and (pair? id-sym) (memq (car id-sym) '(value type macro)))
-                    (cadr id-sym)]
-                   [else (error 'image "bad layout-bind target: ~a" d)]))
-           (define def (local-def checked target))
-           (unless def (error 'image "layout-bind target ~a not found" target))
+        (define els (syntax-list-elements form))
+        (match els
+          [(list _ id-syn sym-syn)
+           (define id (protocol-target-id id-syn form))
+           (define key* (resolve-protocol-key id form))
+           (define def (local-def checked key*))
+           (unless def (error 'image "layout-bind target not found: ~a" (stx->datum form)))
+           (define target (key-name key*))
            (define kind*
              (cond [(define-var-expr? def) 'variable]
                    [(define-fun-expr? def) 'procedure]
@@ -100,12 +118,10 @@
                      (append (if (symbol? path) (list path) path)
                              (list (key-name (define-fun-expr-key def)))))]
                    [else #f]))
-           (define key*
-             (cond [(define-var-expr? def) (define-var-expr-key def)]
-                   [(define-fun-expr? def) (define-fun-expr-key def)]
-                   [else #f]))
-           (set! out (cons (layout-bind-request path target key* kind* type* sym) out))]
-          [_ (error 'image "bad layout-bind: ~a" d)]))))
+           (set! out (cons (layout-bind-request path target key* kind* type*
+                                                (stx-e sym-syn))
+                           out))]
+          [_ (error 'image "bad layout-bind: ~a" (stx->datum form))]))))
   (reverse out))
 
 (define (pinned-names requests)

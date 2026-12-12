@@ -1,13 +1,10 @@
 #lang racket/base
 
-;; asm region 的预分配阶段：校验 + region liveness。
+;; asm region 的预分配阶段：只做校验。
 ;;
-;; 统一分配（B 方案）需要在进行 machine liveness / 着色之前知道：
-;;   - asm 的 binds/fixed/effects/直线约束是否合法；
-;;   - 每条 raw asm 指令读写哪些 vreg；
-;;   - fixed / forbidden / end-live。
-;;
-;; 这里只做“准备”，不分配颜色；颜色由 regalloc/slot.rkt 在统一图中产生。
+;; 产出 checked region：binds/fixed/effects/raw instrs/end-live 都是纯数据。
+;; liveness 由 liveness/linearize + cfg 统一处理；分配由 regalloc 处理。
+;; 这一层不做 liveness、不分配颜色。
 
 (provide (struct-out asm-preparation)
          prepare-asm-regions
@@ -17,15 +14,13 @@
          racket/match
          "../common/api.rkt"
          "../core/api.rkt"
-         "../liveness/api.rkt"
          "region-model.rkt"
          "validate.rkt")
 
 ;; checked  : hash (eq?) i-asm -> ar-checked-region
-;; liveness : hash (eq?) i-asm -> ar-liveness
 ;; by-id    : hash region-id -> i-asm
 ;; order    : (listof i-asm)，BIR 源码顺序，保证确定性
-(struct asm-preparation (checked liveness by-id order) #:transparent)
+(struct asm-preparation (checked by-id order) #:transparent)
 
 ;; i-asm -> asm-region 适配：fixed-reg 从指令流提升为 region 声明。
 (define (i-asm->region id i)
@@ -47,7 +42,6 @@
                               #:physical-register? [physical-register? (lambda (_x) #f)]
                               #:normalize-preg [normalize values])
   (define checked (make-hasheq))
-  (define liveness (make-hasheq))
   (define by-id (make-hash))
   (define order '())
   (for ([c (in-list (bir-module-codes m))])
@@ -61,11 +55,7 @@
                                     #:effects effect-fn
                                     #:physical-register? physical-register?
                                     #:normalize-preg normalize))
-        (define lv (region-liveness cr
-                                    #:physical-register? physical-register?
-                                    #:normalize-preg normalize))
         (hash-set! checked i cr)
-        (hash-set! liveness i lv)
         (hash-set! by-id id i)
         (set! order (cons i order)))))
-  (asm-preparation checked liveness by-id (reverse order)))
+  (asm-preparation checked by-id (reverse order)))

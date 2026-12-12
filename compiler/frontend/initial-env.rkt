@@ -111,17 +111,17 @@
   (define phase1-type (make-hash))
   (define phase1-macro (make-hash))
   (for ([tag (in-list core-form-tags)])
-    (hash-set! phase0-value tag (binding 'core-form tag)))
+    (hash-set! phase0-value tag (make-binding 'core-form tag)))
   (for ([tag (in-list phase1-core-form-tags)])
-    (hash-set! phase1-value tag (binding 'core-form tag)))
+    (hash-set! phase1-value tag (make-binding 'core-form tag)))
   (for ([id (in-list phase0-primitive-names)])
-    (hash-set! phase0-value id (binding 'primitive id)))
+    (hash-set! phase0-value id (make-binding 'primitive id)))
   (for ([id (in-list p1-primitive-names)])
-    (hash-set! phase1-value id (binding 'primitive id)))
+    (hash-set! phase1-value id (make-binding 'primitive id)))
   (install-prelude-macros! phase0-macro phase1-macro)
   ;; Phase-1 variable used by syntax-case / with-syntax / syntax.
   (hash-set! phase1-value '#%syntax-case-bindings
-             (binding 'variable '#%syntax-case-bindings))
+             (make-binding 'variable '#%syntax-case-bindings))
   (hash 0 (hash 'value phase0-value 'type phase0-type 'macro phase0-macro)
         1 (hash 'value phase1-value 'type phase1-type 'macro phase1-macro)))
 

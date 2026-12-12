@@ -35,6 +35,7 @@
    ;; -- syntax: common expander and module expansion graph ------------------
    (test 'generic-expand         'syntax  "generic-expand-test.rkt")
    (test 'expand-program         'syntax  "expand-program-test.rkt")
+   (test 'hygiene                'syntax  "hygiene-test.rkt")
 
    ;; -- rt front end --------------------------------------------------------
    (test 'rt-declare             'rt      "rt-declare-test.rkt")

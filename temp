@@ -1,0 +1,8 @@
+(define-syntax-rules (wow)
+    (define a 0)
+)
+
+(define (fn)
+    (define a 1)
+    (wow)          ;;这里卫生宏能保证wow产生的define a,a属于另一个scope，只要是局部的变量比较就应该用scope卫生的作用域比较以产生不同身份
+)

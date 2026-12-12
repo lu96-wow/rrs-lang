@@ -6,8 +6,9 @@
 text -> frontend (reader / expander / modules) -> program-expansion
      -> lang/rt (declare / binders / parse / typecheck / optimize / flow)
      -> lang/rt/lower -> core (BIR / frame)
-     -> asm-region/prepare -> liveness -> regalloc (slot + asm vreg 统一)
-     -> asm-region/lower (native)
+     -> asm-region/prepare -> asm-region/events -> liveness
+     -> regalloc (slot + asm vreg 统一 + spill plan)
+     -> asm-region/lower (materialize)
      -> backend (section / measure / link / emit / image / source map)
      -> flat image
 ```

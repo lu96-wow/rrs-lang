@@ -60,7 +60,12 @@
 
 ;; machine view 确实展开了 asm 内部指令。
 (define c0 (car (bir-module-codes bir0)))
-(define m (linearize-code c0 #:asm-checked (asm-preparation-checked prep)))
+(define checked0 (asm-preparation-checked prep))
+(define m (linearize-code c0
+                          #:extra-events
+                          (lambda (i)
+                            (define cr (and (i-asm? i) (hash-ref checked0 i #f)))
+                            (and cr (asm-extra-events i cr)))))
 (check-true
  (for/or ([mi (in-vector (mfunc-positions m))])
    (eq? (minstr-kind mi) 'asm-sub)))

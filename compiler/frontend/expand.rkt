@@ -324,13 +324,13 @@
 
   (when prelude-scope
     (for ([(name proc) (in-hash prelude-macros)])
-      (define b (if (binding? proc) proc (binding 'transformer proc)))
+      (define b (if (binding? proc) proc (make-binding 'transformer proc)))
       (add-binding! (scope-set-add empty-scope-set prelude-scope)
                     'macro name b 0)))
 
   (define (install-macro! name proc override?)
     (add-binding! (scope-set-add empty-scope-set module-scope)
-                  'macro name (binding 'transformer proc)
+                  'macro name (make-binding 'transformer proc)
                   0 override?)
     (hash-set! imported-macros name proc))
 
@@ -561,7 +561,7 @@
 
   (for ([id (in-list formals*)])
     (add-binding! (stx-scopes id) 'value (stx-e id)
-                  (binding 'variable (next-local-key))
+                  (make-binding 'variable (next-local-key))
                   (ectx-phase ctx)))
 
   (define expanded-body (for/list ([b (in-list body*)]) (expand-phase1 b ctx)))
@@ -602,7 +602,7 @@
 (define (bind-definition! id ctx [kind 'variable] [override? #f])
   (define key (next-local-key))
   (add-binding! (stx-scopes id) 'value (stx-e id)
-                (binding 'variable key)
+                (make-binding 'variable key)
                 (ectx-phase ctx)
                 override?)
   key)
@@ -634,7 +634,7 @@
   (define proc (evaluate-phase1 rhs* phase1-ctx))
   (for ([id (in-list idlist)])
     (add-binding! (stx-scopes id) 'macro (stx-e id)
-                  (binding 'transformer proc)
+                  (make-binding 'transformer proc)
                   (ectx-phase ctx)
                   override?))
   (make-form-syntax '#%define-syntaxes (stx-srcloc s) (stx-scopes s)

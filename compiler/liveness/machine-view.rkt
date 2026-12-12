@@ -14,11 +14,16 @@
          (struct-out mblock)
          (struct-out mfunc)
          (struct-out mliveness)
-         (struct-out live-interval))
+         (struct-out live-interval)
+         (struct-out mevent))
 
 ;; kind : 'bir | 'term | 'asm | 'asm-start | 'asm-sub | 'asm-end
 ;; src  : source | #f（从 BIR 指令复制）
 (struct minstr (pos block datum kind uses defs clobbers src) #:transparent)
+
+;; BIR 指令之外的额外 machine 事件（当前由 asm-region/events 提供）。
+;; linearize 只消费这份纯数据，不依赖 asm 语法模型。
+(struct mevent (kind datum uses defs clobbers src) #:transparent)
 
 ;; instrs 包含该块的所有指令和终结指令（如果存在）。
 (struct mblock (label start end instrs succs) #:transparent)

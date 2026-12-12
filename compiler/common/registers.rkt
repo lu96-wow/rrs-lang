@@ -9,7 +9,7 @@
 ;;     slot-regs，非 fixed vreg 的写入不能碰到任何 BIR 槽 home。
 ;;   - s7-s11 是固定角色寄存器，不进入自动分配。
 ;;
-;; 这些约束以前分散在 regalloc/slot、regalloc/region-alloc 和 backend/emit
+;; 这些约束以前分散在 regalloc/slot、旧 region 分配和 backend/emit
 ;; 三处；集中到这里后测试可以直接检查。
 
 (provide slot-home-registers
@@ -17,6 +17,7 @@
          asm-spill-scratch-registers
          emitter-scratch-registers
          fixed-role-registers
+         canonical-preg
          register-sets-disjoint?)
 
 ;; BIR 槽 home 的可选集合。
@@ -42,6 +43,13 @@
 ;; s7-s11：sfp/seg/slim/lim/ap，固定角色，不参与自动分配。
 (define fixed-role-registers
   '(x23 x24 x25 x26 x27))
+
+(define preg-alias
+  (hash 's0 'x8 's1 'x9
+        'a1 'x11 'a2 'x12 'a3 'x13 'a4 'x14 'a5 'x15 'a6 'x16 'a7 'x17
+        't4 'x29 't5 'x30))
+
+(define (canonical-preg p) (hash-ref preg-alias p p))
 
 (define (register-sets-disjoint? a b)
   (for/and ([x (in-list a)])

@@ -44,9 +44,11 @@
 ;;   map 覆盖 regs 里的所有 home 槽，缺失的指令/槽回退到 regs。
 ;; asm-colors = hash (eq?) i-asm -> hash vreg-name -> preg | slot，或 #f：
 ;;   preg = 已着色的 asm vreg；slot = frame spill home。
-;;   由统一分配写入，lower 消费。
+;; asm-plans = hash (eq?) i-asm -> (listof asm-plan-*)，或 #f：
+;;   逐 raw asm 指令的 spill load/store/native rewrite 计划。
+;; 二者均由统一分配写入，lower 只消费。
 ;; src = 函数定义来源（prologue / label 的 synthetic parent）。
-(struct bir-code (label sym params ret layout entry blocks regs instr-homes src asm-colors) #:transparent)
+(struct bir-code (label sym params ret layout entry blocks regs instr-homes src asm-colors asm-plans) #:transparent)
 (struct bir-block (label instrs term src) #:transparent)
 
 ;; 兼容层：backend/测试仍可把 blocks 展平成带 label 的指令列。

@@ -43,7 +43,29 @@ asm vreg 不再由独立 region 分配器单独着色；它作为块内短生命
    - 没有 `asm-colors` 时，`lower-asm-regions` 仍走旧的 region 局部
      liveness/allocate 路径，供现有测试和单独调用使用。
 
-## 2. 影响的不变量
+## 2. 局部架构
+
+```text
+i-asm
+  -> asm-region/validate       checked-region（只校验）
+  -> asm-region/events         asm-start / asm-sub / asm-end
+  -> liveness/linearize+cfg    machine liveness + intervals
+  -> regalloc/node             slot range + asm vreg 节点/干涉
+  -> regalloc/asm-nodes        fixed/coalesce/cost/spill slot/asm-colors
+  -> regalloc/slot             统一 victim/coloring + slot home
+  -> regalloc/spill-plan       asm-plans（load/store/instr + scratch）
+  -> asm-region/lower          materialize native + 边界 i-spill/i-reload
+```
+
+边界规则：
+
+- `asm-region/prepare` 不再计算 region liveness，也不依赖 liveness；
+- `liveness` 不依赖 asm 语法模型，只消费通用 `mevent`；
+- `lower` 不再重跑 liveness/着色，只消费 `asm-colors` / `asm-plans`；
+- `region-liveness` / `region-alloc` / `asm-region/elaborate` 已删除；
+  旧的 region 局部分配不再进入主 API 或 lower。
+
+## 3. 影响的不变量
 
 - BIR 槽仍然是函数级分配；没有退化成按基本块分配。
 - asm region 仍然不能跨基本块；validation 的直线控制流限制不变。
@@ -54,7 +76,7 @@ asm vreg 不再由独立 region 分配器单独着色；它作为块内短生命
   `i-spill` / `i-reload`，保证帧槽与 home 一致。
 - `s7-s11` 固定角色、emitter scratch 的边界不变。
 
-## 3. 测试
+## 4. 测试
 
 新增 `tests/asm-unified-test.rkt`：
 
@@ -72,13 +94,13 @@ asm vreg 不再由独立 region 分配器单独着色；它作为块内短生命
 - `local-spill-test`、`regalloc-test`、`machine-test`、`srcloc-test` 通过；
 - `asm-coalesce`、`asm`、`asm-global` 在 QEMU 上输出不变。
 
-## 4. 非目标
+## 5. 非目标
 
 - 引入 asm 内部 CFG；asm 仍是直线块。
 - 向量 V 的寄存器类。
 - 把 emitter 的 scratch 序列完全改成可分配 vreg。
 
-## 5. frame spill
+## 6. frame spill
 
 统一分配中加入 asm vreg frame spill：
 

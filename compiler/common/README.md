@@ -5,7 +5,8 @@
 | 文件 | 内容 |
 |---|---|
 | `syntax.rkt` | stx / srcloc / props |
-| `scope.rkt` | scope set、binding table、resolve |
+| `scope.rkt` | scope set、binding table、binding identity、resolve |
+| `hname.rkt` | 通用卫生名身份（local key / module / type label-chain） |
 | `key.rkt` | 局部绑定 key（IntVar 在 `types/ivar.rkt`） |
 | `source.rkt` | source / derived-source |
 | `module-form.rkt` | `(module path lang body …)` 的 datum 访问 |

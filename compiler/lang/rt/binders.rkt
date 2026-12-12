@@ -33,7 +33,8 @@
 (define (bind-local! id type [key #f])
   (define k (or key (make-key (stx-e id))))
   (add-binding! (stx-scopes id) 'value (stx-e id)
-                (binding 'variable (var-binding k type))
+                (make-binding 'variable (var-binding k type)
+                         (make-hname 'value k (stx-e id)))
                 0)
   k)
 
@@ -49,7 +50,21 @@
 
 ;; Returns (values annotated-body-forms type-env?).  types is the module type
 ;; environment from the declaration pass.
-(define (annotate-rt-body forms types #:funs [funs (hash)])
+(define (annotate-rt-body forms types
+                         #:funs [funs (hash)]
+                         #:type-by-hname [type-by-hname #f]
+                         #:fun-by-hname [fun-by-hname #f])
+  (define (parse-type t)
+    (parse-type-expr types t
+                     #:funs funs
+                     #:type-by-hname type-by-hname
+                     #:fun-by-hname fun-by-hname))
+  (define (lookup-fun-info id)
+    (or (and fun-by-hname
+             (let ([b (resolve id 0 'value (lambda (_p _s _n) #f))])
+               (and (binding? b)
+                    (hash-ref fun-by-hname (binding-hname b) #f))))
+        (hash-ref funs (stx-e id) #f)))
   (define (annotate s)
     (define e (els s))
     (define head (head-name s))
@@ -112,7 +127,7 @@
            [(list t v)
             (and (identifier? v)
                  (with-handlers ([exn:fail? (lambda (_) #f)])
-                   (parse-type-expr types (stx->datum t) #:funs funs) #t))]
+                   (parse-type t) #t))]
            [_ #f])))
 
   (define (annotate-block-forms body types)
@@ -126,7 +141,7 @@
       (match (block-decl-parts f)
         [(list t v)
          (define id (add-scope-to v sc))
-         (bind-local! id (parse-type-expr types (stx->datum t) #:funs funs))]
+         (bind-local! id (parse-type t))]
         [_ (errorf "bad local declaration: ~a" (stx->datum f))]))
     (for/list ([f (in-list body*)]) (annotate f)))
 
@@ -138,13 +153,13 @@
        (define formals* (syntax-list-elements formals))
        (unless formals* (errorf "bad define-fun formals: ~a" (stx->datum s)))
        (define formals** (for/list ([f (in-list formals*)]) (add-scope-to f sc)))
-       (define info (hash-ref funs (stx-e name) #f))
+       (define info (lookup-fun-info name))
        (define info-formals (and info (fun-info-formals info)))
        (for ([f (in-list formals**)] [i (in-naturals)])
          (define-values (t v) (formal-parts f))
          (define fi (and info-formals (< i (length info-formals)) (list-ref info-formals i)))
          (bind-local! v
-                      (if fi (car fi) (parse-type-expr types (stx->datum t) #:funs funs))
+                      (if fi (car fi) (parse-type t))
                       (and fi (cadr fi))))
        (define body* (for/list ([b (in-list body)]) (add-scope-to b sc)))
        (make-form-syntax 'define-fun (stx-srcloc s) (stx-scopes s)
@@ -169,7 +184,7 @@
          (define-values (t v) (formal-parts f))
          (define fi (and info-formals (< i (length info-formals)) (list-ref info-formals i)))
          (bind-local! v
-                      (if fi (car fi) (parse-type-expr types (stx->datum t) #:funs funs))
+                      (if fi (car fi) (parse-type t))
                       (and fi (cadr fi))))
        (define body* (for/list ([b (in-list body)]) (add-scope-to b sc)))
        (make-form-syntax 'lambda (stx-srcloc s) (stx-scopes s)
@@ -196,7 +211,7 @@
             (match bparts
               [(list t v)
                (define id (add-scope-to v sc))
-               (bind-local! id (parse-type-expr types (stx->datum t) #:funs funs))]
+               (bind-local! id (parse-type t))]
               [_ (errorf "bad let binding shape: ~a" (stx->datum b))])]
            [_ (errorf "bad let binding: ~a" (stx->datum b))]))
        (define body* (for/list ([b (in-list body)]) (add-scope-to b sc)))
@@ -216,7 +231,7 @@
          [(identifier? target)
           (match rest
             [(list lam)
-             (define info (hash-ref funs (stx-e target) #f))
+             (define info (lookup-fun-info target))
              (make-form-syntax 'define (stx-srcloc s) (stx-scopes s)
                                (list target (annotate-lambda lam types info)))]
             [_ s])]
@@ -229,13 +244,13 @@
              ;; function form: (define (f (τ x) ...) ret body ...)
              (define sc (new-scope 'local))
              (define formals* (for/list ([f (in-list (cdr te))]) (add-scope-to f sc)))
-             (define info (hash-ref funs (stx-e (car te)) #f))
+             (define info (lookup-fun-info (car te)))
              (define info-formals (and info (fun-info-formals info)))
              (for ([f (in-list formals*)] [i (in-naturals)])
                (define-values (t v) (formal-parts f))
                (define fi (and info-formals (< i (length info-formals)) (list-ref info-formals i)))
                (bind-local! v
-                            (if fi (car fi) (parse-type-expr types (stx->datum t) #:funs funs))
+                            (if fi (car fi) (parse-type t))
                             (and fi (cadr fi))))
              (define body* (for/list ([b (in-list (cdr rest))]) (add-scope-to b sc)))
              (make-form-syntax 'define (stx-srcloc s) (stx-scopes s)

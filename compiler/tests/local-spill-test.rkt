@@ -44,7 +44,7 @@
   (bir-code '(test one) 'one '() s64 layout1 0
             (list (bir-block 0 (append defs1 high1 low1)
                              (i-ret (car slots1) #f) #f))
-            #f #f #f #f))
+            #f #f #f #f #f))
 (define c1
   (car (bir-module-codes
         (assign-slot-registers (bir-module '(test) '() (list code1))))))
@@ -91,7 +91,7 @@
                 (list (use! (car ps) s)))
                (i-ret (car ps) #f) #f))
   (define code
-    (bir-code '(test cfg) 'cfg '() s64 layout 0 (list b0 b1 b2) #f #f #f #f))
+    (bir-code '(test cfg) 'cfg '() s64 layout 0 (list b0 b1 b2) #f #f #f #f #f))
   (car (bir-module-codes
         (assign-slot-registers (bir-module '(test) '() (list code))))))
 
@@ -140,7 +140,7 @@
                (i-ret s #f) #f))
   (define code
     (bir-code '(test mixed) 'mixed '() s64 layout 0
-              (list b0 b1 b2 b3) #f #f #f #f))
+              (list b0 b1 b2 b3) #f #f #f #f #f))
   (car (bir-module-codes
         (assign-slot-registers (bir-module '(test) '() (list code))))))
 
