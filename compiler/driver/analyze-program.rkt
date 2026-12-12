@@ -223,25 +223,6 @@
   ;; Protocol target checks need declarations, so they run after analysis.
   (define rt-entry-count (box 0))
 
-  (define (protocol-id x form)
-    (cond
-      [(identifier? x) x]
-      [else
-       (define els (syntax-list-elements x))
-       (cond
-         [(and els (memq (stx-e (car els)) '(value type macro))
-               (identifier? (cadr els)))
-          (cadr els)]
-         [else (error 'modules "bad protocol identifier: ~a" (stx->datum form))])]))
-
-  (define (protocol-value-hname id form)
-    (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
-    (cond
-      [(eq? b 'ambiguous)
-       (error 'modules "ambiguous protocol target: ~a" (stx->datum form))]
-      [(binding? b) (binding-hname b)]
-      [else
-       (error 'modules "protocol target is unbound: ~a" (stx->datum form))]))
   (define (check-protocol! path)
     (define expansion (hash-ref (program-expansion-expansions pe) path))
     (define decls (hash-ref declarations path #f))
@@ -255,8 +236,8 @@
           [(layout-bind override-layout-bind)
            (match e
              [(list _ id sym)
-              (define id* (protocol-id id form))
-              (define hn (protocol-value-hname id* form))
+              (define id* (protocol-target-id id form))
+              (define hn (protocol-target-hname id* form))
               (unless (or (hash-has-key? fun-by-hname hn)
                           (hash-has-key? global-by-hname hn))
                 (error 'modules "layout-bind target ~a is not a value defined in this module"
@@ -267,8 +248,8 @@
           [(bind-rt-entry override-bind-rt-entry)
            (match e
              [(list _ id)
-              (define id* (protocol-id id form))
-              (define hn (protocol-value-hname id* form))
+              (define id* (protocol-target-id id form))
+              (define hn (protocol-target-hname id* form))
               (define info (hash-ref fun-by-hname hn #f))
               (unless info
                 (error 'modules "bind-rt-entry ~a: must name a define-fun in this module"

@@ -14,7 +14,8 @@
          "../../common/api.rkt"
          "../../frontend/api.rkt"
          "../../frontend/modules/api.rkt"
-         "declare.rkt")
+         "declare.rkt"
+         "names.rkt")
 
 (define (spec-symbol s)
   (cond [(identifier? s) (stx-e s)]
@@ -55,12 +56,11 @@
   (define (resolve-value-id id)
     (cond
       [(identifier? id)
-       (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+       (define hn (resolve-value-hname id))
        (cond
-         [(eq? b 'ambiguous)
+         [(eq? hn 'ambiguous)
           (error 'rt-provide "ambiguous provided value: ~a" (stx-e id))]
-         [(binding? b)
-          (define hn (binding-hname b))
+         [hn
           (cond
             [(hash-ref fun-by-hname hn #f) => (lambda (info) (cons 'procedure info))]
             [(hash-ref global-by-hname hn #f) => (lambda (b) (cons 'variable b))]
@@ -75,11 +75,11 @@
   (define (resolve-type-id id)
     (cond
       [(identifier? id)
-       (define b (resolve id 0 'type (lambda (_p _s _n) #f)))
+       (define hn (resolve-type-hname id))
        (cond
-         [(eq? b 'ambiguous)
+         [(eq? hn 'ambiguous)
           (error 'rt-provide "ambiguous provided type: ~a" (stx-e id))]
-         [(binding? b) (hash-ref type-by-hname (binding-hname b) #f)]
+         [hn (hash-ref type-by-hname hn #f)]
          [else #f])]
       [else (type-env-lookup types id)]))
 

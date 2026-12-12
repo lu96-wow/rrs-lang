@@ -18,7 +18,8 @@
          racket/match
          "../../common/api.rkt"
          "../../frontend/api.rkt"
-         "declare.rkt")
+         "declare.rkt"
+         "names.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-scope fmt args))
 
@@ -34,7 +35,7 @@
   (define k (or key (make-key (stx-e id))))
   (add-binding! (stx-scopes id) 'value (stx-e id)
                 (make-binding 'variable (var-binding k type)
-                         (make-hname 'value k (stx-e id)))
+                         (value-hname k (stx-e id)))
                 0)
   k)
 

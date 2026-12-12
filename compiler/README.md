@@ -19,7 +19,7 @@ text -> frontend (reader / expander / modules) -> program-expansion
 
 | 目录 | 职责 |
 |---|---|
-| `common/` | syntax/scope/key/source/module-form、hash、图容器、寄存器分区常量 |
+| `common/` | syntax/scope/hname/key/source/module-form、hash、图容器、寄存器分区常量 |
 | `frontend/` | reader、phase-0/1 展开、模块 interface/require/provide/protocol、expand-program |
 | `types/` | 前端 `type`、`check-core`、`label-chain`、`module-symbol`、IntVar |
 | `typecheck/` | 与语言无关的 unify/join/ivar/literal 引擎 |
@@ -50,3 +50,4 @@ racket compiler/driver/cli.rkt -o /tmp/app.bin \
 3. `instr-homes` 以指令对象 `eq?` 为 key；任何替换指令对象的 pass 必须同步复制。
 4. 语言 binder 由语言声明阶段建立，不由通用展开器建立。
 5. 跨层只传纯数据或“记录 + s-expression 形式”，不传闭包/AST/编译期对象。
+6. 前端所有绑定敏感名字使用 `hname`；只有最终链接 label、外部导出名和诊断显示保留 symbol 文本。

@@ -46,7 +46,7 @@
  stx->datum datum->syntax stx->list
  stx-property stx-property-set stx-track-origin
  scope? new-scope add-binding! resolve
- binding? binding-kind binding-payload
+ binding? binding-kind binding-payload binding-hname
  scope-set-add scope-set-remove scope-set-flip scope-set-member?)
 
 (require racket/list

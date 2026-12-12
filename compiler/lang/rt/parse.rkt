@@ -15,6 +15,7 @@
          "../../frontend/api.rkt"
          "../../core/api.rkt"
          "declare.rkt"
+         "names.rkt"
          "core-expr.rkt"
          "prims.rkt")
 
@@ -214,39 +215,6 @@
     [(pair? (stx-e s)) (parse-pair s c)]
     [else (errorf "unsupported expression: ~a" (stx->datum s))]))
 
-(define (field-entry-symbol f) (hname-display (car f)))
-
-(define (field-entry-subset? f id)
-  (define hid (hname-id (car f)))
-  (and (pair? hid)
-       (eq? (cadr hid) (stx-e id))
-       (scope-key-subset? (caddr hid) (scope-set-key (stx-scopes id)))))
-
-(define (resolve-field-hname bt id)
-  (define fields (or (struct-fields bt) '()))
-  (define candidates
-    (filter (lambda (f) (field-entry-subset? f id)) fields))
-  (cond
-    [(null? candidates)
-     (errorf "no field ~a in ~a" (stx-e id) (type->string bt))]
-    [else
-     (define maximal
-       (filter
-        (lambda (f)
-          (define kf (caddr (hname-id (car f))))
-          (not (ormap (lambda (g)
-                        (define kg (caddr (hname-id (car g))))
-                        (and (not (equal? kf kg))
-                             (scope-key-subset? kf kg)))
-                      candidates)))
-        candidates))
-     (cond
-       [(null? (cdr maximal)) (car (car maximal))]
-       [(andmap (lambda (f) (equal? (hname-id (car f)) (hname-id (car (car maximal)))))
-                maximal)
-        (car (car maximal))]
-       [else (errorf "ambiguous field ~a in ~a" (stx-e id) (type->string bt))])]))
-
 (define (parse-pair s c)
   (define head (head-name s))
   (define e (els s))
@@ -438,14 +406,7 @@
         (asm-bind-spec-key b) (asm-bind-spec-type b)))
 
 ;; A local asm vreg is not a link label.  Its identity is an hname generated at
-;; parse time; the backend still needs a symbol, so asm-region/prepare maps the
-;; hname to a unique symbol before touching regalloc/native code.
-(define (asm-vreg-key id)
-  (cons (stx-e id) (scope-set-key (stx-scopes id))))
-
-(define (make-asm-vreg id)
-  (make-hname 'vreg (make-key (stx-e id)) (stx-e id)))
-
+;; parse time; asm-region/prepare maps it to a unique symbol at that boundary.
 (define (parse-asm-bind c bind-form)
   (match (els bind-form)
     [(list _ entries)
@@ -460,7 +421,7 @@
             (match ee
               [(list _ v tform)
                (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
-               (define vh (make-asm-vreg v))
+               (define vh (asm-vreg-hname v))
                (hash-set! vregs (asm-vreg-key v) vh)
                (define te (els tform))
                (match te
@@ -476,7 +437,7 @@
                  (errorf "asm bind mode must be in/out/inout/temp: ~a" (stx->datum mode)))
                (unless (identifier? var) (errorf "asm bind rt variable must be an identifier: ~a" (stx->datum var)))
                (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
-               (define vh (make-asm-vreg v))
+               (define vh (asm-vreg-hname v))
                (hash-set! vregs (asm-vreg-key v) vh)
                (define b (resolve-var! var c))
                (asm-bind-spec vh m (var-binding-key b) (var-binding-type b))]

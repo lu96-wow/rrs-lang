@@ -21,7 +21,8 @@
 (require racket/list
          racket/match
          "../../common/api.rkt"
-         "../../frontend/api.rkt")
+         "../../frontend/api.rkt"
+         "names.rkt")
 
 (struct var-binding (key type) #:transparent)
 (struct fun-info (key formals ret label) #:transparent) ; formals : (list (type key name)); label : code label chain
@@ -36,6 +37,11 @@
   #:transparent)
 
 (define (errorf fmt . args) (apply error 'rt-declare fmt args))
+
+(define (module-value-hname id)
+  (define h (resolve-value-hname id))
+  (cond [(eq? h 'ambiguous) (errorf "ambiguous module-level name: ~a" (stx-e id))]
+        [else h]))
 
 ;; ---------------------------------------------------------------------------
 ;; syntax helpers
@@ -54,18 +60,6 @@
     [_ #f]))
 
 (define (path-list p) (if (symbol? p) (list p) p))
-
-(define (value-hname key spelling)
-  (make-hname 'value key spelling))
-
-(define (type-hname t spelling)
-  (make-hname 'type (type-labels t) spelling))
-
-(define (resolve-value-hname id)
-  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
-  (cond [(eq? b 'ambiguous) (errorf "ambiguous module-level name: ~a" (stx-e id))]
-        [(binding? b) (binding-hname b)]
-        [else #f]))
 
 ;; Surface `(lambda-ptr <name> <function>)` is sugar for a typed variable:
 ;;
@@ -160,7 +154,7 @@
 
   (for ([(name t) (in-hash type-imports)])
     (type-env-add! types name t)
-    (define h (type-hname t name))
+    (define h (type-hname (type-labels t) name))
     (hash-set! type-by-hname h t)
     (install-import-binding! name 'type (make-binding 'variable t h)))
   (for ([(name entry) (in-hash imports)])
@@ -313,7 +307,7 @@
 
   (for ([f (in-list forms*)])
     (define h (function-header-of-form f))
-    (define hn (and h (resolve-value-hname (fun-header-name-id h))))
+    (define hn (and h (module-value-hname (fun-header-name-id h))))
     (cond
       [(and h hn (hash-ref headers hn #f))
        (declare-fun! f (hash-ref headers hn))]
@@ -337,11 +331,6 @@
 
 ;; ---------------------------------------------------------------------------
 ;; type declarations and layout (adapted from the historical rt scope pass)
-
-(define (field-hname id)
-  (make-hname 'field
-              (list 'field (stx-e id) (scope-set-key (stx-scopes id)))
-              (stx-e id)))
 
 (define (type-form-name-id form)
   (define e (els form))

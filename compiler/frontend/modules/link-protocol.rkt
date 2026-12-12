@@ -9,7 +9,9 @@
 (provide (struct-out protocol-entry)
          (struct-out link-protocol)
          make-link-protocol
-         protocol-from-expansion)
+         protocol-from-expansion
+         protocol-target-id
+         protocol-target-hname)
 
 (require racket/list
          racket/match
@@ -33,3 +35,28 @@
       [(bind-rt-entry) (protocol-entry 'bind-rt-entry form #f)]
       [(override-bind-rt-entry) (protocol-entry 'bind-rt-entry form #t)]
       [else (protocol-entry kind form #f)])))
+
+;; Protocol targets are identifiers (or `(value id)`), so they obey the same
+;; hygienic scope rules as ordinary references.  This is the one place that
+;; knows how to unwrap a protocol target before resolving it.
+(define (protocol-target-id x form)
+  (cond
+    [(identifier? x) x]
+    [else
+     (define els (syntax-list-elements x))
+     (cond
+       [(and els
+             (memq (stx-e (car els)) '(value type macro))
+             (identifier? (cadr els)))
+        (cadr els)]
+       [else
+        (raise-syntax-error 'protocol "bad protocol target: ~a" form)])]))
+
+(define (protocol-target-hname id form)
+  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+  (cond
+    [(eq? b 'ambiguous)
+     (raise-syntax-error 'protocol "ambiguous protocol target: ~a" form)]
+    [(binding? b) (binding-hname b)]
+    [else
+     (raise-syntax-error 'protocol "unbound protocol target: ~a" form)]))

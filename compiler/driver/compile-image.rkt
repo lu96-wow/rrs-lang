@@ -40,23 +40,8 @@
               #:when (and (pair? d) (eq? (car d) 'entry)))
     (cadr d)))
 
-(define (protocol-target-id x form)
-  (cond
-    [(identifier? x) x]
-    [else
-     (define els (syntax-list-elements x))
-     (cond
-       [(and els (memq (stx-e (car els)) '(value type macro))
-             (identifier? (cadr els)))
-        (cadr els)]
-       [else (error 'image "bad protocol target: ~a" (stx->datum form))])]))
-
 (define (resolve-protocol-key id form)
-  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
-  (cond
-    [(eq? b 'ambiguous) (error 'image "ambiguous protocol target: ~a" (stx->datum form))]
-    [(binding? b) (hname-id (binding-hname b))]
-    [else (error 'image "unbound protocol target: ~a" (stx->datum form))]))
+  (hname-id (protocol-target-hname id form)))
 
 (define (pick-rt-entry pa)
   (define entries (link-protocol-entries (program-expansion-protocol

@@ -56,7 +56,7 @@
 (require racket/list
          racket/match
          racket/string
-         "../common/hname.rkt"
+         "../common/api.rkt"
          "ivar.rkt"
          "label-chain.rkt")
 

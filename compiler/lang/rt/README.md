@@ -11,6 +11,7 @@ expanded syntax-stream
 |---|---|
 | `core-expr.rkt` | rt-module 与 core-expr 节点 |
 | `declare.rkt` / `provide.rkt` | 模块声明、类型表达式、value/type 导出 |
+| `names.rkt` | rt 的 hname 生成/解析、字段名、asm vreg 名 |
 | `binders.rkt` | 局部 binder/scope pass |
 | `parse.rkt` | syntax -> core-expr |
 | `typecheck.rkt` | rt 规则；引擎在 `typecheck/` |
