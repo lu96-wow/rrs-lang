@@ -1,6 +1,6 @@
 # rebuild-doc 对比检查
 
-本目录是按当前工作树重构后的设计文档。原 `design/` 未改动，保留用于对比。
+本文件记录 `rebuild-doc` 相对原 `design/` 的结构变化、修正与检查。原 `design/` 未改动，保留用于对比。
 
 评估/生成时间：2026-12-12（当前工作树，含未提交的 aggregate 实现）。
 
@@ -10,15 +10,17 @@
 
 | 项 | 原 `design/` | `rebuild-doc/` |
 |---|---|---|
-| 文件数 | 62 | 24（含本文件） |
+| 文件数 | 62 | 25（含本文件） |
 | `stable/` | 14 篇 | 15 篇 |
 | `todo/` | 5 篇 | 5 篇 |
 | `changes/` | 36 个文件 | 不保留 |
-| `notes/archive/` | 3 篇历史讨论 | 不保留 |
-| `notes/srcloc-mapping.md` | 保留 | 保留 |
+| `notes/` | 5（README + srcloc + archive 3） | 3（README + srcloc + 本文件） |
 | `rejected.md` | 保留 | 保留 |
 
 删除的是开发过程记录与历史讨论，不删除 stable 中未实现的设计。
+
+本次整理：根目录 `REVIEW.md` 移入 `notes/rebuild-review.md`（对比记录不属于设计规范）；
+`stable/00-profiles.md` 扩为 `stable/00-overview.md`，增加架构主干（五种表示、主流程、局部边界）。
 
 ---
 
@@ -26,7 +28,7 @@
 
 | 文档 | 变化 |
 |---|---|
-| `stable/00-profiles.md` | 新增总览：`rt` / `scheme` 定位与差异、共用 ABI（帧/调用/返回/聚合/GC 接缝）及设计原因；把原 `changes/0030` 的 profile 边界与 `0031 §3`、`0034 §8` 的 ABI 取舍并入 stable |
+| `stable/00-overview.md` | 入口总览：架构主干（五种表示、主流程、局部边界）、`rt` / `scheme` 定位与差异、共用 ABI（帧/调用/返回/聚合/GC 接缝）及设计原因；把原 `changes/0030` 的 profile 边界与 `0031 §3`、`0034 §8` 的 ABI 取舍并入 stable |
 | `stable/09-host.md` | 整篇重写：删除 `_start → rt.init → scheme.init → rt.exit` 旧启动模型；改为 layout `entry` + `bind-rt-entry` + `runtime/rt/boot.asm` + 静态段头/首帧/arena/heap |
 | `stable/01-syntax.md` | `lang` 增加 `asm`；模块协议增加 `bind-rt-entry`；layout core form 增加 `entry`；补充 asm profile 边界 |
 | `stable/04-control.md` | `C1` 去掉 `rt.init`；说明 `rt` 静态直接调用跳过 descriptor/arity 查找；保留聚合 sret/尾调用规则 |
@@ -68,7 +70,7 @@ P7/P8/P10（旧脚手架编号）
 
 ### 3.2 文件/链接检查
 
-- `rebuild-doc/README.md` 的文档表覆盖 `stable/00`–`14`、`todo/T1`–`T5`、`notes/srcloc-mapping.md`、`rejected.md`。
+- `rebuild-doc/README.md` 的文档表覆盖 `stable/00`–`14`、`todo/T1`–`T5`、`notes/`（README、`srcloc-mapping.md`、`rebuild-review.md`）、`rejected.md`。
 - 删除 `changes/` 后，stable/todo 中不再出现 `changes/...` 引用。
 - `09-host.md` 被其他文档引用的章节已对齐：`09 §1`（镜像）、`09 §2`（入口）、`09 §5`（初始化）。
 
@@ -134,7 +136,7 @@ racket compiler/tests/run.rkt -j 8
 - `README.md`（rebuild）：`T5` 条目去掉已解决的返回点/寄存器分配/标量宽度，补向量 V；`T3`/`MO9` 同步。
 - `08 §7` 的 R 编号范围、`11` 的 profile 计数、`14` 的 asm 测试/目录引用同步。
 - 完成 `regalloc ↔ asm-region` 去环：`regalloc` 只保留通用 `alloc-node`/着色/槽分配；asm 模型、`asm-nodes`、spill plan、统一分配编排全部在 `asm-region`。BIR 不再携带 `regs`/`instr-homes`/`asm-colors`/`asm-plans`；新增 `core/machine.rkt` 的 `slot-allocation`/`machine-code`/`machine-module`，backend 只消费 `machine-module`。
-- 项目根 `README.md`：`T5 §10` → `T5 §7`；`runtime/README.md`、`lib/README.md` 的旧路径与 `rt.init`/`boot.rt` 描述同步到当前 boot 路径。
+- 项目根 `README.md`：`T5` 的章节引用改为 `T5 §7`；`runtime/README.md`、`lib/README.md` 的旧路径与 `rt.init`/`boot.rt` 描述同步到当前 boot 路径。
 
 ### 6.2 验证
 
@@ -142,9 +144,9 @@ racket compiler/tests/run.rkt -j 8
 racket compiler/tests/run.rkt -j 8        # 24/24 通过
 ```
 
-跨文档引用扫描无悬空 `NN §M`；`changes/`、`notes/archive`、`rt.init`、`_start`、`version 1` 在 `rebuild-doc/` 中无残留（`REVIEW.md` 自身的扫描词除外）。
+跨文档引用扫描无悬空 `NN §M`；`changes/`、`notes/archive`、`rt.init`、`_start`、`version 1` 在 `rebuild-doc/` 中无残留（本文件自身的扫描词除外）。
 
 ### 6.3 仍未对齐的实现/文档差异
 
-- `14 §6` 写“分段编译用 `--emit`/`--from`”，当前 `driver/cli.rkt` 只有 `-o`/`--qemu`；这是目标设计，不是当前能力。
 - `09 §5`/`12 §8` 的非字面量模块初值仍是设计待定项，当前实现直接报错。
+- `14 §6` 的 `--emit`/`--from` 已标注为目标能力；当前 `driver/cli.rkt` 只有 `-o`/`--qemu`。

@@ -141,7 +141,7 @@ racket compiler/tests/run.rkt -c ir,backend -j 4
 |---|---|
 | `memory/`、`control/` 目录 | README §3 的两个轴是透镜；按表示分目录，按不变量写测试 |
 | `scheme/backend/`、`rt/backend/` | **E1**：两个 profile 共用同一条 BIR→native |
-| 每个阶段一个可执行文件 | 一个 `driver/cli.rkt` + stage 选择器；分段编译用 `--emit`/`--from` |
+| 每个阶段一个可执行文件 | 一个 `driver/cli.rkt` + stage 选择器；分段编译用 `--emit`/`--from`（目标能力；当前 CLI 只有 `-o`/`--qemu`） |
 | 运行期模块表 / 动态加载 | **MO8**、**R2** |
 
 ---

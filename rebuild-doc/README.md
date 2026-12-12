@@ -15,6 +15,8 @@
 两区之间是**成熟度**关系，不是领域关系：`stable/` 里有内核与地址空间的内容（`10`），`todo/` 里也有纯语言问题（`T1`）。
 **"目标"通常是稳定的**（模型已定），**"实现细节"通常是待定的**（等实现来定）。
 
+入口文档是 `stable/00-overview.md`：先建立架构主干与 profile/ABI，再按需查专文。
+
 ---
 
 ## 2. 文档结构
@@ -23,7 +25,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `00-profiles.md` | `rt` / `scheme` 的定位与差异、共用 ABI（帧/调用/返回/聚合/GC 接缝）及其设计原因 |
+| `00-overview.md` | 入口总览：架构主干（五种表示、主流程、局部边界）、`rt` / `scheme` 定位与差异、共用 ABI 及设计原因 |
 | `01-syntax.md` | 前端：reader、scope/绑定、卫生宏、13 core form、`module`、静态展开、parse |
 | `02-values.md` | 值表示与 tag、槽三分类（`raw`/`ptr`/`value`）、`boxed?` 判定 |
 | `03-frames.md` | 帧布局、`layout` 描述符、safepoint、段头 |
@@ -54,7 +56,9 @@
 | 文件 | 内容 |
 |---|---|
 | `rejected.md` | 已否决方向（防止重开讨论） |
-| `notes/` | 当前实现说明（source provenance） |
+| `notes/` | 当前实现说明与本次重建检查；索引见 `notes/README.md` |
+
+阅读顺序：`00`（总览）→ `01`–`07`（语言与运行时）→ `08`（管道/BIR）→ `09`–`12`（宿主、多实例、布局、模块）→ `13`–`14`（后端与工程）；未定项查 `todo/`，否决项查 `rejected.md`，实现现状查 `notes/`。
 
 ---
 
@@ -79,6 +83,8 @@
 ---
 
 ## 4. 管道与术语
+
+阶段顺序与当前代码落点见 `00 §1`；目录边界与依赖规则见 `14`。下面是设计层的表示与术语。
 
 ```
         ┌ scheme ─ syntax → core-expr → core-expr ─┐
@@ -106,6 +112,12 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout
 | lower | core-expr → BIR | — | 有 | — | 有（槽偏移） |
 | 指令选择 | BIR → code + data-items | — | 有（label chain） | — | 有（槽偏移） |
 | 度量 / bind-labels / encode | code × data × layout-spec → 段字节 | — | 地址 | — | — |
+
+当前实现中，`rt` 的槽/帧布局在 `lang/rt/lower` 内完成，`backend/emit` 直接把 BIR 发成
+native；表中 `槽分类` / `指令选择` 是设计阶段划分，`scheme` 路径仍待落地。
+
+`layout` 的 `elaborate` 只依赖展开后的声明，与 `parse`/lower 并行推进；`link` 要等
+section 度量结果，当前由 `driver/compile-image` 在 `measure-sections` 之后调用。
 
 两条硬边界：**scope 在 parse 后消失**，**语法在 lower 后消失**。
 

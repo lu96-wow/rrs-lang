@@ -1,12 +1,116 @@
-# 00 · 两个语言 profile 与共用 ABI
+# 00 · 总览：架构、profile 与共用 ABI
 
-> 回答"`rt` 与 `scheme` 是什么关系、为什么共用一套 ABI、差别落在哪"。
-> 帧/段布局见 `03`，调用协议见 `04`，`rt` 方言见 `07`，管道见 `08`，后端见 `13`。
-> 本文是总览，不引入新条款；所有约束仍以各专文与 `README §5` 的不变量为准。
+> 入口文档：先读本文建立主干，再按 `01`–`14` 查细节。
+> 本文描述**当前实现架构**与稳定设计；规范仍以各专文和 `README §5` 的不变量为准。
+> 本次重建的对比与检查记录在 `notes/rebuild-review.md`。
 
 ---
 
-## 1. 两个运行期 profile
+## 1. 架构主干
+
+### 1.1 五种表示
+
+整个编译器只有五种表示；每跨过一条边界，前一种表示不再出现在后续 API 里。
+
+| 表示 | 产生者 | 消费者 | 边界 |
+|---|---|---|---|
+| text | — | `frontend/reader` | 读入后不再直接读文本 |
+| syntax | reader / expander | expander / `lang/rt/parse` | **scope 在 parse 后消失** |
+| core-expr | `lang/rt/parse` | typecheck / optimize / flow | **语法在 lower 后消失** |
+| BIR | `lang/rt/lower` | verify / liveness / regalloc / backend | 分配状态独立于 BIR |
+| native | `backend/emit` | `riscv-compiler` link/encode | 地址在 layout link 后确定 |
+| image | `backend/image` | 宿主 / QEMU | 无运行期重定位 |
+
+配套的纯数据：`program-expansion`（frontend）、`layout`（layout 层）、`slot-allocation` /
+`machine-module`（分配后）。层间只传纯数据或可序列化记录，不传闭包/AST/分配中间态。
+
+### 1.2 主流程
+
+```text
+compile-program
+  runtime 固定源文件 + 用户文件
+    │
+    ▼
+frontend/expand-program
+  reader → phase-0/1 expander → 模块图
+  → program-expansion { order, interfaces, expansions, link-protocol }
+    │
+    ▼
+driver/analyze-program
+  asm module → lang/asm/parse
+  rt  module → declare → binders → parse → typecheck → optimize
+             → flow-core → flow-cfg（结构/定值/全路径返回/tail）
+  → program-analysis { runtime-order, checked rt modules, asm modules }
+    │
+    ▼
+driver/compile-image
+  layout module + entry + bind-rt-entry + layout-bind requests
+    → lang/rt/lower（BIR）
+    → core/verify
+    → asm-region/prepare → asm-region/allocate → asm-region/lower
+    → backend/sections（collect + measure）
+    → layout/elaborate → layout/link
+    → backend/image（build → flat image）
+    → backend/source-map（code-map / positions / asm listing）
+```
+
+| 阶段 | 主要代码 | 输入 → 输出 |
+|---|---|---|
+| 入口 | `driver/compile-program` | 文件列表 → `program-compilation` |
+| 展开 | `frontend/expand-program` | module forms → `program-expansion` |
+| 分析 | `driver/analyze-program` | expansion → `program-analysis` |
+| rt 前端 | `lang/rt/{declare,binders,parse,typecheck,optimize,flow-*}` | syntax-stream → checked rt module |
+| lower | `lang/rt/lower` | checked rt module + pinned → `bir-module` |
+| 验证 | `core/verify` | BIR → 校验后的 BIR |
+| asm 准备 | `asm-region/prepare` + `validate` | BIR 中的 `i-asm` → checked region |
+| 分配 | `asm-region/allocate` + `liveness` + `regalloc` | BIR + asm → `allocated-module` |
+| asm lower | `asm-region/lower` + `spill-plan` | allocated → `machine-module` |
+| 成段/度量 | `backend/sections` + `backend/emit` | machine-module → `b-section` + sizes |
+| 布局 | `layout/elaborate` + `layout/link` | layout-form + sizes → `layout` + pinned |
+| 编码/产物 | `backend/image` + `riscv-compiler` | build → 段字节 / flat image |
+| 来源映射 | `backend/source-map` | build + sections → code-map / listing |
+
+### 1.3 边界与局部架构
+
+| 边界 | 拥有 | 输入 → 输出 | 不知道 |
+|---|---|---|---|
+| `common` | syntax/scope/hname/key/source/module-form、hash、图容器、寄存器分区 | 纯数据 → 纯数据 | 类型、IR、宏、分配、后端 |
+| `frontend` | reader、phase-0/1 展开、模块 interface/require/provide/protocol | 文本 → `program-expansion` | 语言 core form、类型、BIR |
+| `types` | 前端 `type`、`check-core`、`label-chain`、`module-symbol`、IntVar | 类型表示/投影/相等 | 检查算法、IR、分配 |
+| `typecheck` | unify/join/ivar 收口/literal 范围 | check core + ivar → 收口 | 语言 AST、BIR |
+| `core` | BIR、machine IR、frame/slot、BIR CFG、verify | flow-core → BIR → 校验 | reader/宏/类型检查规则/着色 |
+| `liveness` | machine view、use/def/clobber、CFG liveness、live interval | BIR/region → live 集/interval | 颜色、spill、发射 |
+| `regalloc` | `alloc-node`、干涉图、贪心着色、slot home、local/clobber spill | 节点 + 候选 + 分区 → `slot-allocation` | asm 语法、section、编码 |
+| `backend` | effects、section/measure、emit、image、source-map | `machine-module` + layout → 字节/镜像 | 前端、宏、类型检查、着色算法 |
+| `asm-region` | region 模型、校验、machine events、统一分配编排、spill plan、native 化 | BIR + `i-asm` → `machine-module` | region 内 CFG、地址布局 |
+| `lang/rt` | declare/binders/parse/typecheck/optimize/flow/lower | syntax-stream → BIR | liveness/regalloc/backend |
+| `lang/asm` | asm module 数据与 parse | 展开后的 asm form → `asm-module` | rt 类型系统、分配 |
+| `layout` | region/section/symbol、mexpr、link、layout datum | layout-form + sizes → `layout` | 运行期 code/data、BIR |
+| `driver` | 阶段顺序、runtime 文件列表、错误与产物组合 | 文件 → image/analysis | 各层算法 |
+
+四条硬规则：
+
+1. **BIR 是唯一收敛点**（**R13**）：`rt` 与未来 `scheme` 只在 BIR 之前分叉；BIR 之后不按 profile 复制后端（**E1**）。
+2. **分配状态不写回 BIR**：BIR 只描述代码形状；`slot-allocation` / `asm-allocation` 是独立数据，backend 只消费 `machine-module`。
+3. **layout 是地址唯一真值**（**E7**）：section 只有大小；地址由 layout link 决定，`layout-spec` 只是投影。
+4. **每层一个门面**：层外只 require `api.rkt`；`frontend` 不 import 任何语言，语言 prelude 是数据。
+
+### 1.4 固定顺序
+
+```text
+expand → analyze（rt 前端 + flow 检查）
+       → lower → verify
+       → asm prepare → unified allocate → asm lower
+       → collect → measure → layout link → encode
+       → image + source map
+```
+
+其中 **measure → link → encode** 是后端的硬顺序（**E8**）：尺寸在 link 前冻结，编码在 link 后。
+`flow` 目前在 `analyze` 做一次检查、`lower` 再做一次以生成 BIR；这是实现现状，不改变阶段契约。
+
+---
+
+## 2. 两个运行期 profile
 
 编译器有四个 module profile：`rt`、`scheme`、`asm`、`layout`。其中只有 `rt` 与 `scheme`
 产生运行期代码；`asm` 是扁平 `text` profile，`layout` 是编译期 profile（`11`、`12 §2.3`）。
@@ -30,12 +134,12 @@ GC 协议）。用 `scheme` 写策略/服务，用 `rt` 写运行时；两者的
 
 ---
 
-## 2. 共用 ABI
+## 3. 共用 ABI
 
 "`rt` 与 `scheme` 共用 ABI"的准确含义：**同一套帧、同一套返回、同一套建帧协议**；
 差别只在调用点如何得到目标，以及是否存在 GC/延续协议。
 
-### 2.1 固定寄存器
+### 3.1 固定寄存器
 
 | 寄存器 | 名 | 含义 |
 |---|---|---|
@@ -49,7 +153,7 @@ GC 协议）。用 `scheme` 写策略/服务，用 `rt` 写运行时；两者的
 机器栈 `sp` 与 `ra` 在 v1 不使用，只预留给将来的 FFI/中断（**C1**、**C2**）。
 这五个寄存器由 `rt` 与 `scheme` 共同维护（**R1**）。
 
-### 2.2 帧与描述符
+### 3.2 帧与描述符
 
 帧头三字固定（**M6**）：
 
@@ -66,7 +170,7 @@ SFP[2]  父帧段内偏移（0 = 段内最老帧）
 **R12**：`scheme` 的 `code` 与 `rt` 的 `code` 同构 —— 同一 `code-desc` 布局、同一 `layout`、
 同一帧约定。这是"同一地址空间、同一套 ABI"的落地形式。
 
-### 2.3 调用与返回
+### 3.3 调用与返回
 
 两者都用 **caller 建帧、栈上传参、`SFP[0]` 返回、跳转代替 `call`/`ret`**（`04 §3`–§5）：
 
@@ -85,7 +189,7 @@ SFP[2]  父帧段内偏移（0 = 段内最老帧）
 （**C4**）。尾调用在 `sfp` 就地处重建目标帧（`04 §5`）。溢出/下溢走段头与 underflow
 记录，跨段仍用同一返回协议（`04 §6`）。
 
-### 2.4 两种调用点
+### 3.4 两种调用点
 
 | 调用点 | 目标如何得到 | 是否读 `code-desc` | 是否 arity 检查 |
 |---|---|---|---|
@@ -101,7 +205,7 @@ SFP[2]  父帧段内偏移（0 = 段内最老帧）
 `lambda-ptr` 只携带代码入口地址，**不携带环境指针**，因此不能当作 closure 使用
 （`rejected`）。
 
-### 2.5 聚合
+### 3.5 聚合
 
 `struct` / `array` 是**值聚合**（**R18**、**R19**）：
 
@@ -115,7 +219,7 @@ SFP[2]  父帧段内偏移（0 = 段内最老帧）
 直接调用与 `lambda-ptr` 调用都使用同一约定；目标签名中的返回类型决定是否插入 hidden
 参数（`07 §4`、`08 §5`）。
 
-### 2.6 GC 接缝
+### 3.6 GC 接缝
 
 `layout` 是帧级静态描述符，没有 per-safepoint 栈映射（**M3**）。这带来一个刻意的结果：
 **`rt` 帧也能被运行时库自己实现的 GC 按与 `scheme` 帧相同的规则扫描**（**R8**）：
@@ -130,9 +234,9 @@ SFP[2]  父帧段内偏移（0 = 段内最老帧）
 
 ---
 
-## 3. 设计原因
+## 4. 设计原因
 
-### 3.1 为什么只有一套 ABI
+### 4.1 为什么只有一套 ABI
 
 如果 `rt` 采用标准 RISC-V ABI，而 `scheme` 用自己的帧/调用约定，那么每次跨界调用都要：
 
@@ -149,14 +253,14 @@ SFP[2]  父帧段内偏移（0 = 段内最老帧）
 规则：那条规则的前提是"`rt` 无法登记 GC 根"；统一 ABI 后 `rt` 帧由 `layout` 描述符
 描述，前提消失。现在改为"静态类型决定槽类别"（**R3**、`rejected`）。
 
-### 3.2 为什么共用分段栈
+### 4.2 为什么共用分段栈
 
 `scheme` 的延续要冻结/复制整个剩余控制栈；C 风格机器栈"每个函数自管 `sp`"与整段冻结/
 复制不兼容（`rejected`）。因此两个 profile 都把帧放在堆分配的分段栈上，`sp` 只预留给
 FFI/中断（**C1**）。帧间引用一律段内偏移（**C6**），延续恢复才能纯字节拷贝、零重定位
 （**C10**）；返回的 `sfp = seg + SFP[2]` 让同段与跨段共用一个协议。
 
-### 3.3 为什么 caller 建帧、栈上传参
+### 4.3 为什么 caller 建帧、栈上传参
 
 - 调用者同时掌握自己的帧大小与被调帧大小（`scheme` 动态调用从 `code-desc` 读，`rt` 直接调用
   是编译期常量），可以在**跳转前**完成栈检查与建帧；被调不需要保存/恢复寄存器的
@@ -168,7 +272,7 @@ FFI/中断（**C1**）。帧间引用一律段内偏移（**C6**），延续恢�
 - 返回地址写在 `SFP[0]`，返回只依赖帧链；`ra` 不参与，因此 `rt`/`scheme` 的返回协议
   与标准 C ABI 解耦。
 
-### 3.4 为什么聚合走栈槽 + hidden sret
+### 4.4 为什么聚合走栈槽 + hidden sret
 
 聚合不做寄存器分类（不像 RISC-V psABI 的 eightbyte/寄存器对规则），而是统一按值放在
 raw 存储里复制。好处是：
@@ -179,7 +283,7 @@ raw 存储里复制。好处是：
 
 代价是聚合传参/返回有复制成本；这是值语义（**R18**）的直接结果，不是实现缺陷。
 
-### 3.5 为什么 `rt` 没有语言级 trap / GC / safepoint
+### 4.5 为什么 `rt` 没有语言级 trap / GC / safepoint
 
 `rt` 的职责是**实现**运行时，而不是**使用**运行时。如果编译器替 `rt` 插入 `trap`、
 分配或 safepoint，就会出现"运行时库的分配器自己需要分配"的循环依赖，也会把 `scheme`
@@ -192,7 +296,7 @@ raw 存储里复制。好处是：
 `scheme` 侧相反：`trap`、safepoint、GC root map 是语言语义的一部分。两者在 BIR 处分叉
 出不同的指令集合（`08 §5`），但共享 BIR 结构、RA 与后端（**R13**、**E1**）。
 
-### 3.6 为什么 `lambda-ptr` 在编译期确定目标
+### 4.6 为什么 `lambda-ptr` 在编译期确定目标
 
 `rt` 没有一等函数与动态分派，`lambda-ptr` 的值虽然可以传递/存储，但它的**类型**携带
 目标函数身份。调用点因此可以直接发普通 `call`/`tailcall`，不读 `code-desc`、不做 arity
@@ -200,7 +304,7 @@ raw 存储里复制。好处是：
 需要运行时 dispatch 时，用 `scheme` closure 或 raw `addr`/`asm`，而不是把 `lambda-ptr`
 做成通用函数指针。
 
-### 3.7 与 RISC-V psABI 的关系
+### 4.7 与 RISC-V psABI 的关系
 
 项目**不复用**标准 RISC-V 调用约定作为语言 ABI：`sp`/`ra` 不参与帧，帧指针是 `s11`
 （`sfp`），返回地址在 `SFP[0]`。这是分段栈与延续语义的直接要求。`sp` 仍保持有效并
@@ -209,7 +313,7 @@ raw 存储里复制。好处是：
 
 ---
 
-## 4. 收敛点与边界
+## 5. 收敛点与边界
 
 ```
 scheme:  text → expand → parse → static ─┐
@@ -229,7 +333,7 @@ rt:      text → expand → parse → typecheck┘
 
 ---
 
-## 5. 实现状态
+## 6. 实现状态
 
 - `rt`：已打通 parse → typecheck → flow → core CFG → BIR → RA → backend → flat image，
   并在 QEMU 上运行单模块/多模块样例。
