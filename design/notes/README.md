@@ -4,5 +4,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| `compile-flow.md` | 当前工作树的完整编译流图：主干、driver 顺序、各层局部逻辑与错误门 |
 | `srcloc-mapping.md` | source provenance：从 syntax 到 native listing 的当前实现与缺口 |
 | `rebuild-review.md` | 新 `design/` 相对归档 `history-log/` 的结构变化、修正、检查与未对齐项 |
+| `racket-chez-scheme-prep.md` | Racket CS / Chez 的调用约定、GC 信息、闭包/装箱对照；当前 ABI 下 scheme 接入的 decision 与准备清单 |

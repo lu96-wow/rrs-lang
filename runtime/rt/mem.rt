@@ -2,7 +2,7 @@
   ;; 内存原语库：用 load/store 写普通 rt 循环。
   ;; 不依赖 asm，也不进编译器内置。
 
-  (provide memcpy memset)
+  (provide memcpy memset memmove memcmp)
 
   (define-fun memcpy ((addr dst) (addr src) (b64 n)) void
     (let (((b64 i) 0))
@@ -16,4 +16,33 @@
       (while (< i n)
         (store b8 p i v)
         (set! i (+ i 1)))
-      (return))))
+      (return)))
+
+  ;; 重叠安全：dst > src 且 dst-src < n 时反向复制，否则正向。
+  (define-fun memmove ((addr dst) (addr src) (b64 n)) void
+    (let (((b64 d) (bitcast b64 (ptr-diff dst src))))
+      (if (> d 0)
+          (if (< d n)
+              (let (((b64 i) n))
+                (while (> i 0)
+                  (set! i (- i 1))
+                  (store b8 dst i (load b8 src i)))
+                (return))
+              (memcpy dst src n))
+          (memcpy dst src n))
+      (return)))
+
+  ;; 返回第一个不同字节的差值（0 表示相等）。
+  (define-fun memcmp ((addr a) (addr b) (b64 n)) s64
+    (let (((b64 i) 0)
+          ((s64 r) 0)
+          ((bool done) #f))
+      (while (land (< i n) (lnot done))
+        (let (((b8 x) (load b8 a i))
+              ((b8 y) (load b8 b i)))
+          (if (!= x y)
+              (begin
+                (set! r (- (zext s64 x) (zext s64 y)))
+                (set! done #t))
+              (set! i (+ i 1)))))
+      (return r))))

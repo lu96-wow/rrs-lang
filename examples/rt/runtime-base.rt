@@ -1,0 +1,38 @@
+(module runtime-base rt
+  (require rt)
+  (require alloc)
+  (require rt.object)
+  (bind-rt-entry boot)
+
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  (define (put (s64 v)) void
+    (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+    (return))
+
+  (define (main) void
+    (let (((addr a) (alloc-zero 16))
+          ((addr b) (alloc-zero 16))
+          ((b64 h) (object-header 16 (type-pair) 0 0)))
+      (store b64 a 0 h)
+      (store b64 a 8 65)
+      (store b64 a 16 66)
+      (memmove b a 16)
+      (if (= (memcmp a b 16) 0) (put 79) (put 88))
+      (let (((b64 h2) (load b64 b 0)))
+        (put (+ 48 (bitcast s64 (object-size h2))))
+        (put (+ 48 (bitcast s64 (object-type h2)))))
+      (return)))
+
+  (define (boot) void
+    (main)
+    (when #t (exit #x10000000))
+    (return)))
+
+(module runtime-base-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x4000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

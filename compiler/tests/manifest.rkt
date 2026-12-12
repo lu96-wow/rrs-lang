@@ -64,4 +64,5 @@
    (test 'image                 'backend  "image-test.rkt")
 
    ;; -- end-to-end ----------------------------------------------------------
+   (test 'runtime-base          'program  "runtime-base-test.rkt")
    (test 'program               'program  "program-test.rkt")))

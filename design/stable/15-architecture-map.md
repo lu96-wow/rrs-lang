@@ -453,22 +453,27 @@ bir-module
 | asm | `i-asm` | rt 表达式级 vasm |
 | 分配边界 | `i-spill` `i-reload` | regalloc 插入 |
 
-`scheme` 接入时的目标扩展（不在当前实现）：
+`scheme` 接入时**不把语言语义塞进 backend**。原则是：`lang/scheme` 先把 scheme 语义降成
+共享 BIR，再进入 verify/liveness/regalloc/backend。
 
-| 指令 | 生产者 | 说明 |
-|---|---|---|
-| `i-alloc` | scheme lower | bump + slow path；`ap`/`lim` |
-| `i-box-new` / `i-box-get` / `i-box-set` | scheme lower | 可变捕获变量 |
-| `i-closure` | scheme lower | `{header, desc-ptr, free...}` |
-| `i-capture` | scheme lower | 复制当前帧、切段；不能是普通 call |
-| `i-resume` | scheme lower | 纯字节复制冻结段链 |
-| `i-prompt-push` / `i-prompt-pop` / `i-abort` | scheme lower | prompt 链 |
-| `i-call-indirect` / `i-tailcall-indirect` | scheme lower | 目标在 slot，需要 code-desc/arity/建帧 |
-| `i-safepoint` | scheme lower | 标记点；无机器码，约束活值在 home slot |
-| `i-trap` | scheme lower | 截断到最近 prompt；无 prompt 退出 |
+| scheme 语义 | 降到共享 BIR 的方式 |
+|---|---|
+| `closure` | `i-alloc` + 对象头/desc/free 的普通 store；free list 语义留在 scheme lower |
+| `box` | `i-alloc` + 普通 load/store（或 runtime helper） |
+| `capture` / `resume` / prompt | 共享 ABI 序列 + runtime helper；若必须改 `sfp`/`seg`，只新增 **ABI 级** `i-segment-*`，不新增“prompt 语义”指令 |
+| `i-call-indirect` / `i-tailcall-indirect` | 保留为共享 ABI 指令：目标在 slot，backend 只负责 code-desc/arity/建帧/跳转 |
+| `i-safepoint` | 保留为共享 GC ABI 标记：无机器码，约束活值在帧槽 |
+| `i-trap` | 保留为共享 machine ABI：只带 trap code |
+| `i-alloc` | 保留为共享 heap ABI（scheme-only producer；backend 不需要知道对象是什么） |
 
-> 这些指令必须同时进入 `core/verify`、`liveness/linearize` 的 use/def、
-> `backend/emit`。任何一处漏掉都会造成“能 lower、不能验证/分配/发射”。
+共享 BIR 允许出现 **machine/ABI 指令**，不允许出现带语言语义的构造：
+闭包 free list、box 可变位置、prompt/continuation 语义、scheme 的 fixnum 检查策略，都不应
+由 backend 解释。`backend` 没有 `profile`/`lang` 参数，也不按 `rt`/`scheme` 分支；它只按
+opcode 发射。`i-asm` 是 machine escape，不是 rt 语言语义，属于同一个例外。
+
+这些共享 ABI 指令必须同时进入 `core/verify`、`liveness/linearize` 的 use/def、
+`backend/emit`。scheme 语义指令（closure/box/prompt）在 `lang/scheme/select` 就应消失，
+不能出现在 `machine-module` 里。
 
 #### 4.5.4 验证
 
@@ -768,6 +773,9 @@ compiler/lang/scheme/
 | `classify.rkt` | core-expr → 槽类注解 | 帧布局 |
 | `lower.rkt` | 注解 core-expr → BIR | liveness/着色 |
 
+> 与 Racket CS / Chez 的逐项对照、ABI decision 与准备清单见
+> `design/notes/racket-chez-scheme-prep.md`。
+
 ### 6.3 共享层需要的扩展
 
 #### A. driver 的 profile 适配
@@ -793,28 +801,49 @@ driver/compile-image
 
 原则：**driver 只做分派与合并，不实现语言算法**。
 
-#### B. BIR 指令联合体
+#### B. 共享 BIR 与 profile 降级
 
-在 `core/bir.rkt` 中增加 §4.5.3 的 scheme 指令。必须同步：
-
-- `core/verify.rkt`：类型/宽度/操作数校验；
-- `liveness/linearize.rkt`：use/def/clobber；
-- `regalloc`：若指令显式引用 slot，use/def 已覆盖，不需要新算法；
-- `backend/emit.rkt`：BIR→native 序列；
-- `backend/source-map.rkt`：新指令的 mark/src 继承；
-- `asm-region`：如果 `i-asm` 与 scheme 指令同块，events 仍只处理 `i-asm`。
-
-`i-call-indirect` / `i-tailcall-indirect` 是 scheme 的关键缺口：当前 `i-call`
-的目标是静态 `sym`，而 scheme 的 `#%app` 目标在 closure 的 `rator` 槽里。
-不要把动态调用硬塞进 `i-call`；给它独立指令，后端展开为：
+不要做“rt BIR + scheme BIR”两套后端。做法是：两个 profile 各自 lower 到**同一套 profile-neutral
+BIR**，backend 只认 opcode，不认 profile。
 
 ```text
+text
+  -> frontend/expand-program
+  -> lang/rt/binders/parse/flow/lower ──┐
+  -> lang/scheme/parse/select/lower ────┼→ 共享 BIR
+                                        │   （无 lang/profile 字段）
+  -> core/verify → liveness → regalloc → machine-module
+  -> backend/emit → native
+```
+
+共享 BIR 的扩展只允许两类：
+
+1. **machine/ABI 指令**：`i-call-indirect`、`i-tailcall-indirect`、`i-trap`、`i-safepoint`、
+   `i-alloc`（heap ABI）、必要时 `i-segment-*`（分段栈 ABI）。
+2. **machine escape**：`i-asm`（已有）。
+
+scheme 的 `closure`/`box`/`capture`/`resume`/`prompt` **不进入共享 BIR**；它们在
+`lang/scheme/select` 里展开成上述 ABI 指令 + 普通 load/store/branch/call。这样：
+
+- `core/bir`、`core/machine`、`backend` 都不需要 `scheme` 分支；
+- `liveness`/`regalloc` 只处理共享 ABI 指令；
+- scheme 的 free list、box 规则、prompt 语义只存在于 `lang/scheme`；
+- `rt` 仍只产出原来的 BIR，行为不变。
+
+`i-call-indirect` 是当前最关键的共享 ABI 缺口：当前 `i-call` 的目标是静态 `sym`，
+而 scheme 的 `#%app` 目标在 closure 的 `rator` 槽里。不要把它塞进 `i-call`；给它独立
+ABI 指令，backend 展开为：
+
+```text
+检查 target 是 closure，否则 trap
 rdesc = mem[rator+8]
 arity check
 stack check
 frame build
 jump rentry
 ```
+
+backend 仍然不知道“这是 scheme 调用”；它只实现“目标在 slot 的 ABI 调用”。
 
 #### C. frame/layout 的 `ptr` 区
 
@@ -874,10 +903,10 @@ jump rentry
 | `driver/analyze-program.rkt` | `cond` 只认 rt/asm，其他 lang 跳过 | profile 适配表；scheme 分析 |
 | `driver/compile-program.rkt` | `expand-rt-program` 只装 rt prelude | 合并 rt + scheme prelude |
 | `driver/compile-image.rkt` | 只收集 rt checked modules，`lower-program` 只 lower rt | 多 profile 分组 lower + 合并 BIR |
-| `core/bir.rkt` | 只有 rt 指令 | scheme 指令联合体 + `i-call-indirect` |
-| `core/verify.rkt` | 未知指令报错 | scheme 指令校验 |
-| `liveness/linearize.rkt` | 只匹配 rt 指令 | scheme 指令 use/def |
-| `backend/emit.rkt` | 只匹配 rt 指令 | scheme 指令发射 |
+| `core/bir.rkt` | 只有 rt 指令 | 共享 ABI 指令（`i-call-indirect`/`i-trap`/`i-safepoint`/`i-alloc`）；scheme 语义指令不进共享 BIR |
+| `core/verify.rkt` | 未知指令报错 | 共享 ABI 指令校验 |
+| `liveness/linearize.rkt` | 只匹配 rt 指令 | 共享 ABI 指令 use/def |
+| `backend/emit.rkt` | 只匹配 rt 指令 | 共享 ABI 指令发射；无 profile 分支 |
 | `core/frame.rkt` | `ptr` 区未使用；class 从 type 推导 | 显式 class；ptr 区 |
 | `lang/rt/typecheck.rkt` | rt 专用规则 | scheme 不接；新增 `lang/scheme/static` |
 | `lang/*/lower` | 只有 rt lower | scheme lower（closure/box/continuation/alloc） |

@@ -1,16 +1,48 @@
 (module alloc rt
-  ;; bump allocator：ap 是固定寄存器 s10。
-  ;; fast path 用 asm 更新 ap；本轮不做 lim 检查/慢路径/GC。
+  ;; bump allocator：ap 是固定寄存器 s10，lim 是 s9。
+  ;; 本轮完成对齐 + lim 检查；慢路径先自旋，等 GC 接入后替换。
 
-  (provide alloc)
+  (require rt.mem)
+
+  (provide alloc alloc-zero)
+
+  (define-fun alloc-slow () never
+    (while #t 0))
 
   (define-fun alloc ((b64 n)) addr
-    (let (((addr p) (ptr-null)))
+    (let (((b64 n*) (band (+ n 7) (bnot 7)))
+          ((addr p) (ptr-null))
+          ((addr ap0) (ptr-null))
+          ((addr lim0) (ptr-null)))
       (asm (bind ((out p p)
-                  (in n n)
-                  (temp ap (addr))))
-           (effects)
-           (fixed-reg ap s10)
-           (move p ap)
-           (add ap ap n))
-      (return p))))
+                  (in n* n*)
+                  (temp ap (addr))
+                  (temp lim (addr))
+                  (out ap0 ap)
+                  (out lim0 lim)))
+             (effects)
+             (fixed-reg ap s10)
+             (fixed-reg lim s9)
+             (move ap ap)
+             (move lim lim)
+             (move p ap))
+      (if (<= (bitcast b64 (ptr-diff lim0 ap0)) n*)
+          (alloc-slow)
+          (begin
+            (asm (bind ((in p p)
+                        (in n* n*)
+                        (temp ap (addr))))
+                   (effects)
+                   (fixed-reg ap s10)
+                   (add ap p n*))))
+      (return p)))
+
+  (define-fun alloc-zero ((b64 n)) addr
+    ;; 临时：强制 n 落帧槽。n 要活过 alloc/memset 两次调用；runtime 不能依赖
+    ;; 调用后仍然有效的寄存器 home。regalloc 的跨调用 home 处理后删掉这个
+    ;; address-taken 占位。
+    (let (((addr p) (alloc n))
+          (((ptr b64) pn) (get-addr n)))
+      (memset p (truncate b8 0) n)
+      (return p)))
+)

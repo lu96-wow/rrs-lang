@@ -44,7 +44,7 @@
   (define (boot) void (return)))
 (module app-map layout
   (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
-  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region rodata (after text)      (size #x4000)  (align 16) (flags r))
   (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
   (region bss    (after data)      (size #x10000) (align 16) (flags r w))
   (entry (rt.boot start)))" entry-form))

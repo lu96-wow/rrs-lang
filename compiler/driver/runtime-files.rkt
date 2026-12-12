@@ -15,9 +15,10 @@
 (require racket/runtime-path)
 
 (define-runtime-path runtime-mem "../../runtime/rt/mem.rt")
+(define-runtime-path runtime-object "../../runtime/rt/object.rt")
 (define-runtime-path runtime-rt "../../runtime/rt/rt.rt")
 (define-runtime-path runtime-alloc "../../runtime/alloc/alloc.rt")
 (define-runtime-path runtime-boot "../../runtime/rt/boot.asm")
 
 (define runtime-source-files
-  (list runtime-mem runtime-rt runtime-alloc runtime-boot))
+  (list runtime-mem runtime-object runtime-rt runtime-alloc runtime-boot))
