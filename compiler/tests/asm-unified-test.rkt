@@ -20,6 +20,14 @@
 ;; 再放一个普通 temp。统一分配器应当从 slot-home 寄存器里取一个颜色，
 ;; 而不是报 “no register”。
 
+;; asm vreg colors are keyed by hygienic names.  Display prefixes keep the
+;; tests independent of the generated unique suffix.
+(define (color-for colors spelling)
+  (define prefix (format "~a." spelling))
+  (for/first ([(name color) (in-hash colors)]
+              #:when (string-prefix? (symbol->string name) prefix))
+    color))
+
 (define fixed-binds
   (map (lambda (r) (string->symbol (format "f~a" (symbol->string r))))
        asm-region-registers))
@@ -79,12 +87,12 @@
     i))
 (check-true (i-asm? asm-i))
 (define colors (hash-ref (bir-code-asm-colors c) asm-i))
-(define u-color (hash-ref colors 'u))
+(define u-color (color-for colors 'u))
 (check-true (and (memq u-color slot-home-registers) #t))
 
 ;; 显式 fixed 的颜色保持不变。
 (for ([v (in-list fixed-binds)] [p (in-list asm-region-registers)])
-  (check-equal? (hash-ref colors v) p))
+  (check-equal? (color-for colors (symbol->string v)) p))
 
 (printf "asm-unified-test: ok\n")
 
@@ -136,7 +144,7 @@ SRC
                #:when (i-asm? i))
     i))
 (define coal-colors (hash-ref (bir-code-asm-colors coal-c) coal-asm))
-(check-equal? (hash-ref coal-colors 'a) y-home)
+(check-equal? (color-for coal-colors 'a) y-home)
 
 (printf "asm-unified coalesce: ok\n")
 
@@ -257,7 +265,7 @@ SRC
                #:when (i-asm? i))
     i))
 (define lazy-colors (hash-ref (bir-code-asm-colors lazy-c) lazy-asm))
-(check-true (slot? (hash-ref lazy-colors 'a)))
+(check-true (slot? (color-for lazy-colors 'a)))
 (define lazy-finished
   (finish-asm-regions lazy-alloc lazy-prep
                       #:native vasm-instr->native
@@ -317,7 +325,7 @@ SRC
 (check-equal? (length reuse-asms) 2)
 (define reuse-slots
   (for/list ([i (in-list reuse-asms)])
-    (hash-ref (hash-ref (bir-code-asm-colors reuse-c) i) 't)))
+    (color-for (hash-ref (bir-code-asm-colors reuse-c) i) 't)))
 (check-true (andmap slot? reuse-slots))
 (check-true (eq? (car reuse-slots) (cadr reuse-slots)))
 

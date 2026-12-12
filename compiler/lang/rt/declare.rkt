@@ -53,8 +53,6 @@
     [(list _ name) (identifier? name)]
     [_ #f]))
 
-(define (type-datum s) (stx->datum s))
-
 (define (path-list p) (if (symbol? p) (list p) p))
 
 (define (value-hname key spelling)
@@ -66,12 +64,6 @@
 (define (resolve-value-hname id)
   (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
   (cond [(eq? b 'ambiguous) (errorf "ambiguous module-level name: ~a" (stx-e id))]
-        [(binding? b) (binding-hname b)]
-        [else #f]))
-
-(define (resolve-type-hname id)
-  (define b (resolve id 0 'type (lambda (_p _s _n) #f)))
-  (cond [(eq? b 'ambiguous) (errorf "ambiguous type name: ~a" (stx-e id))]
         [(binding? b) (binding-hname b)]
         [else #f]))
 
@@ -217,23 +209,33 @@
       (set! header-list-rev (cons h header-list-rev))))
   (define header-list (reverse header-list-rev))
 
-  ;; 1) types: collect, then resolve in dependency order.
+  ;; 1) types: pre-bind all names, then parse in dependency order.
   (define type-forms
     (for/list ([f (in-list forms*)]
                #:when (memq (head-name f) '(struct layout-struct)))
-      (type-datum f)))
-  (define structs (resolve-type-forms types type-forms path funs))
-  ;; Register type names in the module scope as type bindings.
-  (for ([tf (in-list forms*)] #:when (memq (head-name tf) '(struct layout-struct)))
-    (define e (els tf))
-    (define name-id (cadr e))
-    (define name (stx-e name-id))
-    (define t (type-env-lookup types name))
-    (when t
-      (define h (type-hname t name))
-      (hash-set! type-by-hname h t)
+      f))
+  (define label-used (make-hash))
+  (define (fresh-type-labels name)
+    (define n (hash-ref label-used name 0))
+    (hash-set! label-used name (add1 n))
+    (define text (if (zero? n)
+                     (symbol->string name)
+                     (format "~a.~a" name n)))
+    (append (if (symbol? path) (list path) path)
+            (list (string->symbol text))))
+  (define type-entries
+    (for/list ([f (in-list type-forms)])
+      (define name-id (type-form-name-id f))
+      (unless (identifier? name-id)
+        (errorf "type name must be an identifier: ~a" (stx->datum f)))
+      (define name (stx-e name-id))
+      (define labels (fresh-type-labels name))
+      (define h (make-hname 'type (make-label-chain labels) name))
       (add-binding! (stx-scopes name-id) 'type name
-                    (make-binding 'variable t h) 0)))
+                    (make-binding 'variable #f h) 0)
+      (list name-id name h f labels)))
+  (define structs
+    (resolve-type-forms types type-entries path funs type-by-hname))
 
   ;; 2) resolve function signatures in source order.
   (for ([h (in-list header-list)])
@@ -336,14 +338,37 @@
 ;; ---------------------------------------------------------------------------
 ;; type declarations and layout (adapted from the historical rt scope pass)
 
-(define (resolve-type-forms types forms path funs)
-  (define names
-    (for/list ([f forms])
-      (match f [(list _ name _ ...) name] [_ (errorf "bad type form: ~a" f)])))
-  (define pending (map cons names forms))
+(define (field-hname id)
+  (make-hname 'field
+              (list 'field (stx-e id) (scope-set-key (stx-scopes id)))
+              (stx-e id)))
+
+(define (type-form-name-id form)
+  (define e (els form))
+  (and e (cadr e)))
+
+(define (type-entry-name entry) (cadr entry))
+(define (type-entry-hname entry) (caddr entry))
+(define (type-entry-form entry) (cadddr entry))
+(define (type-entry-labels entry) (list-ref entry 4))
+
+(define (type-dep-ready? types d type-by-hname)
+  (cond
+    [(identifier? d)
+     (define b (resolve d 0 'type (lambda (_p _s _n) #f)))
+     (cond
+       [(eq? b 'ambiguous)
+        (errorf "ambiguous type dependency: ~a" (stx-e d))]
+       [(binding? b)
+        (hash-has-key? type-by-hname (binding-hname b))]
+       [else (type-env-has? types (stx-e d))])]
+    [(symbol? d) (type-env-has? types d)]
+    [else #t]))
+
+(define (resolve-type-forms types entries path funs type-by-hname)
   (define (ready? entry)
-    (for/and ([dep (in-list (type-form-deps (cdr entry)))])
-      (type-env-has? types dep)))
+    (for/and ([dep (in-list (type-form-deps (type-entry-form entry)))])
+      (type-dep-ready? types dep type-by-hname)))
   (define (loop pending)
     (cond
       [(null? pending) (void)]
@@ -351,93 +376,150 @@
        (define-values (ready rest) (partition ready? pending))
        (when (null? ready)
          (errorf "unresolved or recursive type declarations: ~a"
-                 (map car pending)))
-       (for ([entry (in-list ready)]) (parse-struct-decl types (cdr entry) path funs))
+                 (map type-entry-name pending)))
+       (for ([entry (in-list ready)])
+         (define t (parse-struct-decl types entry path funs type-by-hname))
+         (hash-set! type-by-hname (type-entry-hname entry) t)
+         (type-env-add! types (type-entry-name entry) t))
        (loop rest)]))
-  (loop pending)
-  (for/list ([name names])
-    (or (type-env-lookup types name)
-        (errorf "internal: unresolved type ~a" name))))
+  (loop entries)
+  (for/list ([entry entries])
+    (or (hash-ref type-by-hname (type-entry-hname entry) #f)
+        (errorf "internal: unresolved type ~a" (type-entry-name entry)))))
+
+(define (syntax-head s)
+  (define e (els s))
+  (and e (stx-e (car e))))
+
+(define (syntax-elements s) (els s))
 
 (define (type-form-deps form)
-  (match form
-    [(list 'struct _ fields)
-     (append* (for/list ([f fields])
-                (match f
+  (define e (els form))
+  (case (and e (stx-e (car e)))
+    [(struct)
+     (define fields (caddr e))
+     (append* (for/list ([f (in-list (syntax-elements fields))])
+                (define fe (syntax-elements f))
+                (match fe
                   [(list _ ft) (type-expr-deps ft)]
-                  [_ (errorf "struct field must be (name type): ~a" f)])))]
-    [(list 'layout-struct _ opts ...)
+                  [_ (errorf "struct field must be (name type): ~a" (stx->datum f))])))]
+    [(layout-struct)
+     (define opts (cddr e))
      (define fields-form
-       (findf (lambda (o) (and (list? o) (or (null? o) (list? (car o)))))
-              (filter (lambda (o) (not (and (pair? o) (memq (car o) '(size align))))) opts)))
-     (unless fields-form (errorf "layout-struct needs a field list: ~a" form))
-     (append* (for/list ([f fields-form])
-                (match f
+       (findf (lambda (o)
+                (define oe (syntax-elements o))
+                (and oe (or (null? oe) (pair? (stx-e (car oe))))))
+              opts))
+     (unless fields-form
+       (errorf "layout-struct needs a field list: ~a" (stx->datum form)))
+     (append* (for/list ([f (in-list (syntax-elements fields-form))])
+                (define fe (syntax-elements f))
+                (match fe
                   [(list _ ft _) (type-expr-deps ft)]
-                  [_ (errorf "layout-struct field must be (name type offset): ~a" f)])))]
-    [_ '()]))
+                  [_ (errorf "layout-struct field must be (name type offset): ~a"
+                             (stx->datum f))])))]
+    [else '()]))
 
 (define (type-expr-deps t)
   (cond
+    [(identifier? t) (list t)]
     [(symbol? t) (list t)]
+    [(and (stx? t) (pair? (stx-e t)))
+     (define e (els t))
+     (case (stx-e (car e))
+       [(struct)
+        (match e
+          [(list _ name) (list name)]
+          [_ (errorf "bad struct type: ~a" (stx->datum t))])]
+       [(array)
+        (match e
+          [(list _ elem _) (type-expr-deps elem)]
+          [_ (errorf "bad array type: ~a" (stx->datum t))])]
+       [(lambda-ptr) '()]
+       [else '()])]
     [(and (pair? t) (eq? (car t) 'struct))
      (match t [(list 'struct name) (list name)] [_ (errorf "bad struct type: ~a" t)])]
     [(and (pair? t) (eq? (car t) 'array))
      (match t [(list 'array elem _) (type-expr-deps elem)] [_ (errorf "bad array type: ~a" t)])]
-    [(and (pair? t) (eq? (car t) 'lambda-ptr))
-     '()]
+    [(and (pair? t) (eq? (car t) 'lambda-ptr)) '()]
     [else '()]))
 
-(define (parse-struct-decl types form path funs)
-  (match form
-    [(list 'struct name fields)
-     (unless (symbol? name) (errorf "struct name must be a symbol: ~a" name))
-     (when (type-env-has? types name) (errorf "duplicate type ~a" name))
-     (define parsed
-       (for/list ([f fields])
-         (match f
-           [(list fname ftype)
-            (unless (symbol? fname) (errorf "field name must be a symbol: ~a" fname))
-            (list fname (parse-type-expr types ftype #:funs funs))]
-           [_ (errorf "struct field must be (name type): ~a" f)])))
-     (define t (auto-layout-struct name parsed path))
-     (type-env-add! types name t)
-     t]
-    [(list 'layout-struct name opts ...)
-     (unless (symbol? name) (errorf "struct name must be a symbol: ~a" name))
-     (when (type-env-has? types name) (errorf "duplicate type ~a" name))
-     (define size-opt (findf (lambda (o) (and (pair? o) (eq? (car o) 'size))) opts))
-     (define align-opt (findf (lambda (o) (and (pair? o) (eq? (car o) 'align))) opts))
-     (define fields-form
-       (findf (lambda (o) (and (list? o) (or (null? o) (list? (car o)))))
-              (filter (lambda (o) (not (and (pair? o) (memq (car o) '(size align))))) opts)))
-     (unless (and size-opt align-opt fields-form)
-       (errorf "layout-struct needs (size n) (align n) and a field list: ~a" form))
-     (define size (cadr size-opt))
-     (define align (cadr align-opt))
-     (define parsed
-       (for/list ([f fields-form])
-         (match f
-           [(list fname ftype off)
-            (list fname (parse-type-expr types ftype #:funs funs) off)]
-           [_ (errorf "layout-struct field must be (name type offset): ~a" f)])))
-     (check-explicit-layout! name size align parsed)
-     (define labels
-       (append (if (symbol? path) (list path) path) (list name)))
-     (define t (type (make-label-chain labels) 'struct size align 'raw
-                     (list 'struct parsed)))
-     (type-env-add! types name t)
-     t]
-    [_ (errorf "bad struct form: ~a" form)]))
+(define (check-field-duplicates! fields form)
+  (let loop ([seen '()] [fs fields])
+    (cond
+      [(null? fs) (void)]
+      [else
+       (define h (car (car fs)))
+       (when (ormap (lambda (x) (hname=? x h)) seen)
+         (errorf "duplicate field ~a in ~a" (hname-display h) (stx->datum form)))
+       (loop (cons h seen) (cdr fs))])))
 
-(define (auto-layout-struct name fields path)
+(define (parse-struct-decl types entry path funs type-by-hname)
+  (define form (type-entry-form entry))
+  (define name (type-entry-name entry))
+  (define labels (type-entry-labels entry))
+  (define e (els form))
+  (case (stx-e (car e))
+    [(struct)
+     (define fields-syn (caddr e))
+     (define parsed
+       (for/list ([f (in-list (syntax-elements fields-syn))])
+         (define fe (els f))
+         (match fe
+           [(list fname ftype)
+            (unless (identifier? fname)
+              (errorf "field name must be an identifier: ~a" (stx->datum fname)))
+            (list (field-hname fname)
+                  (parse-type-expr types ftype #:funs funs
+                                   #:type-by-hname type-by-hname
+                                   #:fun-by-hname #f))]
+           [_ (errorf "struct field must be (name type): ~a" (stx->datum f))])))
+     (check-field-duplicates! parsed form)
+     (auto-layout-struct name parsed labels)]
+    [(layout-struct)
+     (define opts (cddr e))
+     (define size-opt (findf (lambda (o) (and (eq? (syntax-head o) 'size))) opts))
+     (define align-opt (findf (lambda (o) (and (eq? (syntax-head o) 'align))) opts))
+     (define fields-form
+       (findf (lambda (o)
+                (define oe (els o))
+                (and oe (or (null? oe) (pair? (stx-e (car oe))))))
+              opts))
+     (unless (and size-opt align-opt fields-form)
+       (errorf "layout-struct needs (size n) (align n) and a field list: ~a"
+               (stx->datum form)))
+     (define size (stx-e (cadr (els size-opt))))
+     (define align (stx-e (cadr (els align-opt))))
+     (define parsed
+       (for/list ([f (in-list (syntax-elements fields-form))])
+         (define fe (els f))
+         (match fe
+           [(list fname ftype off)
+            (unless (identifier? fname)
+              (errorf "layout field name must be an identifier: ~a"
+                      (stx->datum fname)))
+            (list (field-hname fname)
+                  (parse-type-expr types ftype #:funs funs
+                                   #:type-by-hname type-by-hname
+                                   #:fun-by-hname #f)
+                  (stx-e off))]
+           [_ (errorf "layout-struct field must be (name type offset): ~a"
+                      (stx->datum f))])))
+     (check-field-duplicates! parsed form)
+     (check-explicit-layout! name size align parsed)
+     (type (make-label-chain labels) 'struct size align 'raw
+           (list 'struct parsed))]
+    [else (errorf "bad struct form: ~a" (stx->datum form))]))
+
+(define (auto-layout-struct name fields labels)
   (define-values (out-rev _cur _align)
     (for/fold ([out '()] [cur 0] [align 1]) ([f fields])
       (match-define (list fname ft) f)
       (define a (max 1 (type-align ft)))
       (define off (align-up cur a))
       (values (cons (list fname ft off) out) (+ off (type-size ft)) (max align a))))
-  (make-struct-type name (reverse out-rev) path))
+  (define t0 (make-struct-type name (reverse out-rev) #f))
+  (struct-copy type t0 [labels (make-label-chain labels)]))
 
 (define (check-explicit-layout! name size align fields)
   (define natural-align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields)))
@@ -468,18 +550,21 @@
 
 (define (lookup-type-name types id #:type-by-hname [type-by-hname #f])
   (define name (type-name-of id))
-  (define bound-t
-    (and type-by-hname
-         (identifier? id)
-         (let ([b (resolve id 0 'type (lambda (_p _s _n) #f))])
-           (cond [(eq? b 'ambiguous)
-                  (errorf "ambiguous type name: ~a" name)]
-                 [(binding? b)
-                  (hash-ref type-by-hname (binding-hname b) #f)]
-                 [else #f]))))
-  (or bound-t
-      (type-env-lookup types name)
-      (errorf "unknown type: ~a" name)))
+  (cond
+    [(and type-by-hname (identifier? id))
+     (define b (resolve id 0 'type (lambda (_p _s _n) #f)))
+     (cond
+       [(eq? b 'ambiguous)
+        (errorf "ambiguous type name: ~a" name)]
+       [(binding? b)
+        (or (hash-ref type-by-hname (binding-hname b) #f)
+            (errorf "unresolved type binding: ~a" name))]
+       [else
+        (or (type-env-lookup types name)
+            (errorf "unknown type: ~a" name))])]
+    [else
+     (or (type-env-lookup types name)
+         (errorf "unknown type: ~a" name))]))
 
 (define (parse-type-expr types form
                          #:funs [funs (hash)]
@@ -512,12 +597,13 @@
         (unless (type-name-id? fname)
           (errorf "lambda-ptr target must be a function name: ~a" (stx->datum form)))
         (define name (type-name-of fname))
-        (define info
-          (and fun-by-hname (identifier? fname)
-               (let ([b (resolve fname 0 'value (lambda (_p _s _n) #f))])
-                 (and (binding? b)
-                      (hash-ref fun-by-hname (binding-hname b) #f)))))
-        (define info* (or info (hash-ref funs name #f)))
+        (define info*
+          (cond
+            [(and fun-by-hname (identifier? fname))
+             (define b (resolve fname 0 'value (lambda (_p _s _n) #f)))
+             (and (binding? b)
+                  (hash-ref fun-by-hname (binding-hname b) #f))]
+            [else (hash-ref funs name #f)]))
         (unless info*
           (errorf "lambda-ptr target is not a function: ~a" name))
         (lambda-ptr-type (fun-info-label info*))]

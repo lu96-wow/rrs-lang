@@ -22,19 +22,45 @@
 ;; order    : (listof i-asm)，BIR 源码顺序，保证确定性
 (struct asm-preparation (checked by-id order) #:transparent)
 
+;; asm vregs are hygienic names in the front end.  The allocation/backend side
+;; predates hname and speaks symbols, so map each local hname to a unique
+;; symbol exactly at this boundary.  Link labels are intentionally not touched.
+(define (asm-hname->symbol h)
+  (define uid
+    (let ([id (hname-id h)])
+      (if (key? id) (key-id id) (format "~a" id))))
+  (string->symbol (format "~a.~a" (hname-display h) uid)))
+
+(define (rewrite-asm-vregs x map)
+  (cond
+    [(hname? x)
+     (or (hash-ref map x #f)
+         (error 'asm-region "asm vreg hname was not bound: ~a" x))]
+    [(pair? x) (cons (rewrite-asm-vregs (car x) map)
+                     (rewrite-asm-vregs (cdr x) map))]
+    [(vector? x) (for/vector ([y (in-vector x)]) (rewrite-asm-vregs y map))]
+    [else x]))
+
 ;; i-asm -> asm-region 适配：fixed-reg 从指令流提升为 region 声明。
 (define (i-asm->region id i)
+  (define vreg-map
+    (for/hash ([b (in-list (i-asm-bind i))])
+      (define name (car b))
+      (values name (asm-hname->symbol name))))
   (define binds
     (for/list ([b (in-list (i-asm-bind i))])
       (match-define (list name mode source type) b)
-      (ar-bind name mode source type)))
+      (ar-bind (hash-ref vreg-map name) mode source type)))
   (define-values (fixed instrs)
     (for/fold ([fixed '()] [instrs '()])
               ([ins (in-list (i-asm-instrs i))])
-      (match (asm-instr-datum ins)
+      (define datum (rewrite-asm-vregs (asm-instr-datum ins) vreg-map))
+      (match datum
         [(list 'fixed-reg name preg)
-         (values (cons (ar-fixed name preg) fixed) instrs)]
-        [_ (values fixed (cons ins instrs))])))
+         (values (cons (ar-fixed name preg) fixed)
+                 instrs)]
+        [_ (values fixed
+                   (cons (asm-instr datum (asm-instr-src ins)) instrs))])))
   (ar-region id binds (reverse fixed) (i-asm-effects i) (reverse instrs) (i-asm-src i)))
 
 (define (prepare-asm-regions m

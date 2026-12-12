@@ -56,6 +56,7 @@
 (require racket/list
          racket/match
          racket/string
+         "../common/hname.rkt"
          "ivar.rkt"
          "label-chain.rkt")
 
@@ -87,7 +88,7 @@
            (for/list ([f (in-list fields)])
              (match f
                [(list name t offset)
-                (list name offset (type->datum t))]
+                (list (hname-display name) offset (type->datum t))]
                [_ (raise-argument-error 'type->datum "struct field datum" f)])))]
     [(list 'array elem n)
      (list 'array (type->datum elem) n)]
@@ -102,7 +103,8 @@
            (for/list ([f (in-list fields)])
              (match f
                [(list name offset t)
-                (list name (datum->type t) offset)]
+                (list (make-hname 'field (list 'field name '()) name)
+                      (datum->type t) offset)]
                [_ (raise-argument-error 'datum->type "struct field datum" f)])))]
     [(list 'array elem n)
      (list 'array (datum->type elem) n)]
@@ -259,21 +261,37 @@
 ;; fields : (list (name type off))
 ;; module-path : #f 表示直接用 (path name)；否则用真实的模块路径前缀，
 ;; 例如模块 (base) 里的 Point 得到 (base Point)，避免不同模块同名 struct 合并。
+(define (normalize-field-name n)
+  (if (hname? n)
+      n
+      (make-hname 'field (list 'field n '()) n)))
+
 (define (make-struct-type name fields [module-path #f])
-  (define align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields)))
-  (define end (foldl (lambda (f acc) (max acc (+ (caddr f) (type-size (cadr f))))) 0 fields))
+  (define fields*
+    (for/list ([f (in-list fields)])
+      (match f
+        [(list n t off) (list (normalize-field-name n) t off)]
+        [_ (raise-argument-error 'make-struct-type "struct field" f)])))
+  (define align (apply max 1 (map (lambda (f) (type-align (cadr f))) fields*)))
+  (define end (foldl (lambda (f acc) (max acc (+ (caddr f) (type-size (cadr f))))) 0 fields*))
   (define labels
     (if module-path
         (append (if (symbol? module-path) (list module-path) module-path)
                 (list name))
         (list 'path name)))
   (type (make-label-chain labels) 'struct
-        (align-up end align) align 'raw (list 'struct fields)))
+        (align-up end align) align 'raw (list 'struct fields*)))
 
 (define (struct-fields t) (and (type-struct? t) (cadr (type-info t))))
+;; `name` is normally the field hname carried by field-ref-expr/offsetof.
+;; Symbol fallback keeps datum round-trips and hand-built types usable.
 (define (struct-field t name)
   (and (type-struct? t)
-       (findf (lambda (f) (eq? (car f) name)) (struct-fields t))))
+       (findf (lambda (f)
+                (define h (car f))
+                (or (hname=? h name)
+                    (and (symbol? name) (eq? (hname-display h) name))))
+              (struct-fields t))))
 
 (define (make-array-type elem n)
   (define stride (align-up (type-size elem) (max 1 (type-align elem))))

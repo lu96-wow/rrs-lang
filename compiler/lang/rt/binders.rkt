@@ -60,11 +60,12 @@
                      #:type-by-hname type-by-hname
                      #:fun-by-hname fun-by-hname))
   (define (lookup-fun-info id)
-    (or (and fun-by-hname
-             (let ([b (resolve id 0 'value (lambda (_p _s _n) #f))])
-               (and (binding? b)
-                    (hash-ref fun-by-hname (binding-hname b) #f))))
-        (hash-ref funs (stx-e id) #f)))
+    (cond
+      [fun-by-hname
+       (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
+       (and (binding? b)
+            (hash-ref fun-by-hname (binding-hname b) #f))]
+      [else (hash-ref funs (stx-e id) #f)]))
   (define (annotate s)
     (define e (els s))
     (define head (head-name s))

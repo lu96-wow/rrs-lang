@@ -29,6 +29,7 @@
  scope-set-max
  scope-set-max-id
  scope-set-empty?
+ scope-key-subset?
  add-binding!
  resolve
  free-identifier=?
@@ -277,6 +278,8 @@
 
 (define (id-list-proper-subset? a b)
   (and (id-list-subset? a b) (not (equal? a b))))
+
+(define (scope-key-subset? a b) (id-list-subset? a b))
 
 ;; free-identifier=? : syntax × syntax × phase × initial-lookup -> boolean
 (define (free-identifier=? a b phase [space 'value] [initial-lookup #f])

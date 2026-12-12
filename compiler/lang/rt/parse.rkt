@@ -214,6 +214,39 @@
     [(pair? (stx-e s)) (parse-pair s c)]
     [else (errorf "unsupported expression: ~a" (stx->datum s))]))
 
+(define (field-entry-symbol f) (hname-display (car f)))
+
+(define (field-entry-subset? f id)
+  (define hid (hname-id (car f)))
+  (and (pair? hid)
+       (eq? (cadr hid) (stx-e id))
+       (scope-key-subset? (caddr hid) (scope-set-key (stx-scopes id)))))
+
+(define (resolve-field-hname bt id)
+  (define fields (or (struct-fields bt) '()))
+  (define candidates
+    (filter (lambda (f) (field-entry-subset? f id)) fields))
+  (cond
+    [(null? candidates)
+     (errorf "no field ~a in ~a" (stx-e id) (type->string bt))]
+    [else
+     (define maximal
+       (filter
+        (lambda (f)
+          (define kf (caddr (hname-id (car f))))
+          (not (ormap (lambda (g)
+                        (define kg (caddr (hname-id (car g))))
+                        (and (not (equal? kf kg))
+                             (scope-key-subset? kf kg)))
+                      candidates)))
+        candidates))
+     (cond
+       [(null? (cdr maximal)) (car (car maximal))]
+       [(andmap (lambda (f) (equal? (hname-id (car f)) (hname-id (car (car maximal)))))
+                maximal)
+        (car (car maximal))]
+       [else (errorf "ambiguous field ~a in ~a" (stx-e id) (type->string bt))])]))
+
 (define (parse-pair s c)
   (define head (head-name s))
   (define e (els s))
@@ -296,9 +329,9 @@
        [(list _ base tname fld)
         (define bt (parse-type* tname c))
         (unless (type-struct? bt) (errorf "~a needs a struct type: ~a" head (stx->datum tname)))
-        (unless (struct-field bt (stx->datum fld))
-          (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
-        (field-ref-expr #f (parse-expr base c) bt (stx->datum fld)
+        (unless (identifier? fld) (errorf "field name must be an identifier: ~a" (stx->datum fld)))
+        (define fh (resolve-field-hname bt fld))
+        (field-ref-expr #f (parse-expr base c) bt fh
                         (eq? head 'field-addr) (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(index-ref index-addr)
@@ -319,9 +352,9 @@
        [(list _ tname fld)
         (define bt (parse-type* tname c))
         (unless (type-struct? bt) (errorf "offsetof needs a struct type: ~a" (stx->datum tname)))
-        (unless (struct-field bt (stx->datum fld))
-          (errorf "no field ~a in ~a" (stx->datum fld) (stx->datum tname)))
-        (prim-app-expr #f 'offsetof (list bt (stx->datum fld)) (src-of s))]
+        (unless (identifier? fld) (errorf "field name must be an identifier: ~a" (stx->datum fld)))
+        (define fh (resolve-field-hname bt fld))
+        (prim-app-expr #f 'offsetof (list bt fh) (src-of s))]
        [_ (errorf "bad offsetof: ~a" (stx->datum s))])]
     [(array-bytes)
      (match e
@@ -404,38 +437,67 @@
   (list (asm-bind-spec-vreg b) (asm-bind-spec-mode b)
         (asm-bind-spec-key b) (asm-bind-spec-type b)))
 
+;; A local asm vreg is not a link label.  Its identity is an hname generated at
+;; parse time; the backend still needs a symbol, so asm-region/prepare maps the
+;; hname to a unique symbol before touching regalloc/native code.
+(define (asm-vreg-key id)
+  (cons (stx-e id) (scope-set-key (stx-scopes id))))
+
+(define (make-asm-vreg id)
+  (make-hname 'vreg (make-key (stx-e id)) (stx-e id)))
+
 (define (parse-asm-bind c bind-form)
   (match (els bind-form)
     [(list _ entries)
      (define es (syntax-list-elements entries))
      (unless es (errorf "bad asm bind: ~a" (stx->datum bind-form)))
-     (for/list ([entry (in-list es)])
-       (define ee (els entry))
-       (cond
-         [(and ee (eq? (stx-e (car ee)) 'temp))
-          (match ee
-            [(list _ v tform)
-             (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
-             (define te (els tform))
-             (match te
-               [(list tname)
-                (asm-bind-spec (stx->datum v) 'temp #f
-                               (parse-type* tname c))]
-               [_ (errorf "bad asm temp type: ~a" (stx->datum tform))])]
-            [_ (errorf "bad asm temp bind: ~a" (stx->datum entry))])]
-         [else
-          (match ee
-            [(list mode var v)
-             (define m (stx-e mode))
-             (unless (memq m '(in out inout))
-               (errorf "asm bind mode must be in/out/inout/temp: ~a" (stx->datum mode)))
-             (unless (identifier? var) (errorf "asm bind rt variable must be an identifier: ~a" (stx->datum var)))
-             (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
-             (define b (resolve-var! var c))
-             (asm-bind-spec (stx->datum v) m
-                            (var-binding-key b) (var-binding-type b))]
-            [_ (errorf "bad asm bind entry: ~a" (stx->datum entry))])]))]
+     (define vregs (make-hash))
+     (define specs
+       (for/list ([entry (in-list es)])
+         (define ee (els entry))
+         (cond
+           [(and ee (eq? (stx-e (car ee)) 'temp))
+            (match ee
+              [(list _ v tform)
+               (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
+               (define vh (make-asm-vreg v))
+               (hash-set! vregs (asm-vreg-key v) vh)
+               (define te (els tform))
+               (match te
+                 [(list tname)
+                  (asm-bind-spec vh 'temp #f (parse-type* tname c))]
+                 [_ (errorf "bad asm temp type: ~a" (stx->datum tform))])]
+              [_ (errorf "bad asm temp bind: ~a" (stx->datum entry))])]
+           [else
+            (match ee
+              [(list mode var v)
+               (define m (stx-e mode))
+               (unless (memq m '(in out inout))
+                 (errorf "asm bind mode must be in/out/inout/temp: ~a" (stx->datum mode)))
+               (unless (identifier? var) (errorf "asm bind rt variable must be an identifier: ~a" (stx->datum var)))
+               (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
+               (define vh (make-asm-vreg v))
+               (hash-set! vregs (asm-vreg-key v) vh)
+               (define b (resolve-var! var c))
+               (asm-bind-spec vh m (var-binding-key b) (var-binding-type b))]
+              [_ (errorf "bad asm bind entry: ~a" (stx->datum entry))])])))
+     (values specs vregs)]
     [_ (errorf "bad asm bind: ~a" (stx->datum bind-form))]))
+
+(define (asm-instr-datum s vregs)
+  (cond
+    [(identifier? s)
+     (or (hash-ref vregs (asm-vreg-key s) #f) (stx-e s))]
+    [(stx? s)
+     (define e (stx-e s))
+     (cond
+       [(pair? e)
+        (cons (asm-instr-datum (car e) vregs)
+              (asm-instr-datum (cdr e) vregs))]
+       [(vector? e)
+        (for/vector ([x (in-vector e)]) (asm-instr-datum x vregs))]
+       [else e])]
+    [else s]))
 
 (define (parse-asm-effects effects-form)
   (define ee (els effects-form))
@@ -452,10 +514,11 @@
 (define (parse-asm s c)
   (match (els s)
     [(list _ bind-form effects-form instr ...)
+     (define-values (binds vregs) (parse-asm-bind c bind-form))
      (asm-expr #f
-               (map asm-bind-spec->raw (parse-asm-bind c bind-form))
+               (map asm-bind-spec->raw binds)
                (parse-asm-effects effects-form)
                (for/list ([i (in-list instr)])
-                 (asm-instr (stx->datum i) (src-of i)))
+                 (asm-instr (asm-instr-datum i vregs) (src-of i)))
                (src-of s))]
     [_ (errorf "bad asm: ~a" (stx->datum s))]))

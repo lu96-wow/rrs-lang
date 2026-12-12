@@ -166,7 +166,7 @@
     [(offsetof)
      (define typ (car rands))
      (define field (cadr rands))
-     (define f (and (type? typ) (symbol? field) (struct-field typ field)))
+     (define f (and (type? typ) (struct-field typ field)))
      (and f (literal-expr (int-type-by-name 'b64) (caddr f) (current-src)))]
     [(truncate zext sext bitcast)
      (define target (car rands))
