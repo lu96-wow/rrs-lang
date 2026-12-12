@@ -25,25 +25,30 @@
 + - * / rem neg band bor bxor bnot : (τ, τ) → τ / (τ) → τ
 shl shr sar                        : (τ, b64) → τ
 ;; 比较
-= != < <= > >=                     : (τ, τ) → bool     ; 含 ptr 的地址序
+= != < <= > >=                     : (τ, τ) → bool     ; 含 addr 的地址序
 ;; 布尔
 land lor : (bool, bool) → bool      lnot : (bool) → bool
 ;; 内存
-load  : (size, ptr, off) → τ        ; size ∈ {1,2,4,8} 决定 τ
-store : (size, ptr, off, τ) → void
-memset/memcpy : (ptr, …, b64) → void
-ptr-add/ptr-sub : (ptr, b64) → ptr   ptr-diff : (ptr, ptr) → s64
-ptr-null : () → ptr                  ptr-null? : (ptr) → bool
-;; struct / array / 地址
-field-ref/field-addr/index-ref/index-addr      sizeof/alignof/offsetof/array-bytes
-(get-addr x) : (τ) → ptr
+load  : (size, addr, off) → τ       ; size ∈ {1,2,4,8} 决定 τ
+store : (size, addr, off, τ) → void
+memset/memcpy : (addr, …, b64) → void
+ptr-add/ptr-sub : (addr, b64) → addr ptr-diff : (addr, addr) → s64
+ptr-null : () → addr                 ptr-null? : (addr) → bool
+;; struct / array / 地址（语言形式；见 07 §4）
+(field-ref place field) → τ | place
+(index-ref place b64) → τ | place
+(deref p) : ((ptr τ)) → place
+(get-addr place) : place → (ptr τ)
+(make S (f e) ...) / (make-zero S) / (array-of τ e ...)
+sizeof/alignof/offsetof/array-bytes
 ;; 转换与归属
-truncate zext sext bitcast ptr->b64 b64->ptr  (the τ expr)
+truncate zext sext bitcast  (the τ expr)
+bitcast 也用于 addr ↔ (ptr τ) ↔ 64 位值的同宽重解释。
 ;; 跨界（编译期内联的极小操作，见 §2）
-make-foreign : (ptr) → val     foreign? : (val) → bool
-foreign-ptr  : (val) → ptr     value-tag : (val) → b8
+make-foreign : (addr) → val    foreign? : (val) → bool
+foreign-ptr  : (val) → addr    value-tag : (val) → b8
 ;; 仅 with-no-alloc 内（§1.3）
-unsafe-borrow : (val) → ptr    object-as-layout / layout-as-object : (ptr, S) → ptr
+unsafe-borrow : (val) → addr   object-as-layout / layout-as-object : (addr, S) → addr
 ;; 控制
 trap : (b64) → never
 ```
@@ -216,10 +221,10 @@ newline      : () → void
 
 ```
 (with-no-alloc body ...)          ; P0′：仅 boot 代码
-(unsafe-borrow v : val) -> ptr    ; 仅在本区内合法
+(unsafe-borrow v : val) -> addr    ; 仅在本区内合法
 ```
 
-**R6** 块内不得出现 safepoint（分配）——**编译期检查**（在 BIR 上是一次线性扫描，`08 §5.1`）。因此块内 GC 不可能运行，所有对象地址稳定，解出的 `ptr` 有效，且不需要登记根。借出的 `ptr` 不得逃出块。
+**R6** 块内不得出现 safepoint（分配）——**编译期检查**（在 BIR 上是一次线性扫描，`08 §5.1`）。因此块内 GC 不可能运行，所有对象地址稳定，解出的指针有效，且不需要登记根。借出的指针不得逃出块。
 
 无运行时状态：没有 `gc-inhibit` 计数，分配器也没有 trap 路径。
 
@@ -238,9 +243,9 @@ newline      : () → void
 | `value` | `val` | 同一个 word | **0** |
 | `val` | `value` | 同一个 word | **0** |
 | `value`（立即数） | `b64` | 同 word（rt 不解释 tag） | **0** |
-| `value`（外来指针） | `ptr` | `foreign-ptr`：去 tag | 1（`andi`） |
-| `ptr`（8 字节对齐非 0） | `val` | `make-foreign`：打 tag | 1（`ori`） |
-| `value` / `val` | `ptr` | **禁止**（GC 指针不得进 raw） | — |
+| `value`（外来指针） | `addr` | `foreign-ptr`：去 tag | 1（`andi`） |
+| `addr`（8 字节对齐非 0） | `val` | `make-foreign`：打 tag | 1（`ori`） |
+| `value` / `val` | `addr` | **禁止**（GC 指针不得进 raw） | — |
 
 外来指针编码见 `02 §1`。空指针用 `#f`，不用 tag `100`；未对齐地址不能走该编码（应传 `(base, offset)` 对）。
 

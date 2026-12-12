@@ -7,9 +7,9 @@
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
   (define (main) void
-    (let (((ptr p) (alloc 8)))
+    (let (((addr p) (alloc 8)))
       (store b8 p 0 (truncate b8 65))
-      (set! (field-ref #x10000000 Uart thr)
+      (set! (field-ref (deref #x10000000 Uart) thr)
             (load b8 p 0))
       (return)))
 

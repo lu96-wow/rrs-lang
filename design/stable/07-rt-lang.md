@@ -1,6 +1,6 @@
 # 07 · `rt` 方言
 
-> `rt` = Scheme 语法 + C 内存模型：没有 GC、没有闭包、没有延续；只有栈、`ptr`、标量、layout struct。
+> `rt` = Scheme 语法 + C 内存模型：没有 GC、没有闭包、没有延续；只有栈、typed pointer、标量、值聚合 `struct`/`array`、layout struct。
 > **`rt` 的目标是 Scheme 运行时本身**：分配器、GC、段/栈管理、syscall stub、需要精确控制寄存器的 vasm 块。
 > 实例/栈/地址空间模型见 `10`；依赖实现才能定的部分见 `T4`。
 
@@ -33,16 +33,16 @@
 ```
 τ ::= b8 | b16 | b32 | b64
     | s8 | s16 | s32 | s64
-    | addr                 ; 独立前端地址类型；检查 core 同 b64
-    | ptr                  ; `addr` 的兼容别名（源码仍可用）
+    | addr                 ; 裸地址；检查 core 同 b64
+    | (ptr τ)              ; typed pointer；检查 core 保留 pointee
     | val                  ; tagged word；编译器不扫描，供运行时 GC 读取
     | bool | void | never
     | (lambda-ptr f)           ; 指向函数 f 的 raw 8B 变量
-    | (struct <label-chain>)
-    | (array τ n)
+    | (struct <label-chain>)   ; 值聚合（自然布局）
+    | (array τ n)              ; 值聚合（存储类型）
 ```
 
-**内部表示**：所有 `τ` 都是 `12 §3.2` 的 `type` struct（labels + kind + size/align/gc + info），不是符号标签。上面的语法只是表面写法；解析后 `b64` 等内置类型变成 interned `type` struct，`(struct S)` 变成带 `(path S)` label chain 的 nominal `type`。
+**内部表示**：所有 `τ` 都是 `12 §3.2` 的 `type` struct（labels + kind + size/align/gc + info），不是符号标签。上面的语法只是表面写法；解析后 `b64` 等内置类型变成 interned `type` struct，用户类型 `S` 变成带 `(path S)` label chain 的 nominal `type`。
 
 **前端类型与检查 core 分离**（`0022`）：
 
@@ -59,13 +59,14 @@
 - 整数类型内部统一写成 `bnum(width, signed?)`：`width ∈ {8,16,32,64}`，`signed? ∈ {#t,#f}`；`b8/s8/...` 只是规范实例。`bnum` 是内部族名，不是表面类型。
 - 两个整数“本质相同”当且仅当 `width` 和 `signed?` 都相同；不做隐式提升、不混合宽度、不混合符号（`0014`）。
 
-- 表面类型写 `(struct S)`；模块解析后，用户类型用 type label chain 表示，即 `(struct (path S))`，避免不同模块的同名 `S` 碰撞（`12 §3.2`）。内置类型名（`b64` 等）仍在 `initial-env`，不是 module symbol。
+- 表面类型直接写 `S`；模块解析后，用户类型用 type label chain 表示，即 `(struct (path S))`，避免不同模块的同名 `S` 碰撞（`12 §3.2`）。内置类型名（`b64` 等）仍在 `initial-env`，不是 module symbol。
 
 - 没有 `any`：不可动态分派、不可对 `val` 做算术。
 - `val` 是与 `b64` **严格区分**的类型：`b64` 是 raw 标量，`val` 是可能持有 GC 指针的 tagged word。旧设计把两者混为 `b64`，GC 无法正确处理。
 - `addr` 与 `b64` 是**不同的前端类型**，但检查 core 相同；`addr` 的信息只在前端/接口层保留。`b64` 可直接作为 `field-ref`/`load` 的基址，因为检查 core 与 `addr` 相同。
 - `(lambda-ptr f)` 是独立的 raw 8B 类型，目标函数 f 在类型中；8B 值是 f 的入口地址。调用点在编译期由类型确定目标，不读运行时描述符；GC 不扫描。
-- **R3** 静态类型决定槽类别：`val` → `value`；`addr` 与所有标量 → `raw`。禁止隐式降级。
+- `(ptr τ)` 是 8 字节 raw 标量，但检查 core 保留 pointee；`(ptr S)` 与 `(ptr T)` 不相等。`addr` 是裸地址，用于 MMIO/FFI/layout 边界；二者用 `bitcast` 显式互转。
+- **R3** 静态类型决定槽类别：`val` → `value`；`addr`、`(ptr τ)` 与所有标量 → `raw`；`struct`/`array` → raw 存储、不参与寄存器分配。禁止隐式降级。
 - **R4** `val` 只允许：赋值/传参/返回、`value-tag`、无分配区内的借用。禁止算术、比较、字段访问；不得作为 `struct` 字段或 `array` 元素。
 
 ### 2.1 规则
@@ -89,12 +90,12 @@
 | 转换 | 形式 |
 |---|---|
 | 宽度截断 / 零扩展 / 符号扩展 / 同宽重解释 | `truncate` / `zext` / `sext` / `bitcast` |
-| 整数 ↔ 地址 | `ptr->b64` / `b64->ptr`（兼容写法；检查 core 相同） |
+| 地址 ↔ typed pointer | `bitcast (ptr τ) e` / `bitcast addr e` |
 
 - `truncate τ e`：`e`、`τ` 都是 bnum；`τ.width <= e.width`。
 - `zext τ e`：`e` 是 unsigned bnum；`τ` 是 bnum；`τ.width > e.width`。
 - `sext τ e`：`e` 是 signed bnum；`τ` 是 bnum；`τ.width > e.width`。
-- `bitcast τ e`：`e`、`τ` 都是 bnum；`τ.width = e.width`。
+- `bitcast τ e`：bnum 之间同宽重解释；也允许 `addr` / `(ptr τ)` / `lambda-ptr` 与 64 位值互转。
 
 编译器不做任何自动插入。
 
@@ -117,7 +118,7 @@
 - `define-fun`：静态函数，`name` 不是一等值，不能传递或存储。formals 与返回类型显式。模块级名字生成 `module-symbol`，其 `type.kind = 'procedure`，`params`/`result` 来自声明。
 - `lambda`：**只允许作为 `define-fun` 的 RHS**。不存在用户可见的 lambda 值，不逃逸、不捕获自由变量。
 - `case-lambda` / 多 arity 函数：**不做**。`rt` 没有一等函数，直接调用在编译期已知 arity；多入口用不同 `define-fun` 名字或显式 wrapper。`lambda-ptr` 仍只携带单一签名；`scheme` profile 的 `case-lambda` 不进入 `rt`（`0013`）。
-- `set!`：左值必须是变量名、`field-ref` 或 `index-ref`；变量类型由声明决定，`expr` 类型必须等于声明类型。不再接受 `(set! (τ x) e)`。
+- `set!`：左值是任意 place：变量、`(field-ref ...)`、`(index-ref ...)` 或 `(deref ...)`；变量类型由声明决定，`expr` 类型必须等于目标类型。聚合整体赋值是值复制。不再接受 `(set! (τ x) e)`。
 - `(lambda-ptr p f)`：定义变量 `p`，类型是 `(lambda-ptr f)`；f 在定义点按模块/词法作用域解析。8B 值是 f 的入口地址。
 - `(lambda-ptr-call e arg ...)`：`e` 的静态类型必须是 `(lambda-ptr f)`；目标函数 f 由类型确定，调用点直接发射普通 call/tailcall，不读 `code-desc`。
 - `lambda-ptr` 值可以在变量/参数/返回/struct 字段/array 中传递；赋值要求目标函数类型相同。
@@ -180,7 +181,7 @@ clause 形状展开到 `if` / `begin` / `let`：
 - `while`：`(while cond body ...)`，`cond` 必须是 `bool`。
 - `return`：从**最内层 `define-fun`** 返回；`if`/`when`/`begin`/`while` 不捕获它。
 - `never`：不返回；由 `while #t` 或 runtime 库函数实现，不存在语言级 `trap` 特殊形式。
-- 定值检查：任何变量在读取前，必须在所有控制流路径上已由 `init` 或 `set!` 初始化。
+- 定值检查：标量按变量；struct 按字段路径（读整个 struct 要求所有字段已定值）；array 作为叶子存储，不参与逐元素定值。`get-addr` 不读值，不触发定值检查。
 - `void` 是无值类型（类似 C 的 `void`，不是 Racket 的 `#<void>` 值；`when`/`set!`/`while`/`memcpy` 等语句类形式的结果）：不能存储、不能作操作数。
 - `never` 吸收：`join(τ, never) = τ`；`begin` 的非末项为 `never` 时其后不可达但仍须类型正确；函数体为 `never` 时与声明返回类型无关。
 
@@ -195,7 +196,7 @@ clause 形状展开到 `if` / `begin` / `let`：
 需要上下文时显式传 `ctx`；`lambda-ptr` 的目标函数必须在类型中具体，不能写成“任意同签名函数”：
 
 ```scheme
-(define-fun call-add (((lambda-ptr add) f)) ((ptr ctx) (s64 x)) s64
+(define-fun call-add (((lambda-ptr add) f)) ((addr ctx) (s64 x)) s64
   (return (lambda-ptr-call f ctx x)))
 ```
 
@@ -212,57 +213,97 @@ clause 形状展开到 `if` / `begin` / `let`：
 
 ---
 
-## 4. struct 与 array
+## 4. struct、layout-struct 与 array
 
-### 4.1 struct
+### 4.1 值聚合
 
-```scheme
-(struct S ((f τ) ...))                              ; 自动布局
-(layout-struct S (size N) (align N) ((f τ off) ...)) ; 显式布局（ABI 固定）
-```
+`struct`、`layout-struct`、`array` 都是**值聚合类型**：
 
-- 字段类型：标量、`ptr`、`lambda-ptr`、嵌套 `struct`、`array`。**禁止 `val`**（保持 raw 布局）。
-- 两种形式都产生 nominal `type` struct（`kind = 'struct`，`labels = (path S)`，`info = struct-info`）；区别只在布局是否由编译器推导。模块级 `struct`/`layout-struct` 同时产生 `space = 'type` 的 module symbol（`12 §3`）。
-- 自动布局按顺序自然对齐；显式布局的 `off`/`size`/`align` 全部由使用者给出，编译器校验不一致即报错。
+- 可以定义为局部变量、形参、返回值、另一个聚合的字段/元素；
+- 可以整体构造、整体赋值、按值传参、按值返回；
+- 存储在帧槽/全局槽/参数槽/返回槽中，不进入寄存器分配；
+- 赋值/传参/返回是值复制，源与目标互不别名（v1 复制不要求支持部分重叠）。
 
-### 4.2 访问
+聚合内不得含 `val`（**R4/R11**）；聚合只占 raw 区。
 
-```scheme
-(field-ref  p S name)            ; p : ptr；结果只能是标量或 ptr
-(field-addr p S name)            ; 嵌套 struct / array 字段：取地址
-(set! (field-ref p S name) v)
-(get-addr x)                            ; 变量地址，: ptr
-(sizeof S) (alignof S) (offsetof S name)   ; 编译期常量
-```
-
-- `field-ref` **不返回** struct / array：§4.3 禁止按值传/返 struct，若它返回 struct 值就会同时产生"按值读"与"无法赋值"两种矛盾。嵌套字段一律用 `field-addr` 继续深入。
-- 类型检查边界：`field-ref`/`field-addr` 需要在使用点重写 `S`，而 `(get-addr x)` 与 `ptr` 抹掉了 struct 类型，因此**不做基址类型的交叉校验**。`struct` 的价值在布局与类型闭包，不在访问校验。
-
-### 4.3 传参与返回
-
-- struct 不按值传参、不按值返回；跨函数传递用 `ptr`。
-- 没有 struct 字面量、没有整体赋值；字段逐个初始化，清零用 `memset` 类原语。
-
-### 4.4 array
-
-`(array τ n)` 只作为**存储类型**存在（`define-var` 目标、struct 字段），不能按值传/返，也不能整体赋值。
+### 4.2 `struct`
 
 ```scheme
-(define-var ((array b8 16) buf))
-(set! (index-ref (get-addr buf) (array b8 16) i) 42)
-(define-var (b8 v) (index-ref (get-addr buf) (array b8 16) i))
+(struct S ((f τ) ...))                              ; 编译器自动布局
+(layout-struct S (size N) (align N) ((f τ off) ...)) ; 显式 ABI / MMIO 布局
 ```
 
-- 元素类型只能是标量或 `ptr`；元素为 struct / array 时必须用 `index-addr` 取地址。
-- `stride = align(τ, sizeof(τ))`；`sizeof = stride * n`；`align = alignof(τ)`。
-- 下标是 `b64`，**不做边界检查**（越界为未定义行为）。
-- 无隐式退化（array → ptr）：取址必须显式 `(get-addr x)` / `field-addr` / `index-addr`。
+- 两者都产生 nominal `type` struct；区别只在布局由谁给出。
+- `layout-struct` 主要用于 ABI / MMIO / foreign 内存，但**不是“只能地址访问”的类型**；它同样可以整体复制、按值传参/返回。
+- 字段类型可以是标量、`addr`、`(ptr τ)`、`lambda-ptr`、嵌套 struct/array；不能是 `val`。
 
-### 4.5 与 Scheme struct 的边界
+构造：
+
+```scheme
+(make S (f e) ...)      ; 必须恰好覆盖所有字段一次；字段按书写顺序求值
+(make-zero S)           ; 全零（含 padding）
+```
+
+### 4.3 字段与 place
+
+```scheme
+(field-ref p f)                 ; 读/写字段
+(set! (field-ref p f) v)
+(get-addr (field-ref p f))      ; &p.f，结果 (ptr field-type)
+
+(index-ref a i)                 ; 读/写数组元素
+(set! (index-ref a i) v)
+(get-addr (index-ref a i))      ; &a[i]
+
+(get-addr x)                    ; 变量地址，结果 (ptr τ)
+(deref p)                       ; p : (ptr S) → S 的 place
+(deref raw S)                   ; raw : addr 的显式逃生口
+```
+
+- `field-ref` / `index-ref` 的 base 是 place；字段/元素类型由 base 类型推断。
+- `(field-ref (deref pp) f)` 等价于 C 的 `pp->f`。
+- raw 地址访问必须显式 `(deref raw S)`；不存在 3 参 `field-ref`、`index-ref`，也不存在 `field-addr` / `index-addr`。
+- `(get-addr ...)` 只取地址，不读取存储；未初始化变量也可以取址。
+
+### 4.4 整体赋值、传参与返回
+
+```scheme
+(define-var (Point p) (make Point (x 1) (y 2)))
+(set! p q)                         ; 整体复制
+(define-fun id ((Point p)) Point
+  (return p))                      ; 按值传参、按值返回
+```
+
+- 被调方拿到参数副本；修改参数不影响调用者。
+- 聚合返回使用 hidden sret 指针：调用者提供返回槽，被调方复制到该槽（`04 §4`）。
+- 尾调用把当前函数的 sret 指针继续转发给目标函数。
+- **聚合赋值/传参/返回只允许完全相同的聚合类型**：struct 按 nominal，array 按元素类型 + 长度。不同聚合类型即使布局相同也不可赋值；需要跨类型/跨布局复制时，用户逐字段/逐元素手动实现。
+- 编译器不提供 layout-compatible 聚合赋值或通用 memmove；v1 的聚合复制使用前向字节复制，源/目标部分重叠由用户自行避免。
+
+### 4.5 定值
+
+- 标量：按变量。
+- struct：按字段路径递归；读整个 struct 要求所有字段已定值；读字段只要求该字段已定值。
+- array：作为叶子存储，不参与逐元素定值；元素读写不因未初始化而拒绝（未初始化读取是未定义行为，和 C 一致）。
+- `get-addr` 不读值，不触发定值检查。
+
+### 4.6 array
+
+```scheme
+(define-var ((array b8 16) buf) (make-zero (array b8 16)))
+(array-of b8 1 2 3)                ; 长度由元素个数决定
+(set! (index-ref buf i) v)
+```
+
+- `array` 是值聚合：可整体赋值、按值传参、按值返回；没有隐式 array→ptr 退化。
+- 元素类型只能是标量、`addr`、`(ptr τ)`、`lambda-ptr`、嵌套 struct/array。
+- `stride = align(sizeof(τ), alignof(τ))`；`sizeof = stride * n`；`align = alignof(τ)`。
+- 下标是 `b64`，不做边界检查（越界为未定义行为）。
+- 取地址必须显式 `(get-addr a)` / `(field-ref ...)` / `(index-ref ...)`。
+
+### 4.7 与 Scheme struct 的边界
 
 Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`rt` 只能在一个**无分配区**（06 §1.3）里用 `(unsafe-borrow v)` + `object-as-layout` 观察其 raw 字段。
-
----
 
 ## 5. vasm（`asm`）
 
@@ -308,8 +349,8 @@ Scheme struct 是 GC 对象（有 header/type tag，字段是 tagged word）。`
 
 ```scheme
 (asm
-  (bind ((temp seg (ptr))
-         (temp ap  (ptr))))
+  (bind ((temp seg (addr))
+         (temp ap  (addr))))
   (fixed-reg seg s7)
   (fixed-reg ap  s10)
   (effects)

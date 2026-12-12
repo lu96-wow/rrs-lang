@@ -25,11 +25,11 @@
 
   (define (main) void
     (let (((s64 r) (lambda-ptr-call op 4 2)))          ; 6 -> '6'
-      (set! (field-ref #x10000000 Uart thr) (truncate b8 (+ 48 r))))
+      (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 (+ 48 r))))
     (let (((s64 r) (tail-sub 9 4)))                    ; 5 -> '5'
-      (set! (field-ref #x10000000 Uart thr) (truncate b8 (+ 48 r))))
+      (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 (+ 48 r))))
     (let (((s64 r) (tail-big 1)))                      ; 11 -> ';'
-      (set! (field-ref #x10000000 Uart thr) (truncate b8 (+ 48 r))))
+      (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 (+ 48 r))))
     (return))
 
   (define (boot) void

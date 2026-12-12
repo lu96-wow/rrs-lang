@@ -24,11 +24,11 @@
     load store
     ptr-add ptr-sub ptr-diff ptr-null ptr-null?
     ;; struct / array / 地址
-    field-ref field-addr index-ref index-addr
+    field-ref index-ref
     sizeof alignof offsetof array-bytes
     get-addr ;; 在 parse 里特判为 (get-addr x)
     ;; 转换
-    truncate zext sext bitcast ptr->b64 b64->ptr
+    truncate zext sext bitcast
     ;; 跨界
     make-foreign foreign? foreign-ptr value-tag
     unsafe-borrow object-as-layout layout-as-object))
@@ -46,7 +46,6 @@
         'ptr-add '(2 . 2) 'ptr-sub '(2 . 2) 'ptr-diff '(2 . 2)
         'ptr-null '(0 . 0) 'ptr-null? '(1 . 1)
         'truncate '(2 . 2) 'zext '(2 . 2) 'sext '(2 . 2) 'bitcast '(2 . 2)
-        'ptr->b64 '(1 . 1) 'b64->ptr '(1 . 1)
         'make-foreign '(1 . 1) 'foreign? '(1 . 1) 'foreign-ptr '(1 . 1) 'value-tag '(1 . 1)
         'unsafe-borrow '(1 . 1) 'object-as-layout '(2 . 2) 'layout-as-object '(2 . 2)))
 

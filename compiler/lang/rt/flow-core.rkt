@@ -66,8 +66,8 @@
 (struct f-call (type target rands src) #:transparent)
 (struct f-lambda-ptr (type target src) #:transparent)
 (struct f-prim (type prim rands src) #:transparent)
-(struct f-field (type base struct field addr? src) #:transparent)
-(struct f-index (type base array idx addr? src) #:transparent)
+(struct f-field (type base struct field src) #:transparent)
+(struct f-index (type base array idx src) #:transparent)
 (struct f-zero (type src) #:transparent)
 ;; f-deref is a place/atom: the pointee type is `type`, `ptr` is the pointer atom.
 (struct f-deref (type ptr src) #:transparent)
@@ -480,7 +480,6 @@
   (emit! b (f-eval (f-field (expr-type* e) base
                             (field-ref-expr-struct e)
                             (field-ref-expr-field e)
-                            (field-ref-expr-addr? e)
                             (current-src))
                    (dst-of result) (current-src)))
   result)
@@ -490,8 +489,7 @@
   (define idx (flow-expr b (index-ref-expr-index e)))
   (define result (value-temp! (expr-type* e) "index"))
   (emit! b (f-eval (f-index (expr-type* e) base
-                            (index-ref-expr-elem-type e) idx
-                            (index-ref-expr-addr? e)
+                            (index-ref-expr-array-type e) idx
                             (current-src))
                    (dst-of result) (current-src)))
   result)
@@ -519,7 +517,7 @@
     [(index-ref-expr? e)
      (define base (flow-place-base b (index-ref-expr-base e)))
      (define idx (flow-expr b (index-ref-expr-index e)))
-     (f-lindex base (index-ref-expr-elem-type e) idx (current-src))]
+     (f-lindex base (index-ref-expr-array-type e) idx (current-src))]
     [(deref-expr? e)
      (define ptr (flow-expr b (deref-expr-base e)))
      (f-lderef ptr (expr-type* e) (current-src))]

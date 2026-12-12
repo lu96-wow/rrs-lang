@@ -118,15 +118,16 @@ absolute address | section offset | flat image offset
 | `b8` / `s8` | 1 字节 | `lbu`/`lb`、`sb` |
 | `b16` / `s16` | 2 字节 | `lhu`/`lh`、`sh` |
 | `b32` / `s32` | 4 字节 | `lwu`/`lw`、`sw` |
-| `b64` / `s64` / `ptr` / `lambda-ptr` / `val` | 8 字节 | `ld`/`sd` |
+| `b64` / `s64` / `addr` / `(ptr τ)` / `lambda-ptr` / `val` | 8 字节 | `ld`/`sd` |
 | `bool` | 1 字节 | `lbu` + `andi 1`、`sb` |
-| struct / array | 自然尺寸 | 不整体 load/store，只取地址 |
+| struct / array | 自然尺寸 | 不参与 RA；整体复制/清零走 `i-copy-at` / `i-zero`，字段标量按宽度访问 |
 | `void` / `never` | 不占槽 | — |
 
 - 帧槽按真实宽度布局；BIR 值统一为 64 位规范值。
 - `slot-load` 按类型扩展；`slot-store` 按类型截断；home 寄存器保持 canonical。
 - `bool` 的存储是 0/1 的 1 字节；分支以 `≠0` 为真。
 - 聚合类型按 `align` 在 raw 区对齐放置（`08 §4.1`），内部字段用自然宽度；**R11** 保证聚合内没有 `val`。
+- 聚合复制/清零按字节序列发射（`lbu`/`sb`），因此支持未对齐/显式布局；聚合槽不参与寄存器分配。
 
 ### 4.3 绝对地址
 
@@ -154,6 +155,8 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(mov dst src)` | `addi dst src 0` | |
 | `(load size dst addr off)` | `la-frame` + `ld/lw/lh/lb`（有符号）或 `lwu/lhu/lbu`（无符号），`off=0` | `size` 与类型符号性决定助记符 |
 | `(store size addr off src)` | `la-frame` + `sd/sw/sh/sb` | |
+| `(i-copy-at dst src size)` | 从两个地址槽加载地址，逐字节 `lbu`/`sb` | 聚合整体复制 |
+| `(i-zero dst type)` | 对聚合槽逐字节 `sb x0` | `make-zero` |
 | `(binop add/sub/and/or/xor)` | 同名 native | 回绕（`07 §2.1`；**R16 不适用于 `rt`**） |
 | `(binop mul/div/rem/divu/remu)` | `mul` / `div` / `rem` / `divu` / `remu` | 直接发 native；除零/`INT_MIN/-1`/溢出按机器结果，不插入 `rt.trap`（`0016`） |
 | `(norm dst src type)` | `slli` + `srli`/`srai` | 按 `bnum` 的 width/signedness 规范化；width=64 为 no-op |
@@ -166,11 +169,11 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 | `(cmp le/leu …)` | `slt t b a; xori dst t 1` | |
 | `(jump l)` | `jump-auipc-jalr x0 t (l)` | §8 P1：v1 全远形式；`t` 是 auipc 基址 scratch |
 | `(br cc l)` | `branch-auipc-jalr t cc a b (l)` | 条件按上表取反后跳 |
-| `(call sym …)` | `04 §3` 六步 + `jump-auipc-jalr x0 t (entry)` | 需要 4 个 scratch（rdesc/rsize/rlay/rentry） |
+| `(call sym …)` | `04 §3` 六步 + `jump-auipc-jalr x0 t (entry)` | 需要 4 个 scratch；聚合参数按字节复制，聚合返回追加 sret 实参 |
 | `(call-ptr target …)` | rt 不再生成；`lambda-ptr` 调用由类型确定目标，走静态 call | — |
 | `(tailcall sym …)` | `04 §5` | 需要同一组 scratch |
 | `(tailcall-ptr target …)` | rt 不再生成；尾位置直接 `(tailcall f …)` | — |
-| `(ret v?)` | `04 §4` 四条 | `ld r 0(sfp); ld p 16(sfp); add sfp seg p; jalr x0 r 0` |
+| `(ret v?)` | 标量：`04 §4` 四条；聚合：先复制到 hidden sret 指向的槽，再四条返回 | 聚合返回不使用 `a0` |
 | `(alloc dst size)` | scheme only：内联 bump + 慢路径；rt 不生成 `i-alloc`（分配器是 runtime 库的 asm，`0030`） | `alloc` 是 scheme 侧 safepoint（`03 §2`） |
 | `(box-new/-get/-set)`、`(closure …)`、`(global-get/-set)` | 按 `05` 的对象布局做 `alloc` + 存取 | scheme 侧 |
 | `(capture prompt)` | **内联序列**（不以调用实现，见下） | 要复制**本帧**并改 `seg`/`slim`/`sfp` |
@@ -182,7 +185,7 @@ vasm（`07 §5.1`）里的 `(la d sym)` 在发射层展开为 `la-pcrel`；需�
 - **`capture` 不能是一条 `call`**：它要复制**当前帧**（也就是发出 capture 的那个函数自己的帧），然后改 `seg`/`slim`/`sfp` 并继续在原返回点执行（`04 §7.2`）。若做成调用，被调帧在将被冻结的旧段上，返回时就回到冻结段了。因此它是内联序列：先调用段分配路径（与 `04 §6.3` 同一入口，暂名 `rt.new-segment`；`03 §3.2` 要求段由 GC 统一管理，不另设分配器），此时还未冻结，safepoint 合法；然后整帧复制到新段、写段头、把副本的 `SFP[2]` 置 0 并把 `SFP[0]` 置为 `underflow_entry`（**C7**），最后改 `seg`/`slim`/`sfp`。
 - 返回地址（`04 §3` 第 5 步的 `new[0]`）= `la-pcrel t (call-site-label)` 后 `sd t 0(new)`。因此**每个调用点需要一个 label**；capture/resume 点同理（`resume-addr` 是 `C10` 的链接期常量）。
 - **E6** 需要“代码内某个位置”的地址时，一律给该位置一个 label，用 `la-pcrel` 取；`resume-addr` 与该 label 同源（等价于 `code-desc.entry + offset`，但不需要算术表达式）。
-- `(call …)` 的结果按 **C9** 留在 `a0`；发射器紧跟一条 `mv dst a0`。BIR 的调用节点没有结果字段，v1 用这个约定（§8 P10）。
+- 标量 `(call …)` 的结果按 **C9** 留在 `a0`；发射器紧跟一条 `mv dst a0`。聚合返回由 hidden sret 指针写入调用者提供的返回槽，不经过 `a0`。
 - 前导 prologue 只做 `val` 区填 `undefined`（**M5**，`all-value-init` 为真时跳过）；因为调用者已经建好帧（**C3**），prologue 不做 `sfp` 调整、不保存任何寄存器。
 - 定值检查（`08 §3.3`）已在类型检查阶段完成，后端不再插入初始化。
 
@@ -278,7 +281,7 @@ lower                     BIR
 | P7 | ~~帧内标量统一 8 字节读写~~ | 已退出：改为按类型真实宽度布局（`0018`） | — |
 | P8 | 无独立寄存器分配：scratch 在指令选择内部固定轮转 | BIR 无虚拟寄存器（**R13**） | 引入 vreg 层或需要跨块分配时 |
 | P9 | `alloc` 内联 bump + `call rt.alloc` 慢路径 | scheme 侧；rt 分配器是 runtime 库 asm（`0030`） | GC 落地后按 `T2` 重做慢路径 |
-| P10 | `call` 结果按 **C9** 留在 `a0`，紧跟 `mv dst a0` | `08 §5` 的 `(call sym new-frame)` 没有结果字段 | 给 `call` 加显式结果槽（改 `08`） |
+| P10 | 标量 `call` 结果按 **C9** 留在 `a0`，紧跟 `mv dst a0`；聚合返回写 hidden sret 槽 | `08 §5` 的 `(call sym new-frame)` 没有结果字段 | 给 `call` 加显式结果槽（改 `08`） |
 
 ---
 

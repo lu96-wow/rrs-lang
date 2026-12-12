@@ -19,6 +19,7 @@
 
 - 所有 scheme 值都是 tagged word；`value`/`ptr` 槽里不会出现未标记的机器字（**M2**）。
 - 代码地址、layout 指针、返回地址是 raw 机器字，只能出现在 raw 槽。
+- `rt` 的 `(ptr τ)` 是 typed pointer（8 字节 raw）；`struct`/`array` 是值聚合，占 raw 存储但不参与寄存器分配。
 - `#f` 是立即数：不存在 null 指针歧义。
 - tag 的**来源含义**：`000` = GC 指针（可追踪、可移动），`100` = 外来指针（不可追踪、不可移动）。**M13** 外来指针不是根、不被追踪、不被移动。跨界时用类型而非 tag 判定，见 `06 §2`。
 
@@ -30,7 +31,7 @@
 
 | 类 | GC 处理 | 用途 |
 |---|---|---|
-| `raw` | 永不扫描 | 机器字：返回地址、layout 指针、`rt` 的 `ptr`/标量 |
+| `raw` | 永不扫描 | 机器字：返回地址、layout 指针、`rt` 的 `addr`/`(ptr τ)`/标量；`struct`/`array` 的聚合存储 |
 | `ptr` | 无条件扫描 | 可证明只持有堆指针的槽 |
 | `value` | 读 tag，仅 `000` 时追踪 | **默认类**：动态类型槽、`val` 槽 |
 
@@ -49,7 +50,8 @@ c(e) =
   box-expr                                 → ptr
   prim-app ∈ {make-foreign, fixnum->value} → raw     ; tag 100 / 001，非 GC 指针
   rt 的 val 槽                             → value   ; tagged word，受扫描
-  rt 的 ptr / 标量槽                       → raw
+  rt 的 addr / (ptr τ) / 标量槽            → raw
+  rt 的 struct / array 存储                → raw（不参与 RA）
   其它                                     → value
 
 class(key) = join{c(rhs) | rhs ∈ defs(key)}

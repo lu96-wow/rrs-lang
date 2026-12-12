@@ -43,7 +43,7 @@
  ptr-to-type
  typed-ptr-target
  mk-int-type
- ptr-type bool-type val-type void-type never-type
+ addr-type bool-type val-type void-type never-type
  int-type-by-name
  addr-type
  (struct-out type-env)
@@ -160,10 +160,8 @@
 
 ;; `addr` is an independent front-end type.  It carries address identity
 ;; (labels/info) that b64 does not, but the type checker projects it to the
-;; same bnum(64,#f) core as b64.  `ptr` remains as a source-compatibility name
-;; for the same front-end type, not as a second address type.
+;; same bnum(64,#f) core as b64.  Typed pointers use `(ptr τ)` and kind 'ptr.
 (define addr-type  (builtin-type 'addr 'scalar 8 8 'raw '(addr)))
-(define ptr-type   addr-type)
 (define bool-type  (builtin-type 'bool 'scalar 1 1 'raw '(scalar bool)))
 (define val-type   (builtin-type 'val 'value 8 8 'value '(value)))
 (define void-type  (builtin-type 'void 'void #f #f 'raw '(void)))
@@ -334,8 +332,6 @@
                   addr-type bool-type val-type void-type never-type)]
         [n '(b8 b16 b32 b64 s8 s16 s32 s64 addr bool val void never)])
     (hash-set! h n t))
-  ;; Source compatibility: `ptr` resolves to the same independent `addr` type.
-  (hash-set! h 'ptr addr-type)
   (type-env h))
 
 (define (type-env-add! env name t) (hash-set! (type-env-table env) name t))

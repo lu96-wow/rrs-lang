@@ -198,8 +198,8 @@
     (lower-fstmt* ctx s)))
 
 (define (lower-copy-slots ctx dst src type)
-  (define da (temp! ctx ptr-type "copy-dst"))
-  (define sa (temp! ctx ptr-type "copy-src"))
+  (define da (temp! ctx addr-type "copy-dst"))
+  (define sa (temp! ctx addr-type "copy-src"))
   (list (i-addrof da dst (current-src))
         (i-addrof sa src (current-src))
         (i-copy-at da sa (type-size type) (current-src))))
@@ -278,8 +278,8 @@
     [(global-ref 'label target)
      (if (aggregate-type? rt)
          (let ([s (temp! ctx rt name)]
-               [a (temp! ctx ptr-type "agg-label")]
-               [da (temp! ctx ptr-type "agg-dst")])
+               [a (temp! ctx addr-type "agg-label")]
+               [da (temp! ctx addr-type "agg-dst")])
            (values (list (i-const a target (current-src))
                          (i-addrof da s (current-src))
                          (i-copy-at da a (type-size rt) (current-src)))
@@ -288,9 +288,9 @@
            (values (list (i-global-get s target (current-src))) s)))]
     [(global-ref 'image target)
      (define s (temp! ctx rt name))
-     (define a (temp! ctx ptr-type "pinned"))
+     (define a (temp! ctx addr-type "pinned"))
      (if (aggregate-type? rt)
-         (let ([da (temp! ctx ptr-type "agg-dst")])
+         (let ([da (temp! ctx addr-type "agg-dst")])
            (values (list (i-const a (list 'layout target 'addr) (current-src))
                          (i-addrof da s (current-src))
                          (i-copy-at da a (type-size rt) (current-src)))
@@ -308,13 +308,13 @@
     [(global-ref 'label target)
      (list (i-global-set target value (current-src)))]
     [(global-ref 'image target)
-     (define a (temp! ctx ptr-type "pinned"))
+     (define a (temp! ctx addr-type "pinned"))
      (list (i-const a (list 'layout target 'addr) (current-src))
            (i-store (resolved t) a 0 value (current-src)))]))
 
 ;; (get-addr x)：局部取帧地址；全局 label/image 直接取符号地址。
 (define (lower-address-ref ctx k)
-  (define d (temp! ctx ptr-type "addr-of"))
+  (define d (temp! ctx addr-type "addr-of"))
   (match (ref-of ctx k "address")
     [(local-ref s) (values (list (i-addrof d s (current-src))) d)]
     [(global-ref kind target)
@@ -343,7 +343,7 @@
      (if (lookup-ref ctx k)
          (lower-address-ref ctx k)
          (let ([s (local-slot! ctx k t (key-name k))]
-               [d (temp! ctx ptr-type "paddr")])
+               [d (temp! ctx addr-type "paddr")])
            (values (list (i-addrof d s (current-src))) d)))]
     [(f-lfield base st fld _)
      (let-values ([(is a _) (lower-field-address ctx base st fld)])
@@ -403,7 +403,7 @@
      (define-values (pis ps) (lower-atom ctx (f-deref-ptr a)))
      (if (aggregate-type? t)
          (let ([d (temp! ctx t "deref")]
-               [da (temp! ctx ptr-type "deref-dst")])
+               [da (temp! ctx addr-type "deref-dst")])
            (values (append pis
                            (list (i-addrof da d (current-src))
                                  (i-copy-at da ps (type-size t) (current-src))))
@@ -433,7 +433,7 @@
            (temp! ctx rt (format "ret~a" (key-name target)))))
      (define-values (sret-is sret-vs)
        (if (and dst (aggregate-type? rt))
-           (let ([a (temp! ctx ptr-type "sret")])
+           (let ([a (temp! ctx addr-type "sret")])
              (values (list (i-addrof a dst (current-src))) (list a)))
            (values '() '())))
      (values (append is sret-is
@@ -445,13 +445,12 @@
                              (lambda () (errorf "lambda-ptr: unknown function key"))))
      (define d (temp! ctx t "lptr"))
      (values (list (i-const d (cons 'entry label) (current-src))) d)]
-    [(f-field t base struct field addr? src)
+    [(f-field t base struct field src)
      (define-values (is a ft) (lower-field-address ctx base struct field))
      (cond
-       [addr? (values is a)]
        [(aggregate-type? (resolved ft))
         (define d (temp! ctx ft "fref"))
-        (define da (temp! ctx ptr-type "fref-dst"))
+        (define da (temp! ctx addr-type "fref-dst"))
         (values (append is
                         (list (i-addrof da d (current-src))
                               (i-copy-at da a (type-size ft) (current-src))))
@@ -459,13 +458,12 @@
        [else
         (define d (temp! ctx ft "fref"))
         (values (append is (list (i-load ft d a 0 (current-src)))) d)])]
-    [(f-index t base at idx addr? src)
+    [(f-index t base at idx src)
      (define-values (is as et) (lower-index-address ctx base at idx))
      (cond
-       [addr? (values is as)]
        [(aggregate-type? (resolved et))
         (define d (temp! ctx et "iref"))
-        (define da (temp! ctx ptr-type "iref-dst"))
+        (define da (temp! ctx addr-type "iref-dst"))
         (values (append is
                         (list (i-addrof da d (current-src))
                               (i-copy-at da as (type-size et) (current-src))))
@@ -488,7 +486,7 @@
   (define-values (is b) (lower-base-address ctx base))
   (define f (struct-field struct field))
   (unless f (errorf "unknown field ~a in ~a" field (type->string struct)))
-  (define a (temp! ctx ptr-type "faddr"))
+  (define a (temp! ctx addr-type "faddr"))
   (values (append is (list (i-addr a b (caddr f) (current-src)))) a (cadr f)))
 
 (define (lower-index-address ctx base at idx)
@@ -496,7 +494,7 @@
   (define-values (iis i) (lower-atom ctx idx))
   (define et (array-elem at))
   (define stride (align-up (type-size et) (max 1 (type-align et))))
-  (define as (temp! ctx ptr-type "addr"))
+  (define as (temp! ctx addr-type "addr"))
   (cond
     [(zero? stride)
      (values (append bis iis (list (i-addr as b 0 (current-src)))) as et)]
@@ -512,7 +510,7 @@
 
 (define (lower-fset ctx lv value)
   (define (copy-to target-addr type)
-    (define saddr (temp! ctx ptr-type "copy-src"))
+    (define saddr (temp! ctx addr-type "copy-src"))
     (list (i-addrof saddr value (current-src))
           (i-copy-at target-addr saddr (type-size type) (current-src))))
   (match lv
@@ -602,7 +600,7 @@
          (if (memq mode '(out inout)) (list (i-global-set target tmp (current-src))) '()))]
        [(global-ref 'image target)
         (define tmp (temp! ctx t (key-name key)))
-        (define addr (temp! ctx ptr-type "pinned-addr"))
+        (define addr (temp! ctx addr-type "pinned-addr"))
         (define c (i-const addr (list 'layout target 'addr) (current-src)))
         (when (memq mode '(out inout)) (note-asm-result! out-box tmp))
         (asm-bind-lowering
@@ -726,10 +724,10 @@
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx bool-type "lnot"))
      (values (append is (list (i-binop 'xor d (car vs) 1 (current-src)))) d)]
-    [(ptr-add) (emit-binop 'add ptr-type ptr-type)]
-    [(ptr-sub) (emit-binop 'sub ptr-type ptr-type)]
-    [(ptr-diff) (emit-binop 'sub (int-type-by-name 's64) ptr-type)]
-    [(ptr-null) (const ptr-type 0)]
+    [(ptr-add) (emit-binop 'add addr-type addr-type)]
+    [(ptr-sub) (emit-binop 'sub addr-type addr-type)]
+    [(ptr-diff) (emit-binop 'sub (int-type-by-name 's64) addr-type)]
+    [(ptr-null) (const addr-type 0)]
     [(ptr-null?)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx bool-type "null?"))
@@ -776,7 +774,7 @@
                      (list (i-mov d (car vs) (current-src)))
                      (norm-result d target))
              d)]
-    [(ptr->b64 b64->ptr unsafe-borrow object-as-layout layout-as-object)
+    [(unsafe-borrow object-as-layout layout-as-object)
      (define-values (is vs) (lower-rands))
      (define d (temp! ctx (resolved result-type) "cast"))
      (values (append is (list (i-mov d (car vs) (current-src)))) d)]
@@ -786,7 +784,7 @@
      (values (append is (list (i-binop 'or d (car vs) 4 (current-src)))) d)]
     [(foreign-ptr)
      (define-values (is vs) (lower-rands))
-     (define d (temp! ctx ptr-type "foreign-ptr"))
+     (define d (temp! ctx addr-type "foreign-ptr"))
      (values (append is (list (i-binop 'and d (car vs) -8 (current-src)))) d)]
     [(value-tag)
      (define-values (is vs) (lower-rands))

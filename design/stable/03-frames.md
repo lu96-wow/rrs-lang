@@ -30,7 +30,7 @@
 
 按 `class` 分入三区；区内顺序：formals 按形参序 → 局部绑定按首次定义序 → 临时值按首次使用序；区内偏移从 `*-base` 递增。相同输入必然产生相同布局（**S10**）。
 
-raw 区内每个槽按 `type-size`/`type-align` 放置：`b8` 1 字节、`b32` 4 字节、`ptr`/`b64` 8 字节、`struct`/`array` 用自然布局。BIR 层的值仍是 64 位规范值，由 `slot-load`/`slot-store` 做扩展/截断。
+raw 区内每个槽按 `type-size`/`type-align` 放置：`b8` 1 字节、`b32` 4 字节、`addr`/`(ptr τ)`/`b64` 8 字节、`struct`/`array` 用自然布局。BIR 层的标量值仍是 64 位规范值，由 `slot-load`/`slot-store` 做扩展/截断；聚合槽按真实 `size` 占位，不参与寄存器分配，整体复制/清零走 `i-copy-at` / `i-zero`。
 
 ### 1.3 `layout` 描述符（每个 `code` 一个，驻留 rodata）
 
@@ -42,6 +42,8 @@ raw-base, raw-n       ; raw-n = ceil(raw-size / 8)，兼容字段；raw 区不�
 val-base, val-n
 n-param
 param-slot[i]     第 i 个形参的槽偏移（供调用者建帧写参；间接调用也读它）
+                  ; 聚合参数按 sizeof 占位；返回聚合的函数在源级 formals 之后
+                  ; 追加一个 hidden sret 指针参数
 flags             has-box | all-value-init
 ```
 

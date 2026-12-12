@@ -6,15 +6,15 @@
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
   (define (main) void
-    (define ((array b8 3) src))
-    (define ((array b8 3) dst))
-    (set! (index-ref (get-addr src) (array b8 3) 0) (truncate b8 65))
-    (set! (index-ref (get-addr src) (array b8 3) 1) (truncate b8 66))
-    (set! (index-ref (get-addr src) (array b8 3) 2) (truncate b8 67))
+    (define-var ((array b8 3) src) (make-zero (array b8 3)))
+    (define-var ((array b8 3) dst) (make-zero (array b8 3)))
+    (set! (index-ref src 0) (truncate b8 65))
+    (set! (index-ref src 1) (truncate b8 66))
+    (set! (index-ref src 2) (truncate b8 67))
     (memset (get-addr dst) (truncate b8 0) 3)
     (memcpy (get-addr dst) (get-addr src) 3)
-    (set! (field-ref #x10000000 Uart thr)
-          (index-ref (get-addr dst) (array b8 3) 1))
+    (set! (field-ref (deref #x10000000 Uart) thr)
+          (index-ref dst 1))
     (return))
 
   (define (boot) void

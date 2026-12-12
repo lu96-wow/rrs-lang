@@ -186,10 +186,12 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout
 | C6 | 帧间引用一律段内偏移；帧与延续中不得出现 raw 绝对栈地址 |
 | C7 | 每段首帧必有 `SFP[2] = 0` 且 `SFP[0] = underflow_entry` |
 | C8 | 实参只经被调帧的参数槽；无参数个数上限 |
-| C9 | v1 返回值只在 `a0`（单值） |
+| C9 | 标量返回值在 `a0`（单值）；聚合返回经 hidden sret 指针 |
 | C10 | resume 是纯字节拷贝、零重定位；`resume-addr` 是链接期常量 |
 | C11 | `trap` 截断到最近 prompt，不重置 `sp` |
 | C12 | 段末保留区必须容纳 `stack-overflow` 的帧与段头 |
+| C13 | 聚合参数按值复制到被调参数槽；聚合返回复制到调用者提供的 hidden sret 槽 |
+| C14 | 聚合尾调用转发当前函数的 sret 指针；参数副本先 stage 再写入目标参数槽 |
 
 ### 运行时与宿主（`06` / `07` / `08` / `09`）
 
@@ -197,14 +199,14 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout
 |---|---|
 | R1 | `rt` 采用 scheme ABI、共用分段栈；全项目一套后端 |
 | R2 | `rt` 无运行期模块系统、无重定位、镜像 ≤ ±2 GiB；模块是编译期 provide/require（`12`） |
-| R3 | 静态类型决定槽类别：`value`/`val` → `value`；`ptr`/标量 → `raw`；禁止隐式降级 |
+| R3 | 静态类型决定槽类别：`val` → `value`；`addr`/`(ptr τ)`/标量 → `raw`；`struct`/`array` → raw 存储、不参与 RA；禁止隐式降级 |
 | R4 | `val` 封闭：不参与算术/比较/字段访问；不得作为 struct 字段或 array 元素 |
 | R5 | 原语即 `code` 块 + `closure`；不存在 stub 层 |
 | R6 | 无分配区：块内不得出现 safepoint（编译期检查） |
 | R7 | 初始化顺序：`rt.init` → `scheme.init` → 各 module（拓扑序，provider 先于 dependent） → `rt.exit` |
 | R8 | `rt` 帧由 `layout` 描述符描述，GC 按与 scheme 帧相同的规则扫描 |
 | R9 | 类型检查在 parse 之后、槽分类之前；每个表达式有确定静态类型；除 `IntVar` 统一外不做推断 |
-| R10 | 局部定值按前向数据流精确检查（含 `while` 定点）；模块级定值只做顺序检查、不跨函数 |
+| R10 | 局部定值按前向数据流精确检查（含 `while` 定点）；struct 按字段路径，array 作为叶子存储；模块级定值只做顺序检查、不跨函数 |
 | R11 | 聚合类型（struct/array）只占 raw 区、按 `align` 对齐；内含 `val` 为类型错误 |
 | R12 | `rt` 的 `code` 与 `scheme` 的 `code` 同构（同一 `code-desc` / `layout` / 帧约定） |
 | R13 | BIR 是两 profile 的唯一共同目标（槽级 + label/branch，无虚拟寄存器） |
@@ -212,6 +214,8 @@ BIR 之后（`13`）：指令选择 → 度量（`instruction-size`）→ layout
 | R15 | 每个原语都有 `code` 块实现（boot 层），因此天然一等；内联是优化，不得改变语义 |
 | R16 | `scheme` 数值域只有 fixnum；算术溢出与除零一律 `trap`；`rt` 标量按机器语义、不做运行时检查（`0016`）；无 bignum / flonum |
 | R17 | `rt` 编译器不生成 GC/safepoint/root map，也不生成语言级 trap；`rt` 只共享 scheme 的帧/调用 ABI；GC 由运行时库自行实现（`0030`） |
+| R18 | 聚合值语义：赋值/传参/返回复制；无隐式 array→ptr 退化 |
+| R19 | 聚合槽不参与 RA；`i-copy-at` / `i-zero` 是聚合整体操作 |
 
 ### 多运行时（`10`）
 

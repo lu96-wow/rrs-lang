@@ -64,10 +64,10 @@
 (struct var-ref-expr (type key src) #:transparent)
 (struct void-expr (type src) #:transparent)
 (struct literal-expr (type datum src) #:transparent)
-(struct field-ref-expr (type base struct field addr? src) #:transparent)
+(struct field-ref-expr (type base struct field src) #:transparent)
 ;; `struct` = #f 表示 typed place 形式：(field-ref place field)，由 typecheck
 ;; 从 base 类型推断 struct；field 是引用处的 field hname。
-(struct index-ref-expr (type base elem-type index addr? src) #:transparent)
+(struct index-ref-expr (type base array-type index src) #:transparent)
 ;; `elem-type` = #f 表示 typed place 形式：(index-ref place index)，由 typecheck
 ;; 从 base 的 array 类型推断；成功时 elem-type 存 array 类型。
 (struct deref-expr (type base target src) #:transparent) ; target : explicit type | #f

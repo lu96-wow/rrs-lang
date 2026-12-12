@@ -39,7 +39,6 @@
 (check-true (check-core-equal? (type->check-core addr-type)
                                (type->check-core b64-type)))
 (check-equal? (type->string addr-type) "addr")
-(check-equal? (type->string ptr-type) "addr")
 
 ;; addr/b64 are interchangeable in type checking, including as load bases.
 (check-true
@@ -52,11 +51,11 @@
         (define-fun f ((b64 p)) s64
           (define-var (addr q) p)
           (define-var (b64 x) q)
-          (return (field-ref x S x)))
+          (return (field-ref (deref x S) x)))
         (provide f))")))))
 
-;; An integer literal in an address position gets the addr front-end type, so
-;; the old explicit (b64->ptr #x...) bridge is unnecessary.
+;; An integer literal in an explicit raw-address deref gets the addr front-end
+;; type; there is no ptr/b64 bridge any more.
 (check-true
  (program-analysis?
   (analyze-program
@@ -65,7 +64,7 @@
      "(module m rt
         (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
         (define-fun f () void
-          (set! (field-ref #x10000000 Uart thr) 65)
+          (set! (field-ref (deref #x10000000 Uart) thr) 65)
           (return))
         (provide f))")))))
 
@@ -170,7 +169,7 @@
     (read-syntax-string
      "(module m rt
         (struct S ((cb (lambda-ptr f))))
-        (define-fun f (((struct S) s)) s64 (return 0))
+        (define-fun f ((S s)) s64 (return 0))
         (provide f S))")))))
 
 (printf "rt-typecheck-test: ok\n")

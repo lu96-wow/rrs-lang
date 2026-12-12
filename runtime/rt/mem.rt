@@ -4,14 +4,14 @@
 
   (provide memcpy memset)
 
-  (define-fun memcpy ((ptr dst) (ptr src) (b64 n)) void
+  (define-fun memcpy ((addr dst) (addr src) (b64 n)) void
     (let (((b64 i) 0))
       (while (< i n)
         (store b8 dst i (load b8 src i))
         (set! i (+ i 1)))
       (return)))
 
-  (define-fun memset ((ptr p) (b8 v) (b64 n)) void
+  (define-fun memset ((addr p) (b8 v) (b64 n)) void
     (let (((b64 i) 0))
       (while (< i n)
         (store b8 p i v)

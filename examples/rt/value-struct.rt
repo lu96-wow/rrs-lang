@@ -1,0 +1,52 @@
+(module value-struct rt
+  (require rt)
+  (bind-rt-entry boot)
+  (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+  ;; struct / array 是值聚合：可以构造、整体赋值、按值传参、按值返回。
+  (struct Point ((x s64) (y s64)))
+  (struct Line ((a Point) (b Point)))
+
+  ;; 被调方修改自己的参数副本，不影响调用者。
+  (define-fun bump ((Point p)) Point
+    (set! (field-ref p x) (+ (field-ref p x) 1))
+    (return p))
+
+  (define-fun idp ((Point p)) Point
+    (return p))
+
+  ;; 聚合尾返回：转发 hidden sret 指针。
+  (define-fun tailp ((Point p)) Point
+    (return (idp p)))
+
+  (define-fun put ((s64 v)) void
+    (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+    (return))
+
+  (define-fun main () void
+    (define-var (Point a) (make Point (x 65) (y 66)))
+    (define-var (Point b) (bump a))
+    (define-var (Point c) (make-zero Point))
+    (set! c a)
+    (define-var (Point d) (tailp c))
+    (define-var (Line l) (make Line (a a) (b b)))
+
+    (put (field-ref a x))                    ; A：caller 未被 bump 修改
+    (put (field-ref b x))                    ; B：callee 的副本被修改
+    (put (field-ref d x))                    ; A：整体赋值 + tailp
+    (put (field-ref (field-ref l b) x))      ; B：嵌套 struct 字段
+    (return))
+
+  (define-fun boot () void
+    (main)
+    (when #t (exit #x10000000))
+    (return))
+)
+
+(module boot-map layout
+  (region text   (base #x80000000) (size #x10000) (align 16) (flags r x))
+  (region rodata (after text)      (size #x1000)  (align 16) (flags r))
+  (region data   (after rodata)    (size #x20000) (align 16) (flags r w))
+  (region bss    (after data)      (size #x10000) (align 16) (flags r w))
+  (place rt.boot text text)
+  (entry (rt.boot start)))

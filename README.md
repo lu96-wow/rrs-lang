@@ -39,7 +39,8 @@ refs/      本机资料（不入库）
 - ✔ syntax / interface / protocol 三路数据。
 - ✔ `require` / `provide` 可由宏生成；展开驱动建图与 macro 环检测。
 - ✔ rt declaration / provide / binder scope / parse / typecheck / flow / core CFG。
-- ✔ 前端类型与检查 core 分离：`addr`/`b64` 前端身份不同，检查 core 相同；struct 保留 nominal core。
+- ✔ 前端类型与检查 core 分离：`addr`/`b64` 前端身份不同，检查 core 相同；struct 保留 nominal core；`(ptr S)` 保留 pointee。
+- ✔ `struct` / `layout-struct` / `array` 是值聚合：`make` / `make-zero` / `array-of`、字段级定值、整体赋值、按值传参、hidden sret 返回；聚合槽不参与 RA；聚合赋值/传参/返回只允许完全相同的聚合类型。旧 3 参 field-ref/index-ref、field-addr/index-addr、裸 ptr 别名已删除。
 - ✔ rt 语言 prelude（按 `lang` 安装宏）：`cond` 展开为 `if`/`begin`/typed `let`；常量 test 的分支在 BIR 前消除。
 - ✔ BIR / slot RA / asm-region lower（原 vasm 已并入）。
 - ✔ layout / link / asm section / flat image。
@@ -50,7 +51,7 @@ refs/      本机资料（不入库）
 - ✔ machine 视图：扁平 SlotIndex、CFG liveness、live interval；BIR 指令到镜像地址的 `code-map`。
 - ✔ source provenance 主链路：core-expr / flow / BIR / machine / `code-position` / native asm listing；当前缺口见 `design/notes/srcloc-mapping.md`。
 - ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §10`）。
-- ✔ `examples/rt/*.rt` 单模块样例均编译并在 QEMU 上输出历史结果。
+- ✔ `examples/rt/*.rt` 单模块样例均编译并在 QEMU 上输出历史结果；`value-struct.rt` 覆盖值聚合。
 - ✔ 多模块 `app.rt`、`uart-bind.rt` 可运行。
 - ✘ scheme consumer（parse/static）尚未迁移；当前先忽略 scheme。
 

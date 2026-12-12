@@ -140,7 +140,7 @@
      (wow)
      (define-fun f () s64
        (define-var (addr p) #x1000)
-       (return (field-ref p S b)))
+       (return (field-ref (deref p S) b)))
      (provide f))")
 (define type-pa (analyze-program (expand-rt-program (read-syntax-string type-src))))
 (define type-decls (hash-ref (program-analysis-declarations type-pa) 'm))
@@ -155,7 +155,7 @@
          ((_ ) (begin
                  (struct S ((x s64)))
                  (define-fun f ((addr p)) s64
-                   (return (field-ref p S x)))))))
+                   (return (field-ref (deref p S) x)))))))
      (mk)
      (provide f))")
 (check-true (program-analysis? (analyze-program (expand-rt-program (read-syntax-string field-src)))))

@@ -416,10 +416,6 @@
     [(and (stx? t) (pair? (stx-e t)))
      (define e (els t))
      (case (stx-e (car e))
-       [(struct)
-        (match e
-          [(list _ name) (list name)]
-          [_ (errorf "bad struct type: ~a" (stx->datum t))])]
        [(array)
         (match e
           [(list _ elem _) (type-expr-deps elem)]
@@ -430,8 +426,6 @@
           [_ (errorf "bad ptr type: ~a" (stx->datum t))])]
        [(lambda-ptr) '()]
        [else '()])]
-    [(and (pair? t) (eq? (car t) 'struct))
-     (match t [(list 'struct name) (list name)] [_ (errorf "bad struct type: ~a" t)])]
     [(and (pair? t) (eq? (car t) 'array))
      (match t [(list 'array elem _) (type-expr-deps elem)] [_ (errorf "bad array type: ~a" t)])]
     [(and (pair? t) (eq? (car t) 'ptr))
@@ -569,11 +563,6 @@
   (cond
     [(type-name-id? form)
      (lookup-type-name types form #:type-by-hname type-by-hname)]
-    [(and p (eq? (car p) 'struct))
-     (match p
-       [(list _ name)
-        (lookup-type-name types name #:type-by-hname type-by-hname)]
-       [_ (errorf "bad struct type: ~a" (stx->datum form))])]
     [(and p (eq? (car p) 'array))
      (match p
        [(list _ elem n)

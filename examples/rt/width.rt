@@ -19,11 +19,11 @@
   (define-fun main () void
     (let (((b8 a) 1) ((b8 b) 2) ((bool t) #t))
       (define-var (S s))
-      (set! (field-ref (get-addr s) S a) a)
-      (set! (field-ref (get-addr s) S b) 3)
-      (set! (field-ref (get-addr s) S c) t)
-      (put (+ 48 (+ (zext s64 (field-ref (get-addr s) S a))
-                    (zext s64 (field-ref (get-addr s) S b)))))
+      (set! (field-ref s a) a)
+      (set! (field-ref s b) 3)
+      (set! (field-ref s c) t)
+      (put (+ 48 (+ (zext s64 (field-ref s a))
+                    (zext s64 (field-ref s b)))))
       (put (+ 48 (zext s64 g)))
       (put (+ 48 (zext s64 (lambda-ptr-call op 4 5))))
       (asm (bind ((inout a x) (temp k (s64))))
@@ -31,7 +31,7 @@
            (li k 1)
            (add x x k))
       (put (+ 48 (zext s64 a)))
-      (if (field-ref (get-addr s) S c) (put 65) (put 66))
+      (if (field-ref s c) (put 65) (put 66))
       (return)))
 
   (define-fun boot () void

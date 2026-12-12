@@ -4,11 +4,11 @@
 
   (provide alloc)
 
-  (define-fun alloc ((b64 n)) ptr
-    (let (((ptr p) (ptr-null)))
+  (define-fun alloc ((b64 n)) addr
+    (let (((addr p) (ptr-null)))
       (asm (bind ((out p p)
                   (in n n)
-                  (temp ap (ptr))))
+                  (temp ap (addr))))
            (effects)
            (fixed-reg ap s10)
            (move p ap)

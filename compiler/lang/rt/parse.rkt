@@ -332,33 +332,17 @@
        [(list _ p tname)
         (deref-expr #f (parse-expr p c) (parse-type* tname c) (src-of s))]
        [_ (errorf "bad deref: ~a" (stx->datum s))])]
-    [(field-ref field-addr)
+    [(field-ref)
      (match e
-       [(list _ base tname fld)
-        (define bt (parse-type* tname c))
-        (unless (type-struct? bt) (errorf "~a needs a struct type: ~a" head (stx->datum tname)))
-        (unless (identifier? fld) (errorf "field name must be an identifier: ~a" (stx->datum fld)))
-        (define fh (resolve-field-hname bt fld))
-        (field-ref-expr #f (parse-expr base c) bt fh
-                        (eq? head 'field-addr) (src-of s))]
        [(list _ base fld)
-        (unless (eq? head 'field-ref)
-          (errorf "~a needs an explicit struct type: ~a" head (stx->datum s)))
         (unless (identifier? fld) (errorf "field name must be an identifier: ~a" (stx->datum fld)))
-        (field-ref-expr #f (parse-expr base c) #f (field-hname fld) #f (src-of s))]
-       [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
-    [(index-ref index-addr)
+        (field-ref-expr #f (parse-expr base c) #f (field-hname fld) (src-of s))]
+       [_ (errorf "bad field-ref: ~a" (stx->datum s))])]
+    [(index-ref)
      (match e
-       [(list _ base tname idx)
-        (define bt (parse-type* tname c))
-        (unless (type-array? bt) (errorf "~a needs an array type: ~a" head (stx->datum tname)))
-        (index-ref-expr #f (parse-expr base c) bt (parse-expr idx c)
-                        (eq? head 'index-addr) (src-of s))]
        [(list _ base idx)
-        (unless (eq? head 'index-ref)
-          (errorf "~a needs an explicit array type: ~a" head (stx->datum s)))
-        (index-ref-expr #f (parse-expr base c) #f (parse-expr idx c) #f (src-of s))]
-       [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
+        (index-ref-expr #f (parse-expr base c) #f (parse-expr idx c) (src-of s))]
+       [_ (errorf "bad index-ref: ~a" (stx->datum s))])]
     [(sizeof alignof)
      (match e
        [(list _ tname)

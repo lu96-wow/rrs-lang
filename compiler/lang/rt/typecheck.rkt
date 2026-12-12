@@ -120,6 +120,17 @@
     [(assign-expr? e)
      (define tgt (check-lvalue ctx (assign-expr-target e)))
      (define rhs (check-expr ctx (assign-expr-rhs e)))
+     (define tt (ivar-resolved (expr-type tgt)))
+     (define rt (ivar-resolved (expr-type rhs)))
+     ;; Aggregates are copied only as the exact same aggregate type.  There is
+     ;; no layout-compatible cross-type assignment; users write field/element
+     ;; copies themselves.
+     (when (and (not (ivar? tt)) (not (ivar? rt))
+                (or (type-struct? tt) (type-array? tt)
+                    (type-struct? rt) (type-array? rt))
+                (not (check-core-equal? (type->check-core tt) (type->check-core rt))))
+       (errorf "aggregate assignment requires identical types: ~a vs ~a"
+               (type->string tt) (type->string rt)))
      (tc:unify! (expr-type tgt) (expr-type rhs) "assignment")
      (assign-expr void-type tgt rhs (expr-src e))]
     [(if-expr? e)
@@ -190,57 +201,29 @@
     [(prim-app-expr? e) (check-prim ctx e)]
     [(field-ref-expr? e)
      (define base (check-expr ctx (field-ref-expr-base e)))
-     (define provided (field-ref-expr-struct e))
-     (define st
-       (cond
-         [provided
-          (tc:expect-address! (expr-type base) "field-ref base")
-          provided]
-         [else
-          (define bt (ivar-resolved (expr-type base)))
-          (cond
-            [(type-struct? bt) bt]
-            [(type-typed-ptr? bt)
-             (errorf "field-ref base is a typed pointer; use (field-ref (deref p) f)")]
-            [else
-             (errorf "field-ref base must be a struct place, got ~a"
-                     (type->string bt))])]))
-     (define fh
-       (cond
-         [provided
-          (define f (struct-field st (field-ref-expr-field e)))
-          (unless f (errorf "no field ~a" (field-ref-expr-field e)))
-          (car f)]
-         [else (resolve-field-hname-id st (field-ref-expr-field e))]))
-     (define f (struct-field st fh))
+     (define bt (ivar-resolved (expr-type base)))
+     (cond
+       [(type-typed-ptr? bt)
+        (errorf "field-ref base is a typed pointer; use (field-ref (deref p) f)")]
+       [(not (type-struct? bt))
+        (errorf "field-ref base must be a struct place, got ~a" (type->string bt))]
+       [else (void)])
+     (define fh (resolve-field-hname-id bt (field-ref-expr-field e)))
+     (define f (struct-field bt fh))
      (unless f (errorf "no field ~a" fh))
-     (define ft (cadr f))
-     (if (field-ref-expr-addr? e)
-         (field-ref-expr ptr-type base st fh #t (expr-src e))
-         (field-ref-expr ft base st fh #f (expr-src e)))]
+     (field-ref-expr (cadr f) base bt fh (expr-src e))]
     [(index-ref-expr? e)
      (define base (check-expr ctx (index-ref-expr-base e)))
-     (define provided (index-ref-expr-elem-type e))
-     (define at
-       (cond
-         [provided
-          (tc:expect-address! (expr-type base) "index-ref base")
-          provided]
-         [else
-          (define bt (ivar-resolved (expr-type base)))
-          (cond
-            [(type-array? bt) bt]
-            [(type-typed-ptr? bt)
-             (errorf "index-ref base is a typed pointer; use (index-ref (deref p) i)")]
-            [else
-             (errorf "index-ref base must be an array place, got ~a"
-                     (type->string bt))])]))
+     (define bt (ivar-resolved (expr-type base)))
+     (cond
+       [(type-typed-ptr? bt)
+        (errorf "index-ref base is a typed pointer; use (index-ref (deref p) i)")]
+       [(not (type-array? bt))
+        (errorf "index-ref base must be an array place, got ~a" (type->string bt))]
+       [else (void)])
      (define idx (check-expr ctx (index-ref-expr-index e)))
      (tc:unify! (int-type-by-name 'b64) (expr-type idx) "index-ref index")
-     (define et (array-elem at))
-     (if (index-ref-expr-addr? e)
-         (index-ref-expr ptr-type base at idx #t (expr-src e))
-         (index-ref-expr et base at idx #f (expr-src e)))]
+     (index-ref-expr (array-elem bt) base bt idx (expr-src e))]
     [(deref-expr? e)
      (define base (check-expr ctx (deref-expr-base e)))
      (define bt (ivar-resolved (expr-type base)))
@@ -248,8 +231,7 @@
      (define target
        (cond
          [explicit
-          (unless (check-pointer-like? (type->check-core bt))
-            (errorf "deref base must be an address, got ~a" (type->string bt)))
+          (tc:expect-address! (expr-type base) "deref base")
           explicit]
          [(type-typed-ptr? bt) (typed-ptr-target bt)]
          [else
@@ -464,14 +446,6 @@
              (errorf "bitcast: target ~a and source ~a must have the same width"
                      (type->string target) (type->string vt)))])])
      (prim-app-expr target prim (list target v) (expr-src e))]
-    [(ptr->b64)
-     (define rs (checked))
-     (tc:expect-address! (expr-type (car rs)) prim)
-     (prim-app-expr (int-type-by-name 'b64) prim rs (expr-src e))]
-    [(b64->ptr)
-     (define rs (checked))
-     (tc:unify! (int-type-by-name 'b64) (expr-type (car rs)) prim)
-     (prim-app-expr addr-type prim rs (expr-src e))]
     [(make-foreign)
      (define rs (checked))
      (tc:expect-address! (expr-type (car rs)) prim)

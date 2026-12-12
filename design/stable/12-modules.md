@@ -141,7 +141,7 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 (struct type
   (labels      ; type label chain；nominal/内置身份
    kind        ; 'scalar | 'ptr | 'val | 'value | 'bool | 'void | 'never | 'lambda-ptr
-               ; | 'struct | 'array | 'procedure | 'macro
+               ; | 'struct | 'array | 'procedure | 'macro；'ptr 是 typed pointer
    size        ; 存储字节数；procedure/macro 可为 #f
    align       ; 对齐；procedure/macro 可为 #f
    gc          ; 'raw | 'value；procedure/macro 可为 #f
@@ -161,14 +161,15 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
   ```scheme
   s64   = (type (builtin s64) 'scalar 8 8 'raw (bnum-info 64 #t))
   value = (type (builtin value) 'value 8 8 'value (scalar-info value))
-  ptr   = (type (builtin ptr) 'ptr 8 8 'raw (scalar-info ptr))
+  addr  = (type (builtin addr) 'scalar 8 8 'raw (scalar-info addr))
+  (ptr Point) = (type () 'ptr 8 8 'raw (ptr-info Point)) ; info 指向 pointee
   ```
 - 用户 struct：
   ```scheme
   Point = (type (base Point) 'struct 16 8 'raw
                 (struct-info ((x 0 s64) (y 8 s64))))
   ```
-- `struct`/`array` 的 `gc` 恒为 `raw`（**R4**：聚合内不得有 GC 指针）；`val`/`value` 为 `value`；`ptr`/标量为 `raw`。
+- `struct`/`array` 的 `gc` 恒为 `raw`（**R4**：聚合内不得有 GC 指针）；`val`/`value` 为 `value`；`addr`/`(ptr τ)`/标量为 `raw`。
 - `procedure` 的 `params`/`result` 是 type；`scheme` 的动态函数用 `params = 'dynamic`、`result = value`。
 
 **类型相等**：
@@ -176,7 +177,8 @@ label-chain := (listof label)        ; 从根到叶；binding 非空，type 可�
 | kind | 相等判定 |
 |---|---|
 | bnum（`kind = 'scalar`） | `width` 与 `signed?` 相等（`labels` 同源） |
-| 其他 scalar / ptr / val / value / bool / void / never | `labels` 相等 |
+| 其他 scalar / addr / val / value / bool / void / never | `labels` 相等 |
+| typed ptr | pointee type 相等（`(ptr S)` ≠ `(ptr T)`） |
 | struct | `labels` 相等（nominal）；`info` 布局必须与定义一致 |
 | array | `elem` 与 `count` 相等（结构相等） |
 | lambda-ptr | 目标函数身份 + `params` / `result` 相等 |
@@ -261,7 +263,7 @@ module symbol 把 **binding label chain** 和 **type struct** 嵌在一起：
 
 - 同一 `<name>` 可以同时有 value 和 macro，或 type 和 macro；value 与 procedure 互斥（同一空间只能一个绑定）。
 - `resolve` 增加 `space` 参数：`resolve(id, phase, space)`。
-- 展开器在 head 位置先查 `macro` 空间，再查 `value` 空间；值位置查 `value`；类型位置（`(τ name)`、`(struct S)`、`(array τ n)`）查 `type`。
+- 展开器在 head 位置先查 `macro` 空间，再查 `value` 空间；值位置查 `value`；类型位置（`(τ name)`、`S`、`(array τ n)`）查 `type`。
 - 宏和编译期类型**不共享绑定表**：一个名字可以是宏也可以是类型，互不遮蔽；`provide`/`require` 也必须能分别选择。
 
 ### 4.2 命名空间选择器

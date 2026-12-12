@@ -56,7 +56,7 @@
 (define s64 (int-type-by-name 's64))
 (define regular-binds
   (list (list 'a 'inout 'slot-a s64)
-        (list 'b 'in 'slot-b ptr-type)
+        (list 'b 'in 'slot-b addr-type)
         (list 't 'temp #f s64)))
 (define temp-binds (list (list 't 'temp #f s64)))
 
@@ -134,7 +134,7 @@
      (bind-rt-entry main)
      (define-var (s64 g) 0)
      (define-fun main () void
-       (define-var (ptr p) (get-addr g))
+       (define-var (addr p) (get-addr g))
        (asm (bind ((out g a) (temp t (s64))))
             (effects :csr)
             (li t 0)

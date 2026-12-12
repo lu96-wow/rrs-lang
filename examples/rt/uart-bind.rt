@@ -10,7 +10,7 @@
   (layout-bind uart uart)
 
   (define (main) void
-    (set! (field-ref (get-addr uart) Uart thr) (truncate b8 65))
+    (set! (field-ref (deref (get-addr uart)) thr) (truncate b8 65))
     (return))
 
   (define (boot) void

@@ -24,6 +24,14 @@
 (check-true (and (memq 'app paths) #t))
 (check-true (and (memq 'lib paths) #t))
 
+;; Value aggregates: struct/array constructors, by-value params, hidden-sret
+;; returns, nested struct fields.  The example carries its own layout module.
+(define vpc
+  (compile-program-files (list "examples/rt/value-struct.rt")))
+(define vr (program-compilation-result vpc))
+(check-true (bytes? (image-result-image vr)))
+(check-true (> (bytes-length (image-result-image vr)) 0))
+
 (printf "program-test: ok, image=~a bytes, entry=#x~x\n"
         (bytes-length (image-result-image r))
         (image-result-entry r))

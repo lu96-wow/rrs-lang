@@ -8,9 +8,9 @@
   (define (main) void
     (begin
       (set! x 65)                 ; 'A'
-      (set! (field-ref #x10000000 Uart thr) (truncate b8 x))
+      (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 x))
       (define (s64 x) 66)           ; 'B'
-      (set! (field-ref #x10000000 Uart thr) (truncate b8 x)))
+      (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 x)))
     (return))
 
   (define (boot) void

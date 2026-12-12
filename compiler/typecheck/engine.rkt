@@ -80,8 +80,8 @@
     [else (errorf "~a: unexpected type ~a" what (type->string r))]))
 
 ;; Address positions give an unconstrained integer literal the front-end `addr`
-;; type.  This is what makes `(field-ref #x10000000 Uart thr)` work without
-;; writing `(b64->ptr #x10000000)`.
+;; type.  This is what makes `(deref #x10000000 Uart)` work without a separate
+;; integer-to-address conversion primitive.
 (define (expect-address! t what)
   (define r (ivar-resolved t))
   (cond

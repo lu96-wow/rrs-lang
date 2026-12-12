@@ -18,7 +18,7 @@
                (provide (type Point) (value inc)))
              (module app rt
                (require lib)
-               (define-var ((struct Point) p) 0)
+               (define-var (Point p))
                (define-var (s64 x) (inc 1))
                (provide x))"))
 
@@ -43,7 +43,7 @@
                (provide (all-defined-out)))
              (module app rt
                (require lib)
-               (define-var ((struct S) s) 0)
+               (define-var (S s))
                (provide s))"))
 (define lib2 (hash-ref (program-analysis-interfaces a2) 'lib))
 (check-true (hash-has-key? (module-interface-type-exports lib2) 'S))

@@ -1,10 +1,10 @@
 # 0034 · struct / array 改为值聚合；place 与 typed pointer
 
-- **状态**：Step 4 已实现（值聚合、typed pointer、字段级定值、lower/ABI、QEMU 验证通过）
+- **状态**：已实现（值聚合、typed pointer、字段级定值、lower/ABI；旧兼容形式已删除）
 - **日期**：2026-12-12
 - **关联**：`0011`、`0015`、`0017`、`0022`、`0023`、`0033`、`07 §2/§4`、`08 §4/§5/§6`、`03 §1`、`04 §3/§5`、`06 §1.2`、`13`
-- **将修改的稳定文档**：`02-values.md`、`03-frames.md`、`04-control.md`、`06-primitives.md`、`07-rt-lang.md`、`08-pipeline.md`、`13-backend.md`、`14-engineering.md`
-- **将修改的实现**：`types/`、`lang/rt/parse.rkt`、`lang/rt/typecheck.rkt`、`lang/rt/core-expr.rkt`、`lang/rt/flow-core.rkt`、`lang/rt/lower.rkt`、`core/bir.rkt`、`core/verify.rkt`、`backend/emit.rkt`、`regalloc/`、测试与 `examples/rt/`
+- **已修改的稳定文档**：`02-values.md`、`03-frames.md`、`04-control.md`、`06-primitives.md`、`07-rt-lang.md`、`08-pipeline.md`、`13-backend.md`、`14-engineering.md`、`design/README.md`
+- **已修改的实现**：`types/`、`lang/rt/parse.rkt`、`lang/rt/typecheck.rkt`、`lang/rt/core-expr.rkt`、`lang/rt/flow-core.rkt`、`lang/rt/flow-cfg.rkt`、`lang/rt/lower.rkt`、`core/bir.rkt`、`core/verify.rkt`、`backend/emit.rkt`、`regalloc/`、测试、`runtime/rt/rt.rt` 与 `examples/rt/`
 
 ## 0. 一句话
 
@@ -112,7 +112,7 @@ aggregate : struct, layout-struct, array
 ```
 
 - 命名 struct 在类型位置直接写 `S`。
-- `(struct S)` 作为旧写法保留一段时间，新代码统一用 `S`。
+- 表面类型直接写 `S`；`(struct S)` 写法已删除。
 
 ## 5. Place 与 Value
 
@@ -154,16 +154,8 @@ place ::= var
 (set! a b)                         ; 数组整体复制
 ```
 
-旧形式保留为兼容/裸地址入口：
-
-```scheme
-(field-ref addr S f)               ; 3 参：裸 addr 字段访问，等价于
-                                   ; (field-ref (deref addr S) f)
-(index-ref addr (array τ n) i)     ; 3 参：裸 addr 元素访问
-(field-addr ...) (index-addr ...)  ; 逐步降级为 (get-addr (field-ref ...)) 的糖
-```
-
-新代码应优先使用：
+不存在兼容形式：旧的 3 参 `field-ref` / `index-ref`、`field-addr`、`index-addr`
+以及裸 `ptr` 类型别名均已删除。raw 地址必须显式 `(deref raw S)`。统一写法：
 
 ```scheme
 (field-ref place f)
@@ -291,9 +283,10 @@ addr                    ; 裸地址，MMIO/FFI/layout 边界
 
 ### 8.1 参数
 
-- 聚合参数按值传递。
+- 聚合参数按值传递；实参/形参必须是完全相同的聚合类型。
 - 调用者把聚合实参 materialize 到自己的临时聚合槽，再按字节复制到被调帧的参数槽。
 - 被调方拿到的是独立副本；修改参数不影响调用者。
+- 不做 layout-compatible 跨类型赋值；跨聚合类型复制由用户手动逐字段/逐元素实现。
 - 参数槽偏移仍由 `layout.param-slot` 给出；聚合参数按 `sizeof` 占位。
 
 ### 8.2 返回
@@ -346,9 +339,9 @@ addr                    ; 裸地址，MMIO/FFI/layout 边界
 
 ### 9.4 赋值 / 传参 / 返回
 
-- 整体赋值：`i-copy-at`；地址由 place 计算。
+- 整体赋值：只允许完全相同的聚合类型；`i-copy-at` 是内部同类型复制，地址由 place 计算。
 - 聚合实参：`emit-call` 按字节复制到被调参数槽。
-- 聚合返回：被调方按字节复制到 hidden sret 指向的槽。
+- 聚合返回：被调方按字节复制到 hidden sret 指向的槽；返回类型必须与目标槽完全一致。
 - `i-mov` 仍只用于标量；`verify` 继续拒绝 aggregate 的 `i-mov` / `i-load` / `i-store`。
 
 ### 9.5 寄存器分配
@@ -374,12 +367,11 @@ addr                    ; 裸地址，MMIO/FFI/layout 边界
 | `regalloc/` | 聚合槽继续排除；scalar 字段临时槽可分配 |
 | `examples/rt/` | 改为值聚合写法；MMIO 保留裸地址入口 |
 
-## 11. 兼容与迁移
+## 11. 迁移
 
-- 旧 3 参 `field-ref` / `index-ref` 保留为裸 `addr` 入口，避免一次性重写所有 MMIO 代码。
-- `field-addr` / `index-addr` 保留为 `(get-addr (field-ref ...))` / `(get-addr (index-ref ...))` 的糖，后续可移除。
-- 旧 `(struct S)` 类型写法保留一段时间。
-- 新代码统一使用：
+- 旧 3 参 `field-ref` / `index-ref`、`field-addr`、`index-addr`、裸 `ptr` 类型别名、
+  `(struct S)` 类型写法、`ptr->b64` / `b64->ptr` 均已删除。
+- 统一使用：
   - `(field-ref place f)`
   - `(index-ref place i)`
   - `(get-addr place)`
@@ -405,10 +397,10 @@ addr                    ; 裸地址，MMIO/FFI/layout 边界
 1. `layout-struct` 是否改名为 `abi-struct` / `extern-struct`（保留别名）。
 2. typed pointer 的算术：`ptr-add` 字节语义 vs 后续 `ptr-add-elem`。
 3. typed null 语法。
-4. `field-addr` / `index-addr` / 3 参 `field-ref` 的弃用时间。
+4. ~~`field-addr` / `index-addr` / 3 参 `field-ref` 的弃用时间~~：已删除。
 5. array 定值规则是否要从“叶子存储”升级为常量下标逐元素追踪。
 6. hidden sret 参数的具体位置与 `code-desc` 元数据格式。
-7. 聚合复制是否对超大 struct 调用 `memmove` 库函数，还是内联展开。
+7. ~~聚合复制是否调用 `memmove`~~：不提供 memmove；只保证同聚合类型整体赋值，重叠/跨类型由用户手动实现。
 8. `scheme` profile 的 record 与本变更的边界（本变更只作用于 `rt` 的值聚合）。
 
 ### 13.1 Step 3–4 已落地（2026-12-12）
@@ -416,7 +408,7 @@ addr                    ; 裸地址，MMIO/FFI/layout 边界
 已实现并通过全部 compiler 测试：
 
 - `(ptr S)` 类型：`ptr-to-type` / `typed-ptr-target`、datum 往返、
-  check core 保留 pointee、`addr`/typed ptr 的边界兼容；
+  check core 保留 pointee、`addr`/typed ptr 通过 `bitcast` 显式转换；
 - `parse`：`make` / `make-zero` / `array-of` / `deref`、2 参 `field-ref` /
   `index-ref`、`get-addr` 任意 place；
 - `typecheck`：构造字段覆盖检查、typed place 推断、`deref`、`addr-of`、
@@ -448,3 +440,14 @@ addr                    ; 裸地址，MMIO/FFI/layout 边界
 - 定值错误：读未初始化 struct 字段；未初始化整体读；`if` 汇合字段缺失。
 - 类型错误：`make` 缺字段/重复字段/未知字段/错误类型；`val` 作为聚合字段；typed pointer 目标不匹配。
 - 旧examples迁移后，QEMU e2e 输出不变。
+
+## 15. 文档与示例同步
+
+- 稳定文档已合并：`02`/`03`/`04`/`06`/`07`/`08`/`13`/`14`、`design/README.md`。
+- 已删除旧兼容形式：3 参 `field-ref` / `index-ref`、`field-addr` / `index-addr`、
+  裸 `ptr` 类型别名、`(struct S)` 类型写法、`ptr->b64` / `b64->ptr`。
+  raw 地址只能显式 `(deref raw S)`，pointer/address 转换只能 `bitcast`。
+- `examples/rt/*` 已改为 typed place / `deref` / `make-zero` / `array-of` 写法。
+- 新增 `examples/rt/value-struct.rt`：覆盖 `make`、`make-zero`、整体赋值、嵌套 struct、
+  按值传参、aggregate return、aggregate tail return；QEMU 输出 `ABAB`。
+- `compiler/tests/program-test.rkt` 增加 `value-struct.rt` 的编译检查。

@@ -6,7 +6,7 @@
 |---|---|
 | `ivar.rkt` | IntVar（字面量整数类型变量） |
 | `label-chain.rkt` | 绑定/类型身份 label chain |
-| `type.rkt` | `type` struct、内置整数族、struct/array/lambda-ptr、datum 往返、类型环境 |
+| `type.rkt` | `type` struct、内置整数族、addr/typed pointer、struct/array/lambda-ptr、datum 往返、类型环境 |
 | `check-core.rkt` | `type->check-core`、check core 谓词与相等 |
 | `module-symbol.rkt` | module-symbol |
 

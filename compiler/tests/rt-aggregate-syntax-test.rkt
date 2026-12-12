@@ -138,6 +138,35 @@
       (return p))
     (provide f))")
 
+;; Aggregate assignment is only between the exact same aggregate type.
+(bad?
+ "(module m rt
+    (struct A ((x s64)))
+    (struct B ((x s64)))
+    (define-fun f () s64
+      (define-var (A a) (make A (x 1)))
+      (define-var (B b) (make B (x 2)))
+      (set! a b)
+      (return 0))
+    (provide f))")
+(bad?
+ "(module m rt
+    (define-fun f () s64
+      (define-var ((array s64 2) a) (make-zero (array s64 2)))
+      (define-var ((array s64 3) b) (make-zero (array s64 3)))
+      (set! a b)
+      (return 0))
+    (provide f))")
+(bad?
+ "(module m rt
+    (struct A ((x s64)))
+    (struct B ((x s64)))
+    (define-fun f (((ptr A) p)) s64
+      (define-var (B b) (make B (x 2)))
+      (set! (deref p) b)
+      (return 0))
+    (provide f))")
+
 ;; make requires every field exactly once.
 (bad?
  "(module m rt

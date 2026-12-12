@@ -129,30 +129,30 @@
      (define t (i-load-type i))
      (no-aggregate! c t "load type")
      (same-type! c t (slot-type! c (i-load-dst i) "load dst") "load dst")
-     (same-type! c ptr-type (slot-type! c (i-load-addr i) "load addr") "load addr")
+     (same-type! c addr-type (slot-type! c (i-load-addr i) "load addr") "load addr")
      (same-or-imm! c (int-type-by-name 'b64) (i-load-off i) "load offset")]
 
     [(i-store? i)
      (define t (i-store-type i))
      (no-aggregate! c t "store type")
      (same-type! c t (slot-type! c (i-store-src i) "store src") "store src")
-     (same-type! c ptr-type (slot-type! c (i-store-addr i) "store addr") "store addr")
+     (same-type! c addr-type (slot-type! c (i-store-addr i) "store addr") "store addr")
      (same-or-imm! c (int-type-by-name 'b64) (i-store-off i) "store offset")]
 
     [(i-addrof? i)
-     (same-type! c ptr-type (slot-type! c (i-addrof-dst i) "addrof dst") "addrof dst")]
+     (same-type! c addr-type (slot-type! c (i-addrof-dst i) "addrof dst") "addrof dst")]
 
     [(i-addr? i)
-     (same-type! c ptr-type (slot-type! c (i-addr-dst i) "addr dst") "addr dst")
-     (same-type! c ptr-type (slot-type! c (i-addr-base i) "addr base") "addr base")
+     (same-type! c addr-type (slot-type! c (i-addr-dst i) "addr dst") "addr dst")
+     (same-type! c addr-type (slot-type! c (i-addr-base i) "addr base") "addr base")
      (same-or-imm! c (int-type-by-name 'b64) (i-addr-off i) "addr offset")]
 
     [(i-copy-at? i)
      (define n (i-copy-at-size i))
      (unless (and (exact-positive-integer? n))
        (err c "copy size must be a positive integer, got ~a" n))
-     (same-type! c ptr-type (slot-type! c (i-copy-at-dst i) "copy dst") "copy dst")
-     (same-type! c ptr-type (slot-type! c (i-copy-at-src i) "copy src") "copy src")]
+     (same-type! c addr-type (slot-type! c (i-copy-at-dst i) "copy dst") "copy dst")
+     (same-type! c addr-type (slot-type! c (i-copy-at-src i) "copy src") "copy src")]
 
     [(i-zero? i)
      (define t (i-zero-type i))
