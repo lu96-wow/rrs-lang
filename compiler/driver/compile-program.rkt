@@ -1,11 +1,17 @@
 #lang racket/base
 
-;; Program entry for the 0019 front end.
+;; Full-program entry for the 0019 front end.
 ;;
-;; Adds the historical runtime auto-linking policy:
-;;   rt.mem + rt are always linked;
-;;   alloc is linked when a literal (require alloc) is present;
-;;   rt.boot asm is linked when a literal (bind-rt-entry …) is present.
+;; The runtime is a fixed list of ordinary source files (runtime-files.rkt).
+;; They are prepended to every full-program compilation and go through the same
+;; reader / expander / module graph / parse / typecheck / lower / backend
+;; pipeline as user modules.  There is no separate built-in runtime library and
+;; no per-module auto-linking policy here.
+;;
+;; bind-rt-entry is a compile-time marker, not runtime code: it may be generated
+;; by a macro.  The marker only provides the program-wide `rt-entry` alias; the
+;; boot asm module itself is always part of the runtime file list.  Duplicate
+;; entries are rejected by analyze-program.
 
 (provide (struct-out program-compilation)
          compile-program
@@ -14,20 +20,14 @@
 
 (require racket/list
          racket/port
-         racket/runtime-path
-         "../common/api.rkt"
          "../frontend/api.rkt"
          "../lang/rt/api.rkt"
          "../backend/api.rkt"
+         "runtime-files.rkt"
          "analyze-program.rkt"
          "compile-image.rkt")
 
 (struct program-compilation (result modules) #:transparent)
-
-(define-runtime-path runtime-rt "../../runtime/rt/rt.rt")
-(define-runtime-path runtime-mem "../../runtime/rt/mem.rt")
-(define-runtime-path runtime-alloc "../../runtime/alloc/alloc.rt")
-(define-runtime-path runtime-boot "../../runtime/rt/boot.asm")
 
 (define (read-syntax-file path)
   (define text (call-with-input-file path port->string))
@@ -36,35 +36,19 @@
 (define (read-program-files paths)
   (append* (for/list ([p (in-list paths)]) (read-syntax-file p))))
 
-(define (form-datum form) (stx->datum form))
-
-(define (requires-path? forms path)
-  (for/or ([form (in-list forms)])
-    (for/or ([spec (in-list (module-form-require-specs (form-datum form)))])
-      (memq path (require-spec-paths spec)))))
-
-(define (form-has-bind-rt-entry? form)
-  (for/or ([d (in-list (module-form-body (form-datum form)))])
-    (and (pair? d) (eq? (car d) 'bind-rt-entry))))
-
-(define (link-runtime forms)
-  (define runtime
-    (append
-     (read-syntax-file runtime-mem)
-     (read-syntax-file runtime-rt)
-     (if (requires-path? forms 'alloc) (read-syntax-file runtime-alloc) '())
-     (if (for/or ([f (in-list forms)]) (form-has-bind-rt-entry? f))
-         (read-syntax-file runtime-boot)
-         '())))
-  (define paths (for/list ([f (in-list forms)]) (module-form-path (form-datum f))))
-  (for ([p (in-list '(rt rt.mem alloc rt.boot))])
-    (when (memq p paths)
-      (error 'modules "user module path `~a` collides with the runtime library" p)))
-  (append runtime forms))
+(define (program-has-bind-rt-entry? pe)
+  (for/or ([e (in-list (link-protocol-entries
+                        (program-expansion-protocol pe)))])
+    (eq? (protocol-entry-kind e) 'bind-rt-entry)))
 
 (define (compile-program forms0 [params (default-image-params)])
-  (define forms (link-runtime forms0))
+  (define runtime-forms
+    (append* (for/list ([p (in-list runtime-source-files)])
+               (read-syntax-file p))))
+  (define forms (append runtime-forms forms0))
   (define pe (expand-rt-program forms))
+  (unless (program-has-bind-rt-entry? pe)
+    (error 'modules "full image requires exactly one bind-rt-entry"))
   (define pa (analyze-program pe))
   (program-compilation (compile-image pa params) forms))
 

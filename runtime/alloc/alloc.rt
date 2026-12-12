@@ -1,5 +1,5 @@
 (module alloc rt
-  ;; bump allocator（0011 §5.7）：ap 是固定寄存器 s10。
+  ;; bump allocator：ap 是固定寄存器 s10。
   ;; fast path 用 asm 更新 ap；本轮不做 lim 检查/慢路径/GC。
 
   (provide alloc)

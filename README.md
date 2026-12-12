@@ -26,7 +26,7 @@ compiler/
 
 ```text
 design/    设计文档（stable / todo / changes / notes）
-runtime/   用 rt 写的运行时库（core + mem 自动链接；alloc 按需）
+runtime/   用 rt 写的运行时库（固定源文件列表，随每次编译走完整前端）
 examples/  可运行样例
 lib/       boot-0 / boot-1 / prelude（待建）
 tests/     跨层 conformance / golden（待建）
@@ -44,13 +44,13 @@ refs/      本机资料（不入库）
 - ✔ rt 语言 prelude（按 `lang` 安装宏）：`cond` 展开为 `if`/`begin`/typed `let`；常量 test 的分支在 BIR 前消除。
 - ✔ BIR / slot RA / asm-region lower（原 vasm 已并入）。
 - ✔ layout / link / asm section / flat image。
-- ✔ runtime 自动链接：`rt.mem`、`rt`、按需 `alloc`、`rt.boot`。
+- ✔ runtime 固定源文件列表：`rt.mem`、`rt`、`alloc`、`rt.boot` 作为普通模块随每次编译走完整前端。
 - ✔ `layout-bind` pinned globals。
 - ✔ asm：A 扩展（AMO/LR/SC）、Zicsr、`fence`/`ecall`、effects 校验；指令只认 vreg，物理寄存器只经 `fixed-reg` 进入分配。
 - ✔ asm 分配为 region 局部：asm 块之间不共享 vreg，跨块值走 rt 槽。
 - ✔ machine 视图：扁平 SlotIndex、CFG liveness、live interval；BIR 指令到镜像地址的 `code-map`。
 - ✔ source provenance 主链路：core-expr / flow / BIR / machine / `code-position` / native asm listing；当前缺口见 `design/notes/srcloc-mapping.md`。
-- ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §10`）。
+- ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §7`）。
 - ✔ `examples/rt/*.rt` 单模块样例均编译并在 QEMU 上输出历史结果；`value-struct.rt` 覆盖值聚合。
 - ✔ 多模块 `app.rt`、`uart-bind.rt` 可运行。
 - ✘ scheme consumer（parse/static）尚未迁移；当前先忽略 scheme。

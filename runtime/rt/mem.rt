@@ -1,5 +1,5 @@
 (module rt.mem rt
-  ;; 内存原语库（0011 §5.2）：用 load/store 写普通 rt 循环。
+  ;; 内存原语库：用 load/store 写普通 rt 循环。
   ;; 不依赖 asm，也不进编译器内置。
 
   (provide memcpy memset)

@@ -1,6 +1,6 @@
 (module rt rt
-  ;; 最小运行时库（阶段 5 v1）：由 rt 自己写、永远链接进镜像。
-  ;; 更完整的 init/段/alloc/GC 见 design/todo/T2、T3。
+  ;; 最小运行时库：由 rt 自己写，作为 runtime 固定源文件列表的一员参与每次编译。
+  ;; 更完整的 init/段/alloc/GC 见 T2、T3。
 
   (require rt.mem)
 
@@ -9,12 +9,12 @@
 
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-  ;; base 是 UART 的绝对地址（由 _start 从 layout 传入）
+  ;; base 是 UART 的绝对地址（由调用者传入）
   (define-fun put-char ((b64 base) (s64 ch)) void
     (set! (field-ref (deref base Uart) thr) (truncate b8 ch))
     (return))
 
-  ;; 永不返回：_start 会为它建一帧，打印换行后自旋
+  ;; 永不返回：调用者建帧后进入，打印换行后自旋
   (define-fun exit ((b64 base)) never
     (put-char base 10)
     (while #t 0))

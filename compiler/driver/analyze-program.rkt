@@ -46,7 +46,7 @@
   (define rt-entry-chain
     (for*/first ([p (in-hash-keys expansion-table)]
                  [item (in-list (module-expansion-protocol (hash-ref expansion-table p)))]
-                 #:when (eq? (car item) 'bind-rt-entry))
+                 #:when (memq (car item) '(bind-rt-entry override-bind-rt-entry)))
       (match (stx->datum (cadr item))
         [(list 'bind-rt-entry name)
          (append (if (symbol? p) (list p) p) (list name))]
