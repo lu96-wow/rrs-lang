@@ -18,11 +18,15 @@
          (struct-out f-lvar)
          (struct-out f-lfield)
          (struct-out f-lindex)
+         (struct-out f-lderef)
          (struct-out f-call)
          (struct-out f-lambda-ptr)
          (struct-out f-prim)
          (struct-out f-field)
          (struct-out f-index)
+         (struct-out f-zero)
+         (struct-out f-deref)
+         (struct-out f-addr-of)
          (struct-out f-asm)
          (struct-out f-var)
          (struct-out f-lit)
@@ -57,12 +61,18 @@
 (struct f-lvar (key type src) #:transparent)
 (struct f-lfield (base struct field src) #:transparent)
 (struct f-lindex (base array idx src) #:transparent)
+(struct f-lderef (ptr type src) #:transparent)
 
 (struct f-call (type target rands src) #:transparent)
 (struct f-lambda-ptr (type target src) #:transparent)
 (struct f-prim (type prim rands src) #:transparent)
 (struct f-field (type base struct field addr? src) #:transparent)
 (struct f-index (type base array idx addr? src) #:transparent)
+(struct f-zero (type src) #:transparent)
+;; f-deref is a place/atom: the pointee type is `type`, `ptr` is the pointer atom.
+(struct f-deref (type ptr src) #:transparent)
+;; f-addr-of holds an lvalue place (f-lvar/f-lfield/f-lindex/f-lderef).
+(struct f-addr-of (type place src) #:transparent)
 (struct f-asm (type bind effects instrs src) #:transparent)
 
 (struct f-var (key type src) #:transparent)
@@ -74,7 +84,8 @@
 (struct f-return (value src) #:transparent)              ; value : atom | #f
 (struct f-tailcall (type target rands src) #:transparent)
 
-(define (atom? a) (or (f-var? a) (f-lit? a) (f-void? a)))
+(define (atom? a)
+  (or (f-var? a) (f-lit? a) (f-void? a) (f-deref? a) (f-addr-of? a)))
 
 (define (f-src s)
   (cond
@@ -84,11 +95,15 @@
     [(f-lvar? s) (f-lvar-src s)]
     [(f-lfield? s) (f-lfield-src s)]
     [(f-lindex? s) (f-lindex-src s)]
+    [(f-lderef? s) (f-lderef-src s)]
     [(f-call? s) (f-call-src s)]
     [(f-lambda-ptr? s) (f-lambda-ptr-src s)]
     [(f-prim? s) (f-prim-src s)]
     [(f-field? s) (f-field-src s)]
     [(f-index? s) (f-index-src s)]
+    [(f-zero? s) (f-zero-src s)]
+    [(f-deref? s) (f-deref-src s)]
+    [(f-addr-of? s) (f-addr-of-src s)]
     [(f-asm? s) (f-asm-src s)]
     [(f-var? s) (f-var-src s)]
     [(f-lit? s) (f-lit-src s)]
@@ -193,6 +208,11 @@
                  (prim-app-expr-rands e))]
       [(field-ref-expr? e) (walk (field-ref-expr-base e))]
       [(index-ref-expr? e) (walk (index-ref-expr-base e)) (walk (index-ref-expr-index e))]
+      [(deref-expr? e) (walk (deref-expr-base e))]
+      [(addr-of-expr? e) (walk (addr-of-expr-place e))]
+      [(make-expr? e) (for-each (lambda (x) (walk (cdr x))) (make-expr-fields e))]
+      [(zero-expr? e) (void)]
+      [(array-of-expr? e) (for-each walk (array-of-expr-exprs e))]
       [else (void)]))
   (walk e)
   (hash-keys acc))
@@ -313,6 +333,11 @@
     [(prim-app-expr? e) (flow-prim b e)]
     [(field-ref-expr? e) (flow-field b e)]
     [(index-ref-expr? e) (flow-index b e)]
+    [(deref-expr? e) (flow-deref b e)]
+    [(addr-of-expr? e) (flow-addr-of b e)]
+    [(make-expr? e) (flow-make b e)]
+    [(zero-expr? e) (flow-zero b e)]
+    [(array-of-expr? e) (flow-array-of b e)]
     [(call-ptr-expr? e) (flow-call-ptr b e)]
     [(asm-expr? e) (flow-asm b e)]
     [else (errorf "cannot flow: ~a" e)]))
@@ -337,21 +362,7 @@
 (define (flow-assign b e)
   (define rhs (flow-expr b (assign-expr-rhs e)))
   (define target (assign-expr-target e))
-  (define lv
-    (cond
-      [(var-ref-expr? target)
-       (f-lvar (var-ref-expr-key target) (expr-type* target) (current-src))]
-      [(field-ref-expr? target)
-       (define base (flow-expr b (field-ref-expr-base target)))
-       (f-lfield base
-                 (field-ref-expr-struct target)
-                 (field-ref-expr-field target)
-                 (current-src))]
-      [(index-ref-expr? target)
-       (define base (flow-expr b (index-ref-expr-base target)))
-       (define idx (flow-expr b (index-ref-expr-index target)))
-       (f-lindex base (index-ref-expr-elem-type target) idx (current-src))]
-      [else (errorf "bad assign target: ~a" target)]))
+  (define lv (flow-place b target))
   (emit! b (f-set lv rhs (current-src)))
   (f-void (current-src)))
 
@@ -484,6 +495,62 @@
                             (current-src))
                    (dst-of result) (current-src)))
   result)
+
+(define (flow-deref b e)
+  (define ptr (flow-expr b (deref-expr-base e)))
+  (f-deref (expr-type* e) ptr (current-src)))
+
+;; The base of a nested place may itself be a place.  Keep a plain variable or
+;; deref as the existing atom form so the old lower path is unchanged.
+(define (flow-place-base b e)
+  ;; A derived field/index base must stay a place; a variable, deref, or any
+  ;; aggregate value expression is already represented by an atom.
+  (if (or (field-ref-expr? e) (index-ref-expr? e))
+      (flow-place b e)
+      (flow-expr b e)))
+
+(define (flow-place b e)
+  (cond
+    [(var-ref-expr? e)
+     (f-lvar (var-ref-expr-key e) (expr-type* e) (current-src))]
+    [(field-ref-expr? e)
+     (define base (flow-place-base b (field-ref-expr-base e)))
+     (f-lfield base (field-ref-expr-struct e) (field-ref-expr-field e) (current-src))]
+    [(index-ref-expr? e)
+     (define base (flow-place-base b (index-ref-expr-base e)))
+     (define idx (flow-expr b (index-ref-expr-index e)))
+     (f-lindex base (index-ref-expr-elem-type e) idx (current-src))]
+    [(deref-expr? e)
+     (define ptr (flow-expr b (deref-expr-base e)))
+     (f-lderef ptr (expr-type* e) (current-src))]
+    [else (errorf "not a place: ~a" e)]))
+
+(define (flow-addr-of b e)
+  (f-addr-of (expr-type* e) (flow-place b (addr-of-expr-place e)) (current-src)))
+
+(define (flow-make b e)
+  (define t (expr-type* e))
+  (define temp (temp! t "make"))
+  (for ([entry (in-list (make-expr-fields e))])
+    (define fh (car entry))
+    (define v (flow-expr b (cdr entry)))
+    (emit! b (f-set (f-lfield temp t fh (current-src)) v (current-src))))
+  temp)
+
+(define (flow-zero b e)
+  (define t (expr-type* e))
+  (define temp (temp! t "zero"))
+  (emit! b (f-eval (f-zero t (current-src)) (dst-of temp) (current-src)))
+  temp)
+
+(define (flow-array-of b e)
+  (define t (expr-type* e))
+  (define temp (temp! t "array-of"))
+  (for ([x (in-list (array-of-expr-exprs e))] [i (in-naturals)])
+    (define v (flow-expr b x))
+    (define idx (f-lit i (int-type-by-name 'b64) (current-src)))
+    (emit! b (f-set (f-lindex temp t idx (current-src)) v (current-src))))
+  temp)
 
 (define (flow-asm b e)
   (define result (value-temp! (expr-type* e) "asm"))

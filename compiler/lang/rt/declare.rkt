@@ -424,12 +424,18 @@
         (match e
           [(list _ elem _) (type-expr-deps elem)]
           [_ (errorf "bad array type: ~a" (stx->datum t))])]
+       [(ptr)
+        (match e
+          [(list _ target) (type-expr-deps target)]
+          [_ (errorf "bad ptr type: ~a" (stx->datum t))])]
        [(lambda-ptr) '()]
        [else '()])]
     [(and (pair? t) (eq? (car t) 'struct))
      (match t [(list 'struct name) (list name)] [_ (errorf "bad struct type: ~a" t)])]
     [(and (pair? t) (eq? (car t) 'array))
      (match t [(list 'array elem _) (type-expr-deps elem)] [_ (errorf "bad array type: ~a" t)])]
+    [(and (pair? t) (eq? (car t) 'ptr))
+     (match t [(list 'ptr target) (type-expr-deps target)] [_ (errorf "bad ptr type: ~a" t)])]
     [(and (pair? t) (eq? (car t) 'lambda-ptr)) '()]
     [else '()]))
 
@@ -580,6 +586,14 @@
                           #:fun-by-hname fun-by-hname)
          n*)]
        [_ (errorf "bad array type: ~a" (stx->datum form))])]
+    [(and p (eq? (car p) 'ptr))
+     (match p
+       [(list _ target)
+        (ptr-to-type
+         (parse-type-expr types target #:funs funs
+                          #:type-by-hname type-by-hname
+                          #:fun-by-hname fun-by-hname))]
+       [_ (errorf "bad ptr type: ~a" (stx->datum form))])]
     [(and p (eq? (car p) 'lambda-ptr))
      (match p
        [(list _ fname)

@@ -46,6 +46,10 @@
     ;; Type checking compares check cores, not front-end identities.  In
     ;; particular addr and b64 are different front-end types with the same core.
     [(check-core-equal? (type->check-core ra) (type->check-core rb)) ra]
+    ;; Raw addr and typed (ptr S) are compatible at the storage boundary.
+    ;; Typed pointers with different pointee types remain distinct.
+    [(check-pointer-compatible? (type->check-core ra) (type->check-core rb))
+     (if (check-ptr? (type->check-core ra)) ra rb)]
     [else (errorf "~a: type mismatch ~a vs ~a" what (type->string ra) (type->string rb))]))
 
 (define (fresh-int ivars)
@@ -84,7 +88,7 @@
     [(ivar? r)
      (ivar-set! r addr-type)
      addr-type]
-    [(check-address? (type->check-core r)) r]
+    [(check-pointer-like? (type->check-core r)) r]
     [else (errorf "~a: unexpected type ~a" what (type->string r))]))
 
 (define (join a b what)
@@ -95,6 +99,8 @@
     [(type-never? rb) ra]
     [(or (ivar? ra) (ivar? rb)) (unify! ra rb what)]
     [(check-core-equal? (type->check-core ra) (type->check-core rb)) ra]
+    [(check-pointer-compatible? (type->check-core ra) (type->check-core rb))
+     (if (check-ptr? (type->check-core ra)) ra rb)]
     [(type-void? ra) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [(type-void? rb) (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]
     [else (errorf "~a: cannot join ~a and ~a" what (type->string ra) (type->string rb))]))

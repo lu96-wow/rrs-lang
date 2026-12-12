@@ -18,6 +18,7 @@
 
 (require racket/list
          racket/match
+         racket/string
          "../../common/api.rkt"
          "core-expr.rkt"
          "flow-core.rkt")
@@ -130,12 +131,106 @@
 ;; ---------------------------------------------------------------------------
 ;; 定值
 
-(define (atom-uses a)
-  (cond [(f-var? a) (list (f-var-key a))] [else '()]))
+(define (whole-need k) (list 'whole k))
+(define (field-need k fields) (append (list 'field k) fields))
+(define (need-root n) (cadr n))
+(define (need-kind n) (car n))
+(define (need-fields n) (cddr n))
 
-(define (simple-uses e)
+(define (resolved* t)
+  (define r (ivar-resolved t))
+  (if (ivar? r) (int-type-by-name 's64) r))
+
+(define (local-type-map code)
+  (define h (make-hash))
+  (define allowed (set->hash (flow-code-locals code)))
+  (for ([f (in-list (flow-code-formals code))])
+    (match-define (list t k _) f)
+    (hash-set! h k (resolved* t)))
+  (for* ([b (in-list (flow-code-blocks code))]
+         [s (in-list (f-block-stmts b))])
+    (when (and (f-define? s)
+               (hash-has-key? allowed (f-define-key s)))
+      (hash-set! h (f-define-key s) (resolved* (f-define-type s)))))
+  h)
+
+(define (type-of-key lt k) (hash-ref lt k #f))
+
+(define (field-type-at t fields)
+  (for/fold ([t t]) ([fh (in-list fields)])
+    (define f (and (type-struct? t) (struct-field t fh)))
+    (unless f
+      (errorf "definite assignment: unknown field ~a in ~a"
+              (hname-display fh) (type->string t)))
+    (cadr f)))
+
+(define (path-initialized? cur k fields)
+  (or (hash-has-key? cur (whole-need k))
+      (for/or ([i (in-range 0 (add1 (length fields)))])
+        (hash-has-key? cur (field-need k (take fields i))))))
+
+(define (fully-initialized? cur k fields t)
+  (or (path-initialized? cur k fields)
+      (cond
+        ;; Arrays are leaf storage: their elements are not tracked.
+        [(type-array? t) #t]
+        [(type-struct? t)
+         (for/and ([f (in-list (struct-fields t))])
+           (fully-initialized? cur k (append fields (list (car f))) (cadr f)))]
+        [else #f])))
+
+;; Address/field base: a root aggregate field write does not read the struct;
+;; a pointer variable's value, however, must be initialized.
+(define (base-uses lt base)
   (cond
-    [(f-call? e) (append* (map atom-uses (f-call-rands e)))]
+    [(f-var? base)
+     (define k (f-var-key base))
+     (define t (type-of-key lt k))
+     (cond
+       [(and t (type-struct? t)) '()]
+       [(and t (type-array? t)) '()]
+       [(and t (or (type-addr? t) (type-typed-ptr? t) (type-lambda-ptr? t)))
+        (list (whole-need k))]
+       [else '()])]
+    [(f-deref? base) (atom-uses lt (f-deref-ptr base))]
+    [(or (f-lfield? base) (f-lindex? base) (f-lderef? base) (f-lvar? base))
+     (place-uses lt base)]
+    [else '()]))
+
+(define (atom-uses lt a)
+  (cond
+    [(f-var? a) (list (whole-need (f-var-key a)))]
+    [(f-deref? a) (atom-uses lt (f-deref-ptr a))]
+    [(f-addr-of? a) (place-uses lt (f-addr-of-place a))]
+    [else '()]))
+
+(define (field-read-uses lt base struct fh)
+  (cond
+    [(f-var? base)
+     (define k (f-var-key base))
+     (define t (type-of-key lt k))
+     (cond
+       [(and t (type-struct? t)) (list (field-need k (list fh)))]
+       [(and t (or (type-addr? t) (type-typed-ptr? t))) (list (whole-need k))]
+       [else '()])]
+    [else (base-uses lt base)]))
+
+(define (index-read-uses lt base at idx)
+  (append
+   (cond
+     [(f-var? base)
+      (define k (f-var-key base))
+      (define t (type-of-key lt k))
+      (cond
+        [(and t (type-array? t)) '()]
+        [(and t (or (type-addr? t) (type-typed-ptr? t))) (list (whole-need k))]
+        [else '()])]
+     [else (base-uses lt base)])
+   (atom-uses lt idx)))
+
+(define (simple-uses lt e)
+  (cond
+    [(f-call? e) (append* (map (lambda (r) (atom-uses lt r)) (f-call-rands e)))]
     [(f-lambda-ptr? e) '()]
     [(f-prim? e)
      ;; (get-addr x) 只取地址，不读取 x 的存储值；未初始化变量也可以取址。
@@ -143,13 +238,16 @@
          '()
          (append* (for/list ([r (f-prim-rands e)]
                             #:unless (or (type? r) (symbol? r)))
-                    (atom-uses r))))]
-    [(f-field? e) (atom-uses (f-field-base e))]
-    [(f-index? e) (append (atom-uses (f-index-base e)) (atom-uses (f-index-idx e)))]
+                    (atom-uses lt r))))]
+    [(f-field? e) (field-read-uses lt (f-field-base e) (f-field-struct e) (f-field-field e))]
+    [(f-index? e) (index-read-uses lt (f-index-base e) (f-index-array e) (f-index-idx e))]
+    [(f-zero? e) '()]
+    [(f-deref? e) (atom-uses lt (f-deref-ptr e))]
+    [(f-addr-of? e) (place-uses lt (f-addr-of-place e))]
     [(f-asm? e)
      (append* (for/list ([b (f-asm-bind e)]
                          #:when (and (memq (cadr b) '(in inout)) (caddr b)))
-                (list (caddr b))))]
+                (list (whole-need (caddr b)))))]
     [else '()]))
 
 (define (simple-defs e)
@@ -157,38 +255,71 @@
     [(f-asm? e)
      (append* (for/list ([b (f-asm-bind e)]
                          #:when (and (memq (cadr b) '(out inout)) (caddr b)))
-                (list (caddr b))))]
+                (list (whole-need (caddr b)))))]
     [else '()]))
 
-(define (lvalue-uses lv)
+(define (place-or-atom-uses lt x)
+  (cond
+    [(atom? x) (atom-uses lt x)]
+    [(or (f-lfield? x) (f-lindex? x) (f-lderef? x) (f-lvar? x))
+     (place-uses lt x)]
+    [else '()]))
+
+(define (place-path lv)
+  (match lv
+    [(f-lvar k _ _) (values k '())]
+    [(f-var k _ _) (values k '())]
+    [(f-lfield base _ fh _)
+     (define-values (k fs) (place-path base))
+     (if k (values k (append fs (list fh))) (values #f '()))]
+    [(f-lindex _ _ _ _) (values #f '())]
+    [(f-lderef _ _ _) (values #f '())]
+    [else (values #f '())]))
+
+(define (lvalue-uses lt lv)
   (match lv
     [(f-lvar _ _ _) '()]
-    [(f-lfield base _ _ _) (atom-uses base)]
-    [(f-lindex base _ idx _) (append (atom-uses base) (atom-uses idx))]))
+    [(f-lfield base _ _ _) (base-uses lt base)]
+    [(f-lindex base _ idx _) (append (base-uses lt base) (atom-uses lt idx))]
+    [(f-lderef ptr _ _) (atom-uses lt ptr)]))
+
+;; Address-of does not read the designated storage, but evaluating a derived
+;; place still needs its base pointer/index operands.
+(define (place-uses lt p)
+  (match p
+    [(f-lvar _ _ _) '()]
+    [(f-lfield base _ _ _) (base-uses lt base)]
+    [(f-lindex base _ idx _) (append (base-uses lt base) (atom-uses lt idx))]
+    [(f-lderef ptr _ _) (atom-uses lt ptr)]))
 
 (define (lvalue-defs lv)
   (match lv
-    [(f-lvar k _ _) (list k)]
-    [_ '()]))
+    [(f-lvar k _ _) (list (whole-need k))]
+    [(f-lfield _ _ _ _)
+     (define-values (k fs) (place-path lv))
+     (if (and k (pair? fs)) (list (field-need k fs)) '())]
+    [(f-lindex _ _ _ _) '()] ; arrays are leaf storage
+    [(f-lderef _ _ _) '()]))
 
-(define (stmt-uses s)
+(define (stmt-uses lt s)
   (match s
-    [(f-define _ _ init _) (if init (atom-uses init) '())]
-    [(f-set lv v _) (append (lvalue-uses lv) (atom-uses v))]
-    [(f-eval e _ _) (simple-uses e)]))
+    [(f-define _ _ init _) (if init (atom-uses lt init) '())]
+    [(f-set lv v _) (append (lvalue-uses lt lv) (atom-uses lt v))]
+    [(f-eval e _ _) (simple-uses lt e)]))
 
 (define (stmt-defs s)
   (match s
     ;; 无 init 的 define 只分配槽，不构成定值；读取仍由 DA 报错。
-    [(f-define k _ init _) (if init (list k) '())]
+    [(f-define k _ init _) (if init (list (whole-need k)) '())]
     [(f-set lv _ _) (lvalue-defs lv)]
-    [(f-eval e dst _) (append (simple-defs e) (if dst (list (f-var-key dst)) '()))]))
+    [(f-eval e dst _)
+     (append (simple-defs e) (if dst (list (whole-need (f-var-key dst))) '()))]))
 
-(define (term-uses t)
+(define (term-uses lt t)
   (match t
-    [(f-branch c _ _ _) (atom-uses c)]
-    [(f-return v _) (if v (atom-uses v) '())]
-    [(f-tailcall _ _ rands _) (append* (map atom-uses rands))]
+    [(f-branch c _ _ _) (atom-uses lt c)]
+    [(f-return v _) (if v (atom-uses lt v) '())]
+    [(f-tailcall _ _ rands _) (append* (map (lambda (r) (atom-uses lt r)) rands))]
     [_ '()]))
 
 (define (local-keys code) (flow-code-locals code))
@@ -198,20 +329,40 @@
 (define (block-defs b)
   (set->hash (append* (for/list ([s (in-list (f-block-stmts b))]) (stmt-defs s)))))
 
-(define (check-uses! cur locals uses phase)
-  (for ([k (in-list uses)])
-    ;; 非局部 key 是全局变量：定值由模块初始化顺序负责，不在函数内检查。
-    (when (and (hash-has-key? locals k)
-               (not (hash-has-key? cur k)))
-      (errorf "~a: variable ~a may be used before it is initialized"
-              phase (key-name k)))))
+(define (check-need! cur lt n phase)
+  (define k (need-root n))
+  (define t (type-of-key lt k))
+  (when t ; non-local key is global; module init order is handled elsewhere
+    (define ok?
+      (case (need-kind n)
+        [(whole) (fully-initialized? cur k '() t)]
+        [(field)
+         (define fields (need-fields n))
+         (define ft (field-type-at t fields))
+         (or (type-array? ft)
+             (path-initialized? cur k fields))]
+        [else #t]))
+    (unless ok?
+      (errorf "~a: ~a may be used before it is initialized"
+              phase
+              (case (need-kind n)
+                [(whole) (format "variable ~a" (key-name k))]
+                [(field) (format "field ~a.~a" (key-name k)
+                                 (string-join (map hname-display (need-fields n)) "."))]
+                [else (key-name k)])))))
+
+(define (check-uses! cur lt uses phase)
+  (for ([n (in-list uses)]) (check-need! cur lt n phase)))
 
 (define (core-da! code)
   (define blocks (flow-code-blocks code))
   (define reachable (core-reachable code))
+  (define lt (local-type-map code))
   (define locals (set->hash (local-keys code)))
-  (define all locals)
-  (define init (set->hash (map cadr (flow-code-formals code))))
+  (define all (set->hash (for/list ([k (in-list (local-keys code))]) (whole-need k))))
+  (define init
+    (set->hash (for/list ([f (in-list (flow-code-formals code))])
+                 (whole-need (cadr f)))))
   (define defs
     (for/hash ([b (in-list blocks)])
       (values (f-block-id b) (block-defs b))))
@@ -248,15 +399,21 @@
     (when (hash-has-key? reachable id)
       (define cur (hash-copy* (hash-ref in id)))
       (for ([s (in-list (f-block-stmts b))])
-        (check-uses! cur locals (stmt-uses s) (format "block ~a" id))
-        (for ([k (in-list (stmt-defs s))]) (hash-set! cur k #t)))
-      (check-uses! cur locals (term-uses (f-block-term b)) (format "block ~a" id)))))
+        (check-uses! cur lt (stmt-uses lt s) (format "block ~a" id))
+        (for ([n (in-list (stmt-defs s))]) (hash-set! cur n #t)))
+      (check-uses! cur lt (term-uses lt (f-block-term b)) (format "block ~a" id)))))
 
 ;; ---------------------------------------------------------------------------
 ;; 所有路径返回 + return / tailcall 类型
 
 (define (atom-type a)
-  (cond [(f-var? a) (f-var-type a)] [(f-lit? a) (f-lit-type a)] [(f-void? a) void-type] [else #f]))
+  (cond
+    [(f-var? a) (f-var-type a)]
+    [(f-lit? a) (f-lit-type a)]
+    [(f-void? a) void-type]
+    [(f-deref? a) (f-deref-type a)]
+    [(f-addr-of? a) (f-addr-of-type a)]
+    [else #f]))
 
 (define (core-return! code)
   (define ret (ivar-resolved (flow-code-ret code)))

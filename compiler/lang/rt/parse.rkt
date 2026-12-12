@@ -289,9 +289,49 @@
      (match e
        [(list _ x)
         (define v (parse-expr x c))
-        (unless (var-ref-expr? v) (errorf "(get-addr x) needs a variable: ~a" (stx->datum x)))
-        (prim-app-expr #f 'get-addr (list v) (src-of s))]
+        ;; 变量保留旧的 prim 路径，lower 仍按 get-addr 处理；任意 place
+        ;; （字段、元素、deref）走新的 addr-of 节点，由后续 lower 实现。
+        (if (var-ref-expr? v)
+            (prim-app-expr #f 'get-addr (list v) (src-of s))
+            (addr-of-expr #f v (src-of s)))]
        [_ (errorf "bad get-addr: ~a" (stx->datum s))])]
+    [(make)
+     (match e
+       [(list _ tname field ...)
+        (define bt (parse-type* tname c))
+        (unless (type-struct? bt)
+          (errorf "make needs a struct type: ~a" (stx->datum tname)))
+        (define fields
+          (for/list ([f (in-list field)])
+            (match (els f)
+              [(list fld val)
+               (unless (identifier? fld)
+                 (errorf "make field name must be an identifier: ~a" (stx->datum fld)))
+               (cons (resolve-field-hname bt fld) (parse-expr val c))]
+              [_ (errorf "make field must be (name expr): ~a" (stx->datum f))])))
+        (make-expr #f bt fields (src-of s))]
+       [_ (errorf "bad make: ~a" (stx->datum s))])]
+    [(make-zero)
+     (match e
+       [(list _ tname)
+        (zero-expr (parse-type* tname c) (src-of s))]
+       [_ (errorf "bad make-zero: ~a" (stx->datum s))])]
+    [(array-of)
+     (match e
+       [(list _ tname elem ...)
+        (define et (parse-type* tname c))
+        (define at (make-array-type et (length elem)))
+        (array-of-expr at et
+                       (for/list ([x (in-list elem)]) (parse-expr x c))
+                       (src-of s))]
+       [_ (errorf "bad array-of: ~a" (stx->datum s))])]
+    [(deref)
+     (match e
+       [(list _ p)
+        (deref-expr #f (parse-expr p c) #f (src-of s))]
+       [(list _ p tname)
+        (deref-expr #f (parse-expr p c) (parse-type* tname c) (src-of s))]
+       [_ (errorf "bad deref: ~a" (stx->datum s))])]
     [(field-ref field-addr)
      (match e
        [(list _ base tname fld)
@@ -301,6 +341,11 @@
         (define fh (resolve-field-hname bt fld))
         (field-ref-expr #f (parse-expr base c) bt fh
                         (eq? head 'field-addr) (src-of s))]
+       [(list _ base fld)
+        (unless (eq? head 'field-ref)
+          (errorf "~a needs an explicit struct type: ~a" head (stx->datum s)))
+        (unless (identifier? fld) (errorf "field name must be an identifier: ~a" (stx->datum fld)))
+        (field-ref-expr #f (parse-expr base c) #f (field-hname fld) #f (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(index-ref index-addr)
      (match e
@@ -309,6 +354,10 @@
         (unless (type-array? bt) (errorf "~a needs an array type: ~a" head (stx->datum tname)))
         (index-ref-expr #f (parse-expr base c) bt (parse-expr idx c)
                         (eq? head 'index-addr) (src-of s))]
+       [(list _ base idx)
+        (unless (eq? head 'index-ref)
+          (errorf "~a needs an explicit array type: ~a" head (stx->datum s)))
+        (index-ref-expr #f (parse-expr base c) #f (parse-expr idx c) #f (src-of s))]
        [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
     [(sizeof alignof)
      (match e
@@ -390,10 +439,10 @@
 (define (parse-assign-target target c)
   (cond
     [(and (pair? (stx-e target))
-          (memq (head-name target) '(field-ref index-ref)))
+          (memq (head-name target) '(field-ref index-ref deref)))
      (parse-pair target c)]
     [(symbol? (stx-e target)) (parse-expr target c)]
-    [else (errorf "set! target must be a variable, field-ref, or index-ref: ~a"
+    [else (errorf "set! target must be a variable, field-ref, index-ref, or deref: ~a"
                   (stx->datum target))]))
 
 ;; ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@
  bir-code-instrs
  (struct-out i-const) (struct-out i-mov) (struct-out i-binop) (struct-out i-norm) (struct-out i-cmp)
  (struct-out i-load) (struct-out i-store) (struct-out i-addrof) (struct-out i-addr)
+ (struct-out i-copy-at) (struct-out i-zero)
  (struct-out i-label) (struct-out i-jump) (struct-out i-brz) (struct-out i-brnz)
  (struct-out i-call) (struct-out i-tailcall) (struct-out i-ret)
  (struct-out i-global-get) (struct-out i-global-set)
@@ -26,6 +27,7 @@
  bir-code? bir-code-home-map-at bir-code-home-at
  i-label? i-jump? i-brz? i-brnz? i-ret? i-call? i-tailcall?
  i-const? i-mov? i-binop? i-norm? i-cmp? i-load? i-store? i-addrof? i-addr?
+ i-copy-at? i-zero?
  i-global-get? i-global-set? i-asm? i-spill? i-reload? i-label-id
  i-src)
 
@@ -87,6 +89,12 @@
 (struct i-store (type addr off src osrc) #:transparent)
 (struct i-addrof (dst slot src) #:transparent)        ; &slot → ptr
 (struct i-addr (dst base off src) #:transparent)      ; ptr + off → ptr（off : integer | slot）
+;; Aggregate copy between two memory addresses held in slots.  size is a
+;; compile-time byte count; forward byte copy, callers avoid overlapping
+;; whole-object assignments.
+(struct i-copy-at (dst src size osrc) #:transparent)
+;; Aggregate zeroing of a frame slot.
+(struct i-zero (dst type osrc) #:transparent)
 (struct i-label (id src) #:transparent)
 (struct i-jump (id src) #:transparent)
 (struct i-brz (a id src) #:transparent)               ; a == 0 → id
@@ -119,6 +127,8 @@
     [(i-store? i) (i-store-osrc i)]
     [(i-addrof? i) (i-addrof-src i)]
     [(i-addr? i) (i-addr-src i)]
+    [(i-copy-at? i) (i-copy-at-osrc i)]
+    [(i-zero? i) (i-zero-osrc i)]
     [(i-label? i) (i-label-src i)]
     [(i-jump? i) (i-jump-src i)]
     [(i-brz? i) (i-brz-src i)]

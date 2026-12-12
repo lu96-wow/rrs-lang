@@ -34,7 +34,7 @@
 ;; locals  : key -> slot（本函数内）
 ;; globals : key -> global-ref（整程序，含导入与 layout-bind）
 ;; code-labels : function key -> code label（不含 desc）
-(struct lctx (layout locals globals labels code-labels) #:transparent)
+(struct lctx (layout locals globals labels code-labels fun-rets sret) #:transparent)
 
 ;; 绑定解析结果：局部槽，或模块级 label / image 地址。
 (struct local-ref (slot) #:transparent)
@@ -117,11 +117,16 @@
                                       (global-init (define-var-expr-init d) code-labels))
                           gdefs))])]
         [else (values globals gdefs)])))
+  (define fun-rets
+    (for*/hash ([m (in-list modules)]
+                [d (in-list (rt-module-defs m))]
+                #:when (define-fun-expr? d))
+      (values (define-fun-expr-key d) (define-fun-expr-ret d))))
   (define codes
     (append*
      (for/list ([m (in-list modules)])
        (for/list ([d (rt-module-defs m)] #:when (define-fun-expr? d))
-         (lower-code m d globals code-labels)))))
+         (lower-code m d globals code-labels fun-rets)))))
   (bir-module (or path (and (pair? modules) (rt-module-path (car modules))) '(program))
               (reverse gdefs-rev)
               codes))
@@ -143,22 +148,28 @@
      label]
     [else (errorf "module-level initializer must be a literal or lambda-ptr")]))
 
-(define (lower-code m d globals code-labels)
-  (define ctx (lctx (make-builder) (make-hash) globals (box 0) code-labels))
+(define (lower-code m d globals code-labels fun-rets)
+  (define ret (resolved (define-fun-expr-ret d)))
+  (define b (make-builder))
+  (define sret
+    (and (or (type-struct? ret) (type-array? ret))
+         (layout-add-param! b (make-key 'sret) (ptr-to-type ret) "sret")))
+  (define ctx (lctx b (make-hash) globals (box 0) code-labels fun-rets sret))
   (define params
     (for/list ([f (define-fun-expr-formals d)])
       (match-define (list t k n) f)
       (define s (layout-add-param! (lctx-layout ctx) k t (key-name k)))
       (hash-set! (lctx-locals ctx) k s)
       s))
+  (define params* (if sret (append params (list sret)) params))
   (define fc (core-prune-unreachable (flow-function d)))
   ;; flow block id 与 call 返回 label 共用一个计数器：先把计数器推到 flow id 之后。
   (define max-id (apply max 0 (map f-block-id (flow-code-blocks fc))))
   (set-box! (lctx-labels ctx) (add1 max-id))
   (define blocks (lower-flow-code ctx fc))
   (bir-code (chain (rt-module-path m) (key-name (define-fun-expr-key d)))
-            (define-fun-expr-key d) params
-            (resolved (define-fun-expr-ret d))
+            (define-fun-expr-key d) params*
+            ret
             (layout-finish! (lctx-layout ctx))
             (flow-code-entry fc)
             blocks
@@ -186,13 +197,23 @@
   (parameterize ([current-src (f-src s)])
     (lower-fstmt* ctx s)))
 
+(define (lower-copy-slots ctx dst src type)
+  (define da (temp! ctx ptr-type "copy-dst"))
+  (define sa (temp! ctx ptr-type "copy-src"))
+  (list (i-addrof da dst (current-src))
+        (i-addrof sa src (current-src))
+        (i-copy-at da sa (type-size type) (current-src))))
+
 (define (lower-fstmt* ctx s)
   (match s
     [(f-define k t init src)
      (define slot (slot-for-key! ctx k t (key-name k)))
      (if init
          (let-values ([(is v) (lower-atom ctx init)])
-           (append is (list (i-mov slot v (current-src)))))
+           (append is
+                   (if (aggregate-type? (resolved t))
+                       (lower-copy-slots ctx slot v t)
+                       (list (i-mov slot v (current-src))))))
          '())]
     [(f-set lv v src)
      ;; flow 已按源码顺序求值 RHS；这里保持“先 materialize RHS，再 materialize lvalue”。
@@ -201,9 +222,13 @@
     [(f-eval e dst src)
      (let-values ([(is v) (lower-simple ctx e)])
        (if dst
-           (let ([slot (slot-for-key! ctx (f-var-key dst) (f-var-type dst)
-                                      (key-name (f-var-key dst)))])
-             (append is (list (i-mov slot v (current-src)))))
+           (let* ([t (resolved (f-var-type dst))]
+                  [slot (slot-for-key! ctx (f-var-key dst) (f-var-type dst)
+                                       (key-name (f-var-key dst)))])
+             (append is
+                     (if (aggregate-type? t)
+                         (lower-copy-slots ctx slot v t)
+                         (list (i-mov slot v (current-src))))))
            is))]))
 
 (define (lower-fterm ctx t next-id)
@@ -225,8 +250,16 @@
            (values is (i-ret s (current-src))))
          (values '() (i-ret #f (current-src))))]
     [(f-tailcall _ target rands src)
-     (let-values ([(is vs) (stage-tail-args ctx rands)])
-       (values is (i-tailcall target vs (new-label! ctx) (current-src))))]))
+     (define target-ret (hash-ref (lctx-fun-rets ctx) target
+                                  (lambda () (errorf "tailcall: unknown function ~a" target))))
+     (define-values (is vs0) (stage-tail-args ctx rands))
+     (define vs
+       (if (aggregate-type? (resolved target-ret))
+           (let ([sret (lctx-sret ctx)])
+             (unless sret (errorf "tailcall: aggregate return without sret slot"))
+             (append vs0 (list sret)))
+           vs0))
+     (values is (i-tailcall target vs (new-label! ctx) (current-src)))]))
 
 ;; ---------------------------------------------------------------------------
 ;; 槽与引用
@@ -239,17 +272,32 @@
 
 ;; 读绑定：局部直接给槽；全局 label 用 global-get；image 用绝对地址 + load。
 (define (lower-read-ref ctx k t name)
+  (define rt (resolved t))
   (match (ref-of ctx k "read")
     [(local-ref s) (values '() s)]
     [(global-ref 'label target)
-     (define s (temp! ctx t name))
-     (values (list (i-global-get s target (current-src))) s)]
+     (if (aggregate-type? rt)
+         (let ([s (temp! ctx rt name)]
+               [a (temp! ctx ptr-type "agg-label")]
+               [da (temp! ctx ptr-type "agg-dst")])
+           (values (list (i-const a target (current-src))
+                         (i-addrof da s (current-src))
+                         (i-copy-at da a (type-size rt) (current-src)))
+                   s))
+         (let ([s (temp! ctx t name)])
+           (values (list (i-global-get s target (current-src))) s)))]
     [(global-ref 'image target)
-     (define s (temp! ctx t name))
+     (define s (temp! ctx rt name))
      (define a (temp! ctx ptr-type "pinned"))
-     (values (list (i-const a (list 'layout target 'addr) (current-src))
-                   (i-load t s a 0 (current-src)))
-             s)]))
+     (if (aggregate-type? rt)
+         (let ([da (temp! ctx ptr-type "agg-dst")])
+           (values (list (i-const a (list 'layout target 'addr) (current-src))
+                         (i-addrof da s (current-src))
+                         (i-copy-at da a (type-size rt) (current-src)))
+                   s))
+         (values (list (i-const a (list 'layout target 'addr) (current-src))
+                       (i-load t s a 0 (current-src)))
+                 s))]))
 
 ;; 写绑定：局部 mov；全局 label 用 global-set；image 用绝对地址 + store。
 ;; 块顶层声明前允许 set!；此时槽尚未在 f-define 处分配，按需建槽。
@@ -282,6 +330,56 @@
 ;; ---------------------------------------------------------------------------
 ;; atom / simple expression
 
+(define (aggregate-type? t)
+  (or (type-struct? t) (type-array? t)))
+
+(define (local-slot! ctx k t name)
+  (or (hash-ref (lctx-locals ctx) k #f)
+      (slot-for-key! ctx k t name)))
+
+(define (lower-place-address ctx p)
+  (match p
+    [(f-lvar k t _)
+     (if (lookup-ref ctx k)
+         (lower-address-ref ctx k)
+         (let ([s (local-slot! ctx k t (key-name k))]
+               [d (temp! ctx ptr-type "paddr")])
+           (values (list (i-addrof d s (current-src))) d)))]
+    [(f-lfield base st fld _)
+     (let-values ([(is a _) (lower-field-address ctx base st fld)])
+       (values is a))]
+    [(f-lindex base at idx _)
+     (let-values ([(is a _) (lower-index-address ctx base at idx)])
+       (values is a))]
+    [(f-lderef ptr _ _) (lower-atom ctx ptr)]
+    [else (errorf "lower: not a place ~a" p)]))
+
+;; Address of the storage denoted by an atom used as a field/index base.
+(define (lower-base-address ctx base)
+  (cond
+    [(f-var? base)
+     (define t (resolved (f-var-type base)))
+     (if (aggregate-type? t)
+         (lower-place-address ctx (f-lvar (f-var-key base) t (f-var-src base)))
+         (lower-atom ctx base))]
+    [(f-deref? base) (lower-atom ctx (f-deref-ptr base))]
+    [(or (f-lvar? base) (f-lfield? base) (f-lindex? base) (f-lderef? base))
+     (lower-place-address ctx base)]
+    [else (lower-atom ctx base)]))
+
+;; Address of an aggregate value atom (a local aggregate slot, deref, or place).
+(define (lower-agg-value-address ctx a)
+  (cond
+    [(f-var? a)
+     (define t (resolved (f-var-type a)))
+     (unless (aggregate-type? t)
+       (errorf "lower: expected aggregate value, got ~a" (type->string t)))
+     (lower-place-address ctx (f-lvar (f-var-key a) t (f-var-src a)))]
+    [(f-deref? a) (lower-atom ctx (f-deref-ptr a))]
+    [(or (f-lvar? a) (f-lfield? a) (f-lindex? a) (f-lderef? a))
+     (lower-place-address ctx a)]
+    [else (errorf "lower: cannot take address of aggregate atom ~a" a)]))
+
 (define (lower-atom ctx a)
   ;; 操作数（literal / var）有自己的 source；不要一律用外层 stmt 的来源。
   (parameterize ([current-src (or (f-src a) (current-src))])
@@ -290,13 +388,30 @@
 (define (lower-atom* ctx a)
   (cond
     [(f-var? a)
-     (lower-read-ref ctx (f-var-key a) (f-var-type a) (key-name (f-var-key a)))]
+     (define k (f-var-key a))
+     (if (lookup-ref ctx k)
+         (lower-read-ref ctx k (f-var-type a) (key-name k))
+         (values '() (local-slot! ctx k (f-var-type a) (key-name k))))]
     [(f-lit? a)
      (define t (resolved (f-lit-type a)))
      (define s (temp! ctx t "lit"))
      (values (list (i-const s (literal-op (f-lit-datum a)) (current-src))) s)]
     [(f-void? a)
      (values '() (temp! ctx void-type "void"))]
+    [(f-deref? a)
+     (define t (resolved (f-deref-type a)))
+     (define-values (pis ps) (lower-atom ctx (f-deref-ptr a)))
+     (if (aggregate-type? t)
+         (let ([d (temp! ctx t "deref")]
+               [da (temp! ctx ptr-type "deref-dst")])
+           (values (append pis
+                           (list (i-addrof da d (current-src))
+                                 (i-copy-at da ps (type-size t) (current-src))))
+                   d))
+         (let ([d (temp! ctx t "deref")])
+           (values (append pis (list (i-load t d ps 0 (current-src)))) d)))]
+    [(f-addr-of? a)
+     (lower-place-address ctx (f-addr-of-place a))]
     [else (errorf "flow: bad atom ~a" a)]))
 
 ;; (values instrs slots)，保持 rands 的求值顺序。
@@ -311,11 +426,20 @@
   (match e
     [(f-call t target rands src)
      (define-values (is vs) (lower-atoms ctx rands))
+     (define rt (resolved t))
      (define dst
-       (if (or (type-void? (resolved t)) (type-never? (resolved t)))
+       (if (or (type-void? rt) (type-never? rt))
            #f
-           (temp! ctx t (format "ret~a" (key-name target)))))
-     (values (append is (list (i-call dst target vs (new-label! ctx) (current-src)))) dst)]
+           (temp! ctx rt (format "ret~a" (key-name target)))))
+     (define-values (sret-is sret-vs)
+       (if (and dst (aggregate-type? rt))
+           (let ([a (temp! ctx ptr-type "sret")])
+             (values (list (i-addrof a dst (current-src))) (list a)))
+           (values '() '())))
+     (values (append is sret-is
+                     (list (i-call dst target (append vs sret-vs)
+                                   (new-label! ctx) (current-src))))
+             dst)]
     [(f-lambda-ptr t target src)
      (define label (hash-ref (lctx-code-labels ctx) target
                              (lambda () (errorf "lambda-ptr: unknown function key"))))
@@ -325,6 +449,13 @@
      (define-values (is a ft) (lower-field-address ctx base struct field))
      (cond
        [addr? (values is a)]
+       [(aggregate-type? (resolved ft))
+        (define d (temp! ctx ft "fref"))
+        (define da (temp! ctx ptr-type "fref-dst"))
+        (values (append is
+                        (list (i-addrof da d (current-src))
+                              (i-copy-at da a (type-size ft) (current-src))))
+                d)]
        [else
         (define d (temp! ctx ft "fref"))
         (values (append is (list (i-load ft d a 0 (current-src)))) d)])]
@@ -332,9 +463,20 @@
      (define-values (is as et) (lower-index-address ctx base at idx))
      (cond
        [addr? (values is as)]
+       [(aggregate-type? (resolved et))
+        (define d (temp! ctx et "iref"))
+        (define da (temp! ctx ptr-type "iref-dst"))
+        (values (append is
+                        (list (i-addrof da d (current-src))
+                              (i-copy-at da as (type-size et) (current-src))))
+                d)]
        [else
         (define d (temp! ctx et "iref"))
         (values (append is (list (i-load et d as 0 (current-src)))) d)])]
+    [(f-zero t src)
+     (define rt (resolved t))
+     (define d (temp! ctx rt "zero"))
+     (values (list (i-zero d rt (current-src))) d)]
     [(f-asm t bind effects instrs src)
      (lower-asm ctx t bind effects instrs src)]
     [(f-prim t prim rands src)
@@ -343,14 +485,14 @@
 
 ;; field/index 地址计算只写一次，右值与 set! 共用。
 (define (lower-field-address ctx base struct field)
-  (define-values (is b) (lower-atom ctx base))
+  (define-values (is b) (lower-base-address ctx base))
   (define f (struct-field struct field))
   (unless f (errorf "unknown field ~a in ~a" field (type->string struct)))
   (define a (temp! ctx ptr-type "faddr"))
   (values (append is (list (i-addr a b (caddr f) (current-src)))) a (cadr f)))
 
 (define (lower-index-address ctx base at idx)
-  (define-values (bis b) (lower-atom ctx base))
+  (define-values (bis b) (lower-base-address ctx base))
   (define-values (iis i) (lower-atom ctx idx))
   (define et (array-elem at))
   (define stride (align-up (type-size et) (max 1 (type-align et))))
@@ -369,27 +511,51 @@
 ;; 赋值
 
 (define (lower-fset ctx lv value)
+  (define (copy-to target-addr type)
+    (define saddr (temp! ctx ptr-type "copy-src"))
+    (list (i-addrof saddr value (current-src))
+          (i-copy-at target-addr saddr (type-size type) (current-src))))
   (match lv
-    [(f-lvar k t _) (lower-store-ref ctx k t value)]
+    [(f-lvar k t _)
+     (if (aggregate-type? (resolved t))
+         (let-values ([(tis taddr)
+                       (lower-place-address ctx (f-lvar k (resolved t) (current-src)))])
+           (append tis (copy-to taddr t)))
+         (lower-store-ref ctx k t value))]
     [(f-lfield base st fld _)
      (define-values (is a ft) (lower-field-address ctx base st fld))
-     (append is (list (i-store ft a 0 value (current-src))))]
+     (if (aggregate-type? (resolved ft))
+         (append is (copy-to a ft))
+         (append is (list (i-store ft a 0 value (current-src)))))]
     [(f-lindex base at idx _)
      (define-values (is as et) (lower-index-address ctx base at idx))
-     (append is (list (i-store et as 0 value (current-src))))]))
+     (if (aggregate-type? (resolved et))
+         (append is (copy-to as et))
+         (append is (list (i-store et as 0 value (current-src)))))]
+    [(f-lderef ptr t _)
+     (define-values (pis ps) (lower-atom ctx ptr))
+     (if (aggregate-type? (resolved t))
+         (append pis (copy-to ps t))
+         (append pis (list (i-store (resolved t) ps 0 value (current-src))))) ]))
 
 ;; 尾调用参数先落到新的高位临时槽，避免覆盖 callee 参数槽。
 (define (stage-tail-args ctx rands)
   (for/fold ([is '()] [vs '()]) ([r (in-list rands)])
     (define-values (i v) (lower-atom ctx r))
-    (define s (temp! ctx (resolved (atom-type* r)) "tailarg"))
-    (values (append is i (list (i-mov s v (current-src))))
+    (define t (resolved (atom-type* r)))
+    (define s (temp! ctx t "tailarg"))
+    (values (append is i
+                    (if (aggregate-type? t)
+                        (lower-copy-slots ctx s v t)
+                        (list (i-mov s v (current-src)))))
             (append vs (list s)))))
 
 (define (atom-type* a)
   (cond [(f-var? a) (f-var-type a)]
         [(f-lit? a) (f-lit-type a)]
         [(f-void? a) void-type]
+        [(f-deref? a) (f-deref-type a)]
+        [(f-addr-of? a) (f-addr-of-type a)]
         [else (errorf "flow: bad atom ~a" a)]))
 
 ;; ---------------------------------------------------------------------------

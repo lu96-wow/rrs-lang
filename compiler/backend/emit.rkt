@@ -211,6 +211,11 @@
   (define layout (bir-code-layout c))
   (define size (frame-layout-size layout))
   (define all-slots (frame-layout-slots layout))
+  (define ret (bir-code-ret c))
+  (define sret-slot
+    (and (or (type-struct? ret) (type-array? ret))
+         (let ([ps (bir-code-params c)])
+           (and (pair? ps) (last ps)))))
   (define (label-chain id) (append (bir-code-label c) (list 'l id)))
   (define val-slots
     (sort (filter (lambda (s) (eq? (slot-region s) 'value)) all-slots)
@@ -252,7 +257,7 @@
         (parameterize ([current-instr-homes (bir-code-home-map-at c i)])
           (if (i-asm? i)
               (emit-asm-lines i)
-              (let ([ins (emit-bir i size by-global by-sym desc-of label-chain image has-image?)])
+              (let ([ins (emit-bir i size by-global by-sym desc-of label-chain image has-image? sret-slot)])
                 (values ins
                         (native-lines
                          (for/list ([x (in-list ins)])
@@ -276,7 +281,7 @@
     (errorf "address constant too wide: ~x" value))
   (append (list insn) (make-list (quotient (- target n) 4) '(nop))))
 
-(define (emit-bir i size by-global by-sym desc-of label-chain image has-image?)
+(define (emit-bir i size by-global by-sym desc-of label-chain image has-image? sret-slot)
   (cond
     [(i-label? i) (list i)]
     [(i-jump? i) (list (list 'jal 'x0 (label-chain (i-jump-id i))))]
@@ -335,6 +340,14 @@
                [(? exact-integer? n) (if (zero? n) '() (append (li-or-addi 't1 n) (list (list 'add 't0 't0 't1))))]
                [s (append (slot-load 't1 s) (list (list 'add 't0 't0 't1)))])
              (slot-store (i-addr-dst i) 't0))]
+    [(i-copy-at? i)
+     (append (slot-load 't3 (i-copy-at-dst i))
+             (slot-load 't4 (i-copy-at-src i))
+             (emit-copy-bytes 't4 't3 (i-copy-at-size i)))]
+    [(i-zero? i)
+     (define s (i-zero-dst i))
+     (append (plus 't3 's11 (slot-off s))
+             (emit-zero-bytes 't3 (type-size (i-zero-type i))))]
     [(i-global-get? i)
      (define t (global-type-of (i-global-get-label i) by-global))
      (append (list (list 'la-pcrel 't0 (i-global-get-label i)))
@@ -347,12 +360,7 @@
              (store-scalar-at 't0 t 't1))]
     [(i-call? i) (emit-call i size by-sym desc-of label-chain)]
     [(i-tailcall? i) (emit-tailcall i size by-sym label-chain)]
-    [(i-ret? i)
-     (append (if (i-ret-value i) (slot-load 'a0 (i-ret-value i)) '())
-             (list (list 'ld 't1 's11 0)
-                   (list 'ld 't2 's11 16)
-                   (list 'add 's11 's7 't2)
-                   (list 'jalr 'x0 't1 0)))]
+    [(i-ret? i) (emit-ret i sret-slot)]
     [(i-asm? i) (emit-asm i)]
     [(i-spill? i)
      (define s (i-spill-slot i))
@@ -434,6 +442,19 @@
    (if (type-bool? t) (normalize-reg 't1 t) '())
    (slot-store (i-load-dst i) 't1)))
 
+;; Byte-wise copy between two address registers.  Handles unaligned/foreign
+;; layouts; size is a compile-time byte count.
+(define (emit-copy-bytes src-reg dst-reg n)
+  (append*
+   (for/list ([off (in-range n)])
+     (list (list 'lbu 't5 src-reg off)
+           (list 'sb off dst-reg 't5)))))
+
+(define (emit-zero-bytes base-reg n)
+  (append*
+   (for/list ([off (in-range n)])
+     (list (list 'sb off base-reg 'x0)))))
+
 (define (emit-store i)
   (define t (i-store-type i))
   (define off (i-store-off i))
@@ -445,6 +466,31 @@
      [else (append (slot-load 't1 off) (list (list 'add 't0 't0 't1)))])
    (slot-load 't2 (i-store-src i))
    (list (list (store-mnemonic t) 0 't0 't2))))
+
+(define (return-seq)
+  (list (list 'ld 't1 's11 0)
+        (list 'ld 't2 's11 16)
+        (list 'add 's11 's7 't2)
+        (list 'jalr 'x0 't1 0)))
+
+(define (emit-ret i sret-slot)
+  (define v (i-ret-value i))
+  (cond
+    [(not v) (return-seq)]
+    [else
+     (define t (slot-type v))
+     (if (or (type-struct? t) (type-array? t))
+         (begin
+           (unless sret-slot
+             (errorf "aggregate return has no sret parameter"))
+           (append
+            ;; Read the hidden pointer from the frame, not a register home:
+            ;; it is an ABI parameter, not a normal BIR value.
+            (slot-load-mem 't3 sret-slot)
+            (plus 't4 's11 (slot-off v))
+            (emit-copy-bytes 't4 't3 (type-size t))
+            (return-seq)))
+         (append (slot-load 'a0 v) (return-seq)))]))
 
 (define (emit-call i size by-sym desc-of label-chain)
   (define callee (hash-ref by-sym (i-call-sym i)
@@ -461,13 +507,22 @@
          (list 'sd 16 't0 't1))
    (append*
     (for/list ([r (in-list (i-call-rands i))] [p (in-list (bir-code-params callee))])
-      (append (slot-load 't1 r)
-              (plus 't2 't0 (slot-off p))
-              (store-scalar-at 't2 (slot-type p) 't1))))
+      (define pt (slot-type p))
+      (if (or (type-struct? pt) (type-array? pt))
+          (append (plus 't3 't0 (slot-off p))
+                  (plus 't4 's11 (slot-off r))
+                  (emit-copy-bytes 't4 't3 (type-size pt)))
+          (append (slot-load 't1 r)
+                  (plus 't2 't0 (slot-off p))
+                  (store-scalar-at 't2 pt 't1)))))
    (list (list 'addi 's11 't0 0))
    (list (list 'jump-auipc-jalr 'x0 't3 (bir-code-label callee)))
    (list (i-label ret-id (synthetic-source (i-src i))))
-   (if (i-call-dst i) (slot-store (i-call-dst i) 'a0) '())))
+   (if (and (i-call-dst i)
+            (not (let ([t (slot-type (i-call-dst i))])
+                   (or (type-struct? t) (type-array? t)))))
+       (slot-store (i-call-dst i) 'a0)
+       '())))
 
 
 ;; native 指令序列 -> native-line。label 占 0 字节，不进入 lines。
@@ -529,9 +584,14 @@
     (append*
      (for/list ([r (in-list (i-tailcall-rands i))]
                 [p (in-list (bir-code-params callee))])
-       (append (slot-load 't1 r)
-               (plus 't2 base (slot-off p))
-               (store-scalar-at 't2 (slot-type p) 't1)))))
+       (define pt (slot-type p))
+       (if (or (type-struct? pt) (type-array? pt))
+           (append (plus 't3 base (slot-off p))
+                   (plus 't4 's11 (slot-off r))
+                   (emit-copy-bytes 't4 't3 (type-size pt)))
+           (append (slot-load 't1 r)
+                   (plus 't2 base (slot-off p))
+                   (store-scalar-at 't2 pt 't1))))))
   (if (<= target-size size)
       (append
        ;; 覆盖本帧 layout；返回地址与父帧偏移属于目标帧，保持不变。

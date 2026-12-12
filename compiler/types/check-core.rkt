@@ -15,6 +15,10 @@
          check-bnum-width
          check-bnum-signed?
          check-address?
+         check-ptr?
+         check-ptr-target
+         check-pointer-like?
+         check-pointer-compatible?
          check-bool?
          check-value?
          check-void?
@@ -35,6 +39,7 @@
 
 ;; kind:
 ;;   'bnum | 'bool | 'value | 'void | 'never
+;;   'ptr    (payload = target core)
 ;;   'struct (payload = nominal label-chain labels)
 ;;   'array  (payload = (cons elem-core len))
 ;;   'lambda-ptr (payload = target label-chain labels)
@@ -50,6 +55,8 @@
   (cond
     [(int-type? t) (make-bnum (bnum-width t) (bnum-signed? t))]
     [(type-addr? t) (make-bnum 64 #f)]
+    [(type-typed-ptr? t)
+     (check-type 'ptr #f #f (type->check-core (typed-ptr-target t)))]
     [(type-bool? t) (make-simple 'bool)]
     [(type-value? t) (make-simple 'value)]
     [(type-void? t) (make-simple 'void)]
@@ -76,6 +83,7 @@
         (and (= (check-type-width a) (check-type-width b))
              (eq? (check-type-signed? a) (check-type-signed? b)))]
        [(bool value void never) #t]
+       [(ptr) (check-core-equal? (check-type-payload a) (check-type-payload b))]
        [(struct) (equal? (check-type-payload a) (check-type-payload b))]
        [(array)
         (and (= (check-array-len a) (check-array-len b))
@@ -98,6 +106,22 @@
        (= 64 (check-bnum-width c))
        (not (check-bnum-signed? c))))
 
+(define (check-ptr? c) (and (check-type? c) (eq? (check-type-kind c) 'ptr)))
+(define (check-ptr-target c) (and (check-ptr? c) (check-type-payload c)))
+;; Raw `addr` and typed `(ptr S)` are both pointer-like for address contexts.
+;; A typed pointer is not interchangeable with b64 or with a different pointee.
+(define (check-pointer-like? c)
+  (or (check-address? c) (check-ptr? c)))
+(define (check-pointer-compatible? a b)
+  (cond
+    [(or (not (check-type? a)) (not (check-type? b))) #f]
+    [(and (check-address? a) (check-address? b)) #t]
+    [(and (check-ptr? a) (check-ptr? b))
+     (check-core-equal? (check-ptr-target a) (check-ptr-target b))]
+    [(or (check-address? a) (check-address? b))
+     (and (check-pointer-like? a) (check-pointer-like? b))]
+    [else #f]))
+
 (define (check-bool? c) (and (check-type? c) (eq? (check-type-kind c) 'bool)))
 (define (check-value? c) (and (check-type? c) (eq? (check-type-kind c) 'value)))
 (define (check-void? c) (and (check-type? c) (eq? (check-type-kind c) 'void)))
@@ -117,4 +141,5 @@
 (define (check-load-store? c)
   (or (check-bnum? c)
       (check-bool? c)
+      (check-ptr? c)
       (check-lambda-ptr? c)))

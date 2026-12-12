@@ -150,6 +150,9 @@
   (define t (slot-type s))
   (and (eq? (slot-region s) 'raw)
        (not (hash-has-key? addr-taken s))
+       ;; Hidden sret parameter is read directly from its frame slot on return;
+       ;; it must not get a register home that can be clobbered.
+       (not (equal? (slot-name s) "sret"))
        (or (int-type? t)
            (type-ptr? t)
            (type-lambda-ptr? t)

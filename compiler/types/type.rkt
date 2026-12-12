@@ -26,6 +26,8 @@
  type-bool?
  type-addr?
  type-ptr?
+ type-typed-ptr?
+ type-pointer?
  type-lambda-ptr?
  type-scalar?
  type-struct?
@@ -38,6 +40,8 @@
  make-array-type
  lambda-ptr-type
  lambda-ptr-target
+ ptr-to-type
+ typed-ptr-target
  mk-int-type
  ptr-type bool-type val-type void-type never-type
  int-type-by-name
@@ -94,6 +98,8 @@
      (list 'array (type->datum elem) n)]
     [(list 'lambda-ptr target)
      (list 'lambda-ptr (label-chain->datum target))]
+    [(list 'ptr target)
+     (list 'ptr (type->datum target))]
     [_ info]))
 
 (define (type-info<-datum info)
@@ -110,6 +116,8 @@
      (list 'array (datum->type elem) n)]
     [(list 'lambda-ptr target)
      (list 'lambda-ptr (datum->label-chain target))]
+    [(list 'ptr target)
+     (list 'ptr (datum->type target))]
     [_ info]))
 
 (define (type->datum t)
@@ -197,9 +205,12 @@
 
 (define (type-bool? t) (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(scalar bool))))
 (define (type-addr? t) (and (type? t) (eq? (type-kind t) 'scalar) (equal? (type-info t) '(addr))))
-;; Backward-compatible predicate name: source `ptr` now denotes the independent
-;; front-end `addr` type.
-(define (type-ptr? t) (type-addr? t))
+;; `type-ptr?` is the storage-level pointer predicate: raw `addr` and typed
+;; `(ptr S)` are both 8-byte raw pointers.  Use `type-addr?` when the raw
+;; address type specifically is required.
+(define (type-typed-ptr? t) (and (type? t) (eq? (type-kind t) 'ptr)))
+(define (type-pointer? t) (or (type-addr? t) (type-typed-ptr? t)))
+(define (type-ptr? t) (type-pointer? t))
 (define (type-scalar? t) (and (type? t) (eq? (type-kind t) 'scalar)))
 (define (type-value? t) (and (type? t) (eq? (type-kind t) 'value)))
 (define (type-void? t)  (and (type? t) (eq? (type-kind t) 'void)))
@@ -210,7 +221,7 @@
 
 ;; R3：`val` → value 槽；其余（标量/ptr/lambda-ptr/struct/array）→ raw 槽
 (define (type-raw? t)
-  (and (type? t) (memq (type-kind t) '(scalar struct array lambda-ptr))))
+  (and (type? t) (memq (type-kind t) '(scalar ptr struct array lambda-ptr))))
 
 ;; target : label-chain，指向目标函数（code label / module-level function）。
 ;; 签名不在 lambda-ptr 类型里展开；按 target 查签名环境。
@@ -221,6 +232,15 @@
 
 (define (lambda-ptr-target t) (cadr (type-info t)))
 
+;; Typed pointer: 8-byte raw value carrying the pointee type in its info.
+(define (ptr-to-type target)
+  (unless (type? target)
+    (raise-argument-error 'ptr-to-type "type?" target))
+  (type (make-label-chain '()) 'ptr 8 8 'raw (list 'ptr target)))
+
+(define (typed-ptr-target t)
+  (and (type-typed-ptr? t) (cadr (type-info t))))
+
 (define (type-equal? a b)
   (cond
     [(eq? a b) #t]
@@ -228,7 +248,10 @@
     [(and (type-lambda-ptr? a) (type-lambda-ptr? b))
      (equal? (label-chain-labels (lambda-ptr-target a))
              (label-chain-labels (lambda-ptr-target b)))]
+    [(and (type-typed-ptr? a) (type-typed-ptr? b))
+     (type-equal? (typed-ptr-target a) (typed-ptr-target b))]
     [(or (type-lambda-ptr? a) (type-lambda-ptr? b)) #f]
+    [(or (type-typed-ptr? a) (type-typed-ptr? b)) #f]
     [else
      (and (eq? (type-kind a) (type-kind b))
           (equal? (label-chain-labels (type-labels a)) (label-chain-labels (type-labels b)))
@@ -249,6 +272,8 @@
              (string-join (map symbol->string
                                (label-chain-labels (lambda-ptr-target t)))
                           " "))]
+    [(type-typed-ptr? t)
+     (format "(ptr ~a)" (type->string (typed-ptr-target t)))]
     [(type-struct? t)
      (define ls (label-chain-labels (type-labels t)))
      (format "(struct ~a)"

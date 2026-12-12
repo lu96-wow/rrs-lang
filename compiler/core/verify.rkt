@@ -48,7 +48,11 @@
   n)
 
 (define (same-type! c expected actual what)
-  (unless (check-core-equal? (type->check-core expected) (type->check-core actual))
+  (define ec (type->check-core expected))
+  (define ac (type->check-core actual))
+  (unless (or (check-core-equal? ec ac)
+              ;; A typed pointer and a raw address are the same machine word.
+              (check-pointer-compatible? ec ac))
     (err c "~a: expected ~a, got ~a" what (type->str expected) (type->str actual))))
 
 (define (same-width! c a b what)
@@ -94,8 +98,7 @@
     (unless (slot? p) (err c "parameter is not a slot: ~a" p))
     (when (hash-has-key? seen p)
       (err c "duplicate parameter slot ~a" p))
-    (hash-set! seen p #t)
-    (no-aggregate! c (slot-type p) "parameter")))
+    (hash-set! seen p #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; 指令
@@ -143,6 +146,19 @@
      (same-type! c ptr-type (slot-type! c (i-addr-dst i) "addr dst") "addr dst")
      (same-type! c ptr-type (slot-type! c (i-addr-base i) "addr base") "addr base")
      (same-or-imm! c (int-type-by-name 'b64) (i-addr-off i) "addr offset")]
+
+    [(i-copy-at? i)
+     (define n (i-copy-at-size i))
+     (unless (and (exact-positive-integer? n))
+       (err c "copy size must be a positive integer, got ~a" n))
+     (same-type! c ptr-type (slot-type! c (i-copy-at-dst i) "copy dst") "copy dst")
+     (same-type! c ptr-type (slot-type! c (i-copy-at-src i) "copy src") "copy src")]
+
+    [(i-zero? i)
+     (define t (i-zero-type i))
+     (unless (or (type-struct? t) (type-array? t))
+       (err c "zero type must be aggregate, got ~a" (type->str t)))
+     (same-type! c t (slot-type! c (i-zero-dst i) "zero dst") "zero dst")]
 
     [(i-global-get? i)
      (define gt (or (hash-ref by-global (i-global-get-label i) #f)

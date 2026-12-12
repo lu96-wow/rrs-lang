@@ -32,6 +32,8 @@
     [(? i-store?) (values (uses (i-store-addr i) (i-store-off i) (i-store-src i)) '())]
     [(? i-addrof?) (values '() (def (i-addrof-dst i)))]
     [(? i-addr?) (values (uses (i-addr-base i) (i-addr-off i)) (def (i-addr-dst i)))]
+    [(? i-copy-at?) (values (uses (i-copy-at-dst i) (i-copy-at-src i)) '())]
+    [(? i-zero?) (values '() (def (i-zero-dst i)))]
     [(? i-label?) (values '() '())]
     [(? i-jump?) (values '() '())]
     [(? i-brz?) (values (uses (i-brz-a i)) '())]

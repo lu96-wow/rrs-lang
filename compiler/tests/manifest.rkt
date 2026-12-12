@@ -42,12 +42,14 @@
    (test 'rt-scope               'rt      "rt-scope-test.rkt")
    (test 'rt-parse               'rt      "rt-parse-test.rkt")
    (test 'rt-typecheck           'rt      "rt-typecheck-test.rkt")
+   (test 'rt-aggregate-syntax    'rt      "rt-aggregate-syntax-test.rkt")
 
    ;; -- analysis / BIR / lowering ------------------------------------------
    (test 'analyze-program        'ir      "analyze-program-test.rkt")
    (test 'rt-forms               'ir      "rt-forms-test.rkt")
    (test 'rt-cond                'ir      "rt-cond-test.rkt")
    (test 'rt-lower               'ir      "rt-lower-test.rkt")
+   (test 'rt-aggregate-lower     'ir      "rt-aggregate-lower-test.rkt")
 
    ;; -- backend -------------------------------------------------------------
    (test 'rt-vasm               'backend  "rt-vasm-test.rkt")

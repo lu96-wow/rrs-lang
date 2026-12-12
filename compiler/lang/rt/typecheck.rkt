@@ -16,7 +16,8 @@
          (prefix-in tc: "../../typecheck/api.rkt")
          "core-expr.rkt"
          "parse.rkt"
-         "declare.rkt")
+         "declare.rkt"
+         "names.rkt")
 
 (define (errorf fmt . args) (apply error 'rt-typecheck fmt args))
 
@@ -189,35 +190,132 @@
     [(prim-app-expr? e) (check-prim ctx e)]
     [(field-ref-expr? e)
      (define base (check-expr ctx (field-ref-expr-base e)))
-     (tc:expect-address! (expr-type base) "field-ref base")
-     (define st (field-ref-expr-struct e))
-     (define f (struct-field st (field-ref-expr-field e)))
-     (unless f (errorf "no field ~a" (field-ref-expr-field e)))
+     (define provided (field-ref-expr-struct e))
+     (define st
+       (cond
+         [provided
+          (tc:expect-address! (expr-type base) "field-ref base")
+          provided]
+         [else
+          (define bt (ivar-resolved (expr-type base)))
+          (cond
+            [(type-struct? bt) bt]
+            [(type-typed-ptr? bt)
+             (errorf "field-ref base is a typed pointer; use (field-ref (deref p) f)")]
+            [else
+             (errorf "field-ref base must be a struct place, got ~a"
+                     (type->string bt))])]))
+     (define fh
+       (cond
+         [provided
+          (define f (struct-field st (field-ref-expr-field e)))
+          (unless f (errorf "no field ~a" (field-ref-expr-field e)))
+          (car f)]
+         [else (resolve-field-hname-id st (field-ref-expr-field e))]))
+     (define f (struct-field st fh))
+     (unless f (errorf "no field ~a" fh))
      (define ft (cadr f))
-     (cond
-       [(field-ref-expr-addr? e) (field-ref-expr ptr-type base st (field-ref-expr-field e) #t (expr-src e))]
-       [(check-load-store? (type->check-core ft))
-        (field-ref-expr ft base st (field-ref-expr-field e) #f (expr-src e))]
-       [else (errorf "field-ref on aggregate field ~a; use field-addr" (field-ref-expr-field e))])]
+     (if (field-ref-expr-addr? e)
+         (field-ref-expr ptr-type base st fh #t (expr-src e))
+         (field-ref-expr ft base st fh #f (expr-src e)))]
     [(index-ref-expr? e)
      (define base (check-expr ctx (index-ref-expr-base e)))
-     (tc:expect-address! (expr-type base) "index-ref base")
+     (define provided (index-ref-expr-elem-type e))
+     (define at
+       (cond
+         [provided
+          (tc:expect-address! (expr-type base) "index-ref base")
+          provided]
+         [else
+          (define bt (ivar-resolved (expr-type base)))
+          (cond
+            [(type-array? bt) bt]
+            [(type-typed-ptr? bt)
+             (errorf "index-ref base is a typed pointer; use (index-ref (deref p) i)")]
+            [else
+             (errorf "index-ref base must be an array place, got ~a"
+                     (type->string bt))])]))
      (define idx (check-expr ctx (index-ref-expr-index e)))
      (tc:unify! (int-type-by-name 'b64) (expr-type idx) "index-ref index")
-     (define at (index-ref-expr-elem-type e))
      (define et (array-elem at))
-     (cond
-       [(index-ref-expr-addr? e) (index-ref-expr ptr-type base at idx #t (expr-src e))]
-       [(check-load-store? (type->check-core et)) (index-ref-expr et base at idx #f (expr-src e))]
-       [else (errorf "index-ref on aggregate element; use index-addr")])]
+     (if (index-ref-expr-addr? e)
+         (index-ref-expr ptr-type base at idx #t (expr-src e))
+         (index-ref-expr et base at idx #f (expr-src e)))]
+    [(deref-expr? e)
+     (define base (check-expr ctx (deref-expr-base e)))
+     (define bt (ivar-resolved (expr-type base)))
+     (define explicit (deref-expr-target e))
+     (define target
+       (cond
+         [explicit
+          (unless (check-pointer-like? (type->check-core bt))
+            (errorf "deref base must be an address, got ~a" (type->string bt)))
+          explicit]
+         [(type-typed-ptr? bt) (typed-ptr-target bt)]
+         [else
+          (errorf "deref base must be a typed pointer, got ~a" (type->string bt))]))
+     (deref-expr target base explicit (expr-src e))]
+    [(addr-of-expr? e)
+     (define place (check-expr ctx (addr-of-expr-place e)))
+     (unless (place-expr? place)
+       (errorf "get-addr needs a place, got ~a" place))
+     (define t (ivar-resolved (expr-type place)))
+     (when (or (type-void? t) (type-never? t))
+       (errorf "cannot take the address of ~a" (type->string t)))
+     (addr-of-expr (ptr-to-type t) place (expr-src e))]
+    [(make-expr? e)
+     (define st (make-expr-struct e))
+     (define seen (make-hash))
+     (define fields
+       (for/list ([entry (in-list (make-expr-fields e))])
+         (define fh (car entry))
+         (define f (struct-field st fh))
+         (unless f (errorf "no field ~a in ~a" fh (type->string st)))
+         (when (hash-has-key? seen (hname-id fh))
+           (errorf "duplicate field ~a in make" (hname-display fh)))
+         (hash-set! seen (hname-id fh) #t)
+         (define val (check-expr ctx (cdr entry)))
+         (tc:unify! (cadr f) (expr-type val)
+                    (format "make field ~a" (hname-display fh)))
+         (cons fh val)))
+     (for ([f (in-list (struct-fields st))])
+       (unless (hash-has-key? seen (hname-id (car f)))
+         (errorf "make ~a is missing field ~a" (type->string st) (hname-display (car f)))))
+     (make-expr st st fields (expr-src e))]
+    [(zero-expr? e)
+     (define t (zero-expr-type e))
+     (unless (or (type-struct? t) (type-array? t))
+       (errorf "make-zero needs a struct or array type, got ~a" (type->string t)))
+     (zero-expr t (expr-src e))]
+    [(array-of-expr? e)
+     (define at (array-of-expr-type e))
+     (unless (type-array? at)
+       (errorf "array-of needs an array type, got ~a" (type->string at)))
+     (define et (array-elem at))
+     (define exprs (array-of-expr-exprs e))
+     (unless (= (length exprs) (array-len at))
+       (errorf "array-of length mismatch: ~a vs ~a" (length exprs) (array-len at)))
+     (define checked
+       (for/list ([x (in-list exprs)])
+         (define v (check-expr ctx x))
+         (tc:unify! et (expr-type v) "array-of element")
+         v))
+     (array-of-expr at et checked (expr-src e))]
     [(asm-expr? e) (check-asm e)]
     [else (errorf "cannot typecheck: ~a" e)]))
+
+(define (place-expr? e)
+  (or (var-ref-expr? e)
+      (field-ref-expr? e)
+      (index-ref-expr? e)
+      (deref-expr? e)))
 
 (define (check-lvalue ctx e)
   (cond
     [(var-ref-expr? e) (check-expr ctx e)]
     [(field-ref-expr? e) (check-expr ctx e)]
     [(index-ref-expr? e) (check-expr ctx e)]
+    [(deref-expr? e) (check-expr ctx e)]
     [else (errorf "not an assignable place: ~a" e)]))
 
 ;; ---------------------------------------------------------------------------
@@ -291,7 +389,10 @@
      (prim-app-expr bool-type prim rs (expr-src e))]
     [(get-addr)
      (define rs (checked))
-     (prim-app-expr addr-type prim rs (expr-src e))]
+     (define t (ivar-resolved (expr-type (car rs))))
+     (when (or (type-void? t) (type-never? t))
+       (errorf "get-addr cannot take the address of ~a" (type->string t)))
+     (prim-app-expr (ptr-to-type t) prim rs (expr-src e))]
     [(sizeof alignof array-bytes)
      (prim-app-expr (int-type-by-name 'b64) prim rands (expr-src e))]
     [(offsetof)
@@ -300,9 +401,10 @@
      ;; 第一参数是目标类型；转换的宽度/符号关系按 check core 检查。
      (define target (car rands))
      (define target-lp? (and (type? target) (type-lambda-ptr? target)))
+     (define target-ptr? (and (type? target) (type-typed-ptr? target)))
      (define tc (and (type? target) (type->check-core target)))
-     (unless (or target-lp? (and tc (check-bnum? tc)))
-       (errorf "~a: target must be an integer-compatible or lambda-ptr type, got ~a"
+     (unless (or target-lp? target-ptr? (and tc (check-bnum? tc)))
+       (errorf "~a: target must be an integer-compatible, pointer, or lambda-ptr type, got ~a"
                prim (if (type? target) (type->string target) target)))
      (define v (check-expr ctx (cadr rands)))
      (define vt0 (ivar-resolved (expr-type v)))
@@ -321,12 +423,15 @@
             [else
              (errorf "~a: source type must be explicit (unconstrained literal)" prim)])]
          [(and (eq? prim 'bitcast) (type-lambda-ptr? vt0)) vt0]
+         [(and (eq? prim 'bitcast) (type-typed-ptr? vt0)) vt0]
          [(check-bnum? (type->check-core vt0)) vt0]
-         [else (errorf "~a: source must be an integer or lambda-ptr, got ~a"
+         [else (errorf "~a: source must be an integer, pointer, or lambda-ptr, got ~a"
                        prim (type->string vt0))]))
-     (define vc (and (not (type-lambda-ptr? vt)) (type->check-core vt)))
-     (define tw (and tc (check-bnum-width tc)))
-     (define sw (and vc (check-bnum-width vc)))
+     (define vt-lp? (type-lambda-ptr? vt))
+     (define vt-ptr? (type-typed-ptr? vt))
+     (define vc (and (not vt-lp?) (not vt-ptr?) (type->check-core vt)))
+     (define tw (cond [target-lp? 64] [target-ptr? 64] [tc (check-bnum-width tc)] [else #f]))
+     (define sw (cond [vt-lp? 64] [vt-ptr? 64] [vc (check-bnum-width vc)] [else #f]))
      (case prim
        [(truncate)
         (unless (<= tw sw)
@@ -346,14 +451,13 @@
                   (type->string target) (type->string vt)))]
        [(bitcast)
         (cond
-          [target-lp?
-           (unless (or (type-lambda-ptr? vt)
-                       (and vc (check-bnum? vc) (= 64 (check-bnum-width vc))))
-             (errorf "bitcast: lambda-ptr target ~a needs a lambda-ptr or 64-bit source, got ~a"
+          [(or target-lp? target-ptr?)
+           (unless (or vt-lp? vt-ptr? (and vc (check-bnum? vc) (= 64 (check-bnum-width vc))))
+             (errorf "bitcast: pointer target ~a needs a pointer or 64-bit integer source, got ~a"
                      (type->string target) (type->string vt)))]
-          [(type-lambda-ptr? vt)
-           (unless (and tw (= 64 tw))
-             (errorf "bitcast: lambda-ptr source needs a 64-bit target, got ~a"
+          [(or vt-lp? vt-ptr?)
+           (unless (= 64 tw)
+             (errorf "bitcast: pointer source needs a 64-bit target, got ~a"
                      (type->string target)))]
           [else
            (unless (= tw sw)

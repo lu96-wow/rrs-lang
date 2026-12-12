@@ -24,6 +24,11 @@
          (struct-out literal-expr)
          (struct-out field-ref-expr)
          (struct-out index-ref-expr)
+         (struct-out deref-expr)
+         (struct-out addr-of-expr)
+         (struct-out make-expr)
+         (struct-out zero-expr)
+         (struct-out array-of-expr)
          expr-type
          expr-src
          set-expr-type)
@@ -60,7 +65,16 @@
 (struct void-expr (type src) #:transparent)
 (struct literal-expr (type datum src) #:transparent)
 (struct field-ref-expr (type base struct field addr? src) #:transparent)
+;; `struct` = #f 表示 typed place 形式：(field-ref place field)，由 typecheck
+;; 从 base 类型推断 struct；field 是引用处的 field hname。
 (struct index-ref-expr (type base elem-type index addr? src) #:transparent)
+;; `elem-type` = #f 表示 typed place 形式：(index-ref place index)，由 typecheck
+;; 从 base 的 array 类型推断；成功时 elem-type 存 array 类型。
+(struct deref-expr (type base target src) #:transparent) ; target : explicit type | #f
+(struct addr-of-expr (type place src) #:transparent)
+(struct make-expr (type struct fields src) #:transparent) ; fields : (listof (cons hname expr))
+(struct zero-expr (type src) #:transparent)
+(struct array-of-expr (type elem exprs src) #:transparent) ; type : array type
 
 (define (expr-type e)
   (cond
@@ -82,6 +96,11 @@
     [(literal-expr? e) (literal-expr-type e)]
     [(field-ref-expr? e) (field-ref-expr-type e)]
     [(index-ref-expr? e) (index-ref-expr-type e)]
+    [(deref-expr? e) (deref-expr-type e)]
+    [(addr-of-expr? e) (addr-of-expr-type e)]
+    [(make-expr? e) (make-expr-type e)]
+    [(zero-expr? e) (zero-expr-type e)]
+    [(array-of-expr? e) (array-of-expr-type e)]
     [else #f]))
 
 (define (expr-src e)
@@ -104,6 +123,11 @@
     [(literal-expr? e) (literal-expr-src e)]
     [(field-ref-expr? e) (field-ref-expr-src e)]
     [(index-ref-expr? e) (index-ref-expr-src e)]
+    [(deref-expr? e) (deref-expr-src e)]
+    [(addr-of-expr? e) (addr-of-expr-src e)]
+    [(make-expr? e) (make-expr-src e)]
+    [(zero-expr? e) (zero-expr-src e)]
+    [(array-of-expr? e) (array-of-expr-src e)]
     [else #f]))
 
 (define (set-expr-type e t)
@@ -126,5 +150,10 @@
     [(literal-expr? e) (struct-copy literal-expr e [type t])]
     [(field-ref-expr? e) (struct-copy field-ref-expr e [type t])]
     [(index-ref-expr? e) (struct-copy index-ref-expr e [type t])]
+    [(deref-expr? e) (struct-copy deref-expr e [type t])]
+    [(addr-of-expr? e) (struct-copy addr-of-expr e [type t])]
+    [(make-expr? e) (struct-copy make-expr e [type t])]
+    [(zero-expr? e) (struct-copy zero-expr e [type t])]
+    [(array-of-expr? e) (struct-copy array-of-expr e [type t])]
     [else e]))
 

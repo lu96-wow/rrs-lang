@@ -14,6 +14,7 @@
          resolve-value-hname
          resolve-type-hname
          resolve-field-hname
+         resolve-field-hname-id
          asm-vreg-key)
 
 (require racket/list
@@ -60,13 +61,24 @@
        (eq? (cadr hid) (stx-e id))
        (scope-key-subset? (caddr hid) (scope-set-key (stx-scopes id)))))
 
-(define (resolve-field-hname bt id)
+;; Same as field-entry-subset?, but the reference is already a field hname
+;; captured by parse (used by the typed (field-ref place field) form, where the
+;; struct type is not known until typecheck).
+(define (field-entry-hname-subset? f ref)
+  (define hid (field-entry-id f))
+  (define rid (hname-id ref))
+  (and (pair? hid)
+       (pair? rid)
+       (eq? (cadr hid) (cadr rid))
+       (scope-key-subset? (caddr hid) (caddr rid))))
+
+(define (resolve-field-hname* bt subset? display)
   (define fields (or (struct-fields bt) '()))
   (define candidates
-    (filter (lambda (f) (field-entry-subset? f id)) fields))
+    (filter (lambda (f) (subset? f)) fields))
   (cond
     [(null? candidates)
-     (error 'rt-names "no field ~a in ~a" (stx-e id) (type->string bt))]
+     (error 'rt-names "no field ~a in ~a" display (type->string bt))]
     [else
      (define maximal
        (filter
@@ -85,4 +97,14 @@
                 maximal)
         (car (car maximal))]
        [else (error 'rt-names "ambiguous field ~a in ~a"
-                    (stx-e id) (type->string bt))])]))
+                    display (type->string bt))])]))
+
+(define (resolve-field-hname bt id)
+  (resolve-field-hname* bt
+                        (lambda (f) (field-entry-subset? f id))
+                        (stx-e id)))
+
+(define (resolve-field-hname-id bt ref)
+  (resolve-field-hname* bt
+                        (lambda (f) (field-entry-hname-subset? f ref))
+                        (hname-display ref)))

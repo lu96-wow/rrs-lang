@@ -232,6 +232,17 @@
      (struct-copy index-ref-expr e
                   [base (optimize-expr (index-ref-expr-base e))]
                   [index (optimize-expr (index-ref-expr-index e))])]
+    [(deref-expr? e)
+     (struct-copy deref-expr e [base (optimize-expr (deref-expr-base e))])]
+    [(addr-of-expr? e)
+     (struct-copy addr-of-expr e [place (optimize-expr (addr-of-expr-place e))])]
+    [(make-expr? e)
+     (struct-copy make-expr e
+                  [fields (for/list ([entry (in-list (make-expr-fields e))])
+                            (cons (car entry) (optimize-expr (cdr entry))))])]
+    [(zero-expr? e) e]
+    [(array-of-expr? e)
+     (struct-copy array-of-expr e [exprs (map optimize-expr (array-of-expr-exprs e))])]
     [(asm-expr? e) e]
     [else (errorf "cannot optimize expression: ~a" e)]))
 
