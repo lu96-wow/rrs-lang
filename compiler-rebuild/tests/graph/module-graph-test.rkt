@@ -80,6 +80,38 @@
                  (only-in util (value x)) runtime source #f 1)
    (require-edge app util (require util) util runtime source #f 2)))
 
+;; Query helpers: node lookup, edge direction, phase filter, dependency/provider.
+(check-true (module-graph-has-node? g9 'app))
+(check-false (module-graph-has-node? g9 'missing))
+(check-equal? (module-graph-dependencies g9 'app) '(lib util))
+(check-equal? (module-graph-providers g9 'util) '(app))
+(check-equal? (length (module-graph-require-edges/from g9 'app)) 3)
+(check-equal? (length (module-graph-require-edges/to g9 'util)) 2)
+(check-equal? (length (module-graph-require-edges/phase g9 phase-runtime)) 3)
+
+(check-equal? (module-graph-order g9) '(lib util app))
+(check-equal? (module-graph-order g9 #:edge-filter (lambda (e) #f))
+              '(app lib util))
+
+(define cycle-g
+  (let* ([g (module-graph-add-node
+             (module-graph-add-node empty-module-graph 'a 'rt)
+             'b 'rt)]
+         [e1 (datum->syntax #f '(require b))]
+         [e2 (datum->syntax #f '(require a))]
+         [g (module-graph-add-require-edge
+             g 'a 'b e1 (parse-require-spec 'b) phase-runtime 'source #f 0)]
+         [g (module-graph-add-require-edge
+             g 'b 'a e2 (parse-require-spec 'a) phase-runtime 'source #f 1)])
+    g))
+(check-exn exn:fail? (lambda () (module-graph-order cycle-g)))
+
+(define mg9 (module-graph->macro-graph g9))
+(check-equal? (macro-graph-dependencies mg9 'app) '(lib util))
+(check-equal? (macro-graph-providers mg9 'util) '(app))
+(check-equal? (length (macro-graph-edges/from mg9 'app)) 2)
+(check-equal? (length (macro-graph-edges/phase mg9 phase-runtime)) 2)
+
 ;; provide is node data, not an edge.
 (check-equal?
  (module-node->datum (module-graph-node g9 'app))

@@ -17,14 +17,22 @@
  module-graph-add-require-edge
  module-graph-node
  module-graph-nodes
+ module-graph-has-node?
  module-graph-require-edges
+ module-graph-require-edges/from
+ module-graph-require-edges/to
+ module-graph-require-edges/phase
+ module-graph-dependencies
+ module-graph-providers
+ module-graph-order
  module-graph->datum
  module-node->datum
  require-edge->datum)
 
 (require racket/list
          "syntax.rkt"
-         "module-spec.rkt")
+         "module-spec.rkt"
+         "phase.rkt")
 
 (struct module-node
   (path lang require-forms provide-forms)
@@ -52,6 +60,43 @@
 
 (define (module-graph-node g path)
   (hash-ref (module-graph-nodes g) path #f))
+
+(define (module-graph-has-node? g path)
+  (hash-has-key? (module-graph-nodes g) path))
+
+(define (edge-phase-matches? e phase)
+  (or (not phase) (phase=? (require-edge-phase e) phase)))
+
+(define (module-graph-require-edges/from g path)
+  (for/list ([e (in-list (module-graph-require-edges g))]
+             #:when (equal? (require-edge-from e) path))
+    e))
+
+(define (module-graph-require-edges/to g path)
+  (for/list ([e (in-list (module-graph-require-edges g))]
+             #:when (equal? (require-edge-to e) path))
+    e))
+
+(define (module-graph-require-edges/phase g phase)
+  (for/list ([e (in-list (module-graph-require-edges g))]
+             #:when (edge-phase-matches? e phase))
+    e))
+
+;; Outgoing dependency paths from `path`.
+(define (module-graph-dependencies g path [phase #f])
+  (remove-duplicates
+   (for/list ([e (in-list (module-graph-require-edges g))]
+              #:when (and (equal? (require-edge-from e) path)
+                          (edge-phase-matches? e phase)))
+     (require-edge-to e))))
+
+;; Incoming provider paths for `path`.
+(define (module-graph-providers g path [phase #f])
+  (remove-duplicates
+   (for/list ([e (in-list (module-graph-require-edges g))]
+              #:when (and (equal? (require-edge-to e) path)
+                          (edge-phase-matches? e phase)))
+     (require-edge-from e))))
 
 (define (module-graph-add-node g path lang)
   (cond
@@ -95,6 +140,53 @@
        (module-graph-source-order g)
        (module-graph-nodes g)
        (append (module-graph-require-edges g) (list e)))))
+
+;; ---------------------------------------------------------------------------
+;; deterministic dependency order
+
+;; `module-graph-order` returns module paths with providers before dependents.
+;; `source-order` provides the node set and deterministic tie-breaking.
+;; `edge-filter` lets a consumer project its own value/type/label relevance
+;; without changing the shared graph.
+(define (module-graph-order g
+                           [source-order (module-graph-source-order g)]
+                           #:edge-filter [edge-filter (lambda (e) #t)])
+  (define nodes (remove-duplicates source-order))
+  (define (known? path) (member path nodes))
+  (define edges
+    (for/list ([e (in-list (module-graph-require-edges g))]
+               #:when (let ([from (require-edge-from e)]
+                            [to (require-edge-to e)])
+                        (and (edge-filter e)
+                             (known? from)
+                             (known? to)
+                             (not (equal? from to)))))
+      e))
+  (define pending (make-hash))
+  (define dependents (make-hash))
+  (for ([n (in-list nodes)])
+    (hash-set! pending n 0)
+    (hash-set! dependents n '()))
+  (for ([e (in-list edges)])
+    (define from (require-edge-from e))
+    (define to (require-edge-to e))
+    (hash-set! pending from (add1 (hash-ref pending from 0)))
+    (hash-set! dependents to (cons from (hash-ref dependents to '()))))
+  (let loop ([remaining nodes] [result '()])
+    (define ready
+      (for/list ([n (in-list remaining)]
+                 #:when (zero? (hash-ref pending n 0)))
+        n))
+    (cond
+      [(null? ready)
+       (if (null? remaining)
+           (reverse result)
+           (error 'module-graph "module dependency cycle: ~a" remaining))]
+      [else
+       (define n (car ready))
+       (for ([from (in-list (hash-ref dependents n '()))])
+         (hash-set! pending from (sub1 (hash-ref pending from 0))))
+       (loop (remove n remaining) (cons n result))])))
 
 ;; ---------------------------------------------------------------------------
 ;; datum views

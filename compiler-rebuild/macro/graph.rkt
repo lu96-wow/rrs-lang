@@ -6,6 +6,11 @@
          (struct-out macro-edge)
          empty-macro-graph
          macro-graph-add-edge
+         macro-graph-edges/from
+         macro-graph-edges/to
+         macro-graph-edges/phase
+         macro-graph-dependencies
+         macro-graph-providers
          macro-graph->datum
          macro-edge->datum
          macro-graph-order)
@@ -29,6 +34,37 @@
       g
       (macro-graph (append (macro-graph-edges g)
                            (list (macro-edge from to phase form-index))))))
+
+(define (macro-graph-edges/from g path)
+  (for/list ([e (in-list (macro-graph-edges g))]
+             #:when (equal? (macro-edge-from e) path))
+    e))
+
+(define (macro-graph-edges/to g path)
+  (for/list ([e (in-list (macro-graph-edges g))]
+             #:when (equal? (macro-edge-to e) path))
+    e))
+
+(define (macro-graph-edges/phase g phase)
+  (for/list ([e (in-list (macro-graph-edges g))]
+             #:when (phase=? (macro-edge-phase e) phase))
+    e))
+
+(define (macro-graph-dependencies g path [phase #f])
+  (remove-duplicates
+   (for/list ([e (in-list (macro-graph-edges g))]
+              #:when (and (equal? (macro-edge-from e) path)
+                          (or (not phase)
+                              (phase=? (macro-edge-phase e) phase))))
+     (macro-edge-to e))))
+
+(define (macro-graph-providers g path [phase #f])
+  (remove-duplicates
+   (for/list ([e (in-list (macro-graph-edges g))]
+              #:when (and (equal? (macro-edge-to e) path)
+                          (or (not phase)
+                              (phase=? (macro-edge-phase e) phase))))
+     (macro-edge-from e))))
 
 (define (macro-edge->datum e)
   (list 'macro-edge

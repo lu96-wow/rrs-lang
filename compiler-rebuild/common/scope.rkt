@@ -310,6 +310,7 @@
        [(and (pair? payload) (hname? (car payload))) (car payload)]
        [else (hname 'macro (make-key 'transformer) 'transformer)])]
     [(type) (hname 'type payload #f)]
+    [(label) (hname 'label payload #f)]
     [else (hname 'value payload #f)]))
 
 (define (make-binding kind payload [hname #f])
@@ -331,8 +332,8 @@
 ;; add-binding! : scope-set x space x symbol x binding [phase] [replace?]
 (define (add-binding! scopes space sym b [phase phase-runtime] [replace? #f])
   (unless (scope-set? scopes) (raise-argument-error 'add-binding! "scope-set?" scopes))
-  (unless (memq space '(value type macro))
-    (raise-argument-error 'add-binding! "(or/c 'value 'type 'macro)" space))
+  (unless (memq space '(value type macro label))
+    (raise-argument-error 'add-binding! "(or/c 'value 'type 'macro 'label)" space))
   (unless (symbol? sym) (raise-argument-error 'add-binding! "symbol?" sym))
   (unless (binding? b) (raise-argument-error 'add-binding! "binding?" b))
   (define max-sc (scope-set-max scopes))
@@ -356,8 +357,8 @@
 (define (resolve id phase space initial-lookup)
   (unless (identifier? id)
     (raise-argument-error 'resolve "identifier?" id))
-  (unless (memq space '(value type macro))
-    (raise-argument-error 'resolve "(or/c 'value 'type 'macro)" space))
+  (unless (memq space '(value type macro label))
+    (raise-argument-error 'resolve "(or/c 'value 'type 'macro 'label)" space))
   (define id-scopes (stx-scopes id))
   (define id-ids (scope-set-ids id-scopes))
   (define sym (stx-e id))
@@ -413,7 +414,7 @@
     r)
   (cond
     [(eq? space 'all)
-     (define spaces '(value type macro))
+     (define spaces '(value type macro label))
      (define abs (map (lambda (sp) (lookup a sp)) spaces))
      (define bbs (map (lambda (sp) (lookup b sp)) spaces))
      (define any-a? (ormap binding? abs))
@@ -426,7 +427,7 @@
           (or (and (not (binding? ba)) (not (binding? bb)))
               (and (binding? ba) (binding? bb)
                    (binding-identity=? ba bb))))])]
-    [(memq space '(value type macro))
+    [(memq space '(value type macro label))
      (define ba (lookup a space))
      (define bb (lookup b space))
      (cond
@@ -434,7 +435,7 @@
        [(and (not ba) (not bb)) (eq? (stx-e a) (stx-e b))]
        [else #f])]
     [else
-     (raise-argument-error 'free-identifier=? "(or/c 'value 'type 'macro 'all)" space)]))
+     (raise-argument-error 'free-identifier=? "(or/c 'value 'type 'macro 'label 'all)" space)]))
 
 (define (bound-identifier=? a b [phase phase-runtime])
   (and (identifier? a)

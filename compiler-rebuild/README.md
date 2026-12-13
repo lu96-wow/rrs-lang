@@ -162,6 +162,22 @@ phase-language value 导入后进入 importer 的 phase frame，并通过 `phase
 图不删除、不改写。语言核心以后从同一张 `module-graph` 投影自己的
 value/type/label 子图。
 
+共享查询包括：
+
+```scheme
+(module-graph-node g path)
+(module-graph-has-node? g path)
+(module-graph-dependencies g path [phase])
+(module-graph-providers g path [phase])
+(module-graph-require-edges/from g path)
+(module-graph-require-edges/to g path)
+(module-graph-require-edges/phase g phase)
+(module-graph-order g [source-order] #:edge-filter filter)
+```
+
+`module-graph-order` 是通用拓扑排序：provider 在前，`source-order` 用于
+稳定 tie-break，`edge-filter` 由 value/type/label consumer 自己提供。
+
 ## 设计不变量
 
 1. 宏前端输出不含 value/type/label 的 binding identity。

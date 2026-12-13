@@ -82,6 +82,15 @@
 (check-equal? (resolve-value-hname phase-id)
               (binding-hname (resolve phase-id phase-runtime 'value #f)))
 
+(define k-label (make-key 'l))
+(void (add-binding! phase-scopes 'label 'l
+                    (make-binding 'label k-label)
+                    phase-runtime))
+(define label-id (stx 'l phase-scopes #f (hash)))
+(check-equal? (binding-payload (resolve label-id phase-runtime 'label #f))
+              k-label)
+(check-true (free-identifier=? label-id label-id phase-runtime 'label))
+
 ;; ---------------------------------------------------------------------------
 ;; macro-introduced binding hygiene
 
