@@ -13,7 +13,6 @@
          program-order)
 
 (require racket/list
-         racket/match
          "../common/api.rkt"
          "binding.rkt"
          "interface.rkt"

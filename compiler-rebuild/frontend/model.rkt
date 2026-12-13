@@ -39,7 +39,6 @@
  prelude-origin)
 
 (require racket/list
-         racket/match
          "../common/api.rkt")
 
 ;; origin: where a namespace entry came from.

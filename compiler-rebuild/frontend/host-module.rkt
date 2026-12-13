@@ -12,7 +12,6 @@
          make-host-module)
 
 (require racket/list
-         racket/match
          "../common/api.rkt"
          "model.rkt"
          "interface.rkt"

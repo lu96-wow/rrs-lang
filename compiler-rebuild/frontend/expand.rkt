@@ -69,15 +69,6 @@
     [(transformer-binding? mb) mb]
     [else (resolve-binding id ctx 'value)]))
 
-(define (transformer-binding? b)
-  (and (binding? b) (eq? (binding-kind b) 'transformer)))
-
-(define (variable-binding? b)
-  (and (binding? b) (eq? (binding-kind b) 'variable)))
-
-(define (core-form-binding? b)
-  (and (binding? b) (eq? (binding-kind b) 'core-form)))
-
 (define (transformer-procedure t)
   (if (and (pair? t) (procedure? (cdr t))) (cdr t) t))
 
@@ -365,7 +356,7 @@
     (unless (require-result? result)
       (raise-syntax-error 'require "require handler must return a require-result" req-form))
 
-    ;; An replace require may have removed conflicting local definitions.
+    ;; A replace require may have removed conflicting local definitions.
     ;; Keep module data/export resolution in sync with the returned effective
     ;; definitions before installing the imports.
     (define effective-defs (require-result-effective-defs result))
@@ -695,7 +686,6 @@
 
   (define (force-prepared-phase1!)
     (for ([item (in-list prepared-phase1-items)])
-      (define id (car item))
       (define rhs (cadr item))
       (define hn (caddr item))
       (define rhs* (expand-phase1 rhs phase1-mectx))

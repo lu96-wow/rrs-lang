@@ -345,12 +345,12 @@ pass 只返回 `(listof diagnostic)`，不调 `raise`。边界处：
   提供 `cond`（port 自 `compiler/lang/rt/prelude.rkt`，含 `else` / test-only /
   `=>`）。`#%...` literal 形式不进 rt-syntax：它们由核心求值器求值成 atom。
 
-已在 v1 简化：
+当前实现状态：
 
 - 模块环境 pass：所有定义先安装 binding，再展开 body；宏支持前向引用；
 - 所有 `begin-for-syntax` 合成一个 module-wide phase-1 body；
 - `#:language-preludes` 已删除。语言内置宏就是普通模块；reader 负责注入
-  `require`，expander 只有一个隐式入口也没有。
+  `require`，expander 不再有隐式入口。
 
 ## 本 slice 定下的语义
 
