@@ -17,18 +17,18 @@
          "../../macro/interface.rkt"
          "../../common/diagnostic.rkt")
 
-(define (mh path name)
-  (make-module-hname 'macro path 0 name name))
+(define (mh path name [phase phase-runtime])
+  (make-module-hname 'macro path phase name name))
 
 (define lib-exports
-  (list (macro-export 'm 'transformer (mh 'lib 'm) 0 'defined)
-        (macro-export 'q 'transformer (mh 'lib 'q) 0 'defined)
-        (macro-export 'p 'phase1-value (mh 'lib 'p) 1 'defined)))
+  (list (macro-export 'm 'transformer (mh 'lib 'm) phase-runtime 'defined)
+        (macro-export 'q 'transformer (mh 'lib 'q) phase-runtime 'defined)
+        (macro-export 'p 'phase1-value (mh 'lib 'p phase-syntax) phase-syntax 'defined)))
 
 (define lib-iface
   (assemble-macro-interface 'lib 'rt lib-exports '()))
 
-(define (imports-of spec [phase 0])
+(define (imports-of spec [phase phase-runtime])
   (macro-require-projection (parse-require-spec spec)
                             (macro-interface-exports lib-iface)
                             phase 'lib))
@@ -44,18 +44,18 @@
 (define scope-ids '(1 2))
 
 (define defs
-  (list (macro-binding 'transformer 0 (mh 'app 'm) 'm scope-ids 1 'source #f)
-        (macro-binding 'phase1-value 1 (mh 'app 'p) 'p scope-ids 2 'source #f)))
+  (list (macro-binding 'transformer phase-runtime (mh 'app 'm) 'm scope-ids 1 'source #f)
+        (macro-binding 'phase1-value phase-syntax (mh 'app 'p phase-syntax) 'p scope-ids 2 'source #f)))
 
 (define imports
-  (list (macro-binding 'transformer 0 (mh 'lib 'q) 'q scope-ids 3 'imported 'lib)))
+  (list (macro-binding 'transformer phase-runtime (mh 'lib 'q) 'q scope-ids 3 'imported 'lib)))
 
 ;; ---------------------------------------------------------------------------
 ;; require projection
 
 (check-equal?
  (call-with-values (lambda () (imports-of '(only-in lib m))) list)
- (list (list (macro-import 'm 'transformer (mh 'lib 'm) 0 'lib))
+ (list (list (macro-import 'm 'transformer (mh 'lib 'm) phase-runtime 'lib))
        '()))
 
 ;; a bare non-macro name is absent, not an error
@@ -78,28 +78,36 @@
 (check-equal?
  (map macro-import->datum
       (car (call-with-values (lambda () (imports-of '(rename-in lib [m mm]))) list)))
- '((macro-import mm transformer (module-ref lib 0 m) 0 lib)))
+ '((macro-import mm transformer (module-ref lib runtime m) runtime lib)))
 
 (check-equal?
  (map macro-import->datum
       (car (call-with-values (lambda () (imports-of '(prefix-in p: (only-in lib m)))) list)))
- '((macro-import p:m transformer (module-ref lib 0 m) 0 lib)))
+ '((macro-import p:m transformer (module-ref lib runtime m) runtime lib)))
 
 ;; phase 1 macro exists; at phase 0 a bare name is simply absent
 (check-equal?
- (call-with-values (lambda () (imports-of '(only-in lib p) 0)) list)
+ (call-with-values (lambda () (imports-of '(only-in lib p) phase-runtime)) list)
  (list '() '()))
 
 (check-equal?
  (map macro-import->datum
-      (car (call-with-values (lambda () (imports-of '(only-in lib p) 1)) list)))
- '((macro-import p phase1-value (module-ref lib 0 p) 1 lib)))
+      (car (call-with-values (lambda () (imports-of '(only-in lib p) phase-syntax)) list)))
+ '((macro-import p phase1-value (module-ref lib syntax p) syntax lib)))
 
 ;; explicit selector at the wrong phase is an error
 (check-equal?
  (map diagnostic-msg
-      (cadr (call-with-values (lambda () (imports-of '(only-in lib (macro p)) 0)) list)))
- '("phase mismatch for macro p: expected 0, got 1"))
+      (cadr (call-with-values (lambda () (imports-of '(only-in lib (macro p)) phase-runtime)) list)))
+ '("phase mismatch for macro p: expected runtime, got syntax"))
+
+;; (for-syntax ...) raises the projection phase of its spec.
+(check-equal?
+ (map macro-import->datum
+      (car (call-with-values
+            (lambda () (imports-of '(for-syntax (only-in lib p)) phase-runtime))
+            list)))
+ '((macro-import p phase1-value (module-ref lib syntax p) syntax lib)))
 
 ;; ---------------------------------------------------------------------------
 ;; provide projection
@@ -108,62 +116,70 @@
  (map macro-export->datum
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide m p missing)))
-                       0 defs imports))
- '((macro-export m transformer (module-ref app 0 m) 0 defined)))
+                       phase-runtime defs imports))
+ '((macro-export m transformer (module-ref app runtime m) runtime defined)))
 
 (check-equal?
  (map macro-export->datum
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide m p missing)))
-                       1 defs imports))
- '((macro-export p phase1-value (module-ref app 0 p) 1 defined)))
+                       phase-syntax defs imports))
+ '((macro-export p phase1-value (module-ref app syntax p) syntax defined)))
+
+;; A for-syntax provide spec raises the export phase.
+(check-equal?
+ (map macro-export->datum
+      (provide-exports (parse-provide-form
+                        (datum->syntax #f '(provide (for-syntax p))))
+                       phase-runtime defs imports))
+ '((macro-export p phase1-value (module-ref app syntax p) syntax defined)))
 
 (check-equal?
  (map diagnostic-msg
       (provide-diags (parse-provide-form
                          (datum->syntax #f '(provide (macro missing))))
-                        0 defs imports))
+                        phase-runtime defs imports))
  '("undefined macro export: missing"))
 
 (check-equal?
  (provide-exports (parse-provide-form
                    (datum->syntax #f '(provide (value v))))
-                  0 defs imports)
+                  phase-runtime defs imports)
  '())
 
 (check-equal?
  (map macro-export->datum
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide (all-defined-out))))
-                       0 defs imports))
- '((macro-export m transformer (module-ref app 0 m) 0 defined)))
+                       phase-runtime defs imports))
+ '((macro-export m transformer (module-ref app runtime m) runtime defined)))
 
 (check-equal?
  (map macro-export->datum
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide (all-from-out lib))))
-                       0 defs imports))
- '((macro-export q transformer (module-ref lib 0 q) 0 imported)))
+                       phase-runtime defs imports))
+ '((macro-export q transformer (module-ref lib runtime q) runtime imported)))
 
 (check-equal?
  (map macro-export->datum
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide (rename-out [m mm]))))
-                       0 defs imports))
- '((macro-export mm transformer (module-ref app 0 m) 0 defined)))
+                       phase-runtime defs imports))
+ '((macro-export mm transformer (module-ref app runtime m) runtime defined)))
 
 (check-equal?
  (map macro-export->datum
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide (prefix-out p: m))))
-                       0 defs imports))
- '((macro-export p:m transformer (module-ref app 0 m) 0 defined)))
+                       phase-runtime defs imports))
+ '((macro-export p:m transformer (module-ref app runtime m) runtime defined)))
 
 (check-equal?
  (map macro-export->datum
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide (except-out (all-defined-out) m))))
-                       0 defs imports))
+                       phase-runtime defs imports))
  '())
 
 ;; Excluding a non-macro space does not remove a macro with the same name.
@@ -173,8 +189,8 @@
                         (datum->syntax #f '(provide (except-out
                                                      (all-defined-out)
                                                      (value m)))))
-                       0 defs imports))
- '((macro-export m transformer (module-ref app 0 m) 0 defined)))
+                       phase-runtime defs imports))
+ '((macro-export m transformer (module-ref app runtime m) runtime defined)))
 
 ;; ---------------------------------------------------------------------------
 ;; data shapes are printable and macro-only
@@ -183,15 +199,15 @@
  (macro-protocol->datum
   (macro-protocol
    (list (macro-require (datum->syntax #f '(require (only-in lib m)))
-                        '(lib) 0 'source #f
-                        (list (macro-import 'm 'transformer (mh 'lib 'm) 0 'lib))))
-   (list (macro-provide (datum->syntax #f '(provide m)) 0 'source #f
-                        (list (macro-export 'm 'transformer (mh 'app 'm) 0 'defined))))))
+                        '(lib) 'source #f
+                        (list (macro-import 'm 'transformer (mh 'lib 'm) phase-runtime 'lib))))
+   (list (macro-provide (datum->syntax #f '(provide m)) 'source #f
+                        (list (macro-export 'm 'transformer (mh 'app 'm) phase-runtime 'defined))))))
  '(macro-protocol
-   ((macro-require (require (only-in lib m)) (lib) 0 source #f
-                   ((macro-import m transformer (module-ref lib 0 m) 0 lib))))
-   ((macro-provide (provide m) 0 source #f
-                   ((macro-export m transformer (module-ref app 0 m) 0 defined))))))
+   ((macro-require (require (only-in lib m)) (lib) source #f
+                   ((macro-import m transformer (module-ref lib runtime m) runtime lib))))
+   ((macro-provide (provide m) source #f
+                   ((macro-export m transformer (module-ref app runtime m) runtime defined))))))
 
 
 
@@ -202,16 +218,16 @@
 (define mid (stx 'm mbase #f (hash)))
 (define-values (mdefs mtable)
   (assign-macro-identities
-   (list (macro-def-req 'transformer 0 mid 1 'source))
+   (list (macro-def-req 'transformer phase-runtime mid 1 'source))
    'app (scope-set-ids mbase)))
 
 (check-equal? (map macro-binding->datum mdefs)
-              `((macro-binding transformer 0 (module-ref app 0 m) m
+              `((macro-binding transformer runtime (module-ref app runtime m) m
                               ,(scope-set-ids mbase) 1 source #f)))
 
 (define mreq
   (parse-macro-require-form
-   (datum->syntax #f '(require (only-in lib m))) 0 'source #f 2))
+   (datum->syntax #f '(require (only-in lib m))) phase-runtime 'source #f 2))
 
 (check-equal?
  (let-values ([(result diags)
@@ -221,21 +237,21 @@
          (map macro-binding->datum (macro-require-result-bindings result))
          (map macro-binding->datum (macro-require-result-effective-defs result))
          diags))
- (list '((macro-import m transformer (module-ref lib 0 m) 0 lib))
-       `((macro-binding transformer 0 (module-ref lib 0 m) m
+ (list '((macro-import m transformer (module-ref lib runtime m) runtime lib))
+       `((macro-binding transformer runtime (module-ref lib runtime m) m
                         ,(scope-set-ids mbase) 2 imported lib))
        '()
        '()))
 
 (define mprovide
   (parse-macro-provide-form
-   (datum->syntax #f '(provide m p missing)) 0 'source #f 3))
+   (datum->syntax #f '(provide m p missing)) phase-runtime 'source #f 3))
 
 (check-equal?
  (let-values ([(exports diags)
                (resolve-macro-provides (list mprovide) mdefs imports)])
    (list (map macro-export->datum exports) diags))
- (list '((macro-export m transformer (module-ref app 0 m) 0 defined))
+ (list '((macro-export m transformer (module-ref app runtime m) runtime defined))
        '()))
 
 (check-equal?
@@ -243,7 +259,7 @@
                (resolve-macro-provides
                 (list (parse-macro-provide-form
                        (datum->syntax #f '(provide (macro missing)))
-                       0 'source #f 4))
+                       phase-runtime 'source #f 4))
                 mdefs imports)])
    (map diagnostic-msg diags))
  '("undefined macro export: missing"))

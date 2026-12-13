@@ -55,6 +55,7 @@
   (kind phase hname name scope-ids form-index origin)
   #:transparent)
 ;; kind : transformer | phase1-value
+;; phase : named phase symbol
 
 (struct macro-binding
   (kind phase hname name scope-ids form-index origin source-path)
@@ -71,14 +72,14 @@
 ;; provides : (listof macro-provide)
 
 (struct macro-require
-  (form paths phase origin replace? imports)
+  (form paths origin replace? imports)
   #:transparent)
-;; imports : (listof macro-import)
+;; imports : (listof macro-import); each import carries its own phase
 
 (struct macro-provide
-  (form phase origin replace? exports)
+  (form origin replace? exports)
   #:transparent)
-;; exports : (listof macro-export)
+;; exports : (listof macro-export); each export carries its own phase
 
 (struct macro-interface (path lang exports imports) #:transparent)
 
@@ -126,7 +127,6 @@
   (list 'macro-require
         (stx->datum (macro-require-form r))
         (macro-require-paths r)
-        (macro-require-phase r)
         (macro-require-origin r)
         (macro-require-replace? r)
         (map macro-import->datum (macro-require-imports r))))
@@ -134,7 +134,6 @@
 (define (macro-provide->datum p)
   (list 'macro-provide
         (stx->datum (macro-provide-form p))
-        (macro-provide-phase p)
         (macro-provide-origin p)
         (macro-provide-replace? p)
         (map macro-export->datum (macro-provide-exports p))))

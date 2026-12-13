@@ -60,7 +60,7 @@
 ;; imports
 
 (define (same-name-phase? a-name a-phase b-name b-phase)
-  (and (eq? a-name b-name) (= a-phase b-phase)))
+  (and (eq? a-name b-name) (phase=? a-phase b-phase)))
 
 (define (add-import bindings defs diags be replace?)
   (define local (macro-binding-name be))
@@ -109,19 +109,24 @@
 ;;   reqs x interface-db x defs x importer-scope-ids
 ;;   -> (values macro-require-result)
 (define (resolve-macro-imports reqs ifaces defs importer-scope-ids)
+  (define (request-spec-items r)
+    (append*
+     (for/list ([spec (in-list (macro-require-request-specs r))])
+       (require-spec-items spec (macro-require-request-phase r)))))
+
   (define (project-for-path r path iface)
     (define exports (macro-interface-exports iface))
     (for/fold ([imports '()] [diags '()])
-              ([spec (in-list (macro-require-request-specs r))])
+              ([item (in-list (request-spec-items r))])
+      (define spec (cdr item))
+      (define phase (car item))
       (define spec-paths (require-spec-paths spec))
       (define relevant?
         (or (null? spec-paths) (ormap (lambda (p) (equal? p path)) spec-paths)))
       (cond
         [relevant?
          (define-values (is ds)
-           (macro-require-projection spec exports
-                                     (macro-require-request-phase r)
-                                     path))
+           (macro-require-projection spec exports phase path))
          (values (append imports is) (append diags ds))]
         [else (values imports diags)])))
 

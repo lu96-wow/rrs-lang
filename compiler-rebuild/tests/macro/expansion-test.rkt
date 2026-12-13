@@ -56,11 +56,31 @@
 
 (define user-id (stx 'a outer-ss #f (hash)))
 (define inner-id (stx 'a inner-ss #f (hash)))
-(check-equal? (binding-payload (resolve user-id 0 'value #f)) k-outer)
-(check-equal? (binding-payload (resolve inner-id 0 'value #f)) k-inner)
+(check-equal? (binding-payload (resolve user-id phase-runtime 'value #f)) k-outer)
+(check-equal? (binding-payload (resolve inner-id phase-runtime 'value #f)) k-inner)
 (check-true (free-identifier=? user-id user-id))
 (check-false (free-identifier=? user-id inner-id))
 (check-false (bound-identifier=? user-id inner-id))
+
+;; ---------------------------------------------------------------------------
+;; phase-indexed bindings
+
+(define phase-scopes (scope-set-add empty-scope-set (new-scope 'local)))
+(define k-runtime (make-key 'p))
+(define k-syntax (make-key 'p))
+(void (add-binding! phase-scopes 'value 'p
+                    (make-binding 'variable k-runtime)
+                    phase-runtime))
+(void (add-binding! phase-scopes 'value 'p
+                    (make-binding 'variable k-syntax)
+                    phase-syntax))
+(define phase-id (stx 'p phase-scopes #f (hash)))
+(check-equal? (binding-payload (resolve phase-id phase-runtime 'value #f))
+              k-runtime)
+(check-equal? (binding-payload (resolve phase-id phase-syntax 'value #f))
+              k-syntax)
+(check-equal? (resolve-value-hname phase-id)
+              (binding-hname (resolve phase-id phase-runtime 'value #f)))
 
 ;; ---------------------------------------------------------------------------
 ;; macro-introduced binding hygiene
@@ -77,10 +97,10 @@
               (make-binding 'variable k-macro (hname 'value k-macro 'a))))
 (define user-ref (stx 'a user-scopes #f (hash)))
 (define macro-ref (stx 'a macro-scopes #f (hash)))
-(check-equal? (binding-payload (resolve user-ref 0 'value #f)) k-user)
-(check-equal? (binding-payload (resolve macro-ref 0 'value #f)) k-macro)
-(check-false (hname=? (binding-hname (resolve user-ref 0 'value #f))
-                      (binding-hname (resolve macro-ref 0 'value #f))))
+(check-equal? (binding-payload (resolve user-ref phase-runtime 'value #f)) k-user)
+(check-equal? (binding-payload (resolve macro-ref phase-runtime 'value #f)) k-macro)
+(check-false (hname=? (binding-hname (resolve user-ref phase-runtime 'value #f))
+                      (binding-hname (resolve macro-ref phase-runtime 'value #f))))
 
 ;; Macro-introduced identifiers carry a distinct introduction scope even when
 ;; a language binder later adds the same local scope to both.
@@ -459,7 +479,7 @@
 (check-equal? (hname->datum
                (macro-export-hname
                 (module-export (program-module pe17b 'mid) 'inc)))
-              '(module-ref lib 0 inc))
+              '(module-ref lib runtime inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17b 'app)))
               '((define-var (s64 x) (+ 1 1))))
 
@@ -484,11 +504,11 @@
 (check-equal? (hname->datum
                (macro-export-hname
                 (module-export (program-module pe17c 'mid) 'add)))
-              '(module-ref lib 0 inc))
+              '(module-ref lib runtime inc))
 (check-equal? (hname->datum
                (macro-export-hname
                 (module-export (program-module pe17c 'mid) 'p:l:minus)))
-              '(module-ref lib 0 dec))
+              '(module-ref lib runtime dec))
 (check-equal? (map stx->datum (module-syntax (program-module pe17c 'app)))
               '((define-var (s64 a) (+ 1 1))
                 (define-var (s64 b) (- 2 1))))
@@ -596,10 +616,10 @@
 (check-equal?
  (map (lambda (be) (hname->datum (macro-binding-hname be)))
       (module-import-bindings m17e2))
- '((module-ref lib2 0 inc)))
+ '((module-ref lib2 runtime inc)))
 (check-equal? (hname->datum
                (macro-export-hname (module-export m17e2 'inc)))
-              '(module-ref lib2 0 inc))
+              '(module-ref lib2 runtime inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17e2 'app)))
               '((define-var (s64 x) 2)))
 
@@ -621,7 +641,7 @@
 (check-equal?
  (map (lambda (be) (hname->datum (macro-binding-hname be)))
       (module-import-bindings m17e3))
- '((module-ref lib 0 inc)))
+ '((module-ref lib runtime inc)))
 (check-equal? (map stx->datum (module-syntax (program-module pe17e3 'app)))
               '((define-var (s64 x) (+ 1 1))))
 
@@ -645,7 +665,7 @@
               '())
 (check-equal? (hname->datum
                (macro-export-hname (module-export m17f 'inc)))
-              '(module-ref m 0 inc))
+              '(module-ref m runtime inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17f 'app)))
               '((define-var (s64 x) 999)))
 
@@ -942,10 +962,10 @@
                      (list (macro-def-kind d) (macro-def-phase d)
                            (macro-def-name d)))
                    (module-definitions m32))
-              '((transformer 0 a) (phase1-value 1 n)))
+              '((transformer runtime a) (phase1-value syntax n)))
 (check-equal? (map (lambda (be) (hname->datum (macro-binding-hname be)))
                    (module-bindings m32))
-              '((module-ref m 0 a) (module-ref m 1 n)))
+              '((module-ref m runtime a) (module-ref m syntax n)))
 ;; Transformer values are explicit program data, keyed by the same hname.
 (check-true
  (procedure?
@@ -965,10 +985,156 @@
 (define app33 (program-module pe33 'app))
 (check-equal? (map (lambda (be) (hname->datum (macro-binding-hname be)))
                    (module-import-bindings app33))
-              '((module-ref lib 0 inc)))
+              '((module-ref lib runtime inc)))
 (check-equal? (hname->datum
                (macro-export-hname (module-export app33 'inc)))
-              '(module-ref lib 0 inc))
+              '(module-ref lib runtime inc))
+
+;; `(provide (for-phase syntax ...))` exports syntax-phase values and
+;; `(require (for-phase syntax ...))` installs them into the importer's
+;; phase-1 frame.  `for-syntax` is the same thing as sugar.
+(define pe-phase1-import
+  (expand-src
+   "(module lib rt
+      (begin-for-syntax
+        (define n 10)
+        (define (add a b) (+ a b)))
+      (provide (for-phase syntax n add)))
+    (module app rt
+      (require (for-phase syntax lib))
+      (begin-for-syntax (define m (add n 1)))
+      (define-syntax get (lambda (stx) (datum->syntax stx m)))
+      (define-var (s64 x) (get))
+      (provide x))"))
+(define app-phase1 (program-module pe-phase1-import 'app))
+(check-equal? (map stx->datum (module-syntax app-phase1))
+              '((define-var (s64 x) 11)))
+(check-equal?
+ (map (lambda (b)
+        (list (macro-binding-name b)
+              (macro-binding-kind b)
+              (macro-binding-phase b)
+              (hname->datum (macro-binding-hname b))))
+      (module-import-bindings app-phase1))
+ '((n phase1-value syntax (module-ref lib syntax n))
+   (add phase1-value syntax (module-ref lib syntax add))))
+(check-equal?
+ (map macro-import-phase
+      (macro-require-imports
+       (car (macro-protocol-requires (macro-module-protocol app-phase1)))))
+ '(syntax syntax))
+(check-equal?
+ (map macro-export-phase
+      (macro-provide-exports
+       (car (macro-protocol-provides
+             (macro-module-protocol (program-module pe-phase1-import 'lib))))))
+ '(syntax syntax))
+
+;; Nested for-phase is explicit: the outer target is for plain siblings, the
+;; inner target is for its own subtree.  It is not a phase shift.
+(define pe-phase-nested
+  (expand-src
+   "(module lib1 rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide (for-phase runtime inc)))
+    (module lib2 rt
+      (begin-for-syntax (define n 10))
+      (provide (for-phase syntax n)))
+    (module app rt
+      (require (for-phase runtime lib1 (for-phase syntax lib2)))
+      (begin-for-syntax (define m n))
+      (define-var (s64 x) (inc 1))
+      (define-syntax get (lambda (stx) (datum->syntax stx m)))
+      (define-var (s64 y) (get))
+      (provide x y))"))
+(define app-phase-nested (program-module pe-phase-nested 'app))
+(check-equal? (map stx->datum (module-syntax app-phase-nested))
+              '((define-var (s64 x) (+ 1 1))
+                (define-var (s64 y) 10)))
+(check-equal?
+ (map (lambda (i) (list (macro-import-name i) (macro-import-phase i)))
+      (macro-require-imports
+       (car (macro-protocol-requires (macro-module-protocol app-phase-nested)))))
+ '((inc runtime) (n syntax)))
+
+;; for-phase can also name the runtime phase explicitly.
+(define pe-phase-runtime
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide (for-phase runtime inc)))
+    (module app rt
+      (require (for-phase runtime lib))
+      (define-var (s64 x) (inc 1))
+      (provide x))"))
+(check-equal? (map stx->datum
+                   (module-syntax (program-module pe-phase-runtime 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+
+;; Unknown phase names are rejected; for-phase is not free-form text.
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module lib rt
+                 (begin-for-syntax (define n 10))
+                 (provide (for-phase synatx n)))
+               (module app rt
+                 (require (for-phase syntax lib))
+                 (provide n))")))
+
+;; Multiple specs inside one for-syntax form keep their own paths.
+(define pe-phase1-multi
+  (expand-src
+   "(module lib1 rt
+      (begin-for-syntax (define a 1))
+      (provide (for-syntax a)))
+    (module lib2 rt
+      (begin-for-syntax (define b 2))
+      (provide (for-syntax b)))
+    (module app rt
+      (require (for-syntax lib1 lib2))
+      (begin-for-syntax (define c (+ a b)))
+      (define-syntax get (lambda (stx) (datum->syntax stx c)))
+      (define-var (s64 x) (get))
+      (provide x))"))
+(check-equal? (map stx->datum
+                   (module-syntax (program-module pe-phase1-multi 'app)))
+              '((define-var (s64 x) 3)))
+
+;; A for-syntax import can be re-exported; identity stays with the provider.
+(define pe-phase1-reexport
+  (expand-src
+   "(module lib rt
+      (begin-for-syntax (define n 10))
+      (provide (for-syntax n)))
+    (module mid rt
+      (require (for-syntax lib))
+      (provide (for-syntax n)))
+    (module app rt
+      (require (for-syntax mid))
+      (define-syntax get (lambda (stx) (datum->syntax stx n)))
+      (define-var (s64 x) (get))
+      (provide x))"))
+(check-equal? (map stx->datum
+                   (module-syntax (program-module pe-phase1-reexport 'app)))
+              '((define-var (s64 x) 10)))
+(check-equal?
+ (hname->datum
+  (macro-export-hname
+   (module-export (program-module pe-phase1-reexport 'mid) 'n)))
+ '(module-ref lib syntax n))
+
+;; A plain require does not leak phase-1 values across the module boundary.
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module lib rt
+                 (begin-for-syntax (define n 10))
+                 (provide (for-syntax n)))
+               (module app rt
+                 (require lib)
+                 (begin-for-syntax (define m n))
+                 (provide m))")))
 
 ;; ---------------------------------------------------------------------------
 ;; nil is the only empty list; the syntax spine ends in nil

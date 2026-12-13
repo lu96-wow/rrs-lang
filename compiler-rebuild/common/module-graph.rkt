@@ -37,7 +37,7 @@
 ;; from/to : module-path
 ;; form    : stx
 ;; spec    : require-spec
-;; phase   : 0 | 1
+;; phase   : named phase symbol
 ;; origin  : source | macro
 ;; replace? : boolean
 ;; form-index : exact-nonnegative-integer

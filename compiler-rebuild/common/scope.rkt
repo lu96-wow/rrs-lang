@@ -65,7 +65,8 @@
  datum->syntax)
 
 (require racket/list
-         "syntax.rkt")
+         "syntax.rkt"
+         "phase.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; scope identity
@@ -205,14 +206,16 @@
 
 ;; A module-level binding identity.  `defined-sym` is the Racket-style
 ;; defined symbol: the source symbol when the identifier has no extra scopes,
-;; otherwise a generated symbol such as `x.1`.
+;; otherwise a generated symbol such as `x.1`.  `phase` is normally a named
+;; phase symbol; exact integers are accepted only for the legacy reference
+;; pages.
 (struct module-id (path phase defined-sym) #:transparent)
 
 (define (make-module-id path phase defined-sym)
   (unless (or (symbol? path) (list? path))
     (raise-argument-error 'make-module-id "(or/c symbol? list?)" path))
-  (unless (exact-integer? phase)
-    (raise-argument-error 'make-module-id "exact-integer?" phase))
+  (unless (or (symbol? phase) (exact-integer? phase))
+    (raise-argument-error 'make-module-id "(or/c symbol? exact-integer?)" phase))
   (unless (symbol? defined-sym)
     (raise-argument-error 'make-module-id "symbol?" defined-sym))
   (module-id path phase defined-sym))
@@ -246,14 +249,14 @@
     (raise-argument-error 'choose-defined-sym "identifier?" id))
   (define sym (stx-e id))
   (define base-id (datum->syntax base-stx sym))
-  (define plain? (bound-identifier=? id base-id 0))
+  (define plain? (bound-identifier=? id base-id phase-runtime))
   (define chosen
     (if plain?
         sym
         (let loop ([n 1])
           (define candidate (string->symbol (format "~a.~a" sym n)))
           (define old (hash-ref defined-table candidate #f))
-          (if (and old (not (bound-identifier=? old id 0)))
+          (if (and old (not (bound-identifier=? old id phase-runtime)))
               (loop (add1 n))
               candidate))))
   (hash-set! defined-table chosen id)
@@ -326,7 +329,7 @@
   (hash-ref! phase-tbl space (lambda () (make-hash))))
 
 ;; add-binding! : scope-set x space x symbol x binding [phase] [replace?]
-(define (add-binding! scopes space sym b [phase 0] [replace? #f])
+(define (add-binding! scopes space sym b [phase phase-runtime] [replace? #f])
   (unless (scope-set? scopes) (raise-argument-error 'add-binding! "scope-set?" scopes))
   (unless (memq space '(value type macro))
     (raise-argument-error 'add-binding! "(or/c 'value 'type 'macro)" space))
@@ -398,9 +401,9 @@
     [else #f]))
 
 (define (resolve-value-hname id)
-  (identifier-hname id 0 'value (lambda (_p _s _n) #f)))
+  (identifier-hname id phase-runtime 'value (lambda (_p _s _n) #f)))
 
-(define (free-identifier=? a b [phase 0] [space 'value] [initial-lookup #f])
+(define (free-identifier=? a b [phase phase-runtime] [space 'value] [initial-lookup #f])
   (unless (identifier? a) (raise-argument-error 'free-identifier=? "identifier?" a))
   (unless (identifier? b) (raise-argument-error 'free-identifier=? "identifier?" b))
   (define (lookup id sp)
@@ -433,7 +436,7 @@
     [else
      (raise-argument-error 'free-identifier=? "(or/c 'value 'type 'macro 'all)" space)]))
 
-(define (bound-identifier=? a b [phase 0])
+(define (bound-identifier=? a b [phase phase-runtime])
   (and (identifier? a)
        (identifier? b)
        (eq? (stx-e a) (stx-e b))

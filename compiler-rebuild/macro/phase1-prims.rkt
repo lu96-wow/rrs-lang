@@ -43,7 +43,7 @@
           (resolve s (or phase (ectx-phase ctx)) space
                    (initial-lookup (ectx-env ctx)))))
   (add! 'add-binding!
-        (lambda (scopes space sym b [phase 0] [replace? #f])
+        (lambda (scopes space sym b [phase phase-runtime] [replace? #f])
           (add-binding! scopes space sym b phase replace?)))
 
   ;; syntax
@@ -63,7 +63,7 @@
                              (initial-lookup (ectx-env ctx)))))
   (add! 'bound-identifier=?
         (lambda (a b [phase #f])
-          (bound-identifier=? a b (or phase 0))))
+          (bound-identifier=? a b (or phase phase-runtime))))
   (add! 'syntax-local-introduce
         (lambda (s)
           (for/fold ([s s]) ([sc (in-list (current-introduction-scopes))])

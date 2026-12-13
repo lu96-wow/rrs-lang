@@ -15,6 +15,7 @@ syntax
 | 文件 | 作用 |
 |---|---|
 | `../common/module-spec.rkt` | require/provide 语法解析 |
+| `../common/phase.rkt` | 命名 phase symbol；无顺序、无 phase-max |
 | `../common/module-graph.rkt` | 共享 module-graph |
 | `../macro/model.rkt` | `macro-program` / `macro-module` / `macro-*` 数据 |
 | `../macro/graph.rkt` | `macro-graph` / `macro-edge` / `macro-graph-order` |
@@ -66,7 +67,7 @@ Legacy 页不再是生产 API；新代码不要 require `spec/legacy/`。
      ...))
   (require-edges
     ((require-edge app lib <require-form> <require-spec>
-                   0 source #f <form-index>)
+                   runtime source #f <form-index>)
      ...)))
 
 (macro-program

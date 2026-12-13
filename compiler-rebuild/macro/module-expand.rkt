@@ -84,14 +84,14 @@
   (define (next-prepare-index!)
     (begin0 prepare-counter (set! prepare-counter (add1 prepare-counter))))
 
-  (define phase1-mectx (struct-copy ectx mectx [phase 1]))
+  (define phase1-mectx (struct-copy ectx mectx [phase phase-syntax]))
 
   (define (id-key phase space id)
     (list phase space (stx-e id) (scope-set-ids (stx-scopes id))))
 
   (define (same-name/phase? a b)
     (and (eq? (macro-binding-name a) (macro-binding-name b))
-         (= (macro-binding-phase a) (macro-binding-phase b))))
+         (phase=? (macro-binding-phase a) (macro-binding-phase b))))
 
   (define (same-identity? a b)
     (and (same-name/phase? a b)
@@ -120,7 +120,7 @@
   (define (remove-prepared-name-kind-phase! kind phase name)
     (define-values (phase* space) (kind->phase/space kind))
     (define (matches? k)
-      (and (= (list-ref k 0) phase*)
+      (and (eq? (list-ref k 0) phase*)
            (eq? (list-ref k 1) space)
            (eq? (list-ref k 2) name)))
     (for ([k (in-list (hash-keys prepared-macros))] #:when (matches? k))
@@ -129,25 +129,25 @@
       (hash-remove! prepared-phase1 k))
     (set! prepared-macro-order
           (filter (lambda (rec)
-                    (not (matches? (id-key 0 'macro (car rec)))))
+                    (not (matches? (id-key phase-runtime 'macro (car rec)))))
                   prepared-macro-order))
     (set! prepared-phase1-items
           (filter (lambda (item)
-                    (not (matches? (id-key 1 'value (car item)))))
+                    (not (matches? (id-key phase-syntax 'value (car item)))))
                   prepared-phase1-items)))
 
   (define (remove-name-kind-phase! kind phase name)
     (remove-definition-data!
      (lambda (k)
        (and (eq? (list-ref k 0) kind)
-            (= (list-ref k 1) phase)
+            (phase=? (list-ref k 1) phase)
             (eq? (list-ref k 2) name))))
     (remove-prepared-name-kind-phase! kind phase name))
 
   (define (install-macro! local-name hname transformer replace?)
     (add-binding! module-scopes 'macro local-name
                   (make-binding 'transformer (cons hname transformer) hname)
-                  0 replace?)
+                  phase-runtime replace?)
     (set! phase1-store (phase1-store-set phase1-store hname transformer)))
 
   ;; The handler parses the require form once and returns the macro projection,
@@ -201,19 +201,36 @@
                             (and old (same-identity? old be))))
         be))
 
-    ;; Install imported transformer bindings.  Phase-1 values and their store
-    ;; are a later slice; the macro binding data already records them.
-    (for ([be (in-list pending-imports)]
-          #:when (eq? (macro-binding-kind be) 'transformer))
+    ;; Install imported macro-language bindings.  Transformers go into the
+    ;; Transformers go into the macro space at runtime phase; phase-1 values
+    ;; go into the value space at the syntax phase and into this module's
+    ;; phase-1 frame.
+    (for ([be (in-list pending-imports)])
       (define hn (macro-binding-hname be))
-      (define transformer (phase1-store-ref store* hn))
-      (unless transformer
-        (raise-syntax-error 'require
-                            (format "macro ~a from ~a has no implementation"
-                                    (macro-binding-name be)
-                                    (macro-binding-source-path be))
-                            req-form))
-      (install-macro! (macro-binding-name be) hn transformer replace?))
+      (define name (macro-binding-name be))
+      (case (macro-binding-kind be)
+        [(transformer)
+         (define transformer (phase1-store-ref store* hn))
+         (unless transformer
+           (raise-syntax-error 'require
+                               (format "macro ~a from ~a has no implementation"
+                                       name (macro-binding-source-path be))
+                               req-form))
+         (install-macro! name hn transformer replace?)]
+        [(phase1-value)
+         (unless (phase1-store-has? store* hn)
+           (raise-syntax-error 'require
+                               (format "phase-1 value ~a from ~a has no implementation"
+                                       name (macro-binding-source-path be))
+                               req-form))
+         (add-binding! module-scopes 'value name
+                       (make-binding 'variable (hname-id hn) hn)
+                       phase-syntax replace?)
+         (eval-frame-define-box! (ectx-phase1-env mectx)
+                                 (hname-id hn)
+                                 (phase1-store-ref store* hn))]
+        [else (error 'module-expand "unknown macro binding kind: ~a"
+                     (macro-binding-kind be))]))
 
     ;; Keep the printable import list in sync with the scope table.  A replacing
     ;; require drops the old binding for a name it actually replaces; identical
@@ -242,7 +259,7 @@
   (define (record-export-request! form replace?)
     (when provide-handler (provide-handler form))
     (set! provide-requests-rev
-          (cons (parse-macro-provide-form form 0 (syntax-origin form)
+          (cons (parse-macro-provide-form form phase-runtime (syntax-origin form)
                                           replace? (current-form-index))
                 provide-requests-rev)))
 
@@ -276,7 +293,7 @@
       (raise-syntax-error '#%define-syntaxes "expected a list of identifiers" h))
     (define prepared
       (for/list ([id (in-list ids)])
-        (hash-ref prepared-macros (id-key 0 'macro id) #f)))
+        (hash-ref prepared-macros (id-key phase-runtime 'macro id) #f)))
     (cond
       [(andmap values prepared) (void)]
       [(ormap values prepared)
@@ -288,28 +305,28 @@
        (define proc (evaluate-phase1 rhs* phase1-mectx))
        (when replace?
          (for ([id (in-list ids)])
-           (remove-name-kind-phase! 'transformer 0 (stx-e id))))
+           (remove-name-kind-phase! 'transformer phase-runtime (stx-e id))))
        (define events
          (assign-definitions!
           (for/list ([id (in-list ids)])
-            (macro-def-req 'transformer 0 id (current-form-index) (syntax-origin h)))))
+            (macro-def-req 'transformer phase-runtime id (current-form-index) (syntax-origin h)))))
        (for ([id (in-list ids)] [be (in-list events)])
          (define hn (macro-binding-hname be))
          (define name (stx-e id))
          (add-binding! (stx-scopes id) 'macro name
                        (make-binding 'transformer (cons hn proc) hn)
-                       0 replace?)
+                       phase-runtime replace?)
          (set! phase1-store (phase1-store-set phase1-store hn proc)))]))
 
   (define (expand-begin-for-syntax! h)
-    (define phase1-ctx (struct-copy ectx mectx [phase 1]))
+    (define phase1-ctx (struct-copy ectx mectx [phase phase-syntax]))
     ;; Source begin-for-syntax forms were collected by the environment pass and
     ;; evaluated as one module-wide phase body.  Dynamic forms still use this
     ;; local path.
     (define items (phase1-definition-items h phase1-ctx))
     (define prepared
       (for/list ([item (in-list items)])
-        (hash-ref prepared-phase1 (id-key 1 'value (car item)) #f)))
+        (hash-ref prepared-phase1 (id-key phase-syntax 'value (car item)) #f)))
     (cond
       [(andmap values prepared) (void)]
       [(ormap values prepared)
@@ -319,18 +336,24 @@
        (define events
          (assign-definitions!
           (for/list ([item (in-list items)])
-            (macro-def-req 'phase1-value 1 (car item) (current-form-index) (syntax-origin h)))))
+            (macro-def-req 'phase1-value phase-syntax (car item) (current-form-index) (syntax-origin h)))))
        (for ([item (in-list items)] [be (in-list events)])
          (define id (car item))
          (add-binding! (stx-scopes id) 'value (stx-e id)
                        (make-binding 'variable (hname-id (macro-binding-hname be))
                                      (macro-binding-hname be))
-                       1))
+                       phase-syntax))
        (for ([item (in-list items)] [be (in-list events)])
+         (define hn (macro-binding-hname be))
          (define rhs* (expand-phase1 (cadr item) phase1-mectx))
          (define v (evaluate-phase1 rhs* phase1-mectx))
          (eval-frame-define! (ectx-phase1-env phase1-mectx)
-                             (hname-id (macro-binding-hname be)) v))]))
+                             (hname-id hn) v)
+         (set! phase1-store
+               (phase1-store-set
+                phase1-store hn
+                (eval-frame-lookup-box (ectx-phase1-env phase1-mectx)
+                                       (hname-id hn)))))]))
 
   (define (wrap-language-replace h)
     (make-form-syntax 'replace (stx-srcloc h) (stx-scopes h)
@@ -423,38 +446,38 @@
     (define rhs (caddr e))
     (when replace?
       (for ([id (in-list ids)])
-        (remove-name-kind-phase! 'transformer 0 (stx-e id))))
+        (remove-name-kind-phase! 'transformer phase-runtime (stx-e id))))
     (define events
       (assign-definitions!
        (for/list ([id (in-list ids)])
-         (macro-def-req 'transformer 0 id (next-prepare-index!) (syntax-origin h)))))
+         (macro-def-req 'transformer phase-runtime id (next-prepare-index!) (syntax-origin h)))))
     (for ([id (in-list ids)] [be (in-list events)])
       (define hn (macro-binding-hname be))
       (define rec (list id rhs hn be (box #f)))
-      (hash-set! prepared-macros (id-key 0 'macro id) rec)
+      (hash-set! prepared-macros (id-key phase-runtime 'macro id) rec)
       (set! prepared-macro-order (append prepared-macro-order (list rec)))
       (define placeholder
         (lambda (stx)
           ((force-prepared-macro! rec) stx)))
       (add-binding! (stx-scopes id) 'macro (stx-e id)
                     (make-binding 'transformer (cons hn placeholder) hn)
-                    0 replace?)))
+                    phase-runtime replace?)))
 
   (define (env-prepare-phase1! h)
     (define items (phase1-definition-items h phase1-mectx))
     (define events
       (assign-definitions!
        (for/list ([item (in-list items)])
-         (macro-def-req 'phase1-value 1 (car item) (next-prepare-index!) (syntax-origin h)))))
+         (macro-def-req 'phase1-value phase-syntax (car item) (next-prepare-index!) (syntax-origin h)))))
     (for ([item (in-list items)] [be (in-list events)])
       (define id (car item))
       (define hn (macro-binding-hname be))
-      (hash-set! prepared-phase1 (id-key 1 'value id) be)
+      (hash-set! prepared-phase1 (id-key phase-syntax 'value id) be)
       (set! prepared-phase1-items
             (append prepared-phase1-items (list (list id (cadr item) hn))))
       (add-binding! (stx-scopes id) 'value (stx-e id)
                     (make-binding 'variable (hname-id hn) hn)
-                    1)))
+                    phase-syntax)))
 
   (define (force-prepared-phase1!)
     (for ([item (in-list prepared-phase1-items)])
@@ -463,7 +486,12 @@
       (define rhs* (expand-phase1 rhs phase1-mectx))
       (define v (evaluate-phase1 rhs* phase1-mectx))
       (eval-frame-define! (ectx-phase1-env phase1-mectx)
-                          (hname-id hn) v)))
+                          (hname-id hn) v)
+      (set! phase1-store
+            (phase1-store-set
+             phase1-store hn
+             (eval-frame-lookup-box (ectx-phase1-env phase1-mectx)
+                                    (hname-id hn))))))
 
   (define (force-prepared-macro! rec)
     (define id (car rec))
@@ -484,7 +512,7 @@
        (set-box! state proc)
        (add-binding! (stx-scopes id) 'macro (stx-e id)
                      (make-binding 'transformer (cons hn proc) hn)
-                     0 #t)
+                     phase-runtime #t)
        (set! phase1-store (phase1-store-set phase1-store hn proc))
        proc]))
 

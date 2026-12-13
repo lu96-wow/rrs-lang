@@ -37,8 +37,8 @@
 
 (define (kind->phase/space kind)
   (case kind
-    [(transformer) (values 0 'macro)]
-    [(phase1-value) (values 1 'value)]
+    [(transformer) (values phase-runtime 'macro)]
+    [(phase1-value) (values phase-syntax 'value)]
     [else (error 'module-expand "unknown macro kind: ~a" kind)]))
 
 (define (syntax-origin h)

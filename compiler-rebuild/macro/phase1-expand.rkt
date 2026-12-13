@@ -190,7 +190,7 @@
   (for ([id (in-list formals*)])
     (add-binding! (stx-scopes id) 'value (stx-e id)
                   (make-binding 'variable (make-key (stx-e id)))
-                  1))
+                  phase-syntax))
   (define body-expanded (expand-phase1-body body* ctx))
   (make-form-syntax 'lambda (stx-srcloc s) (stx-scopes s)
                     (cons (make-syntax-list formals* (stx-srcloc (cadr els))
@@ -225,7 +225,7 @@
        (define id (car ids))
        (add-binding! (stx-scopes id) 'value (stx-e id)
                      (make-binding 'variable (make-key (stx-e id)))
-                     1)
+                     phase-syntax)
        (set! clauses-rev (cons (list id (caddr e)) clauses-rev))]
       [(#%define-syntaxes)
        (raise-syntax-error '#%define-syntaxes
@@ -281,7 +281,7 @@
   (define id (car ids))
   (add-binding! (stx-scopes id) 'value (stx-e id)
                 (make-binding 'variable (make-key (stx-e id)))
-                1)
+                phase-syntax)
   (make-form-syntax '#%define-values (stx-srcloc s) (stx-scopes s)
                     (list (make-syntax-list (list id) (stx-srcloc id) (stx-scopes id))
                           (expand-phase1 (caddr els) (phase1-expression-ctx ctx)))))

@@ -23,7 +23,7 @@
     (for/first ([e (in-list (macro-graph-edges g))]
                 #:when (and (equal? (macro-edge-from e) from)
                             (equal? (macro-edge-to e) to)
-                            (= (macro-edge-phase e) phase)))
+                            (phase=? (macro-edge-phase e) phase)))
       e))
   (if old
       g

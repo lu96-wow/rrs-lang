@@ -119,7 +119,7 @@ text
 ```scheme
 (macro-def
   (kind transformer | phase1-value)
-  (phase 0 | 1)
+  (phase runtime | syntax | named-symbol)
   (hname H)
   (name x)
   (scope-ids (...))
@@ -135,7 +135,7 @@ text
 ```scheme
 (macro-binding
   (kind transformer | phase1-value)
-  (phase 0 | 1)
+  (phase runtime | syntax | named-symbol)
   (hname H)
   (name x)
   (scope-ids (...))
@@ -154,7 +154,7 @@ text
   (name x)
   (kind transformer | phase1-value)
   (hname H)
-  (phase 0 | 1)
+  (phase runtime | syntax | named-symbol)
   (source-path lib))
 ```
 
@@ -170,18 +170,22 @@ text
 (macro-require
   (form <require-stx>)
   (paths (lib ...))
-  (phase 0 | 1)
+  (phase runtime | syntax | named-symbol)
   (origin source | macro)
   (replace? #t | #f)
   (imports (<macro-import> ...)))
 
 (macro-provide
   (form <provide-stx>)
-  (phase 0 | 1)
+  (phase runtime | syntax | named-symbol)
   (origin source | macro)
   (replace? #t | #f)
   (exports (<macro-export> ...)))
 ```
+
+每个 `macro-import` / `macro-export` 自己带精确 phase，所以协议 form
+不需要再存一个“最高 phase”。phase 是命名 symbol：没有全局顺序，也没有
+`phase-max`。
 
 关键：`macro-require` 的 `imports` 和 `macro-provide` 的 `exports`
 **只包含实际存在的宏**。不在宏 space 的名字不进入这些列表，也不产生
@@ -200,7 +204,7 @@ text
   (name x)
   (kind transformer | phase1-value)
   (hname H)
-  (phase 0 | 1)
+  (phase runtime | syntax | named-symbol)
   (origin defined | imported))
 ```
 
@@ -236,7 +240,7 @@ module-graph -> future value/type/label subgraph
 
 ```scheme
 (macro-graph
-  ((macro-edge (from app) (to lib) (phase 0) (form-index 3)) ...))
+  ((macro-edge (from app) (to lib) (phase runtime) (form-index 3)) ...))
 ```
 
 `macro-graph` 是 `module-graph` 的宏相关投影。只有可能引入宏的
@@ -295,7 +299,8 @@ surface require/provide
 - 只保留解析结果为宏的条目；
 - 显式 `(macro x)`：必须在 provider macro-interface 里存在，否则报错；
 - 裸名字 `x`：若存在宏导出，进入宏投影；若不存在，**不进入宏投影**，也不报错；
-- `(for-syntax ...)`：phase 1 宏投影。
+- `(for-phase syntax ...)`：显式选择 syntax phase 的宏投影。
+- `(for-syntax ...)`：`(for-phase syntax ...)` 的糖，不是隐式 phase+1。
 
 `provide` 的宏投影规则：
 
@@ -354,11 +359,12 @@ surface require/provide
 - 宏前端不把 value 定义算进宏导出。
 
 ```scheme
-(require (for-syntax lib))
+(require (for-phase syntax lib))
 ```
 
-- 只进入宏投影，phase 1；
-- 其它投影忽略 phase 1。
+- 只进入 syntax phase 的宏投影；
+- 其它投影按自己的 phase 选择；
+- phase 是显式名字，不依赖数字顺序。
 
 ```scheme
 (replace (require lib))
@@ -545,6 +551,7 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 | M6 | ✔ | 内部改用 `macro-binding` / `macro-interface`；删除 `macro-convert` / `model.rkt`；host module 直接产 `macro-interface` |
 | M6.5 | ✔ | `common/module-graph.rkt` + `macro/module-graph-view.rkt`；`macro-program` 同时携带完整 module-graph 和 macro 子图 |
 | M6.6 | ✔ | `macro/expand.rkt` 拆为 `expand-basic` / `module-expand` / `phase1-expand` + facade |
+| M6.7 | ✔ | 命名 phase；`(for-phase ...)` require/provide；`for-syntax` 糖；phase-1 value 跨模块导入/导出 |
 | M7 | 下一步 | rt `declare` 消费 `macro-program` / `module-graph` |
 
 M1–M6 已完成：production `expand-program` 直接产出 `macro-program`；module env、

@@ -7,6 +7,7 @@
          make-eval-frame
          make-phase1-frame
          eval-frame-define!
+         eval-frame-define-box!
          eval-frame-lookup
          eval-frame-lookup-box)
 
@@ -24,6 +25,11 @@
 
 (define (eval-frame-define! f key value)
   (hash-set! (eval-frame-table f) key (box value)))
+
+;; Share an existing location, used when a phase-1 value is imported from
+;; another module.
+(define (eval-frame-define-box! f key box)
+  (hash-set! (eval-frame-table f) key box))
 
 (define (eval-frame-lookup-box f key)
   (cond

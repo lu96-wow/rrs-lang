@@ -16,8 +16,10 @@
  (struct-out req-prefix)
  (struct-out req-only)
  (struct-out req-except)
+ (struct-out req-for-phase)
  parse-require-spec
  require-spec? require-spec-paths require-spec->datum
+ require-spec-items
  require-spec-may-import-macro?
  resolve-require-spec
  ;; provide specs
@@ -27,13 +29,15 @@
  (struct-out provide-rename)
  (struct-out provide-prefix)
  (struct-out provide-except)
+ (struct-out provide-for-phase)
  parse-provide-form
  parse-provide-spec
  provide-spec? provide-spec->datum)
 
 (require racket/list
          racket/match
-         "syntax.rkt")
+         "syntax.rkt"
+         "phase.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; name specs
@@ -68,10 +72,13 @@
 (struct req-only (path names) #:transparent)
 ;; names : (listof name-spec)
 (struct req-except (path names) #:transparent)
+(struct req-for-phase (phase specs) #:transparent)
+;; phase : named phase symbol
+;; specs : (listof require-spec), evaluated at the named phase
 
 (define (require-spec? x)
   (or (req-path? x) (req-rename? x) (req-prefix? x)
-      (req-only? x) (req-except? x)))
+      (req-only? x) (req-except? x) (req-for-phase? x)))
 
 (define (parse-require-spec spec)
   (cond
@@ -107,6 +114,23 @@
           [(list 'except-in path names ...)
            (req-except path (map datum->name-spec names))]
           [_ (error 'module-spec "bad except-in: ~a" spec)])]
+       [(for-phase)
+        (match spec
+          [(list 'for-phase phase inner ...)
+           (unless (phase-name? phase)
+             (error 'module-spec "unknown phase: ~a" phase))
+           (when (null? inner)
+             (error 'module-spec "for-phase needs at least one require spec"))
+           (req-for-phase phase (map parse-require-spec inner))]
+          [_ (error 'module-spec "bad for-phase: ~a" spec)])]
+       [(for-syntax)
+        ;; Sugar for the named syntax phase.  It is not a phase shift.
+        (match spec
+          [(list 'for-syntax inner ...)
+           (when (null? inner)
+             (error 'module-spec "for-syntax needs at least one require spec"))
+           (req-for-phase phase-syntax (map parse-require-spec inner))]
+          [_ (error 'module-spec "bad for-syntax: ~a" spec)])]
        [else (error 'module-spec "bad require spec: ~a" spec)])]
     [else (error 'module-spec "bad require spec: ~a" spec)]))
 
@@ -119,7 +143,21 @@
     [(req-rename p _) (list p)]
     [(req-prefix _ inner) (paths-of inner)]
     [(req-only p _) (list p)]
-    [(req-except p _) (list p)]))
+    [(req-except p _) (list p)]
+    [(req-for-phase _ specs) (append* (map paths-of specs))]))
+
+;; Flatten explicit phase wrappers into (phase . plain-spec) items.  Plain
+;; specs use the base phase (runtime by default).  An outer for-phase applies
+;; to its plain sibling specs; an inner for-phase names the target for its own
+;; subtree.  This is explicit annotation, not an implicit shift.
+(define (require-spec-items spec [base-phase phase-runtime])
+  (let loop ([s (if (require-spec? spec) spec (parse-require-spec spec))]
+             [phase base-phase])
+    (match s
+      [(req-for-phase target specs)
+       (append* (for/list ([inner (in-list specs)])
+                  (loop inner target)))]
+      [_ (list (cons phase s))])))
 
 (define (require-spec->datum spec)
   (cond
@@ -140,6 +178,10 @@
      (cons 'except-in
            (cons (req-except-path spec)
                  (map name-spec->datum (req-except-names spec))))]
+    [(req-for-phase? spec)
+     (cons 'for-phase
+           (cons (req-for-phase-phase spec)
+                 (map require-spec->datum (req-for-phase-specs spec))))]
     [else spec]))
 
 
@@ -159,7 +201,9 @@
       ;; `except-in` imports every entry that is not excluded.  Without the
       ;; provider's interface we cannot prove that no macro is imported, even
       ;; when every excluded name is an explicit non-macro selector.
-      [(req-except _ _) #t])))
+      [(req-except _ _) #t]
+      [(req-for-phase _ specs)
+       (for/or ([inner (in-list specs)]) (loop inner))])))
 
 ;; entries : (listof (list name space datum))
 ;; -> (values selected missing)
@@ -224,7 +268,12 @@
                     #:when (and (name-spec-space n)
                                 (null? (find (name-spec-name n) (name-spec-space n)))))
            n))
-       (values selected missing)])))
+       (values selected missing)]
+      [(req-for-phase _ specs)
+       (for/fold ([selected '()] [missing '()])
+                 ([inner (in-list specs)])
+         (define-values (s m) (loop inner))
+         (values (append selected s) (append missing m)))])))
 
 ;; ---------------------------------------------------------------------------
 ;; provide specs
@@ -240,10 +289,14 @@
 (struct provide-prefix (prefix specs) #:transparent)
 (struct provide-except (inner names) #:transparent)
 ;; names : (listof name-spec)
+(struct provide-for-phase (phase specs) #:transparent)
+;; phase : named phase symbol
+;; specs : (listof provide-spec), exported at the named phase
 
 (define (provide-spec? x)
   (or (provide-name? x) (provide-all-defined? x) (provide-all-from? x)
-      (provide-rename? x) (provide-prefix? x) (provide-except? x)))
+      (provide-rename? x) (provide-prefix? x) (provide-except? x)
+      (provide-for-phase? x)))
 
 (define (els s)
   (and (stx? s) (syntax-list-elements s)))
@@ -294,6 +347,17 @@
             (define d (stx->datum n))
             (datum->name-spec d)))
         (provide-except (parse-provide-spec (cadr e)) names)]
+       [(for-phase)
+        (unless (>= (length e) 3)
+          (error 'module-spec "bad for-phase provide: ~a" (stx->datum spec)))
+        (define phase (stx-e (cadr e)))
+        (unless (phase-name? phase)
+          (error 'module-spec "unknown phase: ~a" phase))
+        (provide-for-phase phase (map parse-provide-spec (cddr e)))]
+       [(for-syntax)
+        (unless (>= (length e) 2)
+          (error 'module-spec "bad for-syntax provide: ~a" (stx->datum spec)))
+        (provide-for-phase phase-syntax (map parse-provide-spec (cdr e)))]
        [else (error 'module-spec "bad provide spec: ~a" (stx->datum spec))])]
     [else (error 'module-spec "bad provide spec: ~a" (stx->datum spec))]))
 
@@ -320,4 +384,8 @@
      (cons 'except-out
            (cons (provide-spec->datum (provide-except-inner spec))
                  (map name-spec->datum (provide-except-names spec))))]
+    [(provide-for-phase? spec)
+     (cons 'for-phase
+           (cons (provide-for-phase-phase spec)
+                 (map provide-spec->datum (provide-for-phase-specs spec))))]
     [else spec]))

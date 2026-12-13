@@ -28,8 +28,8 @@
         (macro-def-req-origin r)))
 
 ;; The internal hname space for macro-language bindings:
-;;   transformer    -> macro space, phase 0
-;;   phase1-value   -> value space, phase 1 (the macro language's value space)
+;;   transformer    -> macro space, runtime phase
+;;   phase1-value   -> value space, syntax phase (the macro language's value space)
 (define (macro-kind->space kind)
   (case kind
     [(transformer) 'macro]
@@ -79,7 +79,7 @@
   (define candidates
     (for/list ([b (in-list bindings)]
                #:when (and (eq? (macro-binding-name b) name)
-                           (= (macro-binding-phase b) phase)
+                           (phase=? (macro-binding-phase b) phase)
                            (or (not kind) (eq? (macro-binding-kind b) kind))
                            (ids-subset? (macro-binding-scope-ids b) id-scopes)))
       b))

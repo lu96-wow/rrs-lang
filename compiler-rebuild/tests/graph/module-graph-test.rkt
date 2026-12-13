@@ -29,48 +29,56 @@
 (check-false
  (require-spec-may-import-macro?
   (parse-require-spec '(only-in util (value x)))))
+(check-equal?
+ (map car (require-spec-items (parse-require-spec '(for-syntax util))))
+ '(syntax))
+(check-equal?
+ (map car
+      (require-spec-items
+       (parse-require-spec '(for-phase meta-syntax util))))
+ '(meta-syntax))
 
 (define g4 (module-graph-add-require-form g3 'app req-macro-form))
 (define g5 (module-graph-add-require-form g4 'app req-value-form))
 
 (define g6
   (module-graph-add-require-edge
-   g5 'app 'lib req-macro-form (parse-require-spec 'lib) 0 'source #f 0))
+   g5 'app 'lib req-macro-form (parse-require-spec 'lib) phase-runtime 'source #f 0))
 
 (define g7
   (module-graph-add-require-edge
    g6 'app 'util req-value-form
-   (parse-require-spec '(only-in util (value x))) 0 'source #f 1))
+   (parse-require-spec '(only-in util (value x))) phase-runtime 'source #f 1))
 
 (define g8
   (module-graph-add-require-edge
-   g7 'app 'util req-bare-form (parse-require-spec 'util) 0 'source #f 2))
+   g7 'app 'util req-bare-form (parse-require-spec 'util) phase-runtime 'source #f 2))
 
 (define g9 (module-graph-add-provide-form g8 'app (datum->syntax #f '(provide y))))
 
 ;; The full graph keeps value-only and macro-relevant edges.
 (check-equal?
  (map require-edge->datum (module-graph-require-edges g9))
- '((require-edge app lib (require lib) lib 0 source #f 0)
+ '((require-edge app lib (require lib) lib runtime source #f 0)
    (require-edge app util
                  (require (only-in util (value x)))
-                 (only-in util (value x)) 0 source #f 1)
-   (require-edge app util (require util) util 0 source #f 2)))
+                 (only-in util (value x)) runtime source #f 1)
+   (require-edge app util (require util) util runtime source #f 2)))
 
 ;; Macro projection is exact from spec syntax, and does not mutate the full graph.
 (check-equal?
  (map macro-edge->datum
       (macro-graph-edges (module-graph->macro-graph g9)))
- '((macro-edge app lib 0 0)
-   (macro-edge app util 0 2)))
+ '((macro-edge app lib runtime 0)
+   (macro-edge app util runtime 2)))
 
 (check-equal?
  (map require-edge->datum (module-graph-require-edges g9))
- '((require-edge app lib (require lib) lib 0 source #f 0)
+ '((require-edge app lib (require lib) lib runtime source #f 0)
    (require-edge app util
                  (require (only-in util (value x)))
-                 (only-in util (value x)) 0 source #f 1)
-   (require-edge app util (require util) util 0 source #f 2)))
+                 (only-in util (value x)) runtime source #f 1)
+   (require-edge app util (require util) util runtime source #f 2)))
 
 ;; provide is node data, not an edge.
 (check-equal?

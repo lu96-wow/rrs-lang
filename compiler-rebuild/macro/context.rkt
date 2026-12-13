@@ -20,7 +20,7 @@
 (require "../common/api.rkt")
 
 (struct ectx
-  (phase        ; 0 | 1
+  (phase        ; named phase symbol
    env          ; initial-env hash
    context      ; 'expression | 'top | 'module
    phase1-env   ; eval-frame | #f
@@ -29,7 +29,7 @@
   #:transparent)
 
 (define (make-ectx env
-                   #:phase [phase 0]
+                   #:phase [phase phase-runtime]
                    #:context [context 'expression]
                    #:phase1-env [phase1-env #f]
                    #:intro [intro '()]

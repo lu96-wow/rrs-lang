@@ -65,24 +65,34 @@
   (define (handle-require! importer req-form replace? store importer-defs)
     (define origin (if (stx-property req-form 'origin) 'macro 'source))
     (define form-index (next-require-index!))
-    (define request (parse-macro-require-form req-form 0 origin replace? form-index))
+    (define request
+      (parse-macro-require-form req-form phase-runtime origin replace? form-index))
     (define specs (macro-require-request-specs request))
 
     ;; Record the full require graph first.  Projections decide what each
     ;; consumer owns; the graph itself is not filtered here.
+    (define spec-items
+      (append*
+       (for/list ([spec (in-list specs)])
+         (require-spec-items spec (macro-require-request-phase request)))))
+
     (set! mgraph (module-graph-add-require-form mgraph importer req-form))
-    (for ([spec (in-list specs)])
+    (for ([item (in-list spec-items)])
+      (define phase (car item))
+      (define spec (cdr item))
       (for ([dep (in-list (require-spec-paths spec))])
         (set! mgraph
-              (module-graph-add-require-edge mgraph importer dep req-form spec
-                                             0 origin replace? form-index))))
+              (module-graph-add-require-edge
+               mgraph importer dep req-form spec
+               phase
+               origin replace? form-index))))
 
     (define relevant-paths
       (remove-duplicates
        (append*
-        (for/list ([spec (in-list (macro-require-request-specs request))]
-                   #:when (require-spec-may-import-macro? spec))
-          (require-spec-paths spec)))))
+        (for/list ([item (in-list spec-items)]
+                   #:when (require-spec-may-import-macro? (cdr item)))
+          (require-spec-paths (cdr item))))))
 
     (define ifaces (make-hash))
     (for ([dep (in-list relevant-paths)])

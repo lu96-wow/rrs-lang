@@ -14,6 +14,6 @@
          "context.rkt")
 
 (define (expand s ctx)
-  (if (= (ectx-phase ctx) 1)
+  (if (phase=? (ectx-phase ctx) phase-syntax)
       (expand-phase1 s ctx)
       (expand-generic s ctx)))

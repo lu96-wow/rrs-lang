@@ -77,7 +77,7 @@
 ;; module export.
 (define (initial-env->spec env)
   (for*/fold ([acc empty-initial-env])
-             ([phase (in-list '(0 1))]
+             ([phase (in-list (list phase-runtime phase-syntax))]
               [space (in-list '(value type macro))])
     (define phase-tbl (hash-ref env phase (hash)))
     (define space-tbl (hash-ref phase-tbl space (hash)))
@@ -156,8 +156,10 @@
   (hash-set! phase0-macro 'define-syntax
              (make-binding 'transformer boot-define-syntax))
 
-  (hash 0 (hash 'value phase0-value 'type phase0-type 'macro phase0-macro)
-        1 (hash 'value phase1-value 'type phase1-type 'macro phase1-macro)))
+  (hash phase-runtime
+        (hash 'value phase0-value 'type phase0-type 'macro phase0-macro)
+        phase-syntax
+        (hash 'value phase1-value 'type phase1-type 'macro phase1-macro)))
 
 (define (initial-lookup env)
   (lambda (phase space sym)
