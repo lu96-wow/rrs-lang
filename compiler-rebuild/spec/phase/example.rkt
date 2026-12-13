@@ -7,7 +7,7 @@
 ;;     (begin-for-syntax (define (f) g)          ; form 1, phase 1 values
 ;;                       (define g 10))
 ;;     (define-var (s64 base) 1)                 ; form 2, phase 0 value
-;;     (provide (macro twice) (value base))      ; phase 0
+;;     (provide twice base)                      ; phase 0
 ;;     (provide (for-syntax f g)))               ; phase 1
 ;;
 ;;   (module p2 rt
@@ -95,14 +95,14 @@
 
 (define p1-provide-phase0
   (provide-req 0 (map parse-provide-spec
-                       (list (form p1-base '(macro twice))
-                             (form p1-base '(value base))))
+                       (list (form p1-base 'twice)
+                             (form p1-base 'base)))
                'source #f 3))
 
 (define p1-provide-phase1
   (for-syntax-provide-req (map parse-provide-spec
-                               (list (form p1-base '(value f))
-                                     (form p1-base '(value g))))
+                               (list (form p1-base 'f)
+                                     (form p1-base 'g)))
                           #f 5))
 
 (define-values (p1-exports p1-diags)
@@ -174,6 +174,6 @@
 ;; A phase-0 macro is not importable at phase 1.
 (define-values (bad-imports bad-defs phase-mismatch-diags)
   (resolve-imports (list (for-syntax-require-req
-                          (parse-require-spec '(only-in p1 (macro twice))) 9))
+                          (parse-require-spec '(only-in p1 twice)) 9))
                    (hash 'p1 p1-iface) '()
                    (scope-set-ids p2-base) empty-initial-env))

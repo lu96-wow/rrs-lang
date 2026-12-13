@@ -19,7 +19,7 @@
          ex-generated-bindings ex-generated-table
          ex-missing-diags ex-prelude-diags ex-unmatched-diags
          ex-conflict-diags ex-conflict-defs
-         ex-override-imports ex-override-defs ex-override-diags)
+         ex-replace-imports ex-replace-defs ex-replace-diags)
 
 (require racket/list
          "../../common/api.rkt"
@@ -43,14 +43,14 @@
 (define mid-base (module-base mid-scope))
 (define app-base (module-base app-scope))
 
-(define (mk-require-req spec phase override? form-index)
+(define (mk-require-req spec phase replace? form-index)
   (require-req spec
                (require-spec-paths spec)
                (require-spec-spaces spec)
-               phase 'source override? form-index))
+               phase 'source replace? form-index))
 
-(define (mk-provide-req specs override? form-index [phase 0])
-  (provide-req phase specs 'source override? form-index))
+(define (mk-provide-req specs replace? form-index [phase 0])
+  (provide-req phase specs 'source replace? form-index))
 
 ;; ---------------------------------------------------------------------------
 ;; module lib
@@ -58,7 +58,7 @@
 ;;   (module lib rt
 ;;     (define-syntax inc ...)      ; form 1, request produced by the expander
 ;;     (define-var (s64 base) 1)    ; form 2, request produced by the rt consumer
-;;     (provide (macro inc) (value base)))
+;;     (provide inc base))
 
 ;; The expander allocates the macro it sees, then the rt consumer continues with
 ;; the returned table for the value it sees.  `defined-table` is the only state
@@ -85,8 +85,8 @@
 
 (define ex-lib-provide-req
   (mk-provide-req (map parse-provide-spec
-                        (list (form lib-base '(macro inc))
-                              (form lib-base '(value base))))
+                        (list (form lib-base 'inc)
+                              (form lib-base 'base)))
                   #f 3))
 
 (define-values (ex-lib-exports ex-lib-diags)
@@ -121,7 +121,7 @@
 ;; module app
 ;;
 ;;   (module app rt
-;;     (require (only-in mid (macro inc)))   ; form 1
+;;     (require (only-in mid inc))   ; form 1
 ;;     (define-var (s64 n) (inc 1))          ; form 2
 ;;     (provide n))
 
@@ -132,7 +132,7 @@
   (assign-identities ex-app-def-reqs 'app (scope-set-ids app-base)))
 
 (define ex-app-require-reqs
-  (list (mk-require-req (parse-require-spec '(only-in mid (macro inc))) 0 #f 1)))
+  (list (mk-require-req (parse-require-spec '(only-in mid inc)) 0 #f 1)))
 
 (define-values (ex-app-imports ex-app-effective-defs ex-app-import-diags)
   (resolve-imports ex-app-require-reqs (hash 'mid ex-mid-iface) ex-app-bindings
@@ -179,11 +179,11 @@
 
 (define-values (ex-unmatched-imports ex-unmatched-defs ex-unmatched-diags)
   (resolve-imports
-   (list (mk-require-req (parse-require-spec '(only-in mid (macro nope))) 0 #f 1))
+   (list (mk-require-req (parse-require-spec '(only-in mid nope)) 0 #f 1))
    (hash 'mid ex-mid-iface) '()
    (scope-set-ids diag-base) empty-initial-env))
 
-;; import vs local definition; then the same conflict with (override (require ...))
+;; import vs local definition; then the same conflict with (replace (require ...))
 
 (define conflict-scope (new-scope 'module))
 (define conflict-base (module-base conflict-scope))
@@ -197,7 +197,7 @@
                    (hash 'lib ex-lib-iface) conflict-defs
                    (scope-set-ids conflict-base) empty-initial-env))
 
-(define-values (ex-override-imports ex-override-defs ex-override-diags)
+(define-values (ex-replace-imports ex-replace-defs ex-replace-diags)
   (resolve-imports (list (mk-require-req (parse-require-spec 'lib) 0 #t 2))
                    (hash 'lib ex-lib-iface) conflict-defs
                    (scope-set-ids conflict-base) empty-initial-env))

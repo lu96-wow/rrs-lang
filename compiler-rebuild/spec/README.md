@@ -36,7 +36,7 @@
 | `../frontend/reader.rkt` | 生产：默认 reader |
 | `../../lang/rt/reader.rkt` | 生产：rt 语言 reader（独立 tokenizer，core s-exp + 注入 `require`） |
 | `../../lang/rt/syntax.rkt` | 生产：`rt-syntax` host module（Racket 宏） |
-| `binding/example.rkt` | 3 模块例子（宏 / 值 / 重导出 / only-in / override / 诊断） |
+| `binding/example.rkt` | 3 模块例子（宏 / 值 / 重导出 / only-in / replace / 诊断） |
 | `binding/golden.rkt` | 绑定/接口产物断言 |
 | `binding/dump.rkt` | 绑定/接口产物打印 |
 | `phase/phase.rkt` | phase 参考模型：transformer 值、`begin-for-syntax` 体、phase 索引查找 |
@@ -78,12 +78,27 @@ racket compiler-rebuild/spec/reader/dump.rkt
 ;; form-index : module body 里的位置
 ;; origin     : source | macro | prelude
 
-(require-req spec paths spaces phase origin override? form-index)
-(provide-req phase specs origin override? form-index)
+(require-req spec paths spaces phase origin replace? form-index)
+(provide-req phase specs origin replace? form-index)
 ;; provide-req 的 phase：0 = 普通 provide，1 = (provide (for-syntax ...))
 ```
 
 `def-req` 是**唯一**的定义请求形状。展开器为 `#%define-values` / `#%define-syntaxes` 生产它，语言 consumer 为 `define-var` / `struct` / `asm label` 生产它。没有"所有权"，只有"生产者清单"。
+
+### surface 只有名字，space 在内部
+
+用户语言的 require/provide 只用裸名字：
+
+```scheme
+(provide inc base)
+(require (only-in lib inc))
+(require (rename-in lib [inc plus]))
+```
+
+`value` / `type` / `macro` / `label` 是内部数据字段，不是用户必须写的 selector。
+同名需要区分时用 `rename-in` / `rename-out`，space 仍然分开。
+模块内冲突默认报错；只有显式 `(replace ...)` 才能顶掉旧绑定/导入/导出，
+并且 scope 表和 `effective-defs` 必须同步。详见 `../../design-rebuild/module-names.md`。
 
 ### 事件（纯 pass 写）
 
@@ -117,14 +132,14 @@ racket compiler-rebuild/spec/reader/dump.rkt
 
 (resolve-imports require-reqs interface-db defs importer-scope-ids initial-env)
   ;; -> (values imports effective-defs diagnostics)
-  ;; effective-defs = defs 减去被 (override (require ...)) 顶掉的本地定义
+  ;; effective-defs = defs 减去被 (replace (require ...)) 顶掉的本地定义
   ;; 未匹配的 only-in / rename-in / except-in 名字 -> diagnostic
-  ;; 导入冲突、导入与本地定义冲突 -> diagnostic（override 可替换）
+  ;; 导入冲突、导入与本地定义冲突 -> diagnostic（replace 可替换）
 
 (resolve-provides provide-reqs defs imports initial-env [declarations])
   ;; -> (values exports diagnostics)
   ;; 未定义 -> diagnostic；prelude/core 名字 -> 显式 diagnostic（MO4），不再静默丢弃
-  ;; 同 hname 重复导出合并；不同 hname 冲突 -> diagnostic，override 可替换
+  ;; 同 hname 重复导出合并；不同 hname 冲突 -> diagnostic，replace 可替换
 ```
 
 ## phase 页定下的规则
@@ -157,7 +172,7 @@ racket compiler-rebuild/spec/reader/dump.rkt
 - `(transformer (module-ref p1 0 twice) 1 0)`：绑定在 phase 0，值在 phase 1；
 - p2 的 `(require p1)` 只导入 phase-0 的 `twice`/`base`，`(require (for-syntax p1))` 只导入 phase-1 的 `f`/`g`；
 - `syntax-local-value twice 0` 得到 transformer，`syntax-local-value twice 1` 是 `unbound`（不跨 phase 泄漏）；
-- `(for-syntax (only-in p1 (macro twice)))` 得到 `phase mismatch` diagnostic。
+- `(for-syntax (only-in p1 twice))` 得到 `phase mismatch` diagnostic。
 
 ## reader 层：把非 s-exp 消灭在宏之前
 
@@ -275,7 +290,7 @@ module，语言读取器用自己的 read rule 自动在 module 头加 `require`
 
 两条不同的规则，不能混：
 
-1. **模块协议形式按拼写保留**（`require` / `provide` / `override` /
+1. **模块协议形式按拼写保留**（`require` / `provide` / `replace` /
    `layout-bind` / `bind-rt-entry`，12 §2）。宏生成的 `require` 带 intro
    scope，仍然按拼写认；同名宏/定义不得遮蔽它。
 2. **其它 head 按绑定解析**。core form 在显式 initial env 里，所以
@@ -303,7 +318,7 @@ pass 只返回 `(listof diagnostic)`，不调 `raise`。边界处：
 
 已接入 `frontend/`：
 
-- `frontend/head.rkt`：`walk!` / `handle-override!` 按绑定分类，不再按符号分派；
+- `frontend/head.rkt`：`walk!` / `handle-replace!` 按绑定分类，不再按符号分派；
 - `frontend/error.rkt`：`syntax-exn` 是 `exn:fail` 子类型；
 - `expand-module`：`assign-identities` 分配身份，`module` 带
   `definitions`（`def-req`）、`bindings`（`binding-event`）、
@@ -342,7 +357,7 @@ pass 只返回 `(listof diagnostic)`，不调 `raise`。边界处：
 - **身份分配是纯 fold**：`defined-table` 是 immutable hash，作为参数传入、作为返回值传出。源码写的名字保持原名；宏引入的名字得到 `x.1`。`example.rkt` 里 lib 的宏由"展开器"分配、值由"consumer"接着分配，演示这条链。
 - **导入是别名**：`hname` 指向原 module 的 `(module-ref path phase defined-sym)`，`source-path` 记录实际 provider。所以 `mid` 重导出 `lib` 的宏后，`app` 拿到的身份仍然是 `(module-ref lib 0 inc)`。
 - **`all-defined-out` 只看 defs**，`all-from-out` 只看 imports，符合 `12 §5.2`。
-- **`override` 是 request 的字段**，不是语法包装；冲突替换发生在 pass 内，并显式返回被替换后的 `effective-defs`。
+- **`replace` 是 request 的字段**，不是语法包装；冲突替换发生在 pass 内，并显式返回被替换后的 `effective-defs`。
 
 ## 故意不在本 slice 里
 

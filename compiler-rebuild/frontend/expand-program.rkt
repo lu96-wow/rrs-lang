@@ -60,7 +60,7 @@
 
   (define (state p) (hash-ref states p 'unstarted))
 
-  (define (handle-require! importer req-form override? store)
+  (define (handle-require! importer req-form replace? store importer-defs)
     (define origin (if (stx-property req-form 'origin) 'macro 'source))
     (define datas (stx->datum req-form))
     (unless (and (pair? datas) (eq? (car datas) 'require))
@@ -69,7 +69,7 @@
     (define requests
       (for/list ([spec (in-list specs)])
         (import-request spec (require-spec-paths spec) (require-spec-spaces spec)
-                        origin override?)))
+                        origin replace?)))
 
     (define ifaces (make-hash))
     (define macro-reqs '())
@@ -99,13 +99,13 @@
               (graph-add-edge graph importer dep spaces (list request) origin)))
       (when (memq 'macro spaces)
         (set! macro-reqs
-              (cons (require-req spec paths spaces 0 origin override? index)
+              (cons (require-req spec paths spaces 0 origin replace? index)
                     macro-reqs))))
 
     ;; Resolve only the macro namespace.  Value/type/label imports are deferred
     ;; to language consumers, so they are not validated against this interface.
-    (define-values (events _effective-defs diags)
-      (resolve-imports (reverse macro-reqs) ifaces '()
+    (define-values (events effective-defs diags)
+      (resolve-imports (reverse macro-reqs) ifaces importer-defs
                        (scope-set-ids (stx-scopes req-form))
                        empty-initial-env
                        #:spaces '(macro)))
@@ -121,7 +121,8 @@
                    (binding-event-source-path be))))
       (hash-set! imports (binding-event-name be)
                  (list hn transformer (binding-event-source-path be))))
-    (values (require-result imports (reverse requests) events) store))
+    (values (require-result imports (reverse requests) events effective-defs)
+            store))
 
   (define (expand-one! path store)
     (case (state path)
@@ -135,8 +136,8 @@
        (define form (hash-ref module-forms path))
        (define-values (mod store*)
          (expand-module form
-                        (lambda (req-form override? store)
-                          (handle-require! path req-form override? store))
+                        (lambda (req-form replace? store defs)
+                          (handle-require! path req-form replace? store defs))
                         #:phase1-store store))
        (hash-set! expanded path mod)
        (hash-set! states path 'expanded)

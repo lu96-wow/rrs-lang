@@ -135,8 +135,8 @@
                (require-spec-spaces spec)
                1 'source #f form-index))
 
-(define (for-syntax-provide-req specs override? form-index)
-  (provide-req 1 specs 'source override? form-index))
+(define (for-syntax-provide-req specs replace? form-index)
+  (provide-req 1 specs 'source replace? form-index))
 
 ;; ---------------------------------------------------------------------------
 ;; datum views

@@ -29,16 +29,16 @@
 
 
 ;; One parsed require spec.  `spaces`/`paths` are cached views of `spec`.
-(struct require-req (spec paths spaces phase origin override? form-index) #:transparent)
+(struct require-req (spec paths spaces phase origin replace? form-index) #:transparent)
 ;; spec       : require-spec (frontend/spec.rkt)
 ;; phase      : exact-nonnegative-integer      ; 0 today; 1 for (for-syntax ...)
 ;; origin     : 'source | 'macro
-;; override?  : boolean
+;; replace?  : boolean
 
 
 ;; One (provide ...) form's parsed specs.  `phase` is the phase of the
 ;; provided names: 0 for a plain provide, 1 for (provide (for-syntax ...)).
-(struct provide-req (phase specs origin override? form-index) #:transparent)
+(struct provide-req (phase specs origin replace? form-index) #:transparent)
 
 
 (struct export-event (name space hname phase kind type origin) #:transparent)
@@ -93,7 +93,7 @@
         (require-req-spaces r)
         (require-req-phase r)
         (require-req-origin r)
-        (require-req-override? r)
+        (require-req-replace? r)
         (require-req-form-index r)))
 
 (define (provide-req->datum r)
@@ -101,7 +101,7 @@
         (provide-req-phase r)
         (map provide-spec->datum (provide-req-specs r))
         (provide-req-origin r)
-        (provide-req-override? r)
+        (provide-req-replace? r)
         (provide-req-form-index r)))
 
 (define (export-event->datum e)
@@ -127,6 +127,8 @@
 ;; This is MO6 "未匹配到导出的 name-spec ⇒ 错误", made explicit.
 (define (unmatched-require-names spec entries spaces)
   (define (owned? space) (memq space spaces))
+  (define all-spaces-known?
+    (andmap (lambda (s) (memq s spaces)) '(value type macro label)))
   (define (exported? name space)
     (for/or ([e (in-list entries)])
       (and (eq? (car e) name)
@@ -134,17 +136,28 @@
   (let loop ([s spec])
     (match s
       [(req-path _) '()]
-      ;; rename-in / except-in names carry no space, so a pass that owns only
-      ;; some spaces cannot validate them; a later stage does.
-      [(req-rename _ _) '()]
+      ;; A bare name has no explicit space.  A full pass (all spaces known)
+      ;; can validate it; a partial macro-only pass must leave it for the
+      ;; value/type consumer.
+      [(req-rename _ pairs)
+       (if all-spaces-known?
+           (for/list ([pr (in-list pairs)]
+                      #:unless (exported? (car pr) #f))
+             (car pr))
+           '())]
       [(req-prefix _ inner) (loop inner)]
       [(req-only _ names)
        (for/list ([n (in-list names)]
                   #:when (let ([sp (name-spec-space n)])
-                           (and sp (owned? sp)))
+                           (or (and sp (owned? sp)) (and (not sp) all-spaces-known?)))
                   #:unless (exported? (name-spec-name n) (name-spec-space n)))
          (name-spec-name n))]
-      [(req-except _ _) '()])))
+      [(req-except _ names)
+       (if all-spaces-known?
+           (for/list ([n (in-list names)]
+                      #:unless (exported? (name-spec-name n) (name-spec-space n)))
+             (name-spec-name n))
+           '())])))
 
 ;; resolve-imports :
 ;;   reqs x interface-db x defs x importer-scope-ids x initial-env
@@ -156,14 +169,14 @@
 ;; explicit name specs in owned spaces are validated here.
 ;;
 ;; `effective-defs` is defs minus any definition superseded by an
-;; (override (require ...)).  It is returned rather than mutated.
+;; (replace (require ...)).  It is returned rather than mutated.
 (define (resolve-imports reqs ifaces defs importer-scope-ids initial-env
                          #:spaces [spaces '(value type macro label)])
   (define (owned? space) (memq space spaces))
   (define (same-key? a-name a-space b-name b-space)
     (and (eq? a-name b-name) (eq? a-space b-space)))
 
-  (define (add-import events defs diags be override?)
+  (define (add-import events defs diags be replace?)
     (define local (binding-event-name be))
     (define space (binding-event-space be))
     (define import-conflict
@@ -177,7 +190,7 @@
             (hname=? (binding-event-hname import-conflict) (binding-event-hname be)))
        (values events defs diags)]
       [import-conflict
-       (if override?
+       (if replace?
            (values (append (filter (lambda (x) (not (eq? x import-conflict))) events)
                            (list be))
                    defs diags)
@@ -188,7 +201,7 @@
                                   (format "conflicting imports for ~a (~a space)" local space)
                                   (binding-event->datum be))))))]
       [def-conflict
-       (if override?
+       (if replace?
            (values (append events (list be))
                    (filter (lambda (d) (not (eq? d def-conflict))) defs)
                    diags)
@@ -243,7 +256,7 @@
                                      importer-scope-ids
                                      (require-req-form-index r)
                                      'imported path))
-           (add-import imports defs diags be (require-req-override? r)))]))))
+           (add-import imports defs diags be (require-req-replace? r)))]))))
 
 ;; ---------------------------------------------------------------------------
 ;; exports
@@ -399,7 +412,7 @@
 
       [else (values '() (list (make-diagnostic 'provide "bad provide spec" spec)))]))
 
-  (define (put-export exports diags e override?)
+  (define (put-export exports diags e replace?)
     (define conflict
       (findf (lambda (x) (and (eq? (export-event-name x) (export-event-name e))
                               (eq? (export-event-space x) (export-event-space e))))
@@ -409,7 +422,7 @@
       [(hname=? (export-event-hname conflict) (export-event-hname e))
        ;; same identity: duplicate export merges (12 §5.2)
        (values exports diags)]
-      [override?
+      [replace?
        (values (append (filter (lambda (x) (not (eq? x conflict))) exports) (list e))
                diags)]
       [else
@@ -425,7 +438,7 @@
     (for/fold ([exports exports] [diags diags]) ([spec (in-list (provide-req-specs r))])
       (define-values (es ds) (materialize spec (provide-req-phase r)))
       (for/fold ([exports exports] [diags (append diags ds)]) ([e (in-list es)])
-        (put-export exports diags e (provide-req-override? r))))))
+        (put-export exports diags e (provide-req-replace? r))))))
 
 ;; ---------------------------------------------------------------------------
 ;; assembly

@@ -103,7 +103,7 @@ Implemented:
   - module bindings use `module-id` = path + phase + defined symbol
   - module-level defined-symbol selection follows Racket's `def-id.rkt`
 - phase 0 generic expander:
-  - `module` / `begin` / `require` / `provide` / `override`
+  - `module` / `begin` / `require` / `provide` / `replace`
   - `layout-bind` / `bind-rt-entry`
   - `#%define-values` / `#%define-syntaxes` / `begin-for-syntax`
   - language forms remain opaque
@@ -131,7 +131,7 @@ Implemented:
   - macro cycles are detected during expansion
 - module protocol checks:
   - protocol forms are rejected outside module top level
-  - provide conflicts are rejected unless `override`
+  - provide conflicts are rejected unless `replace`
   - layout module / profile / bind-rt-entry count checks
 
 Not yet implemented in this tree:
@@ -159,6 +159,12 @@ Not yet implemented in this tree:
    program's explicit `phase1-store`, keyed by hname.
 8. Expansion order and runtime order are derived from different edge kinds;
    they are not the same order.
+9. Surface require/provide use bare names.  value/type/macro/label are separate
+   internal spaces; users do not write `(macro x)` or `(value x)`.
+10. There is no silent shadowing.  Same-name conflicts are errors; explicit
+    `(replace ...)` is the only way to supersede an existing binding, import,
+    definition, or export.  `replace` updates both the scope table and the
+    printable module data (`effective-defs`).
 
 ## Run
 

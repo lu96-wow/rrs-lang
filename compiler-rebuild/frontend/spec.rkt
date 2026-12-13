@@ -219,7 +219,7 @@
 (define (provide-form-specs form)
   (define e (els form))
   (cond
-    [(and e (eq? (stx-e (car e)) 'override))
+    [(and e (eq? (stx-e (car e)) 'replace))
      (provide-form-specs (cadr e))]
     [(and e (eq? (stx-e (car e)) 'provide))
      (cdr e)]

@@ -89,9 +89,9 @@
               '("import for inc (macro space) conflicts with a local definition"))
 (check-equal? (length ex-conflict-defs) 1)
 
-(check-equal? ex-override-diags '())
-(check-equal? ex-override-defs '())
-(check-equal? (map binding-event->datum ex-override-imports)
+(check-equal? ex-replace-diags '())
+(check-equal? ex-replace-defs '())
+(check-equal? (map binding-event->datum ex-replace-imports)
               `((binding 0 macro (module-ref lib 0 inc) inc ,(scope-set-ids conflict-base) 2 imported lib)
                 (binding 0 value (module-ref lib 0 base) base ,(scope-set-ids conflict-base) 2 imported lib)))
 

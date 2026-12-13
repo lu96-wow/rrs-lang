@@ -90,31 +90,34 @@
 
 ;; An import request is a parsed require spec together with the module paths
 ;; it mentions and the spaces it may import.
-(struct import-request (spec paths spaces origin override?) #:transparent)
+(struct import-request (spec paths spaces origin replace?) #:transparent)
 ;; spec     : require-spec
 ;; paths    : (listof module-path)
 ;; spaces   : (listof 'value 'type 'macro 'label)
 ;; origin   : 'source | 'macro
-;; override? : boolean
+;; replace? : boolean
 
 ;; What the require handler returns to the module expander.  Keeping the
 ;; parsed requests here means the require form is parsed once (the graph and
-;; the module data are built from the same value).
-(struct require-result (imports requests import-bindings) #:transparent)
+;; the module data are built from the same value).  `effective-defs` is the
+;; definition list after an `(replace (require ...))` has removed conflicting
+;; local definitions.
+(struct require-result (imports requests import-bindings effective-defs) #:transparent)
 ;; imports  : hash[local-name -> (list hname transformer source-path)]
 ;; requests : (listof import-request), source order
 ;; import-bindings : (listof binding-event) from resolve-imports
+;; effective-defs  : (listof binding-event) after replace
 
-(struct export-request (spec origin override?) #:transparent)
+(struct export-request (spec origin replace?) #:transparent)
 ;; spec     : parsed provide spec
 ;; origin   : 'source | 'macro
-;; override? : boolean
+;; replace? : boolean
 
-(struct protocol-request (kind target name override?) #:transparent)
+(struct protocol-request (kind target name replace?) #:transparent)
 ;; kind     : 'layout-bind | 'bind-rt-entry
 ;; target   : identifier syntax (resolved later by a language consumer)
 ;; name     : symbol | #f
-;; override? : boolean
+;; replace? : boolean
 
 ;; An expanded module.  `scope` is the explicit module scope-set used by
 ;; language consumers to install imported bindings.  `iface` is the assembled

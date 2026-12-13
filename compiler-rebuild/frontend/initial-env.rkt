@@ -29,7 +29,7 @@
 (define core-form-tags
   '(module
     begin
-    require provide override
+    require provide replace
     layout-bind bind-rt-entry
     #%define-values #%define-syntaxes begin-for-syntax
     quote quote-syntax #%datum))
@@ -128,15 +128,6 @@
         (list (datum->syntax stx (list name)) rhs)
         stx))
 
-(define (boot-define-syntax/override stx)
-  (define e (syntax-list-elements stx))
-  (unless (and e (>= (length e) 3))
-    (raise-syntax-error 'define-syntax/override
-                        "expected (define-syntax/override name rhs)" stx))
-  (form (introduced 'override (stx-srcloc stx))
-        (list (boot-define-syntax stx))
-        stx))
-
 ;; ---------------------------------------------------------------------------
 ;; environments
 
@@ -165,8 +156,6 @@
 
   (hash-set! phase0-macro 'define-syntax
              (make-binding 'transformer boot-define-syntax))
-  (hash-set! phase0-macro 'define-syntax/override
-             (make-binding 'transformer boot-define-syntax/override))
 
   (hash 0 (hash 'value phase0-value 'type phase0-type 'macro phase0-macro)
         1 (hash 'value phase1-value 'type phase1-type 'macro phase1-macro)))

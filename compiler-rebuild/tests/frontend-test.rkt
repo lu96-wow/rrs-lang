@@ -107,7 +107,7 @@
   (expand-src
    "(module lib rt
       (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
-      (provide (macro inc)))
+      (provide inc))
     (module app rt
       (require lib)
       (define-var (s64 x) (inc 1))
@@ -237,7 +237,7 @@
        "(module l rt
           (define-syntax a (syntax-rules () ((_ ) 1)))
           (define-syntax b (syntax-rules () ((_ ) 2)))
-          (override (provide (rename-out [a x] [b x]))))")
+          (replace (provide (rename-out [a x] [b x]))))")
       #t))
 
 ;; Protocol forms are only valid at module top level.
@@ -293,7 +293,7 @@
   (expand-src
    "(module m rt
       (define-syntax a (syntax-rules () ((_ ) 1)))
-      (provide (macro a)))"))
+      (provide a))"))
 (define a-entry
   (module-export (program-module pe12 'm) 'a))
 (check-true (eq? (export-event-kind a-entry) 'macro))
@@ -343,24 +343,12 @@
   (binding-hname (resolve (list-ref def-a-ids 0) 0 'value (lambda (_p _s _n) #f)))
   (binding-hname (resolve (list-ref def-a-ids 1) 0 'value (lambda (_p _s _n) #f)))))
 
-;; An unmatched macro selector is an error (value/type selectors are still
-;; deferred to language consumers).
-(check-exn exn:fail?
-           (lambda ()
-             (expand-src
-              "(module lib rt
-                 (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
-                 (provide (macro inc)))
-               (module app rt
-                 (require (only-in lib (macro nope)))
-                 (provide x))")))
-
 ;; Macro import spec selectors.
 (define (expand-import spec use)
   (expand-src
    (format "(module lib rt
               (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
-              (provide (macro inc)))
+              (provide inc))
             (module app rt
               (require ~a)
               (define-var (s64 x) (~a 1))
@@ -395,7 +383,7 @@
   (expand-src
    "(module lib rt
       (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
-      (provide (macro inc)))
+      (provide inc))
     (module mid rt
       (require lib)
       (provide (all-from-out lib)))
@@ -405,6 +393,194 @@
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe17 'app)))
               '((define-var (s64 x) (+ 1 1))))
+
+;; A macro-generated require installs a macro binding at module-scope; a later
+;; explicit provide can re-export it with the provider's identity.
+(define pe17b
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide inc))
+    (module mid rt
+      (define-syntax req (syntax-rules () ((_ p) (require p))))
+      (req lib)
+      (provide inc))
+    (module app rt
+      (require mid)
+      (define-var (s64 x) (inc 1))
+      (provide x))"))
+(check-equal? (hname->datum
+               (export-event-hname
+                (module-export (program-module pe17b 'mid) 'inc)))
+              '(module-ref lib 0 inc))
+(check-equal? (map stx->datum (module-syntax (program-module pe17b 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+
+;; Selector composition across modules: prefix-in + rename-in on the require
+;; side, rename-out + prefix-out on the provide side.  Macro identity stays
+;; with lib.
+(define pe17c
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (define-syntax dec (syntax-rules () ((_ x) (- x 1))))
+      (provide inc dec))
+    (module mid rt
+      (require (prefix-in l: (rename-in lib [inc plus] [dec minus])))
+      (provide (rename-out [l:plus add])
+               (prefix-out p: l:minus)))
+    (module app rt
+      (require mid)
+      (define-var (s64 a) (add 1))
+      (define-var (s64 b) (p:l:minus 2))
+      (provide a b))"))
+(check-equal? (hname->datum
+               (export-event-hname
+                (module-export (program-module pe17c 'mid) 'add)))
+              '(module-ref lib 0 inc))
+(check-equal? (hname->datum
+               (export-event-hname
+                (module-export (program-module pe17c 'mid) 'p:l:minus)))
+              '(module-ref lib 0 dec))
+(check-equal? (map stx->datum (module-syntax (program-module pe17c 'app)))
+              '((define-var (s64 a) (+ 1 1))
+                (define-var (s64 b) (- 2 1))))
+
+;; except-out works on macro definitions, and all-defined-out excludes imports.
+(define pe17d
+  (expand-src
+   "(module lib rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (provide a))
+    (module mid rt
+      (require lib)
+      (define-syntax b (syntax-rules () ((_ ) 2)))
+      (define-syntax c (syntax-rules () ((_ ) 3)))
+      (provide (all-from-out lib)
+               (except-out (all-defined-out) c)))"))
+(define mid17d (program-module pe17d 'mid))
+(check-true (and (module-export mid17d 'a) #t))
+(check-true (and (module-export mid17d 'b) #t))
+(check-false (module-export mid17d 'c))
+
+;; require selectors: except-in and bare-name only-in.
+(define pe17d2
+  (expand-src
+   "(module lib rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (define-syntax b (syntax-rules () ((_ ) 2)))
+      (provide a b))
+    (module m rt
+      (require (except-in lib a))
+      (define-var (s64 x) (b))
+      (provide x))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe17d2 'm)))
+              '((define-var (s64 x) 2)))
+
+(define pe17d3
+  (expand-src
+   "(module lib rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (provide a))
+    (module m rt
+      (require (only-in lib a))
+      (define-var (s64 x) (a))
+      (provide x))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe17d3 'm)))
+              '((define-var (s64 x) 1)))
+
+;; Host modules use the same require selectors.
+(define rt-prefixed-pe
+  (expand-program
+   (read-program-string
+    "(module m rt
+       (require (prefix-in r: rt-syntax))
+       (define-var (s64 x) (r:cond [#t 1] [else 2]))
+       (provide x))")
+   #:host-modules (hash 'rt-syntax rt-syntax-host-module)))
+(check-equal? (map stx->datum (module-syntax (program-module rt-prefixed-pe 'm)))
+              '((define-var (s64 x) (if #t 1 2))))
+
+;; (replace (require lib)) replaces a conflicting local macro definition; the
+;; local definition is removed from printable module data.
+(define pe17e
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide inc))
+    (module m rt
+      (define-syntax inc (syntax-rules () ((_ x) 999)))
+      (replace (require lib))
+      (provide inc))
+    (module app rt
+      (require m)
+      (define-var (s64 x) (inc 1))
+      (provide x))"))
+(define m17e (program-module pe17e 'm))
+(check-equal? (module-definitions m17e) '())
+(check-equal? (map (lambda (be) (binding-event-origin be))
+                   (module-bindings m17e))
+              '())
+(check-equal? (map (lambda (be) (binding-event-origin be))
+                   (module-import-bindings m17e))
+              '(imported))
+(check-equal? (map stx->datum (module-syntax (program-module pe17e 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+
+;; A local macro definition wrapped in replace replaces an imported macro.
+(define pe17f
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide inc))
+    (module m rt
+      (require lib)
+      (replace (define-syntax inc (syntax-rules () ((_ x) 999))))
+      (provide inc))
+    (module app rt
+      (require m)
+      (define-var (s64 x) (inc 1))
+      (provide x))"))
+(define m17f (program-module pe17f 'm))
+(check-equal? (map (lambda (be) (binding-event-origin be))
+                   (module-import-bindings m17f))
+              '())
+(check-equal? (hname->datum
+               (export-event-hname (module-export m17f 'inc)))
+              '(module-ref m 0 inc))
+(check-equal? (map stx->datum (module-syntax (program-module pe17f 'app)))
+              '((define-var (s64 x) 999)))
+
+;; Local conflicts are errors; only an explicit (replace ...) may supersede.
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module m rt
+                 (define-syntax a (syntax-rules () ((_ ) 1)))
+                 (define-syntax a (syntax-rules () ((_ ) 2)))
+                 (provide a))")))
+
+(define pe17g
+  (expand-src
+   "(module m rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (replace (define-syntax a (syntax-rules () ((_ ) 2))))
+      (define-var (s64 x) (a))
+      (provide x))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe17g 'm)))
+              '((define-var (s64 x) 2)))
+
+;; Import vs local definition is an error unless the require is replaced.
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module lib rt
+                 (define-syntax a (syntax-rules () ((_ ) 1)))
+                 (provide a))
+               (module m rt
+                 (define-syntax a (syntax-rules () ((_ ) 2)))
+                 (require lib)
+                 (provide a))")))
 
 ;; Duplicate / unknown modules are rejected.
 (check-exn exn:fail?
@@ -457,7 +633,7 @@
   (expand-src
    "(module rt-syntax rt
        (define-syntax prelude-form (syntax-rules () ((_ x) x)))
-       (provide (macro prelude-form)))
+       (provide prelude-form))
      (module m rt
        (require rt-syntax)
        (define-var (s64 a) (prelude-form 1))
@@ -484,7 +660,8 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe21 'm)))
               '((define-var (s64 a) (list (list 1 2) (list 3)))))
 
-;; Cross-kind dependency cycle is legal.
+;; Cross-kind dependency cycle is legal.  This internal graph test uses
+;; explicit space selectors to isolate edge kinds; user surface uses bare names.
 (define pe22
   (expand-src
    "(module a rt
@@ -494,7 +671,7 @@
     (module b rt
       (require (only-in a (value x)))
       (define-syntax m (syntax-rules () ((_ y) (+ y 1))))
-      (provide (macro m) x))"))
+      (provide m x))"))
 (check-equal? (program-expand-order pe22) '(b a))
 (check-equal? (program-runtime-order pe22) '(a b))
 
@@ -629,7 +806,7 @@
   (expand-src
    "(module lib rt
       (define-syntax d (syntax-rules () ((_ ) (begin 1 2))))
-      (provide (macro d)))
+      (provide d))
     (module app rt
       (require lib)
       (#%define-values (begin) 0)
@@ -666,7 +843,7 @@
   (expand-src
    "(module lib rt
       (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
-      (provide (macro inc)))
+      (provide inc))
     (module app rt
       (require lib)
       (provide inc))"))
@@ -677,12 +854,6 @@
 (check-equal? (hname->datum
                (export-event-hname (module-export app33 'inc)))
               '(module-ref lib 0 inc))
-
-;; An explicit macro export of a non-macro is an error.
-(check-exn syntax-exn?
-           (lambda ()
-             (expand-src
-              "(module m rt (define-var (s64 a) 1) (provide (macro a)))")))
 
 ;; ---------------------------------------------------------------------------
 ;; nil is the only empty list; the syntax spine ends in nil

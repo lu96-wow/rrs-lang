@@ -6,7 +6,7 @@
 ;; current scope tables:
 ;;
 ;;   - module protocol forms are reserved SPELLINGS at module top level
-;;     (require / provide / override / layout-bind / bind-rt-entry, 12 §2);
+;;     (require / provide / replace / layout-bind / bind-rt-entry, 12 §2);
 ;;   - every other head is resolved as a BINDING.  Core forms live in the
 ;;     explicit initial env, so a local definition shadows `begin` / `if` /
 ;;     `#%define-values` the same way it shadows anything else.
@@ -24,7 +24,7 @@
          "initial-env.rkt")
 
 (define protocol-heads
-  '(require provide override layout-bind bind-rt-entry))
+  '(require provide replace layout-bind bind-rt-entry))
 
 (struct head-ref (kind symbol binding tag) #:transparent)
 ;; kind    : protocol | macro | core | variable | primitive | opaque

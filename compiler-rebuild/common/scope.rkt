@@ -296,8 +296,8 @@
   (define phase-tbl (hash-ref! tbl phase (lambda () (make-hash))))
   (hash-ref! phase-tbl space (lambda () (make-hash))))
 
-;; add-binding! : scope-set x space x symbol x binding [phase] [override?]
-(define (add-binding! scopes space sym b [phase 0] [override? #f])
+;; add-binding! : scope-set x space x symbol x binding [phase] [replace?]
+(define (add-binding! scopes space sym b [phase 0] [replace? #f])
   (unless (scope-set? scopes) (raise-argument-error 'add-binding! "scope-set?" scopes))
   (unless (memq space '(value type macro))
     (raise-argument-error 'add-binding! "(or/c 'value 'type 'macro)" space))
@@ -311,7 +311,7 @@
   (define ids (scope-set-ids scopes))
   (cond
     [(hash-has-key? sym-tbl ids)
-     (if override?
+     (if replace?
          (hash-set! sym-tbl ids b)
          (error 'add-binding!
                 "duplicate definition of ~a at phase ~a space ~a with scope set ~a"

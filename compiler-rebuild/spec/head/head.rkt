@@ -5,7 +5,7 @@
 ;; This replaces the `(case (stx-e head) ...)` dispatch in the module walker.
 ;; Two different rules are in play, and they must not be conflated:
 ;;
-;;   * module protocol forms (require / provide / override / layout-bind /
+;;   * module protocol forms (require / provide / replace / layout-bind /
 ;;     bind-rt-entry) are RESERVED SPELLINGS at module top level (12 §2).
 ;;     A macro-generated `require` has an introduction scope; spelling still
 ;;     wins, and a same-name macro/definition may not shadow it.
@@ -30,7 +30,7 @@
 
 ;; Module-level reserved spellings (12 §2).  Not shadowable.
 (define protocol-heads
-  '(require provide override layout-bind bind-rt-entry))
+  '(require provide replace layout-bind bind-rt-entry))
 
 (struct head-ref (kind symbol binding tag) #:transparent)
 ;; kind    : protocol | macro | prelude | core | variable | primitive | opaque

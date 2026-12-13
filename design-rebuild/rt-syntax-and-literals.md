@@ -390,7 +390,7 @@ cond：
 - else 缺 body 报错；
 - `cond` 空 -> `begin`；
 - 子句 body 可含块局部定义；
-- 用户不能用普通 `define-syntax` 遮蔽导入的 `cond`（需要 `except-in` 或 `override`）。
+- 用户不能用普通 `define-syntax` 遮蔽导入的 `cond`（需要 `except-in` 或 `replace`）。
 
 常量分支：
 

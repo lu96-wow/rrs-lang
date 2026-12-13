@@ -43,8 +43,8 @@
           (resolve s (or phase (ectx-phase ctx)) space
                    (initial-lookup (ectx-env ctx)))))
   (add! 'add-binding!
-        (lambda (scopes space sym b [phase 0] [override? #f])
-          (add-binding! scopes space sym b phase override?)))
+        (lambda (scopes space sym b [phase 0] [replace? #f])
+          (add-binding! scopes space sym b phase replace?)))
 
   ;; syntax
   (add! 'syntax? stx?)
