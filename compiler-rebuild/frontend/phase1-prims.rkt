@@ -97,9 +97,35 @@
   (add! 'local-expand
         (lambda (id [ctx* #f])
           (define expand (dynamic-require expand-path 'local-expand))
-          (expand id (or ctx* (require-context)))))
+          (define base (require-context))
+          (define ctx
+            (cond
+              [(not ctx*) base]
+              [(ectx? ctx*) ctx*]
+              [else
+               (define context
+                 (case ctx*
+                   [(expression) 'expression]
+                   [(module) 'module]
+                   [(top-level top) 'top]
+                   [else (error 'local-expand "bad context: ~a" ctx*)]))
+               (make-ectx (ectx-env base)
+                          #:phase (ectx-phase base)
+                          #:context context
+                          #:phase1-env (ectx-phase1-env base))]))
+          (expand id ctx)))
   (add! 'raise-syntax-error
         (lambda (who msg form) (raise-syntax-error who msg form)))
+
+  ;; Boot helpers for syntax-rules / syntax-case.
+  (add! 'syntax-case-match match-syntax)
+  (add! 'syntax-case-ref
+        (lambda (bindings sym)
+          (define p (assq sym bindings))
+          (if p
+              (cdr p)
+              (error 'syntax-case-ref "unbound pattern variable: ~a" sym))))
+  (add! 'syntax-case-template expand-template)
 
   ;; ordinary values
   (for ([pr (in-list
@@ -110,8 +136,9 @@
               (cons 'string? string?) (cons 'symbol? symbol?)
               (cons 'vector? vector?) (cons 'bytevector? bytes?)
               (cons 'procedure? procedure?) (cons 'box? box?)
-              (cons 'eq? eq?) (cons 'eqv? eqv?) (cons 'equal? equal?)
-              (cons 'cons cons) (cons 'car car) (cons 'cdr cdr)
+              (cons 'eq? eq?) (cons 'eqv? eqv?) (cons 'equal? equal?) (cons 'memv memv)
+              (cons 'cons cons) (cons 'list list) (cons 'vector vector)
+              (cons 'car car) (cons 'cdr cdr)
               (cons 'list? list?) (cons 'length length)
               (cons 'list-ref list-ref) (cons 'list-tail list-tail)
               (cons 'append append) (cons 'reverse reverse)

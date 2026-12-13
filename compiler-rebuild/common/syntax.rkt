@@ -96,6 +96,7 @@
 ;; Generic full-tree map.  `f` receives each node bottom-up.
 (define (stx-map f x)
   (define (walk x)
+    (unless (stx? x) (error 'stx-map "non-syntax node: ~s" x))
     (define e (stx-e x))
     (define e*
       (cond

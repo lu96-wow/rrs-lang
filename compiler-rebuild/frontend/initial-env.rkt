@@ -29,7 +29,7 @@
     begin
     require provide override
     layout-bind bind-rt-entry
-    #%define-syntaxes begin-for-syntax
+    #%define-values #%define-syntaxes begin-for-syntax
     quote quote-syntax #%datum))
 
 (define phase1-core-form-tags
@@ -51,12 +51,13 @@
     syntax-local-context syntax-local-phase-level
     syntax-local-value
     generate-temporaries local-expand raise-syntax-error
+    syntax-case-match syntax-case-ref syntax-case-template
     ;; ordinary values
     pair? null? boolean? number? fixnum? char? string? symbol?
     vector? bytevector? procedure? box?
-    eq? eqv? equal?
+    eq? eqv? equal? memv
     cons car cdr set-car! set-cdr!
-    list? length list-ref list-tail append reverse
+    list list? vector length list-ref list-tail append reverse
     + - * quotient remainder = < > <= >= zero? negative? positive?
     abs number->string
     char->integer integer->char char=? char<? char>? char<=? char>=?
@@ -140,6 +141,9 @@
 
   (for ([(name t) (in-hash phase1-prelude-macros)])
     (hash-set! phase1-macro name (make-binding 'transformer t)))
+
+  (hash-set! phase1-value '#%syntax-case-bindings
+             (make-binding 'variable '#%syntax-case-bindings))
 
   (hash-set! phase0-macro 'define-syntax
              (make-binding 'transformer boot-define-syntax))

@@ -13,7 +13,8 @@
 ;;   - (... ...) escape
 
 (provide make-syntax-rules-transformer
-         match-syntax)
+         match-syntax
+         expand-template)
 
 (require racket/list
          "../common/api.rkt"
@@ -23,6 +24,10 @@
          "syntax-pattern.rkt")
 
 (struct rule (pattern template) #:transparent)
+
+;; The ellipsis identifier is usually `...`, but syntax-rules allows a
+;; custom one.  It is parameterized while a transformer is running.
+(define current-ellipsis (make-parameter '...))
 
 ;; ---------------------------------------------------------------------------
 ;; matching
@@ -44,7 +49,7 @@
      (define prest (cdr pe))
      (cond
        [(and (pair? (stx-e prest))
-             (ellipsis? (car (stx-e prest))))
+             (ellipsis? (car (stx-e prest)) (current-ellipsis)))
         (define rest (cdr (stx-e prest)))
         (let loop ([n 0])
           (cond
@@ -111,7 +116,7 @@
     (cond
       [(identifier? t)
        (define s (stx-e t))
-       (if (and (not (eq? s '...)) (assq s bindings))
+       (if (and (not (eq? s (current-ellipsis))) (assq s bindings))
            (cons s acc)
            acc)]
       [(pair? (stx-e t))
@@ -150,7 +155,13 @@
 (define (expand-elements elems bindings defctx)
   (cond
     [(null? elems) '()]
-    [(and (pair? (cdr elems)) (ellipsis? (cadr elems)))
+    ;; (... ...) escapes to a literal ellipsis identifier.
+    [(and (pair? elems) (pair? (cdr elems))
+          (ellipsis? (car elems) (current-ellipsis))
+          (ellipsis? (cadr elems) (current-ellipsis)))
+     (cons (datum->syntax defctx (current-ellipsis))
+           (expand-elements (cddr elems) bindings defctx))]
+    [(and (pair? (cdr elems)) (ellipsis? (cadr elems) (current-ellipsis)))
      (define sub (car elems))
      (define rest (cddr elems))
      (define n (ellipsis-length sub bindings))
@@ -175,7 +186,7 @@
                                 "pattern variable used outside ellipsis"
                                 tmpl)
             v)]
-       [(eq? sym '...)
+       [(eq? sym (current-ellipsis))
         (raise-syntax-error 'syntax-rules "misplaced ellipsis" tmpl)]
        [else (datum->syntax defctx sym)])]
     [(null? (stx-e tmpl)) (datum->syntax defctx '())]
@@ -221,13 +232,22 @@
     (raise-syntax-error 'syntax-rules
                         "expected (syntax-rules (lit ...) (pattern template) ...)"
                         rules-stx))
-  (define lits-stx (cadr els))
+  (define custom-ellipsis? (identifier? (cadr els)))
+  (define ellipsis-sym (if custom-ellipsis? (stx-e (cadr els)) '...))
+  (define lits-stx (if custom-ellipsis? (caddr els) (cadr els)))
+  (define rule-forms (if custom-ellipsis? (cdddr els) (cddr els)))
+  (unless (and custom-ellipsis? (pair? rule-forms))
+    (when custom-ellipsis?
+      (raise-syntax-error 'syntax-rules "missing syntax-rules clause" rules-stx)))
   (define lits (stx->list lits-stx))
   (unless lits
     (raise-syntax-error 'syntax-rules "expected a proper literal list" lits-stx))
   (define lit-syms (map stx-e lits))
+  (when (memq ellipsis-sym lit-syms)
+    (raise-syntax-error 'syntax-rules "ellipsis identifier cannot be a literal"
+                        lits-stx))
   (define rules
-    (for/list ([r (in-list (cddr els))])
+    (for/list ([r (in-list rule-forms)])
       (define rels (stx->list r))
       (unless (and rels (= (length rels) 2))
         (raise-syntax-error 'syntax-rules "expected (pattern template)" r))
@@ -236,25 +256,26 @@
       (define pe (stx-e pat))
       (unless (pair? pe)
         (raise-syntax-error 'syntax-rules "pattern must start with a keyword" pat))
-      (define vars (pattern-vars-syms (cdr pe) lits))
+      (define vars (pattern-vars-syms (cdr pe) lits ellipsis-sym))
       (unless (= (length vars) (length (remove-duplicates vars)))
         (raise-syntax-error 'syntax-rules "duplicate pattern variable" pat))
       (rule pat tmpl)))
 
   (lambda (stx)
-    (define ctx (or (current-expansion-context)
-                    (error 'syntax-rules "no active expansion context")))
-    (define cmp
-      (lambda (a b)
-        (free-identifier=? a b (ectx-phase ctx) 'all
-                           (initial-lookup (ectx-env ctx)))))
-    (let loop ([rs rules])
-      (cond
-        [(null? rs)
-         (raise-syntax-error 'syntax-rules "no matching syntax-rules pattern" stx)]
-        [else
-         (define r (car rs))
-         (define b (match-rule (rule-pattern r) stx lits lit-syms cmp))
-         (if b
-             (expand-template (rule-template r) b rules-stx)
-             (loop (cdr rs)))]))))
+    (parameterize ([current-ellipsis ellipsis-sym])
+      (define ctx (or (current-expansion-context)
+                      (error 'syntax-rules "no active expansion context")))
+      (define cmp
+        (lambda (a b)
+          (free-identifier=? a b (ectx-phase ctx) 'all
+                             (initial-lookup (ectx-env ctx)))))
+      (let loop ([rs rules])
+        (cond
+          [(null? rs)
+           (raise-syntax-error 'syntax-rules "no matching syntax-rules pattern" stx)]
+          [else
+           (define r (car rs))
+           (define b (match-rule (rule-pattern r) stx lits lit-syms cmp))
+           (if b
+               (expand-template (rule-template r) b rules-stx)
+               (loop (cdr rs)))])))))

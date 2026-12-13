@@ -143,6 +143,9 @@
      (make-form-syntax 'begin (stx-srcloc s) (stx-scopes s)
                        (for/list ([x (in-list (cdr els))])
                          (expand-generic x ctx)))]
+    [(#%define-values)
+     (raise-syntax-error '#%define-values
+                         "definition is only valid at module/top level" s)]
     [(#%define-syntaxes)
      (raise-syntax-error '#%define-syntaxes
                          "definition is only valid at module/top level" s)]
@@ -151,7 +154,10 @@
                          "begin-for-syntax is only valid at module/top level" s)]
     [(module)
      (raise-syntax-error 'module "nested modules are not supported" s)]
-    [(require provide override layout-bind bind-rt-entry) s]
+    [(require provide override layout-bind bind-rt-entry)
+     (raise-syntax-error 'module
+                         (format "~a is only valid at module top level" tag)
+                         s)]
     [else
      (raise-syntax-error 'expand (format "unknown generic core form: ~a" tag) s)]))
 
@@ -245,8 +251,8 @@
   (define imports-rev '())
   (define export-requests-rev '())
   (define protocol-rev '())
-  (define local-macros (make-hash))       ; name -> binding-entry
-  (define imported-macros (make-hash))    ; name -> (list binding-entry source-path)
+  (define local-macros (make-hash))       ; hname -> binding-entry
+  (define imported-macros (make-hash))    ; local-name -> (list binding-entry source-path)
   (define defined-table (make-hash))      ; defined-sym -> id
 
   (when prelude-scope
@@ -266,13 +272,13 @@
                   (make-binding 'transformer (cons hname transformer) hname)
                   0 override?)
     (hash-set! macro-impls hname transformer)
-    (define entry (binding-entry local-name hname #f
+    (define entry (binding-entry local-name hname (macro-type 1)
                                  (if source-path
                                      (imported-origin hname)
                                      (defined-origin))))
     (if source-path
         (hash-set! imported-macros local-name (list entry source-path))
-        (hash-set! local-macros local-name entry)))
+        (hash-set! local-macros hname entry)))
 
   (define (install-require! req-form override?)
     (unless require-handler
@@ -324,6 +330,32 @@
              (cons (protocol-request 'bind-rt-entry (cadr e) #f override?)
                    protocol-rev))]))
 
+  (define (expand-define-values! h override?)
+    (define e (syntax-list-elements h))
+    (unless (and e (= (length e) 3))
+      (raise-syntax-error '#%define-values
+                          "expected (#%define-values (id ...) rhs)" h))
+    (define ids (syntax-list-elements (cadr e)))
+    (unless (and ids (andmap identifier? ids))
+      (raise-syntax-error '#%define-values "expected a list of identifiers" h))
+    ;; letrec: bind all names before expanding the RHS.
+    (for ([id (in-list ids)])
+      (define hn
+        (make-module-hname 'value path 0
+                           (choose-defined-sym id base-stx defined-table)
+                           (stx-e id)))
+      (add-binding! (stx-scopes id) 'value (stx-e id)
+                    (make-binding 'variable (hname-id hn) hn)
+                    0 override?))
+    (define rhs* (expand-generic (caddr e) mectx))
+    (set! syntax-rev
+          (cons (make-form-syntax '#%define-values (stx-srcloc h) (stx-scopes h)
+                                  (list (make-syntax-list ids
+                                                          (stx-srcloc (cadr e))
+                                                          (stx-scopes (cadr e)))
+                                        rhs*))
+                syntax-rev)))
+
   (define (expand-define-syntaxes! h override?)
     (define e (syntax-list-elements h))
     (unless (and e (= (length e) 3))
@@ -343,8 +375,8 @@
                     (make-binding 'transformer (cons hn proc) hn)
                     0 override?)
       (hash-set! macro-impls hn proc)
-      (hash-set! local-macros name
-                 (binding-entry name hn #f (defined-origin)))))
+      (hash-set! local-macros hn
+                 (binding-entry name hn (macro-type 1) (defined-origin)))))
 
   (define (expand-begin-for-syntax! h)
     (define els (syntax-list-elements h))
@@ -358,16 +390,24 @@
           (raise-syntax-error 'begin-for-syntax
                               "body must contain only definitions" form))
         hd))
-    (for ([def (in-list defs)])
-      (define fe (syntax-list-elements def))
-      (define ids (syntax-list-elements (cadr fe)))
-      (unless (and ids (= (length ids) 1) (identifier? (car ids)))
-        (raise-syntax-error 'begin-for-syntax "only single definitions are supported" def))
-      (define id (car ids))
-      (define key (make-key (stx-e id)))
-      (add-binding! (stx-scopes id) 'value (stx-e id)
-                    (make-binding 'variable key) 1)
-      (define rhs* (expand-phase1 (caddr fe) phase1-ctx))
+    ;; letrec: install all phase-1 variable bindings before evaluating any RHS.
+    (define entries
+      (for/list ([def (in-list defs)])
+        (define fe (syntax-list-elements def))
+        (define ids (syntax-list-elements (cadr fe)))
+        (unless (and ids (= (length ids) 1) (identifier? (car ids)))
+          (raise-syntax-error 'begin-for-syntax
+                              "only single definitions are supported" def))
+        (define id (car ids))
+        (define key (make-key (stx-e id)))
+        (add-binding! (stx-scopes id) 'value (stx-e id)
+                      (make-binding 'variable key) 1)
+        (list id key (caddr fe))))
+    (for ([entry (in-list entries)])
+      (define id (car entry))
+      (define key (cadr entry))
+      (define rhs-form (caddr entry))
+      (define rhs* (expand-phase1 rhs-form phase1-ctx))
       (define v (evaluate-phase1 rhs* phase1-ctx))
       (eval-frame-define! (ectx-phase1-env phase1-ctx) key v)))
 
@@ -379,6 +419,7 @@
     (define ie (syntax-list-elements inner))
     (define head (and ie (identifier? (car ie)) (stx-e (car ie))))
     (case head
+      [(#%define-values) (expand-define-values! inner #t)]
       [(#%define-syntaxes) (expand-define-syntaxes! inner #t)]
       [(require)
        (record-import-request! inner #t)
@@ -409,6 +450,7 @@
       [(provide) (record-export-request! h #f)]
       [(layout-bind) (emit-protocol! 'layout-bind h #f)]
       [(bind-rt-entry) (emit-protocol! 'bind-rt-entry h #f)]
+      [(#%define-values) (expand-define-values! h #f)]
       [(#%define-syntaxes) (expand-define-syntaxes! h #f)]
       [(begin-for-syntax) (expand-begin-for-syntax! h)]
       [else
@@ -419,8 +461,17 @@
   ;; Resolve macro exports.  Value/type/label exports are filled by the
   ;; language consumer.
   (define exports (empty-namespace))
+  (define current-provide-override? (make-parameter #f))
   (define (put-entry! entry)
-    (namespace-add exports 'macro (binding-entry-name entry) entry))
+    (define name (binding-entry-name entry))
+    (define old (hash-ref (namespace-macro exports) name #f))
+    (when (and old
+               (not (hname=? (binding-entry-id old) (binding-entry-id entry)))
+               (not (current-provide-override?)))
+      (raise-syntax-error 'provide
+                          (format "conflicting macro exports for ~a" name)
+                          module-stx))
+    (namespace-add exports 'macro name entry))
 
   (define (materialize-provide spec)
     (cond
@@ -448,23 +499,23 @@
              '()]
             [else
              (define name (if (identifier? id) (stx-e id) id))
-             (define local? (hash-ref local-macros name #f))
-             (list (binding-entry name resolved #f
+             (define local? (hash-ref local-macros resolved #f))
+             (list (binding-entry name resolved (macro-type 1)
                                   (if local?
                                       (defined-origin)
                                       (imported-origin resolved))))])])]
       [(provide-all-defined? spec)
-       (for/list ([name (in-list (sort (hash-keys local-macros) symbol<?))])
-         (hash-ref local-macros name))]
+       (sort (hash-values local-macros) symbol<? #:key binding-entry-name)]
       [(provide-all-from? spec)
        (define wanted (provide-all-from-paths spec))
        (define (wanted-source? source)
          (or (null? wanted)
              (ormap (lambda (p) (equal? p source)) wanted)
              (ormap (lambda (p) (equal? p (list source))) wanted)))
-       (for/list ([name (in-list (sort (hash-keys imported-macros) symbol<?))]
-                  #:when (wanted-source? (cadr (hash-ref imported-macros name))))
-         (car (hash-ref imported-macros name)))]
+       (for/list ([pair (in-list (sort (hash-values imported-macros)
+                                       symbol<? #:key (lambda (p) (binding-entry-name (car p)))))]
+                  #:when (wanted-source? (cadr pair)))
+         (car pair))]
       [(provide-rename? spec)
        (append*
         (for/list ([pair (in-list (provide-rename-pairs spec))])
@@ -492,9 +543,10 @@
       [else '()]))
 
   (for ([er (in-list (reverse export-requests-rev))])
-    (for ([spec (in-list (export-request-spec er))])
-      (for ([entry (in-list (materialize-provide spec))])
-        (put-entry! entry))))
+    (parameterize ([current-provide-override? (export-request-override? er)])
+      (for ([spec (in-list (export-request-spec er))])
+        (for ([entry (in-list (materialize-provide spec))])
+          (put-entry! entry)))))
 
   (module path lang module-scopes
           (reverse syntax-rev)

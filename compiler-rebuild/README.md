@@ -30,12 +30,17 @@ Implemented:
 - phase 0 generic expander:
   - `module` / `begin` / `require` / `provide` / `override`
   - `layout-bind` / `bind-rt-entry`
-  - `#%define-syntaxes` / `begin-for-syntax`
+  - `#%define-values` / `#%define-syntaxes` / `begin-for-syntax`
   - language forms remain opaque
 - phase 1 macro language:
   - `#%app`, `#%datum`, `#%top`, `quote`, `quote-syntax`
   - `if`, `begin`, `lambda`, `set!`, `#%define-values`
-  - host-backed `syntax-rules` with literals, `_`, ellipsis, lists, vectors
+  - host-backed `syntax-rules` with literals, `_`, ellipsis, custom ellipsis,
+    nested ellipsis, `(... ...)` escape, lists, vectors
+  - `syntax-case` with fenders, `with-syntax`, `syntax`
+  - phase-1 prelude: `define`, `let`, `let*`, `cond`, `case`, `when`,
+    `unless`, `and`, `or`, `not`, `begin0`
+  - `quasiquote` / `unquote` / `unquote-splicing`
 - module model:
   - parsed require/provide specs
   - typed namespace (`value` / `type` / `macro` / `label`)
@@ -45,12 +50,14 @@ Implemented:
   - edges carry kinds (`macro`, `value`, `type`, `label`, `protocol`)
   - separate expansion and runtime order
   - macro cycles are detected during expansion
+- module protocol checks:
+  - protocol forms are rejected outside module top level
+  - provide conflicts are rejected unless `override`
+  - layout module / profile / bind-rt-entry count checks
 
 Not yet implemented in this tree:
 
 - language consumers (`rt`, `asm`, `scheme`)
-- `syntax-case` / `with-syntax` / `syntax`
-- full phase-1 prelude (`let`, `cond`, ...)
 - value/type/label export materialization by language consumers
 - backend / code generation
 

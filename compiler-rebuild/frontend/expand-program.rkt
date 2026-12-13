@@ -130,10 +130,47 @@
   (define modules
     (for/hash ([p (in-list source-order)])
       (values p (hash-ref expanded p))))
-  (define layout-module
-    (for/first ([p (in-list source-order)]
-                #:when (eq? (module-lang (hash-ref expanded p)) 'layout))
+
+  ;; Module-language / profile checks that do not depend on a language
+  ;; consumer.
+  (define (profile-allows? importer dep)
+    (or (eq? importer dep)
+        (and (eq? importer 'asm) (memq dep '(asm rt)))))
+  (define layout-paths
+    (for/list ([p (in-list source-order)]
+               #:when (eq? (module-lang (hash-ref expanded p)) 'layout))
       p))
+  (when (> (length layout-paths) 1)
+    (error 'modules "more than one layout module: ~a" layout-paths))
+  (for ([p (in-list source-order)])
+    (define m (hash-ref expanded p))
+    (define lang (module-lang m))
+    (case lang
+      [(layout)
+       (when (or (pair? (module-imports m)) (pair? (module-export-requests m)))
+         (error 'modules "layout module ~a may not require or provide" p))]
+      [else
+       (for ([req (in-list (module-imports m))])
+         (for ([dep (in-list (import-request-paths req))])
+           (define dep-lang (module-lang (hash-ref expanded dep)))
+           (when (eq? dep-lang 'layout)
+             (error 'modules "module ~a may not require layout module ~a" p dep))
+           (unless (profile-allows? lang dep-lang)
+             (error 'modules "module ~a (~a) may not require ~a (~a)"
+                    p lang dep dep-lang))))]))
+
+  ;; At most one bind-rt-entry in the whole program.  The image driver still
+  ;; requires exactly one for a full image.
+  (define rt-entry-count
+    (for*/fold ([n 0]) ([p (in-list source-order)]
+                        [req (in-list (module-protocol (hash-ref expanded p)))]
+                        #:when (eq? (protocol-request-kind req) 'bind-rt-entry))
+      (add1 n)))
+  (when (> rt-entry-count 1)
+    (error 'modules "more than one bind-rt-entry in the program"))
+
+  (define layout-module
+    (and (pair? layout-paths) (car layout-paths)))
 
   (program source-order modules graph macro-impls layout-module))
 

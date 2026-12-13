@@ -12,8 +12,8 @@
 (require racket/list
          "../common/api.rkt")
 
-(define (ellipsis? x)
-  (and (identifier? x) (eq? (stx-e x) '...)))
+(define (ellipsis? x [ellipsis-sym '...])
+  (and (identifier? x) (eq? (stx-e x) ellipsis-sym)))
 
 ;; Returns (values elems tail-stx), where tail-stx is the final non-pair
 ;; syntax object (the empty list syntax for a proper list).
@@ -25,13 +25,19 @@
       [(pair? e) (loop (cdr e) (cons (car e) acc))]
       [else (values (reverse acc) s)])))
 
-(define (pattern-vars-syms pat lits)
-  (define lit-syms (map stx-e lits))
+(define (lit-syms-of lits)
+  (cond
+    [(list? lits) lits]
+    [(stx? lits) (map stx-e (stx->list lits))]
+    [else '()]))
+
+(define (pattern-vars-syms pat lits [ellipsis-sym '...])
+  (define lit-syms (lit-syms-of lits))
   (let loop ([t pat] [acc '()])
     (cond
       [(identifier? t)
        (define s (stx-e t))
-       (if (or (eq? s '_) (memq s lit-syms) (eq? s '...))
+       (if (or (eq? s '_) (memq s lit-syms) (eq? s ellipsis-sym))
            acc
            (cons s acc))]
       [(pair? (stx-e t))
@@ -42,8 +48,8 @@
        (append* (for/list ([e (in-list (vector->list (stx-e t)))]) (loop e '())))]
       [else acc])))
 
-(define (pattern-var-ids pat lits)
-  (define syms (pattern-vars-syms pat lits))
+(define (pattern-var-ids pat lits [ellipsis-sym '...])
+  (define syms (pattern-vars-syms pat lits ellipsis-sym))
   (let loop ([t pat] [acc '()])
     (cond
       [(identifier? t)

@@ -136,8 +136,10 @@
     [(req-prefix _ inner) (spaces-of inner)]
     [(req-only _ names)
      (remove-duplicates
-      (for/list ([n (in-list names)])
-        (or (name-spec-space n) 'value)))]
+      (append*
+       (for/list ([n (in-list names)])
+         (define sp (name-spec-space n))
+         (if sp (list sp) all-spaces))))]
     [(req-except _ _) all-spaces]))
 
 (define (require-spec-may-import-macro? spec)

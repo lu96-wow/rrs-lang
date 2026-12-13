@@ -12,6 +12,7 @@
  (struct-out module)
  (struct-out namespace)
  (struct-out binding-entry)
+ (struct-out macro-type)
  (struct-out origin)
  (struct-out import-request)
  (struct-out export-request)
@@ -50,6 +51,10 @@
 (define (imported-origin id) (origin 'imported id))
 (define (boot-origin) (origin 'boot #f))
 (define (prelude-origin lang) (origin 'prelude lang))
+
+;; Minimal frontend type marker for macros.  A later types/ module can replace
+;; this with the full macro type.
+(struct macro-type (phase) #:transparent)
 
 ;; One exported/local name in a space.
 (struct binding-entry (name id type origin) #:transparent)

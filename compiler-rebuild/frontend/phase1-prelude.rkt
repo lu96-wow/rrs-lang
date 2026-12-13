@@ -10,7 +10,9 @@
 (require racket/list
          "../common/api.rkt"
          "context.rkt"
-         "error.rkt")
+         "error.rkt"
+         "syntax-case.rkt"
+         "quasiquote.rkt")
 
 (define (els s) (syntax-list-elements s))
 
@@ -162,6 +164,67 @@
 
 (define (make-stx d loc) (stx d empty-scope-set loc (hash)))
 
+(define case-counter 0)
+(define (fresh-id base loc)
+  (begin0 (datum->syntax #f (string->symbol (format "~a~a" base case-counter)))
+          (set! case-counter (add1 case-counter))))
+
+(define (transformer-begin0 stx)
+  (define e (els stx))
+  (unless (and e (>= (length e) 2))
+    (raise-syntax-error 'begin0 "expected (begin0 first rest ...)" stx))
+  (define loc (stx-srcloc stx))
+  (define first (cadr e))
+  (define rest (cddr e))
+  (define tmp (fresh-id 'begin0-tmp loc))
+  (form (introduced 'let loc)
+        (list (make-syntax-list (list (make-syntax-list (list tmp first) loc empty-scope-set))
+                                loc empty-scope-set)
+              (if (null? rest)
+                  tmp
+                  (begin-form (append rest (list tmp)) loc)))
+        loc))
+
+(define (transformer-case stx)
+  (define e (els stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'case "expected (case key clause ...)" stx))
+  (define loc (stx-srcloc stx))
+  (define tmp (fresh-id 'case-key loc))
+  (define (compile clauses)
+    (cond
+      [(null? clauses) (void-form loc)]
+      [else
+       (define cl (car clauses))
+       (define ce (els cl))
+       (unless (and ce (pair? ce))
+         (raise-syntax-error 'case "malformed case clause" cl))
+       (define datums (els (car ce)))
+       (define body (cdr ce))
+       (cond
+         [(and (identifier? (car ce)) (eq? (stx-e (car ce)) 'else))
+          (when (pair? (cdr clauses))
+            (raise-syntax-error 'case "else must be last" cl))
+          (begin-form body loc)]
+         [else
+          (unless datums
+            (raise-syntax-error 'case "datum list must be proper" (car ce)))
+          (define datum-list
+            (datum->syntax #f (map stx->datum datums)))
+          (define test
+            (form (introduced 'memv loc)
+                  (list tmp (form (introduced 'quote loc) (list datum-list) loc))
+                  loc))
+          (form (introduced 'if loc)
+                (list test (begin-form body loc) (compile (cdr clauses)))
+                loc)])]))
+  (form (introduced 'let loc)
+        (list (make-syntax-list (list (make-syntax-list (list tmp (cadr e))
+                                                        loc empty-scope-set))
+                                loc empty-scope-set)
+              (compile (cddr e)))
+        loc))
+
 (define (transformer-not stx)
   (define e (els stx))
   (unless (and e (= (length e) 2))
@@ -179,4 +242,10 @@
         'unless transformer-unless
         'and transformer-and
         'or transformer-or
-        'not transformer-not))
+        'not transformer-not
+        'begin0 transformer-begin0
+        'case transformer-case
+        'syntax-case transformer-syntax-case
+        'with-syntax transformer-with-syntax
+        'syntax transformer-syntax
+        'quasiquote transformer-quasiquote))

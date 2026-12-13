@@ -18,7 +18,9 @@
   (eval-frame parent (make-hash)))
 
 (define (make-phase1-frame)
-  (make-eval-frame #f))
+  (define f (make-eval-frame #f))
+  (eval-frame-define! f '#%syntax-case-bindings '())
+  f)
 
 (define (eval-frame-define! f key value)
   (hash-set! (eval-frame-table f) key (box value)))

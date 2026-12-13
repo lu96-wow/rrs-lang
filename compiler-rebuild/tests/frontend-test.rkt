@@ -182,4 +182,250 @@
 (check-true (and (hash-ref (namespace-macro (module-exports l6)) 'p:b #f) #t))
 (check-false (hash-ref (namespace-macro (module-exports l6)) 'a #f))
 
+;; syntax-case / with-syntax.
+(define pe7
+  (expand-src
+   "(module m rt
+      (define-syntax m
+        (lambda (stx)
+          (syntax-case stx (=>)
+            ((_ x => y) (syntax (list x y)))
+            ((_ x ...) (with-syntax ((n 9))
+                         (syntax (list x ... n)))))))
+      (define-var (s64 a) (m 1 => 2))
+      (define-var (s64 b) (m 1 2 3))
+      (provide a b))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe7 'm)))
+              '((define-var (s64 a) (list 1 2))
+                (define-var (s64 b) (list 1 2 3 9))))
+
+;; A macro-generated local macro does not overwrite a user macro with the
+;; same spelling; scope resolution picks the user macro.
+(define pe8
+  (expand-src
+   "(module m rt
+      (define-syntax wow
+        (syntax-rules ()
+          ((_ ) (define-syntax x (syntax-rules () ((_ ) 1))))))
+      (define-syntax x (syntax-rules () ((_ ) 2)))
+      (wow)
+      (define-var (s64 a) (x))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe8 'm)))
+              '((define-var (s64 a) 2)))
+
+;; Conflicting macro exports are rejected unless overridden.
+(check-exn syntax-exn?
+           (lambda ()
+             (expand-src
+              "(module l rt
+                 (define-syntax a (syntax-rules () ((_ ) 1)))
+                 (define-syntax b (syntax-rules () ((_ ) 2)))
+                 (provide (rename-out [a x] [b x])))")))
+(check-true
+ (and (expand-src
+       "(module l rt
+          (define-syntax a (syntax-rules () ((_ ) 1)))
+          (define-syntax b (syntax-rules () ((_ ) 2)))
+          (override (provide (rename-out [a x] [b x]))))")
+      #t))
+
+;; Protocol forms are only valid at module top level.
+(check-exn syntax-exn?
+           (lambda ()
+             (expand-src
+              "(module m rt (language-form (require lib)) (provide x))")))
+
+;; Custom syntax-rules ellipsis.
+(define pe9
+  (expand-src
+   "(module m rt
+      (define-syntax mk
+        (syntax-rules ::: ()
+          ((_ x :::) (list x :::))))
+      (define-var (s64 a) (mk 1 2 3))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe9 'm)))
+              '((define-var (s64 a) (list 1 2 3))))
+
+;; syntax-case fenders.
+(define pe10
+  (expand-src
+   "(module m rt
+      (define-syntax m
+        (lambda (stx)
+          (syntax-case stx ()
+            ((_ x) (number? (syntax->datum (syntax x))) (syntax 1))
+            ((_ x) (syntax 2)))))
+      (define-var (s64 a) (m 3))
+      (define-var (s64 b) (m z))
+      (provide a b))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe10 'm)))
+              '((define-var (s64 a) 1) (define-var (s64 b) 2)))
+
+;; phase-1 case and begin0.
+(define pe11
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define n (case 2 ((1) 10) ((2 3) 20) (else 30)))
+        (define k (begin0 1 2 3)))
+      (define-syntax get (lambda (stx) (datum->syntax stx n)))
+      (define-syntax getk (lambda (stx) (datum->syntax stx k)))
+      (define-var (s64 a) (get))
+      (define-var (s64 b) (getk))
+      (provide a b))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe11 'm)))
+              '((define-var (s64 a) 20) (define-var (s64 b) 1)))
+
+;; Macro entries carry a macro type.
+(define pe12
+  (expand-src
+   "(module m rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (provide (macro a)))"))
+(define a-entry
+  (hash-ref (namespace-macro (module-exports (program-module pe12 'm))) 'a))
+(check-true (macro-type? (binding-entry-type a-entry)))
+
+;; (... ...) escape produces a literal ellipsis.
+(define pe13
+  (expand-src
+   "(module m rt
+      (define-syntax mk
+        (syntax-rules () ((_ ) (quote (... ...)))))
+      (define-var (s64 a) (mk))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe13 'm)))
+              '((define-var (s64 a) (quote (...)))))
+
+;; Nested ellipsis in patterns and templates.
+(define pe14
+  (expand-src
+   "(module m rt
+      (define-syntax m
+        (syntax-rules ()
+          ((_ (x ...) ...) (list (list x ...) ...))))
+      (define-var (s64 a) (m (1 2) (3 4)))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe14 'm)))
+              '((define-var (s64 a) (list (list 1 2) (list 3 4)))))
+
+;; Generic phase-0 #%define-values uses hygienic module identities.
+(define pe15
+  (expand-src
+   "(module m rt
+      (#%define-values (a) 1)
+      (define-syntax wow
+        (syntax-rules () ((_ ) (#%define-values (a) 0))))
+      (wow)
+      (provide a))"))
+(define def-a-ids
+  (for/list ([f (in-list (module-syntax (program-module pe15 'm)))]
+             #:when (let ([e (syntax-list-elements f)])
+                      (and e (eq? (stx-e (car e)) '#%define-values))))
+    (define e (syntax-list-elements f))
+    (car (syntax-list-elements (cadr e)))))
+(check-equal? (length def-a-ids) 2)
+(check-false
+ (hname=?
+  (binding-hname (resolve (list-ref def-a-ids 0) 0 'value (lambda (_p _s _n) #f)))
+  (binding-hname (resolve (list-ref def-a-ids 1) 0 'value (lambda (_p _s _n) #f)))))
+
+;; Macro import spec selectors.
+(define (expand-import spec use)
+  (expand-src
+   (format "(module lib rt
+              (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+              (provide (macro inc)))
+            (module app rt
+              (require ~a)
+              (define-var (s64 x) (~a 1))
+              (provide x))"
+           spec use)))
+(check-equal? (map stx->datum
+                   (module-syntax (program-module (expand-import "(only-in lib inc)" "inc") 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+(check-equal? (map stx->datum
+                   (module-syntax (program-module (expand-import "(rename-in lib [inc plus1])" "plus1") 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+(check-equal? (map stx->datum
+                   (module-syntax (program-module (expand-import "(prefix-in l: lib)" "l:inc") 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+
+;; begin-for-syntax is letrec.
+(define pe16
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define a (lambda () b))
+        (define b 2))
+      (define-syntax get (lambda (stx) (datum->syntax stx (a))))
+      (define-var (s64 x) (get))
+      (provide x))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe16 'm)))
+              '((define-var (s64 x) 2)))
+
+;; all-from-out re-exports the original macro identity through an
+;; intermediate module.
+(define pe17
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide (macro inc)))
+    (module mid rt
+      (require lib)
+      (provide (all-from-out lib)))
+    (module app rt
+      (require mid)
+      (define-var (s64 x) (inc 1))
+      (provide x))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe17 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+
+;; Duplicate / unknown modules are rejected.
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module a rt (provide x))
+               (module a rt (provide y))")))
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module a rt (require missing) (provide x))")))
+
+;; quasiquote family.
+(define pe18
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define n (quasiquote (1 (unquote (+ 1 1))
+                                (unquote-splicing (list 3 4)))))
+        (define v (quasiquote #(1 (unquote (+ 1 1))
+                                  (unquote-splicing (list 3 4)))))
+        (define d (quasiquote (a . b))))
+      (define-syntax get (lambda (stx) (datum->syntax stx n)))
+      (define-syntax getv (lambda (stx) (datum->syntax stx v)))
+      (define-syntax getd (lambda (stx) (datum->syntax stx d)))
+      (define-var (s64 a) (get))
+      (define-var (s64 b) (getv))
+      (define-var (s64 c) (getd))
+      (provide a b c))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe18 'm)))
+              '((define-var (s64 a) (1 2 3 4))
+                (define-var (s64 b) #(1 2 3 4))
+                (define-var (s64 c) (a . b))))
+
+;; Nested quasiquote preserves the inner form and lowers one unquote level.
+(define pe19
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define n (quasiquote (a (quasiquote (b (unquote (unquote (+ 1 2)))))))))
+      (define-syntax get (lambda (stx) (datum->syntax stx n)))
+      (define-var (s64 a) (get))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe19 'm)))
+              '((define-var (s64 a) (a (quasiquote (b (unquote 3)))))))
+
 (printf "frontend-test: ok\n")
