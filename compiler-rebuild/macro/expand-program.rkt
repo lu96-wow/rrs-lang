@@ -4,7 +4,7 @@
 ;;
 ;; A module is expanded on demand when a macro-relevant require is encountered.
 ;; The output is a `macro-program`: expanded syntax, macro bindings, macro
-;; interfaces, macro graph, and the explicit phase1-store.
+;; interfaces, macro graph, and the explicit phase-store.
 
 (provide expand-program
          program-expand-order)
@@ -16,7 +16,7 @@
          "module-graph-view.rkt"
          "../common/error.rkt"
          "host-module.rkt"
-         "phase1-store.rkt"
+         "phase-store.rkt"
          "expand.rkt"
          "model.rkt"
          "graph.rkt"
@@ -99,7 +99,7 @@
       (define host (hash-ref host-modules dep #f))
       (cond
         [host
-         (set! store (phase1-store-merge store (host-module-transformers host)))
+         (set! store (phase-store-merge store (host-module-transformers host)))
          (hash-set! ifaces dep (host-module-interface host))]
         [(hash-has-key? module-forms dep)
          (when (equal? dep importer)
@@ -139,13 +139,13 @@
                           (set! mgraph
                                 (module-graph-add-provide-form
                                  mgraph path provide-form)))
-                        #:phase1-store store))
+                        #:phase-store store))
        (hash-set! expanded path mod)
        (hash-set! states path 'expanded)
        (set! stack (cdr stack))
        (values mod store*)]))
 
-  (define store empty-phase1-store)
+  (define store empty-phase-store)
   (for ([p (in-list source-order)])
     (define-values (_mod store*) (expand-one! p store))
     (set! store store*))

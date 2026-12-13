@@ -2,18 +2,19 @@
 
 ;; Initial expansion environments.
 ;;
-;; Phase 0 knows only the generic module protocol and macro-definition forms.
-;; Language forms stay opaque in the syntax stream.
+;; The runtime phase knows only the generic module protocol and
+;; macro-definition forms.  Language forms stay opaque in the syntax stream.
 ;;
-;; Phase 1 is the macro language: Scheme-like core forms plus P1 primitives.
+;; The syntax phase is the macro language: Scheme-like core forms plus phase
+;; primitives.
 
-(provide core-form-tags
-         phase1-core-form-tags
+(provide runtime-core-form-tags
+         syntax-core-form-tags
          core-form-tag
          make-initial-env
          initial-lookup
-         phase0-primitive-names
-         p1-primitive-names
+         runtime-primitive-names
+         syntax-primitive-names
          initial-env->spec
          core-form-binding?
          primitive-binding?
@@ -24,16 +25,16 @@
          "initial-binding.rkt"
          "context.rkt"
          "../common/error.rkt"
-         "phase1-prelude.rkt")
+         "phase-prelude.rkt")
 
-(define core-form-tags
+(define runtime-core-form-tags
   '(module
     begin
     require provide replace
     #%define-values #%define-syntaxes begin-for-syntax
     quote quote-syntax #%datum))
 
-(define phase1-core-form-tags
+(define syntax-core-form-tags
   '(#%define-values
     #%app #%datum #%top
     quote quote-syntax
@@ -41,9 +42,9 @@
     #%letrec-values
     syntax-rules))
 
-(define phase0-primitive-names '())
+(define runtime-primitive-names '())
 
-(define p1-primitive-names
+(define syntax-primitive-names
   '(new-scope new-interned-scope add-scope flip-scope syntax-scopes
     resolve add-binding!
     syntax? identifier? syntax-e syntax->datum syntax->list
@@ -103,7 +104,7 @@
   (and (core-form-binding? b) (binding-payload b)))
 
 ;; ---------------------------------------------------------------------------
-;; boot phase-0 macros
+;; boot macros at phase-runtime
 
 (define (form head args ctx)
   (datum->syntax ctx (cons head args)))
@@ -131,35 +132,35 @@
 ;; environments
 
 (define (make-initial-env)
-  (define phase0-value (make-hash))
-  (define phase0-type (make-hash))
-  (define phase0-macro (make-hash))
-  (define phase1-value (make-hash))
-  (define phase1-type (make-hash))
-  (define phase1-macro (make-hash))
+  (define runtime-value (make-hash))
+  (define runtime-type (make-hash))
+  (define runtime-macro (make-hash))
+  (define syntax-value (make-hash))
+  (define syntax-type (make-hash))
+  (define syntax-macro (make-hash))
 
-  (for ([tag (in-list core-form-tags)])
-    (hash-set! phase0-value tag (make-binding 'core-form tag)))
-  (for ([tag (in-list phase1-core-form-tags)])
-    (hash-set! phase1-value tag (make-binding 'core-form tag)))
-  (for ([id (in-list phase0-primitive-names)])
-    (hash-set! phase0-value id (make-binding 'primitive id)))
-  (for ([id (in-list p1-primitive-names)])
-    (hash-set! phase1-value id (make-binding 'primitive id)))
+  (for ([tag (in-list runtime-core-form-tags)])
+    (hash-set! runtime-value tag (make-binding 'core-form tag)))
+  (for ([tag (in-list syntax-core-form-tags)])
+    (hash-set! syntax-value tag (make-binding 'core-form tag)))
+  (for ([id (in-list runtime-primitive-names)])
+    (hash-set! runtime-value id (make-binding 'primitive id)))
+  (for ([id (in-list syntax-primitive-names)])
+    (hash-set! syntax-value id (make-binding 'primitive id)))
 
-  (for ([(name t) (in-hash phase1-prelude-macros)])
-    (hash-set! phase1-macro name (make-binding 'transformer t)))
+  (for ([(name t) (in-hash phase-prelude-macros)])
+    (hash-set! syntax-macro name (make-binding 'transformer t)))
 
-  (hash-set! phase1-value '#%syntax-case-bindings
+  (hash-set! syntax-value '#%syntax-case-bindings
              (make-binding 'variable '#%syntax-case-bindings))
 
-  (hash-set! phase0-macro 'define-syntax
+  (hash-set! runtime-macro 'define-syntax
              (make-binding 'transformer boot-define-syntax))
 
   (hash phase-runtime
-        (hash 'value phase0-value 'type phase0-type 'macro phase0-macro)
+        (hash 'value runtime-value 'type runtime-type 'macro runtime-macro)
         phase-syntax
-        (hash 'value phase1-value 'type phase1-type 'macro phase1-macro)))
+        (hash 'value syntax-value 'type syntax-type 'macro syntax-macro)))
 
 (define (initial-lookup env)
   (lambda (phase space sym)

@@ -197,7 +197,7 @@
                 (define-var (s64 b) 1)
                 (define-var (s64 c) 2)))
 
-;; Phase-1 prelude and begin-for-syntax.
+;; Phase prelude and begin-for-syntax.
 (define pe5
   (expand-src
    "(module m rt
@@ -338,7 +338,7 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe10 'm)))
               '((define-var (s64 a) 1) (define-var (s64 b) 2)))
 
-;; phase-1 case and begin0.
+;; phase case and begin0.
 (define pe11
   (expand-src
    "(module m rt
@@ -419,7 +419,7 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe16a 'm)))
               '((define-var (s64 x) (+ 1 1))))
 
-;; All begin-for-syntax forms of a module form one phase-1 letrec body.
+;; All begin-for-syntax forms of a module form one phase letrec body.
 (define pe16b
   (expand-src
    "(module m rt
@@ -826,7 +826,7 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe23 'm)))
               '((define-var (s64 a) #t) (define-var (s64 b) 1)))
 
-;; Phase-1 internal definitions use letrec semantics.
+;; Phase internal definitions use letrec semantics.
 (define pe24
   (expand-src
    "(module m rt
@@ -962,14 +962,14 @@
                      (list (macro-def-kind d) (macro-def-phase d)
                            (macro-def-name d)))
                    (module-definitions m32))
-              '((transformer runtime a) (phase1-value syntax n)))
+              '((transformer runtime a) (phase-value syntax n)))
 (check-equal? (map (lambda (be) (hname->datum (macro-binding-hname be)))
                    (module-bindings m32))
               '((module-ref m runtime a) (module-ref m syntax n)))
 ;; Transformer values are explicit program data, keyed by the same hname.
 (check-true
  (procedure?
-  (phase1-store-ref (program-phase1-store pe32)
+  (phase-store-ref (program-phase-store pe32)
                     (macro-binding-hname (car (module-bindings m32))))))
 
 ;; Imported macro bindings are explicit module data, and re-export keeps the
@@ -992,8 +992,8 @@
 
 ;; `(provide (for-phase syntax ...))` exports syntax-phase values and
 ;; `(require (for-phase syntax ...))` installs them into the importer's
-;; phase-1 frame.  `for-syntax` is the same thing as sugar.
-(define pe-phase1-import
+;; phase frame.  `for-syntax` is the same thing as sugar.
+(define pe-phase-import
   (expand-src
    "(module lib rt
       (begin-for-syntax
@@ -1006,8 +1006,8 @@
       (define-syntax get (lambda (stx) (datum->syntax stx m)))
       (define-var (s64 x) (get))
       (provide x))"))
-(define app-phase1 (program-module pe-phase1-import 'app))
-(check-equal? (map stx->datum (module-syntax app-phase1))
+(define app-phase (program-module pe-phase-import 'app))
+(check-equal? (map stx->datum (module-syntax app-phase))
               '((define-var (s64 x) 11)))
 (check-equal?
  (map (lambda (b)
@@ -1015,19 +1015,19 @@
               (macro-binding-kind b)
               (macro-binding-phase b)
               (hname->datum (macro-binding-hname b))))
-      (module-import-bindings app-phase1))
- '((n phase1-value syntax (module-ref lib syntax n))
-   (add phase1-value syntax (module-ref lib syntax add))))
+      (module-import-bindings app-phase))
+ '((n phase-value syntax (module-ref lib syntax n))
+   (add phase-value syntax (module-ref lib syntax add))))
 (check-equal?
  (map macro-import-phase
       (macro-require-imports
-       (car (macro-protocol-requires (macro-module-protocol app-phase1)))))
+       (car (macro-protocol-requires (macro-module-protocol app-phase)))))
  '(syntax syntax))
 (check-equal?
  (map macro-export-phase
       (macro-provide-exports
        (car (macro-protocol-provides
-             (macro-module-protocol (program-module pe-phase1-import 'lib))))))
+             (macro-module-protocol (program-module pe-phase-import 'lib))))))
  '(syntax syntax))
 
 ;; Nested for-phase is explicit: the outer target is for plain siblings, the
@@ -1083,7 +1083,7 @@
                  (provide n))")))
 
 ;; Multiple specs inside one for-syntax form keep their own paths.
-(define pe-phase1-multi
+(define pe-phase-multi
   (expand-src
    "(module lib1 rt
       (begin-for-syntax (define a 1))
@@ -1098,11 +1098,11 @@
       (define-var (s64 x) (get))
       (provide x))"))
 (check-equal? (map stx->datum
-                   (module-syntax (program-module pe-phase1-multi 'app)))
+                   (module-syntax (program-module pe-phase-multi 'app)))
               '((define-var (s64 x) 3)))
 
 ;; A for-syntax import can be re-exported; identity stays with the provider.
-(define pe-phase1-reexport
+(define pe-phase-reexport
   (expand-src
    "(module lib rt
       (begin-for-syntax (define n 10))
@@ -1116,15 +1116,15 @@
       (define-var (s64 x) (get))
       (provide x))"))
 (check-equal? (map stx->datum
-                   (module-syntax (program-module pe-phase1-reexport 'app)))
+                   (module-syntax (program-module pe-phase-reexport 'app)))
               '((define-var (s64 x) 10)))
 (check-equal?
  (hname->datum
   (macro-export-hname
-   (module-export (program-module pe-phase1-reexport 'mid) 'n)))
+   (module-export (program-module pe-phase-reexport 'mid) 'n)))
  '(module-ref lib syntax n))
 
-;; A plain require does not leak phase-1 values across the module boundary.
+;; A plain require does not leak phase values across the module boundary.
 (check-exn exn:fail?
            (lambda ()
              (expand-src
@@ -1165,7 +1165,7 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe34 'm)))
               '((define-var (s64 a) 1) (define-var (s64 b) 2)))
 
-;; phase-1 data uses nil for the empty list
+;; phase data uses nil for the empty list
 (define pe35
   (expand-src
    "(module m rt

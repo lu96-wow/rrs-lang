@@ -3,7 +3,7 @@
 ;; Macro-frontend identity allocation and lookup.
 ;;
 ;; This is the macro-only counterpart of the legacy spec/binding.rkt.  It allocates
-;; identities for transformer and phase-1-value bindings only; it never creates
+;; identities for transformer and phase-value bindings only; it never creates
 ;; a language value/type/label binding.
 
 (provide (struct-out macro-def-req)
@@ -16,7 +16,7 @@
          "../common/api.rkt"
          "model.rkt")
 
-;; kind : transformer | phase1-value
+;; kind : transformer | phase-value
 (struct macro-def-req (kind phase name-id form-index origin) #:transparent)
 
 (define (macro-def-req->datum r)
@@ -29,11 +29,11 @@
 
 ;; The internal hname space for macro-language bindings:
 ;;   transformer    -> macro space, runtime phase
-;;   phase1-value   -> value space, syntax phase (the macro language's value space)
+;;   phase-value   -> value space, syntax phase (the macro language's value space)
 (define (macro-kind->space kind)
   (case kind
     [(transformer) 'macro]
-    [(phase1-value) 'value]
+    [(phase-value) 'value]
     [else (error 'macro-binding "unknown macro binding kind: ~a" kind)]))
 
 (define (ids-subset? a b)

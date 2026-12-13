@@ -1,12 +1,12 @@
 #lang racket/base
 
-;; Phase-1 quasiquote.
+;; Phase quasiquote.
 ;;
 ;; Scheme-style datum construction:
 ;;
 ;;   (quasiquote (a (unquote x) (unquote-splicing xs)))
 ;;
-;; The transformer returns ordinary phase-1 code.  Unquoted expressions are
+;; The transformer returns ordinary phase code.  Unquoted expressions are
 ;; evaluated at phase 1; the result is a datum (it may contain syntax objects),
 ;; just like Scheme's quasiquote.
 
@@ -42,7 +42,7 @@
 (define (qq-error msg form)
   (raise-syntax-error 'quasiquote msg form))
 
-;; qq-expand : stx × level × loc × mode -> phase-1 expression
+;; qq-expand : stx × level × loc × mode -> phase expression
 ;; mode : 'value | 'list | 'vector
 (define (qq-expand tmpl level loc mode)
   (cond

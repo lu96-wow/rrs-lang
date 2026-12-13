@@ -35,8 +35,8 @@
 (check-equal? (map transformer-def->datum p1-transformer-defs)
               '((transformer (module-ref p1 0 twice) 1 0)))
 
-(check-equal? (phase1-store->datum p1-store)
-              '(phase1-store
+(check-equal? (phase-store->datum p1-store)
+              '(phase-store
                 (((module-ref p1 0 twice) <transformer:twice>)
                  ((module-ref p1 1 f) (closure f))
                  ((module-ref p1 1 g) 10))))
@@ -64,8 +64,8 @@
                  ((module-ref p2 1 n))
                  ((module-ref p2 1 n))))
 
-(check-equal? (phase1-store->datum p2-store)
-              '(phase1-store
+(check-equal? (phase-store->datum p2-store)
+              '(phase-store
                 (((module-ref p1 0 twice) <transformer:twice>)
                  ((module-ref p1 1 f) (closure f))
                  ((module-ref p1 1 g) 10)
@@ -79,13 +79,13 @@
 (check-equal? (cadr slv-twice-phase0) 'ok)
 
 ;; the phase-0 macro does not leak into phase 1
-(check-equal? slv-twice-phase1 (list #f 'unbound))
+(check-equal? slv-twice-phase (list #f 'unbound))
 
 ;; a phase-1 value is not a transformer
-(check-equal? slv-f-phase1 (list #f 'not-a-transformer))
+(check-equal? slv-f-phase (list #f 'not-a-transformer))
 
 (check-true free-id-twice-same)
-(check-false free-id-twice-vs-f-phase1)
+(check-false free-id-twice-vs-f-phase)
 ;; a macro-introduced identifier still resolves to the imported macro
 (check-true free-id-introduced-twice)
 

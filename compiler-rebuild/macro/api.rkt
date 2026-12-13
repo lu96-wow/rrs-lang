@@ -8,7 +8,7 @@
          (all-from-out "../common/diagnostic.rkt")
          (all-from-out "head.rkt")
          (all-from-out "context.rkt")
-         (all-from-out "phase1-store.rkt")
+         (all-from-out "phase-store.rkt")
          (all-from-out "host-module.rkt")
          (all-from-out "../common/error.rkt")
          (all-from-out "initial-env.rkt")
@@ -25,7 +25,7 @@
          "../common/diagnostic.rkt"
          "head.rkt"
          "context.rkt"
-         "phase1-store.rkt"
+         "phase-store.rkt"
          "host-module.rkt"
          "../common/error.rkt"
          "initial-env.rkt"

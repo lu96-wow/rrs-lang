@@ -2,8 +2,8 @@
 
 ;; Host-backed `syntax-case`, `with-syntax`, and `syntax`.
 ;;
-;; The generated code is ordinary phase-1 code.  Pattern variables are bound
-;; with `let`; the current pattern-variable alist is kept in the phase-1
+;; The generated code is ordinary phase code.  Pattern variables are bound
+;; with `let`; the current pattern-variable alist is kept in the phase
 ;; global `#%syntax-case-bindings` so that nested `with-syntax` / `syntax`
 ;; forms can see outer variables.
 ;;

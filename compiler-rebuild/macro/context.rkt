@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; Expansion context.  This module is deliberately independent of the
-;; expander so that phase-1 code and macro transformers can use it without a
+;; expander so that phase code and macro transformers can use it without a
 ;; require cycle.
 
 (provide (struct-out ectx)
@@ -23,7 +23,7 @@
   (phase        ; named phase symbol
    env          ; initial-env hash
    context      ; 'expression | 'top | 'module
-   phase1-env   ; eval-frame | #f
+   phase-env   ; eval-frame | #f
    intro        ; (listof scope)
    only-immediate?)
   #:transparent)
@@ -31,10 +31,10 @@
 (define (make-ectx env
                    #:phase [phase phase-runtime]
                    #:context [context 'expression]
-                   #:phase1-env [phase1-env #f]
+                   #:phase-env [phase-env #f]
                    #:intro [intro '()]
                    #:only-immediate? [only-immediate? #f])
-  (ectx phase env context phase1-env intro only-immediate?))
+  (ectx phase env context phase-env intro only-immediate?))
 
 (define current-expansion-context (make-parameter #f))
 (define current-introduction-scopes (make-parameter '()))

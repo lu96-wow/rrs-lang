@@ -5,7 +5,7 @@
 ;; rt is a statically typed compiled language, not Scheme.  Its built-in
 ;; surface macros are therefore written as Racket transformer procedures over
 ;; this compiler's syntax objects; they are not written in the rt language and
-;; do not rely on the phase-1 Scheme-like macro language.
+;; do not rely on the phase-language macro expander.
 ;;
 ;; The rt reader injects `(require rt-syntax)`.  `expand-program` resolves that
 ;; path through its explicit host-module table.

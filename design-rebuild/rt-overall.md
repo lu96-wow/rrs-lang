@@ -50,7 +50,7 @@ core IR -> cfg -> liveness -> allocate -> materialize -> frame -> emit
 |---|---|
 | reader / syntax object / srcloc | value/type/label 的命名空间 |
 | scope set / hygiene / introduction scope | value/type/label 的 binding identity |
-| 宏展开 / 宏定义 / phase-1 store | 语言 module interface / 导出类型 |
+| 宏展开 / 宏定义 / phase store | 语言 module interface / 导出类型 |
 | 宏 require/provide / 宏依赖图 | 运行时 value/type 依赖图 |
 | 把未知语言形式原样保留 | 语言属性/attribute、核心类型、函数签名、协议 |
 
@@ -63,7 +63,7 @@ core IR -> cfg -> liveness -> allocate -> materialize -> frame -> emit
     ((path . (macro-module path lang syntax macro-bindings macro-protocol macro-interface)) ...))
   (module-graph ...)   ; shared syntax-level require/provide graph
   (macro-graph ...)    ; macro-relevance projection
-  (phase1-store ...))
+  (phase-store ...))
 ```
 
 `syntax` 是完整展开后的模块体：宏已经展开，语言形式仍是 opaque syntax；

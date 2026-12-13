@@ -25,8 +25,8 @@
          p2-bindings p2-def-reqs p2-imports p2-all-bindings
          p2-phase-body p2-phase-plan p2-store p2-transformers
          p2-exports p2-iface
-         slv-twice-phase0 slv-twice-phase1 slv-f-phase1
-         free-id-twice-same free-id-twice-vs-f-phase1 free-id-introduced-twice
+         slv-twice-phase0 slv-twice-phase slv-f-phase
+         free-id-twice-same free-id-twice-vs-f-phase free-id-introduced-twice
          phase-mismatch-diags)
 
 (require racket/list
@@ -86,9 +86,9 @@
 ;; Simulated phase-1 evaluation result: the transformer and the two values.
 ;; Values are opaque; the store is data.
 (define p1-store
-  (phase1-store-set
-   (phase1-store-set
-    (phase1-store-set empty-phase1-store
+  (phase-store-set
+   (phase-store-set
+    (phase-store-set empty-phase-store
                       (hname-of p1-bindings 'twice 0) '<transformer:twice>)
     (hname-of p1-bindings 'f 1) '(closure f))
    (hname-of p1-bindings 'g 1) 10))
@@ -99,14 +99,14 @@
                              (form p1-base 'base)))
                'source #f 3))
 
-(define p1-provide-phase1
+(define p1-provide-phase
   (for-syntax-provide-req (map parse-provide-spec
                                (list (form p1-base 'f)
                                      (form p1-base 'g)))
                           #f 5))
 
 (define-values (p1-exports p1-diags)
-  (resolve-provides (list p1-provide-phase0 p1-provide-phase1)
+  (resolve-provides (list p1-provide-phase0 p1-provide-phase)
                     p1-bindings '() empty-initial-env))
 
 (define p1-iface (assemble-interface 'p1 'rt p1-exports '()))
@@ -140,7 +140,7 @@
   (hash-union p1-transformers (transformer-defs->hash (transformer-defs-of p2-effective-defs))))
 
 (define p2-store
-  (phase1-store-set p1-store (hname-of p2-effective-defs 'n 1) 11))
+  (phase-store-set p1-store (hname-of p2-effective-defs 'n 1) 11))
 
 (define p2-provide
   (provide-req 0 (list (parse-provide-spec (form p2-base 'x))) 'source #f 4))
@@ -158,15 +158,15 @@
     list))
 
 (define slv-twice-phase0 (slv (id 'twice p2-base) 0))
-(define slv-twice-phase1 (slv (id 'twice p2-base) 1))
-(define slv-f-phase1 (slv (id 'f p2-base) 1))
+(define slv-twice-phase (slv (id 'twice p2-base) 1))
+(define slv-f-phase (slv (id 'f p2-base) 1))
 
 (define intro (new-scope 'macro))
 (define introduced-twice (stx 'twice (scope-set-add p2-base intro) #f (hash)))
 
 (define free-id-twice-same
   (free-identifier=?-at (id 'twice p2-base) (id 'twice p2-base) p2-all-bindings 0 'macro))
-(define free-id-twice-vs-f-phase1
+(define free-id-twice-vs-f-phase
   (free-identifier=?-at (id 'twice p2-base) (id 'f p2-base) p2-all-bindings 1 'value))
 (define free-id-introduced-twice
   (free-identifier=?-at introduced-twice (id 'twice p2-base) p2-all-bindings 0 'macro))

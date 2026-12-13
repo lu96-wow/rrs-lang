@@ -2,7 +2,7 @@
 
 ;; Generic macro expansion: syntax rewriting only.
 ;;
-;; This layer does not know module environment, require/provide, or phase-1
+;; This layer does not know module environment, require/provide, or phase
 ;; evaluation.  It expands macro heads and walks opaque language forms.
 
 (provide expand-head

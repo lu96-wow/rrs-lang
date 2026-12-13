@@ -2,7 +2,7 @@
 
 ;; tests/macro/projection-test.rkt — macro projection is exact, not a guess.
 ;;
-;; The macro frontend owns only macro/phase-1 names.  A bare name that is not a
+;; The macro frontend owns only macro/phase names.  A bare name that is not a
 ;; macro is simply absent from the projection; it is not "deferred".
 
 (current-check-handler (lambda (ci) (raise ci)))
@@ -23,7 +23,7 @@
 (define lib-exports
   (list (macro-export 'm 'transformer (mh 'lib 'm) phase-runtime 'defined)
         (macro-export 'q 'transformer (mh 'lib 'q) phase-runtime 'defined)
-        (macro-export 'p 'phase1-value (mh 'lib 'p phase-syntax) phase-syntax 'defined)))
+        (macro-export 'p 'phase-value (mh 'lib 'p phase-syntax) phase-syntax 'defined)))
 
 (define lib-iface
   (assemble-macro-interface 'lib 'rt lib-exports '()))
@@ -45,7 +45,7 @@
 
 (define defs
   (list (macro-binding 'transformer phase-runtime (mh 'app 'm) 'm scope-ids 1 'source #f)
-        (macro-binding 'phase1-value phase-syntax (mh 'app 'p phase-syntax) 'p scope-ids 2 'source #f)))
+        (macro-binding 'phase-value phase-syntax (mh 'app 'p phase-syntax) 'p scope-ids 2 'source #f)))
 
 (define imports
   (list (macro-binding 'transformer phase-runtime (mh 'lib 'q) 'q scope-ids 3 'imported 'lib)))
@@ -93,7 +93,7 @@
 (check-equal?
  (map macro-import->datum
       (car (call-with-values (lambda () (imports-of '(only-in lib p) phase-syntax)) list)))
- '((macro-import p phase1-value (module-ref lib syntax p) syntax lib)))
+ '((macro-import p phase-value (module-ref lib syntax p) syntax lib)))
 
 ;; explicit selector at the wrong phase is an error
 (check-equal?
@@ -107,7 +107,7 @@
       (car (call-with-values
             (lambda () (imports-of '(for-syntax (only-in lib p)) phase-runtime))
             list)))
- '((macro-import p phase1-value (module-ref lib syntax p) syntax lib)))
+ '((macro-import p phase-value (module-ref lib syntax p) syntax lib)))
 
 ;; ---------------------------------------------------------------------------
 ;; provide projection
@@ -124,7 +124,7 @@
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide m p missing)))
                        phase-syntax defs imports))
- '((macro-export p phase1-value (module-ref app syntax p) syntax defined)))
+ '((macro-export p phase-value (module-ref app syntax p) syntax defined)))
 
 ;; A for-syntax provide spec raises the export phase.
 (check-equal?
@@ -132,7 +132,7 @@
       (provide-exports (parse-provide-form
                         (datum->syntax #f '(provide (for-syntax p))))
                        phase-runtime defs imports))
- '((macro-export p phase1-value (module-ref app syntax p) syntax defined)))
+ '((macro-export p phase-value (module-ref app syntax p) syntax defined)))
 
 (check-equal?
  (map diagnostic-msg

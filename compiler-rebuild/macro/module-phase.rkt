@@ -2,10 +2,10 @@
 
 ;; Parsing of `begin-for-syntax` bodies into definition items.
 ;;
-;; The phase-1 body is only definitions; evaluation is handled by the module
-;; environment pass and phase1-expand.
+;; The phase body is only definitions; evaluation is handled by the module
+;; environment pass and phase-expand.
 
-(provide phase1-definition-items)
+(provide phase-definition-items)
 
 (require racket/list
          "../common/api.rkt"
@@ -13,13 +13,13 @@
          "expand-basic.rkt")
 
 ;; form : (begin-for-syntax form ...)
-;; ctx  : phase-1 expansion context
+;; ctx  : phase expansion context
 ;; -> (listof (list id rhs))
-(define (phase1-definition-items form phase1-ctx)
+(define (phase-definition-items form phase-ctx)
   (define els (syntax-list-elements form))
   (unless els (raise-syntax-error 'begin-for-syntax "malformed" form))
   (for/list ([def (in-list (cdr els))])
-    (define hd (expand-head def phase1-ctx))
+    (define hd (expand-head def phase-ctx))
     (define fe (syntax-list-elements hd))
     (unless (and fe (eq? (stx-e (car fe)) '#%define-values))
       (raise-syntax-error 'begin-for-syntax

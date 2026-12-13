@@ -16,7 +16,7 @@
 ;;   4. `syntax-local-value` and `free-identifier=?` take the phase as an
 ;;      argument.  There is no "current phase" inference.
 ;;
-;; The only non-data edge is the *value* inside `phase1-store` (a transformer
+;; The only non-data edge is the *value* inside `phase-store` (a transformer
 ;; closure).  Everything about it — hname, eval phase, defining form, slot —
 ;; is data.
 
@@ -35,21 +35,21 @@
  transformer-def->datum
  phase-body->datum
  phase-plan->datum
- (all-from-out "../../macro/phase1-store.rkt"))
+ (all-from-out "../../macro/phase-store.rkt"))
 
 (require racket/list
          "../../common/api.rkt"
          "../legacy/spec.rkt"
          "../legacy/binding.rkt"
          "../legacy/interface.rkt"
-         "../../macro/phase1-store.rkt")
+         "../../macro/phase-store.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; transformer values: the macro binding and its phase-1 value are separate
 
 ;; `macro-hname` is the hname of the phase-0 macro binding.  `eval-phase` is
 ;; the phase where the transformer body is evaluated (binding phase + 1).
-;; The closure itself lives in `phase1-store`; the spec carries the ref.
+;; The closure itself lives in `phase-store`; the spec carries the ref.
 (struct transformer-def (macro-hname eval-phase form-index) #:transparent)
 
 ;; Every local macro binding contributes one transformer value at phase+1.

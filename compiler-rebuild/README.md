@@ -15,13 +15,13 @@ text
   -> common/reader.rkt          default reader: syntax objects + srcloc
   -> macro/expand-basic.rkt     generic macro expansion
   -> macro/module-expand.rkt    module macro environment
-  -> macro/phase1-expand.rkt    phase-1 expansion / evaluation
+  -> macro/phase-expand.rkt    phase-language expansion / evaluation
   -> macro/expand-program.rkt   on-demand module expansion
   -> macro-program
        syntax                    language-facing expanded syntax
        module-graph              full syntax-level require/provide graph
        macro-graph               macro-relevance projection
-       phase1-store              opaque transformer / phase-1 values
+       phase-store              opaque transformer / phase-language values
 ```
 
 模块协议是共享图 + 投影：
@@ -52,29 +52,36 @@ compiler-rebuild/
     module-graph.rkt     共享 syntax-level require/provide 图
 
   macro/
-    api.rkt              宏前端门面
-    model.rkt            macro-program / macro-module / macro-* 数据
-    graph.rkt            macro-graph / macro-edge / 依赖顺序
-    binding.rkt          macro-def-req / macro-binding / 身份分配
-    interface.rkt        macro import/export 解析
+    api.rkt                  宏前端门面
+    model.rkt                macro-program / macro-module / macro-* 数据
+    graph.rkt                macro-graph / macro-edge / 依赖顺序
+    binding.rkt              macro-def-req / macro-binding / 身份分配
+    interface.rkt            macro import/export 解析
     protocol-projection.rkt  macro require/provide 投影
     module-graph-view.rkt    module-graph -> macro-graph 投影
-    accessors.rkt        macro-program / macro-module 访问器
-    expand.rkt           展开 facade
-    expand-basic.rkt     通用宏展开、head 解析、transformer 应用
-    module-expand.rkt    module macro env 编排、letrec、require/provide
-    module-env.rkt       宏环境 pure key/identity helpers
-    module-phase1.rkt    begin-for-syntax 定义解析
-    module-output.rkt    macro-module / protocol / interface 装配
-    phase1-expand.rkt    phase-1 宏语言展开/求值
-    expand-program.rkt   模块展开、module-graph、macro-program
-    host-module.rkt      Racket 宿主宏模块
-    initial-binding.rkt  宏语言初始 binding 数据
-    initial-env.rkt      宏语言初始环境
-    context.rkt          expansion context
-    phase1-*.rkt         phase-1 求值 / prelude / primitives / store
-    syntax-*.rkt         syntax-rules / syntax-case / quasiquote / pattern
-    head.rkt             head 分类
+    accessors.rkt            macro-program / macro-module 访问器
+    expand.rkt               展开 facade
+    expand-basic.rkt         通用宏展开 / head / transformer 应用
+    expand-program.rkt       按需展开模块，维护 module-graph，产出 macro-program
+    module-expand.rkt        module macro env 编排 / letrec / require / provide
+    module-env.rkt           宏环境 pure key/identity helpers
+    module-phase.rkt         begin-for-syntax 定义解析
+    module-output.rkt        macro-module / protocol / interface 装配
+    context.rkt              expansion context
+    head.rkt                 head 分类
+    initial-binding.rkt      宏语言初始 binding 数据
+    initial-env.rkt          宏语言初始环境
+    host-module.rkt          Racket 宿主宏模块
+    phase-store.rkt          transformer / phase-language value opaque store
+    phase-env.rkt            phase 词法环境
+    phase-eval.rkt           phase 求值
+    phase-expand.rkt         phase 宏语言展开
+    phase-prelude.rkt        phase prelude
+    phase-prims.rkt          phase primitives
+    syntax-pattern.rkt       pattern helpers
+    syntax-rules.rkt         syntax-rules
+    syntax-case.rkt          syntax-case / with-syntax
+    quasiquote.rkt           quasiquote
 
   lang/rt/
     reader.rkt           rt 独立 reader
@@ -126,7 +133,7 @@ phase 是**命名 symbol**，不是整数，也没有全局顺序。协议里显
 ```
 
 `for-syntax` 只是 `(for-phase syntax ...)` 的糖，不是 `phase+1`。跨模块
-phase-1 value 导入后进入 importer 的 phase-1 frame，并通过 `phase1-store`
+phase-language value 导入后进入 importer 的 phase frame，并通过 `phase-store`
 以 provider hname 传递。
 
 ## 模块协议
@@ -159,11 +166,11 @@ value/type/label 子图。
 
 1. 宏前端输出不含 value/type/label 的 binding identity。
 2. 宏前端输出不含语言 module interface、导出类型、函数签名。
-3. `macro-binding` 只有 transformer / phase1-value，没有 `space` 字段。
+3. `macro-binding` 只有 transformer / phase-value，没有 `space` 字段。
 4. `require` / `provide` 是同一 surface form 的独立投影；不重写 surface form。
 5. 裸名字不是宏就不进入宏投影；显式 `(macro x)` 缺失才报错。
 6. `module-graph` 是完整的、只读的；`macro-graph` 是投影，不是删减后的整图。
-7. `phase1-store` 是唯一的 opaque 边；transformer / phase-1 value 不在可打印数据里。
+7. `phase-store` 是唯一的 opaque 边；transformer / phase-language value 不在可打印数据里。
 8. 模块内名字是 letrec；名字冲突默认报错，显式 `replace` 才能替换。
 9. `hname` 是唯一绑定身份；spelling 只用于显示、导出名和诊断。
 10. phase 是命名 symbol；没有全局 phase 顺序、`phase-max` 或隐式后继。

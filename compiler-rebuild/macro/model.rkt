@@ -2,7 +2,7 @@
 
 ;; Target macro-frontend data model.
 ;;
-;; These shapes contain macro / phase-1 information only.  They never carry a
+;; These shapes contain macro / phase information only.  They never carry a
 ;; language value/type/label binding, a language interface, or a language type.
 
 (provide
@@ -32,14 +32,14 @@
          "../common/api.rkt"
          "../common/module-graph.rkt"
          "graph.rkt"
-         "phase1-store.rkt")
+         "phase-store.rkt")
 
-(struct macro-program (source-order modules module-graph macro-graph phase1-store) #:transparent)
+(struct macro-program (source-order modules module-graph macro-graph phase-store) #:transparent)
 ;; source-order : (listof module-path)
 ;; modules      : hash[module-path -> macro-module]
 ;; module-graph : module-graph          ; full syntax-level require/provide graph
 ;; macro-graph  : macro-graph           ; macro-relevance projection
-;; phase1-store : phase1-store
+;; phase-store : phase-store
 
 (struct macro-module
   (path lang scope syntax definitions bindings protocol interface source-form)
@@ -54,7 +54,7 @@
 (struct macro-def
   (kind phase hname name scope-ids form-index origin)
   #:transparent)
-;; kind : transformer | phase1-value
+;; kind : transformer | phase-value
 ;; phase : named phase symbol
 
 (struct macro-binding
@@ -171,6 +171,6 @@
                  (hash-ref (macro-program-modules p) path))))
         (module-graph->datum (macro-program-module-graph p))
         (macro-graph->datum (macro-program-macro-graph p))
-        (phase1-store->datum (macro-program-phase1-store p))))
+        (phase-store->datum (macro-program-phase-store p))))
 
 

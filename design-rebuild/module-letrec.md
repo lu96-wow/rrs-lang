@@ -19,7 +19,7 @@ language consumer 提供的 define-var / define-fun / struct / ...
 - 变量可以前向引用（RHS 展开时 binding 已存在）；
 - 宏可以在定义之前使用；
 - 宏 transformer 的 RHS 可以引用后面的宏；
-- 多个 `begin-for-syntax` 属于同一个 phase-1 body；
+- 多个 `begin-for-syntax` 属于同一个 phase body；
 - 名字冲突仍然默认报错，显式 `(replace ...)` 才能替换。
 
 这不等同于“初始化顺序无关”。letrec 只保证名字先存在；RHS 求值时仍然有初始化顺序：
@@ -39,8 +39,8 @@ body forms
   -> 收集 require / provide / #%define-values / #%define-syntaxes
      / begin-for-syntax / replace
   -> assign-identities
-  -> 安装 value / macro / phase-1 binding
-  -> 求值 phase-1 定义
+  -> 安装 value / macro / phase binding
+  -> 求值 phase 定义
   -> 求值宏 transformer
   -> 再展开 body
 ```
@@ -59,10 +59,10 @@ placeholder 第一次被调用时 force 真正的 transformer：
 
 ```text
 force:
-  expand-phase1 RHS
-  evaluate-phase1 RHS
+  expand-phase RHS
+  evaluate-phase RHS
   用真正 procedure 替换 placeholder binding
-  写入 phase1-store
+  写入 phase-store
 ```
 
 因此：
@@ -73,20 +73,20 @@ force:
 
 环境 pass 结束时会把所有 prepared macro 都 force 一遍，所以未使用的宏定义错误也会在模块展开期暴露。
 
-## 4. phase-1 body
+## 4. phase body
 
-所有 `begin-for-syntax` 定义被收集成一个 `phase1-items` 列表：
+所有 `begin-for-syntax` 定义被收集成一个 `phase-items` 列表：
 
 ```text
 items : (list (id rhs hname))，source order
 ```
 
-先安装全部 phase-1 binding，再按 source order 求值 RHS，共用一个 `eval-frame`：
+先安装全部 phase binding，再按 source order 求值 RHS，共用一个 `eval-frame`：
 
 ```text
 for item in items:
-  rhs* = expand-phase1 rhs
-  v    = evaluate-phase1 rhs*
+  rhs* = expand-phase rhs
+  v    = evaluate-phase rhs*
   frame[hname-id] = v
 ```
 
@@ -119,7 +119,7 @@ begin-for-syntax
 
 - 宏使用在宏定义之前；
 - 宏 RHS 引用后面的宏；
-- 跨多个 `begin-for-syntax` 的 phase-1 body；
+- 跨多个 `begin-for-syntax` 的 phase body；
 - 本地冲突报错；
 - `(replace ...)` 替换本地定义/import；
 - import/export selector 的裸名字组合。

@@ -1,11 +1,11 @@
 #lang racket/base
 
-;; Small host-backed phase-1 prelude.
+;; Small host-backed syntax-phase prelude.
 ;;
 ;; These are ordinary transformers.  They are installed only at phase 1, so
 ;; they do not leak into user modules.
 
-(provide phase1-prelude-macros)
+(provide phase-prelude-macros)
 
 (require racket/list
          "../common/api.rkt"
@@ -242,7 +242,7 @@
         (list (cadr e) (make-stx #f (stx-srcloc stx)) (make-stx #t (stx-srcloc stx)))
         (stx-srcloc stx)))
 
-(define phase1-prelude-macros
+(define phase-prelude-macros
   (hash 'define transformer-define
         'let transformer-let
         'let* transformer-let*

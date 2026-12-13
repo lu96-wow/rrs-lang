@@ -10,11 +10,11 @@
          "../common/api.rkt"
          "model.rkt"
          "protocol-projection.rkt"
-         "phase1-store.rkt")
+         "phase-store.rkt")
 
 (struct host-module (path lang interface transformers) #:transparent)
 ;; interface    : macro-interface
-;; transformers : phase1-store
+;; transformers : phase-store
 
 (define (make-host-module path lang transformers)
   (define names (sort (hash-keys transformers) symbol<?))
@@ -23,8 +23,8 @@
       (define hn (make-module-hname 'macro path phase-runtime name name))
       (macro-export name 'transformer hn phase-runtime 'defined)))
   (define store
-    (for/fold ([store empty-phase1-store]) ([name (in-list names)])
-      (phase1-store-set store
+    (for/fold ([store empty-phase-store]) ([name (in-list names)])
+      (phase-store-set store
                         (make-module-hname 'macro path phase-runtime name name)
                         (hash-ref transformers name))))
   (host-module path lang

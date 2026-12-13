@@ -233,7 +233,7 @@ typecheck 之后每个 literal / vector literal 的类型必须已收口
 ```
 
 `rt-cond` 是 Racket 过程，操作本编译器的 syntax 对象。它不是 rt 源模块，也不使用
-phase-1 的 Scheme 宏语言。
+phase 的 Scheme 宏语言。
 
 `cond` 的形状：
 

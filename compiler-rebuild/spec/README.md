@@ -7,7 +7,7 @@
 syntax
   -> module-graph       共享 require/provide 图
   -> macro-graph        宏相关投影
-  -> macro-program      展开后的 syntax + 宏 binding + interface + phase1-store
+  -> macro-program      展开后的 syntax + 宏 binding + interface + phase-store
 ```
 
 ## 当前生产契约
@@ -27,9 +27,9 @@ syntax
 | `../macro/expand-basic.rkt` | 通用宏展开 |
 | `../macro/module-expand.rkt` | module macro env 编排 / require / provide |
 | `../macro/module-env.rkt` | 宏环境 pure key/identity helpers |
-| `../macro/module-phase1.rkt` | `begin-for-syntax` 定义解析 |
+| `../macro/module-phase.rkt` | `begin-for-syntax` 定义解析 |
 | `../macro/module-output.rkt` | `macro-module` / protocol / interface 装配 |
-| `../macro/phase1-expand.rkt` | phase-1 宏语言展开/求值 |
+| `../macro/phase-expand.rkt` | phase 宏语言展开/求值 |
 | `../macro/expand-program.rkt` | 模块展开、module-graph、macro-program |
 
 对应测试在 `../tests/`：
@@ -75,7 +75,7 @@ Legacy 页不再是生产 API；新代码不要 require `spec/legacy/`。
   (modules ((app . <macro-module>) ...))
   (module-graph <module-graph>)
   (macro-graph <macro-graph>)
-  (phase1-store <phase1-store>))
+  (phase-store <phase-store>))
 ```
 
 `provide` 是 node 数据；依赖边只来自 `require`。宏子图是只读投影，不删除整图。

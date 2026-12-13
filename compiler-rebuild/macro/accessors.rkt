@@ -8,7 +8,7 @@
          program-module-graph
          module-syntax
          module-scope
-         program-phase1-store
+         program-phase-store
          module-definitions
          module-bindings
          module-import-bindings
@@ -24,7 +24,7 @@
 
 (define (module-syntax m) (macro-module-syntax m))
 (define (module-scope m) (macro-module-scope m))
-(define (program-phase1-store p) (macro-program-phase1-store p))
+(define (program-phase-store p) (macro-program-phase-store p))
 (define (module-definitions m) (macro-module-definitions m))
 (define (module-bindings m)
   (for/list ([b (in-list (macro-module-bindings m))]

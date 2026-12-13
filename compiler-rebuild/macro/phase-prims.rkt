@@ -1,8 +1,8 @@
 #lang racket/base
 
-;; Phase-1 primitives available to macro code.
+;; Syntax-phase primitives available to macro code.
 
-(provide make-phase1-primitives)
+(provide make-phase-primitives)
 
 (require racket/list
          racket/runtime-path
@@ -10,7 +10,7 @@
          "context.rkt"
          "initial-env.rkt"
          "../common/error.rkt"
-         "phase1-env.rkt"
+         "phase-env.rkt"
          "syntax-rules.rkt")
 
 (define-runtime-path expand-path "expand.rkt")
@@ -19,11 +19,11 @@
   (or (current-expansion-context)
       (error 'syntax-local "no active expansion context")))
 
-(define (make-phase1-primitives)
+(define (make-phase-primitives)
   (define p (make-hash))
   (define (add! name proc) (hash-set! p name proc))
 
-  ;; Phase-1 data uses `nil` as the empty list.  `stx->datum` is a host view,
+  ;; Phase data uses `nil` as the empty list.  `stx->datum` is a host view,
   ;; so macros can see `nil` for an empty list; keep the list primitives
   ;; Lisp-compatible for that one atom.
   (define (nil-empty? x) (or (null? x) (eq? x 'nil)))
@@ -120,7 +120,7 @@
                (make-ectx (ectx-env base)
                           #:phase (ectx-phase base)
                           #:context context
-                          #:phase1-env (ectx-phase1-env base)
+                          #:phase-env (ectx-phase-env base)
                           #:intro (ectx-intro base)
                           #:only-immediate? (ectx-only-immediate? base))]))
           (expand id ctx)))

@@ -11,7 +11,7 @@
 原有 `compiler-rebuild/frontend/` 同时承担了：
 
 - reader / syntax / scope / hygiene；
-- 宏展开、phase-1 store；
+- 宏展开、phase store；
 - value/type/label 的 namespace、binding identity、module interface、export/import；
 - `layout-bind` / `bind-rt-entry` 协议；
 - 运行时 value/type 依赖图、profile 检查。
@@ -43,7 +43,7 @@ text
   -> 宏前端 reader/expander/hygiene
        -> macro-program
             syntax       完整展开后的 language-facing syntax
-            macro-env    只有宏/phase-1 绑定
+            macro-env    只有宏/phase 绑定
             macro-iface  只有宏导出
             macro-graph  只有宏依赖
   -> 语言核心 rt
@@ -59,7 +59,7 @@ text
 | reader / tokenizer / syntax object | value/type/label 的命名空间 |
 | scope set / srcloc / hygiene | value/type/label 的 binding identity |
 | 宏展开 / introduction scope | 语言 module interface / 导出类型 |
-| macro define / phase-1 store | 运行时 value/type 依赖图 |
+| macro define / phase store | 运行时 value/type 依赖图 |
 | 宏 require/provide / 宏图 | `layout-bind` / `bind-rt-entry` |
 | 保留未知语言形式 | 核心类型、函数签名、storage |
 | 传递 opaque syntax-property | 定义/解释语言属性 |
@@ -82,7 +82,7 @@ text
   (modules ((app . <macro-module>) ...))
   (module-graph <module-graph>)   ; full syntax-level require/provide graph
   (macro-graph <macro-graph>)     ; macro-relevance projection
-  (phase1-store <phase1-store>))
+  (phase-store <phase-store>))
 ```
 
 没有 `layout-module`、没有 runtime order、没有 value/type interface。
@@ -95,8 +95,8 @@ text
   (lang rt)
   (scope <module-scope-set>)
   (syntax (<stx> ...))              ; language-facing expanded body
-  (definitions (<macro-def> ...))   ; macro/phase-1 定义，source order
-  (bindings (<macro-binding> ...))  ; 本地 + 导入的 macro/phase-1 绑定
+  (definitions (<macro-def> ...))   ; macro/phase 定义，source order
+  (bindings (<macro-binding> ...))  ; 本地 + 导入的 macro/phase 绑定
   (protocol <macro-protocol>)       ; 本模块的宏投影，不包含其它 space
   (interface <macro-interface>)
   (source-form <module-stx>))
@@ -118,7 +118,7 @@ text
 
 ```scheme
 (macro-def
-  (kind transformer | phase1-value)
+  (kind transformer | phase-value)
   (phase runtime | syntax | named-symbol)
   (hname H)
   (name x)
@@ -127,14 +127,14 @@ text
   (origin source | macro | prelude))
 ```
 
-- 没有 `space` 字段。宏前端只有两种定义：transformer 和 phase-1 value。
-- `phase-1 value` 是宏语言的 `begin-for-syntax` 定义，不是语言 value。
+- 没有 `space` 字段。宏前端只有两种定义：transformer 和 phase-language value。
+- `phase-language value` 是宏语言的 `begin-for-syntax` 定义，不是语言 value。
 
 ### 2.4 `macro-binding`
 
 ```scheme
 (macro-binding
-  (kind transformer | phase1-value)
+  (kind transformer | phase-value)
   (phase runtime | syntax | named-symbol)
   (hname H)
   (name x)
@@ -152,7 +152,7 @@ text
 ```scheme
 (macro-import
   (name x)
-  (kind transformer | phase1-value)
+  (kind transformer | phase-value)
   (hname H)
   (phase runtime | syntax | named-symbol)
   (source-path lib))
@@ -202,14 +202,14 @@ text
 
 (macro-export
   (name x)
-  (kind transformer | phase1-value)
+  (kind transformer | phase-value)
   (hname H)
   (phase runtime | syntax | named-symbol)
   (origin defined | imported))
 ```
 
 没有 `export-event` 的 `kind : 'variable|'procedure|'type`，
-也没有 `type` 字段。宏导出只有 transformer / phase-1 value。
+也没有 `type` 字段。宏导出只有 transformer / phase-language value。
 
 ### 2.8 `module-graph`
 
@@ -246,15 +246,15 @@ module-graph -> future value/type/label subgraph
 `macro-graph` 是 `module-graph` 的宏相关投影。只有可能引入宏的
 require-edge 才进入这个子图。语言核心的 value/type 依赖图不在宏前端。
 
-### 2.9 `phase1-store`
+### 2.9 `phase-store`
 
 形状不变：
 
 ```scheme
-(phase1-store ((hname . transformer) ...) ...)
+(phase-store ((hname . transformer) ...) ...)
 ```
 
-只存宏 transformer 和 phase-1 opaque value；不存语言 value/type。
+只存宏 transformer 和 phase opaque value；不存语言 value/type。
 
 ---
 
@@ -385,12 +385,12 @@ surface require/provide
 | `macro/model.rkt` | 宏模型：`macro-program` / `macro-module` / `macro-protocol` / `macro-graph`；不含 value/type/label |
 | `macro/binding.rkt` | `macro-def-req` / `macro-binding` / `assign-macro-identities` / `lookup-macro-binding` |
 | `macro/interface.rkt` | `macro-export` / `macro-interface`；`resolve-macro-imports` / `resolve-macro-provides` |
-| `macro/expand.rkt` | 只保留 macro/phase-1 env；`#%define-values` 不再装 value binding；协议 form 保留 |
+| `macro/expand.rkt` | 只保留 macro/phase env；`#%define-values` 不再装 value binding；协议 form 保留 |
 | `macro/expand-program.rkt` | 维护共享 `module-graph`，投影 `macro-graph`，决定宏展开顺序 |
 | `macro/head.rkt` | `protocol-heads` 只保留 `require provide replace`；`layout-bind` / `bind-rt-entry` 归 opaque |
 | `macro/initial-env.rkt` / `macro/initial-binding.rkt` | 宏语言初始环境；不含语言 value/type |
 | `macro/host-module.rkt` | 只产出 `macro-interface` |
-| `macro/context.rkt` / `phase1-*` / `syntax-*` | 宏语言实现 |
+| `macro/context.rkt` / `phase-*` / `syntax-*` | 宏语言实现 |
 | `common/scope.rkt` | 增加通用 `allocate-defined-sym` / hname 规则，供宏前端和 rt 共用 |
 | 新增 `common/module-spec.rkt` | 通用 require/provide 语法解析；不含类型/绑定信息 |
 
@@ -401,7 +401,7 @@ surface require/provide
 ```text
 value 定义安装
 macro 定义安装
-phase-1 安装
+phase 安装
 require 宏导入
 provide 宏导出
 protocol 提取
@@ -416,7 +416,7 @@ env 阶段（只做宏环境）
   - 收集 #%define-syntaxes / define-syntax
   - 收集 begin-for-syntax
   - 处理 require/provide/replace 的 macro view
-  - 安装宏 binding / phase-1 binding
+  - 安装宏 binding / phase binding
   - force macro transformers
 
 emit 阶段（只输出 language-facing syntax）
@@ -430,8 +430,8 @@ emit 阶段（只输出 language-facing syntax）
 
 `#%define-values` 在 module body 里不再安装 value binding。它只是一个
 language-facing syntax form；value hname 由 rt `declare` 分配。
-phase-1 里的 `#%define-values` 仍然由宏语言处理，但记录为
-`macro-binding kind = phase1-value`，不是语言 value。
+phase 里的 `#%define-values` 仍然由宏语言处理，但记录为
+`macro-binding kind = phase-value`，不是语言 value。
 
 ### 4.3 `expand-program.rkt` 的关键拆分
 
@@ -512,7 +512,7 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 |---|---|
 | MF1 | 宏前端输出不含 value/type/label 的 binding identity |
 | MF2 | 宏前端输出不含 language module interface / 导出类型 |
-| MF3 | `macro-binding` 没有 `space` 字段；只有 transformer / phase1-value |
+| MF3 | `macro-binding` 没有 `space` 字段；只有 transformer / phase-value |
 | MF4 | `require` / `provide` / `replace` 从同一 surface form 做独立投影；不重写 surface form |
 | MF5 | 宏投影只包含实际存在的宏；不存在“deferred”记录 |
 | MF6 | 裸名字不在宏 space 不是错误；显式 `(macro x)` 缺失才是错误 |
@@ -550,8 +550,8 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 | M5 | ✔ | `expand-program.rkt` 只建 macro graph；删除 value/type 图、runtime order、profile/layout/rt-entry 检查 |
 | M6 | ✔ | 内部改用 `macro-binding` / `macro-interface`；删除 `macro-convert` / `model.rkt`；host module 直接产 `macro-interface` |
 | M6.5 | ✔ | `common/module-graph.rkt` + `macro/module-graph-view.rkt`；`macro-program` 同时携带完整 module-graph 和 macro 子图 |
-| M6.6 | ✔ | `macro/expand.rkt` 拆为 `expand-basic` / `module-expand` / `phase1-expand` + facade |
-| M6.7 | ✔ | 命名 phase；`(for-phase ...)` require/provide；`for-syntax` 糖；phase-1 value 跨模块导入/导出 |
+| M6.6 | ✔ | `macro/expand.rkt` 拆为 `expand-basic` / `module-expand` / `phase-expand` + facade |
+| M6.7 | ✔ | 命名 phase；`(for-phase ...)` require/provide；`for-syntax` 糖；phase-language value 跨模块导入/导出 |
 | M7 | 下一步 | rt `declare` 消费 `macro-program` / `module-graph` |
 
 M1–M6 已完成：production `expand-program` 直接产出 `macro-program`；module env、
@@ -571,6 +571,7 @@ compiler-rebuild/
     api.rkt              syntax + scope 基础门面
     syntax.rkt           syntax object / srcloc / nil spine
     scope.rkt            scope / hname / key / module-id
+    phase.rkt            named phase symbols / phase-name? / phase=?
     reader.rkt           默认 reader（语言 reader 独立）
     diagnostic.rkt       diagnostic 数据
     error.rkt            syntax-exn / raise-diagnostics!
@@ -578,29 +579,36 @@ compiler-rebuild/
     module-graph.rkt     共享 syntax-level require/provide 图
 
   macro/
-    api.rkt              宏前端门面
-    model.rkt            macro-program / macro-module / macro-* 数据
-    graph.rkt            macro-graph / macro-edge / 依赖顺序
-    binding.rkt          macro-def-req / macro-binding / 身份分配
-    interface.rkt        macro-require/provide 解析、import/export
+    api.rkt                  宏前端门面
+    model.rkt                macro-program / macro-module / macro-* 数据
+    graph.rkt                macro-graph / macro-edge / 依赖顺序
+    binding.rkt              macro-def-req / macro-binding / 身份分配
+    interface.rkt            macro import/export 解析
     protocol-projection.rkt  macro require/provide 投影
     module-graph-view.rkt    module-graph -> macro-graph 投影
-    accessors.rkt        macro-program / macro-module 便利访问器
-    expand.rkt           展开 facade
-    expand-basic.rkt     通用宏展开 / head / transformer 应用
-    module-expand.rkt    module macro env 编排 / letrec / require / provide
-    module-env.rkt       宏环境 pure key/identity helpers
-    module-phase1.rkt    begin-for-syntax 定义解析
-    module-output.rkt    macro-module / protocol / interface 装配
-    phase1-expand.rkt    phase-1 宏语言展开 / 求值
-    expand-program.rkt   按需展开模块，维护 module-graph，产出 macro-program
-    host-module.rkt      Racket 宿主宏模块
-    initial-binding.rkt  宏语言初始 binding 数据
-    initial-env.rkt      宏语言初始环境
-    context.rkt          expansion context
-    phase1-*.rkt         phase-1 求值 / prelude / primitives / store
-    syntax-*.rkt         syntax-rules / syntax-case / quasiquote / pattern
-    head.rkt             head 分类
+    accessors.rkt            macro-program / macro-module 访问器
+    expand.rkt               展开 facade
+    expand-basic.rkt         通用宏展开 / head / transformer 应用
+    expand-program.rkt       按需展开模块，维护 module-graph，产出 macro-program
+    module-expand.rkt        module macro env 编排 / letrec / require / provide
+    module-env.rkt           宏环境 pure key/identity helpers
+    module-phase.rkt         begin-for-syntax 定义解析
+    module-output.rkt        macro-module / protocol / interface 装配
+    context.rkt              expansion context
+    head.rkt                 head 分类
+    initial-binding.rkt      宏语言初始 binding 数据
+    initial-env.rkt          宏语言初始环境
+    host-module.rkt          Racket 宿主宏模块
+    phase-store.rkt          transformer / phase-language value opaque store
+    phase-env.rkt            phase 词法环境
+    phase-eval.rkt           phase 求值
+    phase-expand.rkt         phase 宏语言展开
+    phase-prelude.rkt        phase prelude
+    phase-prims.rkt          phase primitives
+    syntax-pattern.rkt       pattern helpers
+    syntax-rules.rkt         syntax-rules
+    syntax-case.rkt          syntax-case / with-syntax
+    quasiquote.rkt           quasiquote
 
   spec/
     legacy/              旧 binding/interface/spec 参考数据页

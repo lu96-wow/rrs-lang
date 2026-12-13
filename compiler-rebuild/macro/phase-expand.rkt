@@ -1,9 +1,9 @@
 #lang racket/base
 
-;; Phase-1 macro language: expansion and evaluation.
+;; Syntax-phase macro language: expansion and evaluation.
 
-(provide expand-phase1
-         evaluate-phase1)
+(provide expand-phase
+         evaluate-phase)
 
 (require racket/list
          racket/match
@@ -11,30 +11,30 @@
          "../common/error.rkt"
          "expand-basic.rkt"
          "context.rkt"
-         "phase1-env.rkt"
-         "phase1-eval.rkt"
-         "phase1-prims.rkt"
+         "phase-env.rkt"
+         "phase-eval.rkt"
+         "phase-prims.rkt"
          "initial-env.rkt")
 
 ;; ---------------------------------------------------------------------------
-;; phase-1 expansion
+;; phase expansion
 
-(define (evaluate-phase1 stx ctx)
-  (define frame (or (ectx-phase1-env ctx) (make-phase1-frame)))
-  (eval-for-syntax stx ctx frame (make-phase1-primitives)))
+(define (evaluate-phase stx ctx)
+  (define frame (or (ectx-phase-env ctx) (make-phase-frame)))
+  (eval-for-syntax stx ctx frame (make-phase-primitives)))
 
-(define (expand-phase1 s ctx [fuel 10000])
+(define (expand-phase s ctx [fuel 10000])
   (when (zero? fuel)
-    (raise-syntax-error 'expand "phase-1 macro expansion does not terminate" s))
+    (raise-syntax-error 'expand "phase macro expansion does not terminate" s))
   (define e (stx-e s))
   (cond
     [(and (symbol? e) (eq? e 'nil)) s]
-    [(symbol? e) (expand-phase1-identifier s ctx fuel)]
-    [(and (pair? e) (identifier? (car e))) (expand-phase1-form s ctx fuel)]
-    [(or (pair? e) (null? e)) (expand-phase1-implicit '#%app s ctx)]
-    [else (expand-phase1-implicit '#%datum s ctx)]))
+    [(symbol? e) (expand-phase-identifier s ctx fuel)]
+    [(and (pair? e) (identifier? (car e))) (expand-phase-form s ctx fuel)]
+    [(or (pair? e) (null? e)) (expand-phase-implicit '#%app s ctx)]
+    [else (expand-phase-implicit '#%datum s ctx)]))
 
-(define (expand-phase1-identifier s ctx [fuel 10000])
+(define (expand-phase-identifier s ctx [fuel 10000])
   (define b (resolve-binding s ctx 'value))
   (cond
     [(eq? b 'ambiguous) (raise-syntax-error 'expand "ambiguous identifier" s)]
@@ -43,34 +43,34 @@
          (raise-syntax-error 'expand
                              (format "unbound identifier in module: ~a" (stx-e s))
                              s)
-         (expand-phase1-implicit '#%top s ctx))]
+         (expand-phase-implicit '#%top s ctx))]
     [(core-form-binding? b)
      (raise-syntax-error 'expand "core form used as an identifier" s)]
     [else s]))
 
-(define (expand-phase1-form s ctx [fuel 10000])
+(define (expand-phase-form s ctx [fuel 10000])
   (define e (stx-e s))
   (define head (car e))
   (define b (resolve-head-binding head ctx))
   (cond
     [(eq? b 'ambiguous) (raise-syntax-error 'expand "ambiguous identifier" s)]
-    [(not b) (expand-phase1-implicit '#%app s ctx)]
+    [(not b) (expand-phase-implicit '#%app s ctx)]
     [(core-form-binding? b)
      (if (ectx-only-immediate? ctx)
          s
-         (expand-phase1-core (binding-payload b) s ctx))]
+         (expand-phase-core (binding-payload b) s ctx))]
     [(transformer-binding? b)
      (define out (apply-transformer (binding-payload b) s ctx))
-     (if (ectx-only-immediate? ctx) out (expand-phase1 out (phase1-expression-ctx ctx) (sub1 fuel)))]
-    [else (expand-phase1-implicit '#%app s ctx)]))
+     (if (ectx-only-immediate? ctx) out (expand-phase out (phase-expression-ctx ctx) (sub1 fuel)))]
+    [else (expand-phase-implicit '#%app s ctx)]))
 
-(define (expand-phase1-core tag s ctx)
+(define (expand-phase-core tag s ctx)
   (case tag
     [(module) (raise-syntax-error 'module "nested modules are not supported" s)]
-    [(#%define-values) (expand-phase1-define-values s ctx)]
+    [(#%define-values) (expand-phase-define-values s ctx)]
     [(#%letrec-values)
      (raise-syntax-error '#%letrec-values "internal form is not allowed in source" s)]
-    [(#%app) (expand-phase1-app s ctx)]
+    [(#%app) (expand-phase-app s ctx)]
     [(#%datum) s]
     [(#%top)
      (define e (stx-e s))
@@ -86,10 +86,10 @@
     [(quote-syntax)
      (require-arity 'quote-syntax s 2)
      s]
-    [(if) (expand-phase1-if s ctx)]
-    [(begin) (expand-phase1-begin s ctx)]
-    [(lambda) (expand-phase1-lambda s ctx)]
-    [(set!) (expand-phase1-set! s ctx)]
+    [(if) (expand-phase-if s ctx)]
+    [(begin) (expand-phase-begin s ctx)]
+    [(lambda) (expand-phase-lambda s ctx)]
+    [(set!) (expand-phase-set! s ctx)]
     [(syntax-rules) s]
     [else (raise-syntax-error 'expand (format "unknown core form: ~a" tag) s)]))
 
@@ -99,7 +99,7 @@
     (raise-syntax-error who (format "expected ~a elements" n) s))
   els)
 
-(define (expand-phase1-implicit name s ctx)
+(define (expand-phase-implicit name s ctx)
   (cond
     [(ectx-only-immediate? ctx) s]
     [else
@@ -116,7 +116,7 @@
          [(#%top)
           (define hid (stx '#%top (stx-scopes s) (stx-srcloc s) (hash)))
           (stx (cons hid s) (stx-scopes s) (stx-srcloc s) (stx-props s))]))
-     (expand-phase1 form ctx)]))
+     (expand-phase form ctx)]))
 
 ;; Add the body's inside-edge scope to expanded forms, but do not walk into
 ;; quoted syntax: quote/quote-syntax capture their own binding context.
@@ -138,41 +138,41 @@
                     [scopes (scope-set-add (stx-scopes x) sc)])]))
   (walk s))
 
-(define (phase1-expression-ctx ctx)
+(define (phase-expression-ctx ctx)
   (if (eq? (ectx-context ctx) 'expression)
       ctx
       (struct-copy ectx ctx [context 'expression])))
 
-(define (expand-phase1-app s ctx)
+(define (expand-phase-app s ctx)
   (define els (syntax-list-elements s))
   (unless (and els (pair? els))
     (raise-syntax-error '#%app "malformed application" s))
-  (define expr-ctx (phase1-expression-ctx ctx))
+  (define expr-ctx (phase-expression-ctx ctx))
   (make-form-syntax '#%app (stx-srcloc s) (stx-scopes s)
                     (for/list ([x (in-list (cdr els))])
-                      (expand-phase1 x expr-ctx))))
+                      (expand-phase x expr-ctx))))
 
-(define (expand-phase1-if s ctx)
+(define (expand-phase-if s ctx)
   (define els (syntax-list-elements s))
   (unless (and els (= (length els) 4))
     (raise-syntax-error 'if "expected (if test then else)" s))
-  (define expr-ctx (phase1-expression-ctx ctx))
+  (define expr-ctx (phase-expression-ctx ctx))
   (make-form-syntax 'if (stx-srcloc s) (stx-scopes s)
                     (for/list ([x (in-list (cdr els))])
-                      (expand-phase1 x expr-ctx))))
+                      (expand-phase x expr-ctx))))
 
-(define (expand-phase1-begin s ctx)
+(define (expand-phase-begin s ctx)
   (define els (syntax-list-elements s))
   (unless els (raise-syntax-error 'begin "malformed begin" s))
   (define body (cdr els))
   (when (and (null? body)
              (not (memq (ectx-context ctx) '(module top))))
     (raise-syntax-error 'begin "empty begin is only allowed in a definition context" s))
-  (define expr-ctx (phase1-expression-ctx ctx))
+  (define expr-ctx (phase-expression-ctx ctx))
   (make-form-syntax 'begin (stx-srcloc s) (stx-scopes s)
-                    (for/list ([x (in-list body)]) (expand-phase1 x expr-ctx))))
+                    (for/list ([x (in-list body)]) (expand-phase x expr-ctx))))
 
-(define (expand-phase1-lambda s ctx)
+(define (expand-phase-lambda s ctx)
   (define els (syntax-list-elements s))
   (unless (and els (>= (length els) 3))
     (raise-syntax-error 'lambda "expected (lambda (id ...) body ...)" s))
@@ -191,16 +191,16 @@
     (add-binding! (stx-scopes id) 'value (stx-e id)
                   (make-binding 'variable (make-key (stx-e id)))
                   phase-syntax))
-  (define body-expanded (expand-phase1-body body* ctx))
+  (define body-expanded (expand-phase-body body* ctx))
   (make-form-syntax 'lambda (stx-srcloc s) (stx-scopes s)
                     (cons (make-syntax-list formals* (stx-srcloc (cadr els))
                                             (stx-scopes (cadr els)))
                           body-expanded)))
 
-;; Expand a phase-1 body with internal definitions.  This follows the shape of
+;; Expand a phase body with internal definitions.  This follows the shape of
 ;; Racket's expand-body: add an inside-edge scope, partially expand to discover
 ;; definitions, install their bindings, then rewrite to #%letrec-values.
-(define (expand-phase1-body forms ctx)
+(define (expand-phase-body forms ctx)
   (define body-scope (new-scope 'local))
   (define forms* (for/list ([f (in-list forms)]) (add-syntax-scope f body-scope)))
   (define expr-ctx (struct-copy ectx ctx [context 'expression]))
@@ -220,7 +220,7 @@
        (define ids (syntax-list-elements (cadr e)))
        (unless (and ids (= (length ids) 1) (identifier? (car ids)))
          (raise-syntax-error '#%define-values
-                             "phase-1 internal definitions support one identifier"
+                             "phase internal definitions support one identifier"
                              h))
        (define id (car ids))
        (add-binding! (stx-scopes id) 'value (stx-e id)
@@ -239,7 +239,7 @@
   (define exprs (reverse exprs-rev))
   (define expanded-exprs
     (for/list ([e (in-list exprs)])
-      (add-body-scope (expand-phase1 e expr-ctx) body-scope)))
+      (add-body-scope (expand-phase e expr-ctx) body-scope)))
   (cond
     [(null? clauses) expanded-exprs]
     [else
@@ -249,7 +249,7 @@
          (define rhs (cadr cl))
          (make-syntax-list
           (list (make-syntax-list (list id) (stx-srcloc id) (stx-scopes id))
-                (add-body-scope (expand-phase1 rhs expr-ctx) body-scope))
+                (add-body-scope (expand-phase rhs expr-ctx) body-scope))
           (stx-srcloc id) (stx-scopes id))))
      (define loc (stx-srcloc (car forms*)))
      (define scopes (stx-scopes (car forms*)))
@@ -257,7 +257,7 @@
                              (cons (make-syntax-list expanded-clauses loc scopes)
                                    expanded-exprs)))]))
 
-(define (expand-phase1-set! s ctx)
+(define (expand-phase-set! s ctx)
   (define els (require-arity 'set! s 3))
   (match-define (list _ id rhs) els)
   (unless (identifier? id)
@@ -267,11 +267,11 @@
     [(eq? b 'ambiguous) (raise-syntax-error 'set! "ambiguous set! target" s)]
     [(not b) (raise-syntax-error 'set! "set! target is unbound" id)]
     [(variable-binding? b) (void)]
-    [else (raise-syntax-error 'set! "set! target is not a phase-1 variable" id)])
+    [else (raise-syntax-error 'set! "set! target is not a phase variable" id)])
   (make-form-syntax 'set! (stx-srcloc s) (stx-scopes s)
-                    (list id (expand-phase1 rhs (phase1-expression-ctx ctx)))))
+                    (list id (expand-phase rhs (phase-expression-ctx ctx)))))
 
-(define (expand-phase1-define-values s ctx)
+(define (expand-phase-define-values s ctx)
   (unless (memq (ectx-context ctx) '(module top))
     (raise-syntax-error '#%define-values "definition is not in a definition context" s))
   (define els (require-arity '#%define-values s 3))
@@ -284,4 +284,4 @@
                 phase-syntax)
   (make-form-syntax '#%define-values (stx-srcloc s) (stx-scopes s)
                     (list (make-syntax-list (list id) (stx-srcloc id) (stx-scopes id))
-                          (expand-phase1 (caddr els) (phase1-expression-ctx ctx)))))
+                          (expand-phase (caddr els) (phase-expression-ctx ctx)))))

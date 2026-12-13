@@ -3,7 +3,7 @@
 ;; Macro-only module protocol resolution.
 ;;
 ;; `require` / `provide` are mixed at the surface.  These functions take the
-;; macro projection of a module protocol form: only macro/phase-1 names are
+;; macro projection of a module protocol form: only macro/phase names are
 ;; resolved, no other space is inspected, and no "deferred" data is produced.
 
 (provide (struct-out macro-require-request)
