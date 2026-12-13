@@ -96,4 +96,4 @@
               '((diagnostic require "phase mismatch for twice"
                             (require-req (only-in p1 twice) (p1) (value type macro label) 1 source #f 9))))
 
-(printf "spec/phase/golden: ok\n")
+(printf "tests/legacy/phase: ok\n")

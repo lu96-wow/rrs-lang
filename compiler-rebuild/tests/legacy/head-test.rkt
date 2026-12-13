@@ -109,4 +109,4 @@
 (check-equal? (map diagnostic->datum (cadr amb))
               '((diagnostic head "ambiguous macro head" amb)))
 
-(printf "spec/head/golden: ok\n")
+(printf "tests/legacy/head: ok\n")

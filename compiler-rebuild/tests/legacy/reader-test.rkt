@@ -73,4 +73,4 @@
 (check-equal? (reader-spec-inject-requires rt-reader-spec) '(rt-syntax))
 (check-equal? (reader-spec-inject-requires scheme-reader-spec) '(scheme-syntax))
 
-(printf "spec/reader/golden: ok\n")
+(printf "tests/legacy/reader: ok\n")

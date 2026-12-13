@@ -112,4 +112,4 @@
 (check-exn syntax-exn? (lambda () (raise-diagnostics! ex-missing-diags)))
 (check-equal? (raise-diagnostics! '()) (void))
 
-(printf "spec/binding/golden: ok\n")
+(printf "tests/legacy/binding: ok\n")

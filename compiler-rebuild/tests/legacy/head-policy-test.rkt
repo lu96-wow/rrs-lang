@@ -69,4 +69,4 @@
 (check-true (walk-children? default-policy (head-of 'define-var bindings 0 'module-top)))
 (check-true (walk-children? default-policy #f))
 
-(printf "spec/head/policy-golden: ok\n")
+(printf "tests/legacy/head-policy: ok\n")
