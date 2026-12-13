@@ -43,7 +43,7 @@
   (define pe (stx-e pats))
   (cond
     [(null? pe)
-     (and (null? (stx-e forms)) '())]
+     (and (syntax-end? forms) '())]
     [(pair? pe)
      (define p (car pe))
      (define prest (cdr pe))
@@ -93,8 +93,8 @@
        [(memq (stx-e pat) lit-syms)
         (and (identifier? form) (cmp pat form) '())]
        [else (list (cons (stx-e pat) form))])]
-    [(null? (stx-e pat))
-     (and (null? (stx-e form)) '())]
+    [(syntax-end? pat)
+     (and (syntax-end? form) '())]
     [(pair? (stx-e pat))
      (and (pair? (stx-e form))
           (match-list pat form lits lit-syms cmp))]
@@ -189,12 +189,12 @@
        [(eq? sym (current-ellipsis))
         (raise-syntax-error 'syntax-rules "misplaced ellipsis" tmpl)]
        [else (datum->syntax defctx sym)])]
-    [(null? (stx-e tmpl)) (datum->syntax defctx '())]
+    [(syntax-end? tmpl) (datum->syntax defctx '())]
     [(pair? (stx-e tmpl))
      (let-values ([(elems tail) (split-syntax-list tmpl)])
        (define expanded (expand-elements elems bindings defctx))
        (define tail*
-         (if (null? (stx-e tail))
+         (if (syntax-end? tail)
              '()
              (expand-template tail bindings defctx)))
        (datum->syntax defctx

@@ -23,6 +23,14 @@
   (define p (make-hash))
   (define (add! name proc) (hash-set! p name proc))
 
+  ;; Phase-1 data uses `nil` as the empty list.  `stx->datum` is a host view,
+  ;; so macros can see `nil` for an empty list; keep the list primitives
+  ;; Lisp-compatible for that one atom.
+  (define (nil-empty? x) (or (null? x) (eq? x 'nil)))
+  (define (nil-list? x) (or (list? x) (eq? x 'nil)))
+  (define (nil-car x) (if (eq? x 'nil) 'nil (car x)))
+  (define (nil-cdr x) (if (eq? x 'nil) 'nil (cdr x)))
+
   ;; scope / binding
   (add! 'new-scope (lambda (kind) (new-scope kind)))
   (add! 'new-interned-scope (lambda (kind) (new-interned-scope kind)))
@@ -132,7 +140,7 @@
   ;; ordinary values
   (for ([pr (in-list
              (list
-              (cons 'pair? pair?) (cons 'null? null?)
+              (cons 'pair? pair?) (cons 'null? nil-empty?)
               (cons 'boolean? boolean?) (cons 'number? number?)
               (cons 'fixnum? fixnum?) (cons 'char? char?)
               (cons 'string? string?) (cons 'symbol? symbol?)
@@ -140,8 +148,8 @@
               (cons 'procedure? procedure?) (cons 'box? box?)
               (cons 'eq? eq?) (cons 'eqv? eqv?) (cons 'equal? equal?) (cons 'memv memv)
               (cons 'cons cons) (cons 'list list) (cons 'vector vector)
-              (cons 'car car) (cons 'cdr cdr)
-              (cons 'list? list?) (cons 'length length)
+              (cons 'car nil-car) (cons 'cdr nil-cdr)
+              (cons 'list? nil-list?) (cons 'length length)
               (cons 'list-ref list-ref) (cons 'list-tail list-tail)
               (cons 'append append) (cons 'reverse reverse)
               (cons '+ +) (cons '- -) (cons '* *) (cons 'quotient quotient)

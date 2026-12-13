@@ -52,7 +52,7 @@
   (map-syntax-scopes (lambda (ss) (scope-set-add ss sc)) s))
 
 (define (make-syntax-list elems loc scopes [props (hash)])
-  (for/fold ([out (stx '() scopes loc props)])
+  (for/fold ([out (make-syntax-nil scopes loc props)])
             ([x (in-list (reverse elems))])
     (stx (cons x out) scopes loc props)))
 

@@ -21,7 +21,7 @@
   (let loop ([s s] [acc '()])
     (define e (stx-e s))
     (cond
-      [(null? e) (values (reverse acc) s)]
+      [(syntax-end? s) (values (reverse acc) s)]
       [(pair? e) (loop (cdr e) (cons (car e) acc))]
       [else (values (reverse acc) s)])))
 
@@ -65,7 +65,7 @@
 (define (syntax-list-length s)
   (let loop ([s s] [n 0])
     (define e (stx-e s))
-    (cond [(null? e) n]
+    (cond [(syntax-end? s) n]
           [(pair? e) (loop (cdr e) (add1 n))]
           [else n])))
 

@@ -3,10 +3,18 @@
 (require rackunit
          racket/list
          "../common/api.rkt"
-         "../frontend/api.rkt")
+         "../frontend/api.rkt"
+         "../lang/rt/reader.rkt"
+         "../lang/rt/syntax.rkt")
 
 ;; Make any rackunit failure abort the test process.
 (current-check-handler (lambda (ci) (raise ci)))
+
+(define (module-export mod name)
+  (findf (lambda (e)
+           (and (eq? (export-event-name e) name)
+                (eq? (export-event-space e) 'macro)))
+         (module-interface-exports (module-iface mod))))
 
 ;; ---------------------------------------------------------------------------
 ;; reader
@@ -109,8 +117,7 @@
 (define app (program-module pe 'app))
 (check-equal? (map stx->datum (module-syntax app))
               '((define-var (s64 x) (+ 1 1))))
-(check-true
- (and (hash-ref (namespace-macro (module-exports (program-module pe 'lib))) 'inc #f) #t))
+(check-true (and (module-export (program-module pe 'lib) 'inc) #t))
 
 ;; Macro-generated require participates in the graph.
 (define pe2
@@ -181,9 +188,9 @@
       (define-syntax b (syntax-rules () ((_ ) 2)))
       (provide (rename-out [a c]) (prefix-out p: b)))"))
 (define l6 (program-module pe6 'l))
-(check-true (and (hash-ref (namespace-macro (module-exports l6)) 'c #f) #t))
-(check-true (and (hash-ref (namespace-macro (module-exports l6)) 'p:b #f) #t))
-(check-false (hash-ref (namespace-macro (module-exports l6)) 'a #f))
+(check-true (and (module-export l6 'c) #t))
+(check-true (and (module-export l6 'p:b) #t))
+(check-false (module-export l6 'a))
 
 ;; syntax-case / with-syntax.
 (define pe7
@@ -288,8 +295,9 @@
       (define-syntax a (syntax-rules () ((_ ) 1)))
       (provide (macro a)))"))
 (define a-entry
-  (hash-ref (namespace-macro (module-exports (program-module pe12 'm))) 'a))
-(check-true (macro-type? (binding-entry-type a-entry)))
+  (module-export (program-module pe12 'm) 'a))
+(check-true (eq? (export-event-kind a-entry) 'macro))
+(check-true (macro-type? (export-event-type a-entry)))
 
 ;; (... ...) escape produces a literal ellipsis.
 (define pe13
@@ -334,6 +342,18 @@
  (hname=?
   (binding-hname (resolve (list-ref def-a-ids 0) 0 'value (lambda (_p _s _n) #f)))
   (binding-hname (resolve (list-ref def-a-ids 1) 0 'value (lambda (_p _s _n) #f)))))
+
+;; An unmatched macro selector is an error (value/type selectors are still
+;; deferred to language consumers).
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module lib rt
+                 (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+                 (provide (macro inc)))
+               (module app rt
+                 (require (only-in lib (macro nope)))
+                 (provide x))")))
 
 ;; Macro import spec selectors.
 (define (expand-import spec use)
@@ -431,14 +451,17 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe19 'm)))
               '((define-var (s64 a) (a (quasiquote (b (unquote 3)))))))
 
-;; With a language prelude, the module scope is still the binding attach point.
+;; Language built-in macros are ordinary modules.  A language reader injects a
+;; normal `require` into the module body; the expander has no prelude table.
 (define pe20
-  (expand-program
-   (read-syntax-string
-    "(module m rt
+  (expand-src
+   "(module rt-syntax rt
+       (define-syntax prelude-form (syntax-rules () ((_ x) x)))
+       (provide (macro prelude-form)))
+     (module m rt
+       (require rt-syntax)
        (define-var (s64 a) (prelude-form 1))
-       (provide a))")
-   #:language-preludes (hash 'rt (hash 'prelude-form (lambda (stx) (datum->syntax stx 1))))))
+       (provide a))"))
 (check-eq? (scope-kind (scope-set-max (module-scope (program-module pe20 'm)))) 'module)
 (check-equal? (map stx->datum (module-syntax (program-module pe20 'm)))
               '((define-var (s64 a) 1)))
@@ -563,5 +586,206 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe27 'm)))
               '((define-var (s64 m) 5)
                 (define-var (s64 z) (+ m 1))))
+
+;; Decision (a): macro positions are all non-barrier positions.  quote and
+;; quote-syntax stop expansion; every other position is walked.  Language
+;; forms with datum positions must quote them.
+(define pe28
+  (expand-src
+   "(module m rt
+      (define-syntax q (syntax-rules () ((_ ) 1)))
+      (define-var (s64 a) (quote (q)))
+      (define-var (s64 b) (list (q)))
+      (provide a b))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe28 'm)))
+              '((define-var (s64 a) (quote (q)))
+                (define-var (s64 b) (list 1))))
+
+;; syntax errors are real exceptions (exn:fail subtype), not bare structs
+(check-true
+ (with-handlers ([exn:fail? (lambda (e) (syntax-exn? e))])
+   (raise-syntax-error 'who "msg" #f)
+   #f))
+
+;; Head dispatch is binding-based, not spelling-based.  A module value named
+;; `begin` shadows the core form, so the form is an expression.
+(define pe29
+  (expand-src
+   "(module m rt
+      (#%define-values (begin) 1)
+      (begin 1 2))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe29 'm)))
+              '((#%define-values (begin) 1) (begin 1 2)))
+
+;; Unshadowed `begin` at module top still splices.
+(define pe30
+  (expand-src "(module m rt (begin 1 2))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe30 'm)))
+              '(1 2))
+
+;; A macro imported from another module carries its definition scopes, so its
+;; `begin` resolves to the core form even when the user module shadows `begin`.
+(define pe31
+  (expand-src
+   "(module lib rt
+      (define-syntax d (syntax-rules () ((_ ) (begin 1 2))))
+      (provide (macro d)))
+    (module app rt
+      (require lib)
+      (#%define-values (begin) 0)
+      (d))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe31 'app)))
+              '((#%define-values (begin) 0) 1 2))
+
+;; Definitions and identities are explicit module data, in source order.
+(define pe32
+  (expand-src
+   "(module m rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (#%define-values (x) 1)
+      (begin-for-syntax (define n 1))
+      (provide a x))"))
+(define m32 (program-module pe32 'm))
+(check-equal? (map (lambda (r)
+                     (list (def-req-phase r) (def-req-space r)
+                           (stx->datum (def-req-name-id r))))
+                   (module-definitions m32))
+              '((0 macro a) (0 value x) (1 value n)))
+(check-equal? (map (lambda (be) (hname->datum (binding-event-hname be)))
+                   (module-bindings m32))
+              '((module-ref m 0 a) (module-ref m 0 x) (module-ref m 1 n)))
+;; Transformer values are explicit program data, keyed by the same hname.
+(check-true
+ (procedure?
+  (phase1-store-ref (program-phase1-store pe32)
+                    (binding-event-hname (car (module-bindings m32))))))
+
+;; Imported macro bindings are explicit module data, and re-export keeps the
+;; provider identity (import is an alias).
+(define pe33
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide (macro inc)))
+    (module app rt
+      (require lib)
+      (provide inc))"))
+(define app33 (program-module pe33 'app))
+(check-equal? (map (lambda (be) (hname->datum (binding-event-hname be)))
+                   (module-import-bindings app33))
+              '((module-ref lib 0 inc)))
+(check-equal? (hname->datum
+               (export-event-hname (module-export app33 'inc)))
+              '(module-ref lib 0 inc))
+
+;; An explicit macro export of a non-macro is an error.
+(check-exn syntax-exn?
+           (lambda ()
+             (expand-src
+              "(module m rt (define-var (s64 a) 1) (provide (macro a)))")))
+
+;; ---------------------------------------------------------------------------
+;; nil is the only empty list; the syntax spine ends in nil
+
+(define (stx-tail s n)
+  (if (zero? n) s (stx-tail (cdr (stx-e s)) (sub1 n))))
+
+(define read-ab (car (read-syntax-string "(a b)" 'sample)))
+(check-true (syntax-nil? (stx-tail read-ab 2)))
+(check-equal? (stx->datum read-ab) '(a b))
+(check-equal? (stx-srcloc read-ab) (srcloc '|sample| 0 5))
+
+(check-false (identifier? (make-syntax-nil empty-scope-set #f)))
+(check-true (syntax-nil? (datum->syntax #f '())))
+(check-equal? (stx->datum (datum->syntax #f '())) 'nil)
+
+;; '() reads as nil, not (#%quote nil)
+(check-equal? (stx->datum (car (read-syntax-string "'()"))) '(quote nil))
+
+;; a pattern of () matches the empty list
+(define pe34
+  (expand-src
+   "(module m rt
+      (define-syntax m (syntax-rules () ((_ ()) 1) ((_ x) 2)))
+      (define-var (s64 a) (m ()))
+      (define-var (s64 b) (m (1)))
+      (provide a b))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe34 'm)))
+              '((define-var (s64 a) 1) (define-var (s64 b) 2)))
+
+;; phase-1 data uses nil for the empty list
+(define pe35
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define e (syntax->datum (quote-syntax ())))
+        (define n (null? e))
+        (define c (car e)))
+      (define-syntax getn (lambda (stx) (datum->syntax stx n)))
+      (define-syntax getc (lambda (stx) (datum->syntax stx c)))
+      (define-var (s64 a) (getn))
+      (define-var (s64 b) (getc))
+      (provide a b))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe35 'm)))
+              '((define-var (s64 a) #t) (define-var (s64 b) nil)))
+
+;; ---------------------------------------------------------------------------
+;; An independent rt reader normalizes surface datum to core s-exp and injects
+;; `(require rt-syntax)` into the module body.  rt-syntax is a host module:
+;; its transformer procedures are Racket code, not rt source.
+
+(define rt-reader-forms
+  (read-program-string
+   "(module m rt
+      (define-var (s64 a) #\\A)
+      (define-var (s64 b) \"abc\")
+      (define-var (s64 c) #(1 2))
+      (define-var (s64 d) 'x)
+      (define-var (s64 e) #x10)
+      (define-var (s64 f) #\\wow)
+      (provide a b c d e f))"))
+
+(check-equal? (map stx->datum rt-reader-forms)
+              '((module m rt
+                  (require rt-syntax)
+                  (define-var (s64 a) (#%utf8 A))
+                  (define-var (s64 b) (#%bytes 97 98 99))
+                  (define-var (s64 c) (#%vector 1 2))
+                  (define-var (s64 d) (#%quote x))
+                  (define-var (s64 e) 16)
+                  (define-var (s64 f) (#%utf8 wow))
+                  (provide a b c d e f))))
+
+(define rt-host-modules (hash 'rt-syntax rt-syntax-host-module))
+
+;; `#%...` forms are explicit compiler-evaluation forms, not macros.  The
+;; expander leaves them opaque for the core evaluator.
+(define rt-literal-pe
+  (expand-program rt-reader-forms #:host-modules rt-host-modules))
+(check-equal? (map stx->datum (module-syntax (program-module rt-literal-pe 'm)))
+              '((define-var (s64 a) (#%utf8 A))
+                (define-var (s64 b) (#%bytes 97 98 99))
+                (define-var (s64 c) (#%vector 1 2))
+                (define-var (s64 d) (#%quote x))
+                (define-var (s64 e) 16)
+                (define-var (s64 f) (#%utf8 wow))))
+
+(define rt-forms
+  (read-program-string
+   "(module m rt
+      (define-var (s64 a) (cond [#t 1] [else 2]))
+      (define-var (s64 b) (cond [(= 1 1)] [else #f]))
+      (define-var (s64 c) (cond [#f => f] [else 0]))
+      (provide a b c))"))
+
+(define rt-pe (expand-program rt-forms #:host-modules rt-host-modules))
+(check-equal? (map stx->datum (module-syntax (program-module rt-pe 'm)))
+              '((define-var (s64 a) (if #t 1 2))
+                (define-var (s64 b)
+                  (let (((bool cond-tmp) (= 1 1)))
+                    (if cond-tmp cond-tmp #f)))
+                (define-var (s64 c)
+                  (let (((bool cond-tmp) #f))
+                    (if cond-tmp (lambda-ptr-call f cond-tmp) 0)))))
 
 (printf "frontend-test: ok\n")

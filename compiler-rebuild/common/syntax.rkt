@@ -6,8 +6,12 @@
 ;; objects.  `e` is therefore
 ;;
 ;;   symbol | number | string | char | boolean | bytes
-;;   | (cons stx stx)          ; proper or improper list
+;;   | (cons stx stx)          ; list spine; lists end in the `nil` atom
 ;;   | (vectorof stx)
+;;
+;; `nil` is the empty list: a list's final cdr is a syntax object whose `e` is
+;; the symbol `nil`.  `'()` (the host empty list) is accepted as an alias while
+;; old producers are migrated, but new constructors always use `nil`.
 ;;
 ;; `scopes` is a scope-set (see scope.rkt).  `srcloc` is #f or (srcloc source
 ;; start end).  Only the reader and `datum->syntax` may manufacture a non-#f
@@ -22,6 +26,9 @@
  stx-srcloc
  stx-props
  identifier?
+ syntax-nil?
+ syntax-end?
+ make-syntax-nil
  stx->datum
  stx->list
  syntax-list-elements
@@ -48,28 +55,57 @@
         (display x port))))
 
 (define (identifier? x)
-  (and (stx? x) (symbol? (stx-e x))))
+  ;; `nil` is the empty list, not an identifier, even though it is a symbol.
+  (and (stx? x) (symbol? (stx-e x)) (not (eq? (stx-e x) 'nil))))
+
+;; The canonical empty list.
+(define (syntax-nil? x)
+  (and (stx? x) (eq? (stx-e x) 'nil)))
+
+;; A list terminator: `nil` (new) or host `'()` (old producers).
+(define (syntax-end? x)
+  (and (stx? x)
+       (let ([e (stx-e x)])
+         (or (eq? e 'nil) (null? e)))))
+
+(define (make-syntax-nil scopes loc [props (hash)])
+  (stx 'nil scopes loc props))
 
 ;; ---------------------------------------------------------------------------
 ;; conversion
 
+;; Host view of a datum: a nil-terminated chain becomes a host proper list,
+;; and the empty list is `nil`.  The syntax spine itself is not changed.
 (define (stx->datum x)
+  (define (nil-terminated? s)
+    (cond
+      [(syntax-end? s) #t]
+      [(and (stx? s) (pair? (stx-e s))) (nil-terminated? (cdr (stx-e s)))]
+      [else #f]))
   (cond
     [(stx? x)
-     (let ([e (stx-e x)])
-       (cond
-         [(pair? e) (cons (stx->datum (car e)) (stx->datum (cdr e)))]
-         [(vector? e) (for/vector ([y (in-vector e)]) (stx->datum y))]
-         [else e]))]
+     (define e (stx-e x))
+     (cond
+       [(eq? e 'nil) 'nil]
+       [(null? e) 'nil]
+       [(pair? e)
+        (if (nil-terminated? x)
+            (let loop ([s x] [acc '()])
+              (cond
+                [(syntax-end? s) (reverse acc)]
+                [else (loop (cdr (stx-e s))
+                            (cons (stx->datum (car (stx-e s))) acc))]))
+            (cons (stx->datum (car e)) (stx->datum (cdr e))))]
+       [(vector? e) (for/vector ([y (in-vector e)]) (stx->datum y))]
+       [else e])]
     [else x]))
 
 (define (stx->list x)
   (and (stx? x)
        (let loop ([s x] [acc '()])
-         (define e (stx-e s))
          (cond
-           [(null? e) (reverse acc)]
-           [(pair? e) (loop (cdr e) (cons (car e) acc))]
+           [(syntax-end? s) (reverse acc)]
+           [(pair? (stx-e s)) (loop (cdr (stx-e s)) (cons (car (stx-e s)) acc))]
            [else #f]))))
 
 (define syntax-list-elements stx->list)

@@ -3,8 +3,8 @@
 ;; Program expansion: discover the macro dependency graph while expanding.
 ;;
 ;; A module is expanded on demand when a macro require is encountered.  The
-;; resulting program is pure module data plus a typed dependency graph; macro
-;; transformer procedures live in a side table.
+;; resulting program is pure module data plus a typed dependency graph; opaque
+;; transformer values live in the program's explicit `phase1-store`.
 
 (provide expand-program
          program-expand-order
@@ -15,7 +15,12 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
+         "binding.rkt"
+         "interface.rkt"
+         "error.rkt"
+         "host-module.rkt"
          "model.rkt"
+         "phase1-store.rkt"
          "spec.rkt"
          "expand.rkt")
 
@@ -35,75 +40,92 @@
     (error 'modules "module language must be a symbol: ~a" l))
   l)
 
-(define default-language-preludes (hash))
-
-(define (expand-program forms
-                        #:language-preludes [language-preludes default-language-preludes])
+(define (expand-program forms #:host-modules [host-modules (hash)])
   (define module-forms (make-hash))
   (define source-order '())
   (for ([form (in-list forms)])
     (define p (module-form-path form))
     (when (hash-has-key? module-forms p)
       (error 'modules "duplicate module path: ~a" p))
+    (when (hash-has-key? host-modules p)
+      (error 'modules "module path collides with a host module: ~a" p))
     (hash-set! module-forms p form)
     (set! source-order (append source-order (list p))))
 
   (define states (make-hash))
   (define expanded (make-hash))
-  (define macro-impls (make-hash))
   (define graph graph-empty)
   (define order-rev '())
   (define stack '())
 
   (define (state p) (hash-ref states p 'unstarted))
 
-  (define (macro-entries mod)
-    (for/list ([(name entry) (in-hash (namespace-macro (module-exports mod)))])
-      (list name 'macro entry)))
-
-  (define (handle-require! importer req-form override?)
+  (define (handle-require! importer req-form override? store)
     (define origin (if (stx-property req-form 'origin) 'macro 'source))
     (define datas (stx->datum req-form))
     (unless (and (pair? datas) (eq? (car datas) 'require))
       (error 'modules "expected a require form: ~a" datas))
-    (define imports (make-hash))
-    (for ([spec-datum (in-list (cdr datas))])
-      (define spec (parse-require-spec spec-datum))
+    (define specs (for/list ([d (in-list (cdr datas))]) (parse-require-spec d)))
+    (define requests
+      (for/list ([spec (in-list specs)])
+        (import-request spec (require-spec-paths spec) (require-spec-spaces spec)
+                        origin override?)))
+
+    (define ifaces (make-hash))
+    (define macro-reqs '())
+    (for ([spec (in-list specs)] [index (in-naturals 1)])
+      (define request (list-ref requests (sub1 index)))
       (define paths (require-spec-paths spec))
       (define spaces (require-spec-spaces spec))
       (for ([dep (in-list paths)])
-        (unless (hash-has-key? module-forms dep)
-          (error 'modules "module ~a requires unknown module ~a" importer dep))
-        (when (equal? dep importer)
-          (error 'modules "module ~a requires itself" importer))
-        (define dep-mod
-          (if (memq 'macro spaces)
-              (expand-one! dep)
-              (begin
-                (when (eq? (state dep) 'unstarted)
-                  (void))
-                #f)))
-        (when (and dep-mod (memq 'macro spaces))
-          (define entries* (macro-entries dep-mod))
-          (for ([entry (in-list (resolve-require-macros spec entries*))])
-            (match-define (list local-name _space binding-entry) entry)
-            (define hn (binding-entry-id binding-entry))
-            (define transformer
-              (hash-ref macro-impls hn
-                        (lambda ()
-                          (error 'modules
-                                 "macro ~a from ~a has no implementation"
-                                 (binding-entry-name binding-entry) dep))))
-            (hash-set! imports local-name (list hn transformer dep))))
+        (define host (hash-ref host-modules dep #f))
+        (cond
+          [host
+           (when (memq 'macro spaces)
+             (set! store
+                   (phase1-store-merge store (host-module-transformers host)))
+             (hash-set! ifaces dep (host-module-interface host)))]
+          [(hash-has-key? module-forms dep)
+           (when (equal? dep importer)
+             (error 'modules "module ~a requires itself" importer))
+           (when (memq 'macro spaces)
+             (define-values (dep-mod store*)
+               (expand-one! dep store))
+             (set! store store*)
+             (hash-set! ifaces dep (module-iface dep-mod)))]
+          [else
+           (error 'modules "module ~a requires unknown module ~a" importer dep)])
         (set! graph
-              (graph-add-edge graph importer dep spaces
-                              (list (import-request spec paths spaces origin override?))
-                              origin))))
-    imports)
+              (graph-add-edge graph importer dep spaces (list request) origin)))
+      (when (memq 'macro spaces)
+        (set! macro-reqs
+              (cons (require-req spec paths spaces 0 origin override? index)
+                    macro-reqs))))
 
-  (define (expand-one! path)
+    ;; Resolve only the macro namespace.  Value/type/label imports are deferred
+    ;; to language consumers, so they are not validated against this interface.
+    (define-values (events _effective-defs diags)
+      (resolve-imports (reverse macro-reqs) ifaces '()
+                       (scope-set-ids (stx-scopes req-form))
+                       empty-initial-env
+                       #:spaces '(macro)))
+    (raise-diagnostics! diags)
+
+    (define imports (make-hash))
+    (for ([be (in-list events)] #:when (eq? (binding-event-space be) 'macro))
+      (define hn (binding-event-hname be))
+      (define transformer
+        (or (phase1-store-ref store hn)
+            (error 'modules "macro ~a from ~a has no implementation"
+                   (binding-event-name be)
+                   (binding-event-source-path be))))
+      (hash-set! imports (binding-event-name be)
+                 (list hn transformer (binding-event-source-path be))))
+    (values (require-result imports (reverse requests) events) store))
+
+  (define (expand-one! path store)
     (case (state path)
-      [(expanded) (hash-ref expanded path)]
+      [(expanded) (values (hash-ref expanded path) store)]
       [(expanding)
        (error 'modules "macro require cycle: ~a"
               (reverse (cons path stack)))]
@@ -111,23 +133,25 @@
        (hash-set! states path 'expanding)
        (set! stack (cons path stack))
        (define form (hash-ref module-forms path))
-       (define lang (module-form-lang form))
-       (define prelude (hash-ref language-preludes lang (hash)))
-       (define mod
+       (define-values (mod store*)
          (expand-module form
-                        (lambda (req-form override?)
-                          (handle-require! path req-form override?))
-                        #:prelude-macros prelude
-                        #:macro-impls macro-impls))
+                        (lambda (req-form override? store)
+                          (handle-require! path req-form override? store))
+                        #:phase1-store store))
        (hash-set! expanded path mod)
        (hash-set! states path 'expanded)
        (set! stack (cdr stack))
        (set! order-rev (cons path order-rev))
-       mod]))
+       (values mod store*)]))
 
-  (for ([p (in-list source-order)]) (expand-one! p))
+  (define store empty-phase1-store)
+  (for ([p (in-list source-order)])
+    (define-values (_mod store*) (expand-one! p store))
+    (set! store store*))
   ;; A value/type-only require may have skipped a provider; expand leftovers.
-  (for ([p (in-list source-order)]) (expand-one! p))
+  (for ([p (in-list source-order)])
+    (define-values (_mod store*) (expand-one! p store))
+    (set! store store*))
 
   (define modules
     (for/hash ([p (in-list source-order)])
@@ -135,6 +159,11 @@
 
   ;; Module-language / profile checks that do not depend on a language
   ;; consumer.
+  (define (module-lang-of p)
+    (cond
+      [(hash-ref expanded p #f) => module-lang]
+      [(hash-ref host-modules p #f) => host-module-lang]
+      [else #f]))
   (define (profile-allows? importer dep)
     (or (eq? importer dep)
         (and (eq? importer 'asm) (memq dep '(asm rt)))))
@@ -154,7 +183,7 @@
       [else
        (for ([req (in-list (module-imports m))])
          (for ([dep (in-list (import-request-paths req))])
-           (define dep-lang (module-lang (hash-ref expanded dep)))
+           (define dep-lang (module-lang-of dep))
            (when (eq? dep-lang 'layout)
              (error 'modules "module ~a may not require layout module ~a" p dep))
            (unless (profile-allows? lang dep-lang)
@@ -174,7 +203,7 @@
   (define layout-module
     (and (pair? layout-paths) (car layout-paths)))
 
-  (program source-order modules graph macro-impls layout-module))
+  (program source-order modules graph store layout-module))
 
 (define (program-module program path)
   (hash-ref (program-modules program) path #f))

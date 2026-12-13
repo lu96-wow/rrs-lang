@@ -48,7 +48,7 @@
   (cond
     [(pair? (stx-e tmpl))
      (define-values (e tail) (split-syntax-list tmpl))
-     (define proper? (null? (stx-e tail)))
+     (define proper? (syntax-end? tail))
      (define head (and (pair? e) (identifier? (car e)) (stx-e (car e))))
      (cond
        [(and proper? (eq? head 'unquote))

@@ -21,6 +21,7 @@
 (define (eval-expression s ctx frame prims)
   (define e (stx-e s))
   (cond
+    [(and (symbol? e) (eq? e 'nil)) 'nil]
     [(symbol? e) (eval-identifier s ctx frame prims)]
     [(and (pair? e) (identifier? (car e)))
      (define tag (resolve-core-tag (car e) ctx))

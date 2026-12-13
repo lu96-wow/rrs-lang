@@ -15,6 +15,7 @@
  (struct-out macro-type)
  (struct-out origin)
  (struct-out import-request)
+ (struct-out require-result)
  (struct-out export-request)
  (struct-out protocol-request)
  (struct-out module-graph)
@@ -96,6 +97,14 @@
 ;; origin   : 'source | 'macro
 ;; override? : boolean
 
+;; What the require handler returns to the module expander.  Keeping the
+;; parsed requests here means the require form is parsed once (the graph and
+;; the module data are built from the same value).
+(struct require-result (imports requests import-bindings) #:transparent)
+;; imports  : hash[local-name -> (list hname transformer source-path)]
+;; requests : (listof import-request), source order
+;; import-bindings : (listof binding-event) from resolve-imports
+
 (struct export-request (spec origin override?) #:transparent)
 ;; spec     : parsed provide spec
 ;; origin   : 'source | 'macro
@@ -108,28 +117,34 @@
 ;; override? : boolean
 
 ;; An expanded module.  `scope` is the explicit module scope-set used by
-;; language consumers to install imported bindings.
+;; language consumers to install imported bindings.  `iface` is the assembled
+;; macro interface (an explicit `module-interface`), built from the raw
+;; `export-requests` by the same pure pass a consumer would use.
 (struct module
-  (path lang scope syntax imports export-requests exports protocol source-form)
+  (path lang scope syntax definitions bindings import-bindings
+        imports export-requests iface protocol source-form)
   #:transparent)
 ;; path   : module-path
 ;; lang   : symbol
 ;; scope  : scope-set
 ;; syntax : (listof stx)
+;; definitions : (listof def-req)      ; explicit producer requests, source order
+;; bindings    : (listof binding-event) ; identities allocated from definitions
+;; import-bindings : (listof binding-event) ; resolved imports (owned spaces)
 ;; imports : (listof import-request)
 ;; export-requests : (listof export-request)
-;; exports : namespace
+;; iface : module-interface            ; assembled from export-requests
 ;; protocol : (listof protocol-request)
 ;; source-form : stx
 
 ;; A program is a set of modules plus a typed dependency graph.
 (struct program
-  (source-order modules graph macro-impls layout-module)
+  (source-order modules graph phase1-store layout-module)
   #:transparent)
 ;; source-order : (listof module-path)，确定性顺序
 ;; modules      : hash[module-path -> module]
 ;; graph        : module-graph
-;; macro-impls  : hash[hname -> transformer]
+;; phase1-store : phase1-store            ; opaque transformer values, keyed by hname
 ;; layout-module : module-path | #f
 
 ;; ---------------------------------------------------------------------------

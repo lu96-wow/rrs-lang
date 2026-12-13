@@ -7,7 +7,12 @@
 (define-runtime-path here ".")
 
 (define tests
-  '("frontend-test.rkt"))
+  '("frontend-test.rkt"
+    "../spec/binding/golden.rkt"
+    "../spec/phase/golden.rkt"
+    "../spec/head/golden.rkt"
+    "../spec/head/policy-golden.rkt"
+    "../spec/reader/golden.rkt"))
 
 (for ([t (in-list tests)])
   (define path (build-path here t))

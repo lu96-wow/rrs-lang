@@ -14,12 +14,14 @@
          initial-lookup
          phase0-primitive-names
          p1-primitive-names
+         initial-env->spec
          core-form-binding?
          primitive-binding?
          transformer-binding?
          variable-binding?)
 
 (require "../common/api.rkt"
+         "binding.rkt"
          "context.rkt"
          "error.rkt"
          "phase1-prelude.rkt")
@@ -70,6 +72,21 @@
     make-bytevector bytevector=?
     box unbox set-box!
     error))
+
+;; Convert the expander's initial env into the explicit spec shape.  A partial
+;; provide/import pass uses it only to explain why a prelude/core name is not a
+;; module export.
+(define (initial-env->spec env)
+  (for*/fold ([acc empty-initial-env])
+             ([phase (in-list '(0 1))]
+              [space (in-list '(value type macro))])
+    (define phase-tbl (hash-ref env phase (hash)))
+    (define space-tbl (hash-ref phase-tbl space (hash)))
+    (for/fold ([acc acc]) ([(sym b) (in-hash space-tbl)])
+      (case (binding-kind b)
+        [(core-form) (initial-env-add acc phase space sym 'core-form (binding-payload b))]
+        [(primitive) (initial-env-add acc phase space sym 'primitive #f)]
+        [else (initial-env-add acc phase space sym 'prelude #f)]))))
 
 (define (core-form-binding? b)
   (and (binding? b) (eq? (binding-kind b) 'core-form)))

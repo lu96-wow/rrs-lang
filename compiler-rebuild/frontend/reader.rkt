@@ -1,11 +1,19 @@
 #lang racket/base
 
-;; Reader: text -> syntax objects with exact srclocs.
+;; Default reader: text -> syntax objects with exact srclocs.
+;;
+;; This is the compiler's DEFAULT reader, not a reader framework.  A language
+;; that wants core-s-exp-only input writes its own reader (independently; no
+;; shared tokenizer/normalizer is required) and hands the resulting syntax to
+;; the same expander.  `spec/reader/reader.rkt` is the reference shape for what a
+;; language reader should produce, not a library this reader calls.
 ;;
 ;; Supported datum domain:
 ;;   symbols, exact fixnums, strings, chars, booleans, bytes,
 ;;   proper/improper lists, vectors, bytevectors, quote sugar,
 ;;   line / block / datum comments.
+;;
+;; Lists are nil-terminated (`syntax-nil?`); `()` and `'()` read as `nil`.
 
 (provide read-syntax-all
          read-syntax-string
@@ -146,7 +154,7 @@
   (define d (read-datum st))
   (define loc (r-loc st start))
   (define qid (stx sym (stx-scopes d) loc (hash)))
-  (define nil (stx '() (stx-scopes d) loc (hash)))
+  (define nil (make-syntax-nil (stx-scopes d) loc))
   (define tail (stx (cons d nil) (stx-scopes d) loc (hash)))
   (stx (cons qid tail) (stx-scopes d) loc (hash)))
 
@@ -166,7 +174,7 @@
       [(eqv? c close-ch)
        (r-next! st)
        (define loc (r-loc st start))
-       (build-list-syntax rev (stx '() empty-scope-set loc (hash)) loc)]
+       (build-list-syntax rev (make-syntax-nil empty-scope-set loc) loc)]
       [(or (eqv? c #\)) (eqv? c #\]) (eqv? c #\}))
        (reader-fail st (rstate-pos st) "mismatched closing bracket: expected ~a, got ~a"
                     close-ch c)]

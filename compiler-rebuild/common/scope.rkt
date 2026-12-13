@@ -422,4 +422,6 @@
       [(stx? d) d]
       [(pair? d) (stx (cons (rebuild (car d)) (rebuild (cdr d))) sc loc props)]
       [(vector? d) (stx (for/vector ([x (in-vector d)]) (rebuild x)) sc loc props)]
+      ;; a host empty list is the core empty list
+      [(null? d) (make-syntax-nil sc loc props)]
       [else (stx d sc loc props)])))
