@@ -21,6 +21,15 @@
 (define req-value-form (datum->syntax #f '(require (only-in util (value x)))))
 (define req-bare-form (datum->syntax #f '(require util)))
 
+;; `except-in` imports every non-excluded name, so an explicit value selector
+;; cannot prove that no macro is imported.
+(check-true
+ (require-spec-may-import-macro?
+  (parse-require-spec '(except-in util (value x)))))
+(check-false
+ (require-spec-may-import-macro?
+  (parse-require-spec '(only-in util (value x)))))
+
 (define g4 (module-graph-add-require-form g3 'app req-macro-form))
 (define g5 (module-graph-add-require-form g4 'app req-value-form))
 

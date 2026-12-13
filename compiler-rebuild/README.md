@@ -81,8 +81,6 @@ compiler-rebuild/
 
   spec/
     legacy/              旧 binding/interface/spec 参考数据页
-    macro/               macro 数据与投影 golden
-    graph/               module-graph 投影 golden
     binding/ phase/ head/ reader/   旧参考页
 
   tests/
@@ -177,4 +175,5 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 - rt 语言核心：declare / parse / check / storage / lower
 - rt backend：core IR / liveness / regalloc / emit
 - value/type/label 的 module-graph 投影与运行时顺序
+- `(for-syntax ...)` require phase；跨模块 phase-1 value 的安装
 - scheme consumer、asm module、layout module

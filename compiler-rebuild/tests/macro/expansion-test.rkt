@@ -3,6 +3,7 @@
 (require rackunit
          racket/list
          "../../common/api.rkt"
+         "../../common/module-graph.rkt"
          (except-in "../../macro/api.rkt" module-syntax)
          "../../lang/rt/reader.rkt"
          "../../lang/rt/syntax.rkt")
@@ -201,6 +202,28 @@
 (check-true (and (module-export l6 'p:b) #t))
 (check-false (module-export l6 'a))
 
+;; Each require/provide form records only its own macro projection.
+(define pe-protocol
+  (expand-src
+   "(module lib rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (define-syntax b (syntax-rules () ((_ ) 2)))
+      (provide a b))
+    (module m rt
+      (require (only-in lib a))
+      (require (only-in lib b))
+      (provide a)
+      (provide b))"))
+(define m-protocol (program-module pe-protocol 'm))
+(check-equal?
+ (map (lambda (r) (map macro-import-name (macro-require-imports r)))
+      (macro-protocol-requires (macro-module-protocol m-protocol)))
+ '((a) (b)))
+(check-equal?
+ (map (lambda (r) (map macro-export-name (macro-provide-exports r)))
+      (macro-protocol-provides (macro-module-protocol m-protocol)))
+ '((a) (b)))
+
 ;; syntax-case / with-syntax.
 (define pe7
   (expand-src
@@ -248,6 +271,19 @@
           (define-syntax b (syntax-rules () ((_ ) 2)))
           (replace (provide (rename-out [a x] [b x]))))")
       #t))
+
+;; A provide wrapped in replace is still node data in the shared module graph.
+(define pe-provide-replace
+  (expand-src
+   "(module m rt
+      (define-syntax a (syntax-rules () ((_ ) 1)))
+      (define-syntax b (syntax-rules () ((_ ) 2)))
+      (replace (provide (rename-out [a x] [b x]))))"))
+(check-equal?
+ (module-node->datum
+  (module-graph-node (program-module-graph pe-provide-replace) 'm))
+ '(module-node m rt ()
+               ((provide (rename-out [a x] [b x])))))
 
 ;; Protocol forms are only valid at module top level.
 (check-exn syntax-exn?
@@ -538,6 +574,57 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe17e 'app)))
               '((define-var (s64 x) (+ 1 1))))
 
+;; A replacing require supersedes old macro-import data for the names it
+;; installs; the old provider cannot be re-exported afterwards.
+(define pe17e2
+  (expand-src
+   "(module lib1 rt
+      (define-syntax inc (syntax-rules () ((_ x) 1)))
+      (provide inc))
+    (module lib2 rt
+      (define-syntax inc (syntax-rules () ((_ x) 2)))
+      (provide inc))
+    (module m rt
+      (require lib1)
+      (replace (require lib2))
+      (provide inc))
+    (module app rt
+      (require m)
+      (define-var (s64 x) (inc 1))
+      (provide x))"))
+(define m17e2 (program-module pe17e2 'm))
+(check-equal?
+ (map (lambda (be) (hname->datum (macro-binding-hname be)))
+      (module-import-bindings m17e2))
+ '((module-ref lib2 0 inc)))
+(check-equal? (hname->datum
+               (macro-export-hname (module-export m17e2 'inc)))
+              '(module-ref lib2 0 inc))
+(check-equal? (map stx->datum (module-syntax (program-module pe17e2 'app)))
+              '((define-var (s64 x) 2)))
+
+;; Requiring the same binding twice is idempotent; import data is not duplicated.
+(define pe17e3
+  (expand-src
+   "(module lib rt
+      (define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+      (provide inc))
+    (module m rt
+      (require lib)
+      (require lib)
+      (provide inc))
+    (module app rt
+      (require m)
+      (define-var (s64 x) (inc 1))
+      (provide x))"))
+(define m17e3 (program-module pe17e3 'm))
+(check-equal?
+ (map (lambda (be) (hname->datum (macro-binding-hname be)))
+      (module-import-bindings m17e3))
+ '((module-ref lib 0 inc)))
+(check-equal? (map stx->datum (module-syntax (program-module pe17e3 'app)))
+              '((define-var (s64 x) (+ 1 1))))
+
 ;; A local macro definition wrapped in replace replaces an imported macro.
 (define pe17f
   (expand-src
@@ -580,6 +667,30 @@
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe17g 'm)))
               '((define-var (s64 x) 2)))
+
+;; A begin under replace is rebuilt from language-facing children only; pure
+;; macro definitions stay in the macro environment.
+(define pe-replace-begin
+  (expand-src
+   "(module m rt
+      (replace (begin
+                 (define-syntax a (syntax-rules () ((_ ) 1)))
+                 (define-var (s64 x) 1)))
+      (provide a x))"))
+(check-equal? (map stx->datum
+                   (macro-module-syntax (program-module pe-replace-begin 'm)))
+              '((replace (begin (define-var (s64 x) 1)))
+                (provide a x)))
+
+(define pe-replace-begin-macro-only
+  (expand-src
+   "(module m rt
+      (replace (begin (define-syntax a (syntax-rules () ((_ ) 1)))))
+      (provide a))"))
+(check-equal? (map stx->datum
+                   (macro-module-syntax
+                    (program-module pe-replace-begin-macro-only 'm)))
+              '((provide a)))
 
 ;; Import vs local definition is an error unless the require is replaced.
 (check-exn exn:fail?

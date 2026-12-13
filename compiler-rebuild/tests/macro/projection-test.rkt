@@ -166,6 +166,16 @@
                        0 defs imports))
  '())
 
+;; Excluding a non-macro space does not remove a macro with the same name.
+(check-equal?
+ (map macro-export->datum
+      (provide-exports (parse-provide-form
+                        (datum->syntax #f '(provide (except-out
+                                                     (all-defined-out)
+                                                     (value m)))))
+                       0 defs imports))
+ '((macro-export m transformer (module-ref app 0 m) 0 defined)))
+
 ;; ---------------------------------------------------------------------------
 ;; data shapes are printable and macro-only
 

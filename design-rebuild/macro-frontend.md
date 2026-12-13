@@ -597,8 +597,6 @@ compiler-rebuild/
 
   spec/
     legacy/              旧 binding/interface/spec 参考数据页
-    macro/               macro 数据与投影 golden
-    graph/               module-graph 投影 golden
     binding/ phase/ head/ reader/   旧参考页
 
   tests/

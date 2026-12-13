@@ -151,8 +151,12 @@
 
       [(provide-except? spec)
        (define-values (es ds) (materialize (provide-except-inner spec)))
+       ;; A bare name excludes every space; an explicit non-macro selector does
+       ;; not affect the macro projection.
        (define drop
-         (for/list ([n (in-list (provide-except-names spec))])
+         (for/list ([n (in-list (provide-except-names spec))]
+                    #:when (let ([sp (name-spec-space n)])
+                             (or (not sp) (eq? sp 'macro))))
            (name-spec-name n)))
        (values (for/list ([e (in-list es)]
                           #:unless (memq (macro-export-name e) drop))

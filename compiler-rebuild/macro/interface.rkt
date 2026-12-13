@@ -32,12 +32,13 @@
   #:transparent)
 
 (struct macro-require-result
-  (imports bindings effective-defs requests)
+  (imports bindings effective-defs requests request-imports)
   #:transparent)
-;; imports      : (listof macro-import)
-;; bindings     : (listof macro-binding)  ; imported bindings
-;; effective-defs : (listof macro-binding) ; local defs after replace
-;; requests     : (listof macro-require-request), source order
+;; imports         : (listof macro-import)        ; all effective imports
+;; bindings        : (listof macro-binding)       ; imported bindings
+;; effective-defs  : (listof macro-binding)       ; local defs after replace
+;; requests        : (listof macro-require-request), source order
+;; request-imports : (listof (listof macro-import)), parallel to requests
 
 (define (require-form-specs form)
   (define d (stx->datum form))
@@ -124,13 +125,14 @@
          (values (append imports is) (append diags ds))]
         [else (values imports diags)])))
 
-  (define (install-imports r path imports bindings defs diags)
+  (define (install-imports r path imports bindings defs diags request-imports)
     (define-values (projected pdiags)
       (project-for-path r path (hash-ref ifaces path)))
     (for/fold ([imports (append imports projected)]
                [bindings bindings]
                [defs defs]
-               [diags (append diags pdiags)])
+               [diags (append diags pdiags)]
+               [request-imports (append request-imports projected)])
               ([im (in-list projected)])
       (define be (macro-binding (macro-import-kind im)
                                 (macro-import-phase im)
@@ -143,27 +145,35 @@
       (define-values (bindings* defs* diags*)
         (add-import bindings defs diags be
                     (macro-require-request-replace? r)))
-      (values imports bindings* defs* diags*)))
+      (values imports bindings* defs* diags* request-imports)))
 
-  (define (do-request r imports bindings defs diags)
-    (for/fold ([imports imports] [bindings bindings] [defs defs] [diags diags])
+  (define (do-request r imports bindings defs diags request-imports)
+    (for/fold ([imports imports] [bindings bindings] [defs defs] [diags diags]
+               [request-imports request-imports])
               ([path (in-list (macro-require-request-paths r))])
       (define iface (hash-ref ifaces path #f))
       (cond
-        [iface (install-imports r path imports bindings defs diags)]
+        [iface (install-imports r path imports bindings defs diags request-imports)]
         [else
          (values imports bindings defs
                  (append diags
                          (list (make-diagnostic
                                 'require
                                 (format "unknown module path: ~a" path)
-                                (stx->datum (macro-require-request-form r))))))])))
+                                (stx->datum (macro-require-request-form r)))))
+                 request-imports)])))
 
-  (define-values (imports bindings effective-defs diags)
-    (for/fold ([imports '()] [bindings '()] [defs defs] [diags '()])
+  (define-values (imports bindings effective-defs request-imports diags)
+    (for/fold ([imports '()] [bindings '()] [defs defs]
+               [request-imports '()] [diags '()])
               ([r (in-list reqs)])
-      (do-request r imports bindings defs diags)))
-  (values (macro-require-result imports bindings effective-defs (reverse reqs))
+      (define-values (imports* bindings* defs* diags* imports-for-request)
+        (do-request r imports bindings defs diags '()))
+      (values imports* bindings* defs*
+              (append request-imports (list imports-for-request))
+              diags*)))
+  (values (macro-require-result imports bindings effective-defs
+                                reqs request-imports)
           diags))
 
 ;; ---------------------------------------------------------------------------

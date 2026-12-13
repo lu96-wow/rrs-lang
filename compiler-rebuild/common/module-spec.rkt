@@ -156,9 +156,10 @@
       [(req-prefix _ inner) (loop inner)]
       [(req-only _ names)
        (for/or ([n (in-list names)]) (name-spec-may-be-macro? n))]
-      [(req-except _ names)
-       (or (null? names)
-           (for/or ([n (in-list names)]) (name-spec-may-be-macro? n)))])))
+      ;; `except-in` imports every entry that is not excluded.  Without the
+      ;; provider's interface we cannot prove that no macro is imported, even
+      ;; when every excluded name is an explicit non-macro selector.
+      [(req-except _ _) #t])))
 
 ;; entries : (listof (list name space datum))
 ;; -> (values selected missing)

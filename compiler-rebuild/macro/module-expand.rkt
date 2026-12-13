@@ -36,6 +36,7 @@
 ;; store is returned to the caller.  No mutable side table escapes.
 (define (expand-module module-stx
                        [require-handler #f]
+                       #:provide-handler [provide-handler #f]
                        #:phase1-store [phase1-store empty-phase1-store])
   (define els (syntax-list-elements module-stx))
   (unless (and els (>= (length els) 4))
@@ -60,7 +61,7 @@
                            #:phase1-env (make-phase1-frame)))
 
   (define syntax-rev '())
-  (define require-requests-rev '())
+  (define require-resolutions-rev '())
   (define provide-requests-rev '())
   (define defined-table (hash))
   (define definitions-rev '())            ; macro-def, source order after reverse
@@ -87,6 +88,14 @@
 
   (define (id-key phase space id)
     (list phase space (stx-e id) (scope-set-ids (stx-scopes id))))
+
+  (define (same-name/phase? a b)
+    (and (eq? (macro-binding-name a) (macro-binding-name b))
+         (= (macro-binding-phase a) (macro-binding-phase b))))
+
+  (define (same-identity? a b)
+    (and (same-name/phase? a b)
+         (hname=? (macro-binding-hname a) (macro-binding-hname b))))
 
   (define (assign-definitions! reqs)
     (define-values (events table)
@@ -173,9 +182,28 @@
                                           (macro-binding-phase e)
                                           (macro-binding-name e))))
 
+    (define new-imports
+      (for/fold ([acc '()]) ([be (in-list (macro-require-result-bindings result))])
+        (if (for/or ([old (in-list acc)]) (same-identity? old be))
+            acc
+            (append acc (list be)))))
+    (define old-imports (reverse import-bindings-rev))
+
+    (define (old-import-for be)
+      (findf (lambda (old) (same-name/phase? old be)) old-imports))
+
+    ;; Re-requiring the same binding is idempotent.  A different identity with
+    ;; the same name/phase is installed; add-binding! then either rejects it or,
+    ;; under replace, supersedes the old scope binding.
+    (define pending-imports
+      (for/list ([be (in-list new-imports)]
+                 #:unless (let ([old (old-import-for be)])
+                            (and old (same-identity? old be))))
+        be))
+
     ;; Install imported transformer bindings.  Phase-1 values and their store
     ;; are a later slice; the macro binding data already records them.
-    (for ([be (in-list (macro-require-result-bindings result))]
+    (for ([be (in-list pending-imports)]
           #:when (eq? (macro-binding-kind be) 'transformer))
       (define hn (macro-binding-hname be))
       (define transformer (phase1-store-ref store* hn))
@@ -187,12 +215,32 @@
                             req-form))
       (install-macro! (macro-binding-name be) hn transformer replace?))
 
-    (set! require-requests-rev
-          (append (reverse (macro-require-result-requests result)) require-requests-rev))
+    ;; Keep the printable import list in sync with the scope table.  A replacing
+    ;; require drops the old binding for a name it actually replaces; identical
+    ;; re-imports keep the existing record.
+    (define superseded
+      (if replace?
+          (for/list ([old (in-list old-imports)]
+                     #:when (for/or ([new (in-list new-imports)])
+                              (and (same-name/phase? old new)
+                                   (not (hname=? (macro-binding-hname old)
+                                                 (macro-binding-hname new))))))
+            old)
+          '()))
     (set! import-bindings-rev
-          (append (reverse (macro-require-result-bindings result)) import-bindings-rev)))
+          (reverse (append pending-imports
+                           (filter (lambda (old)
+                                     (not (memq old superseded)))
+                                   old-imports))))
+
+    (define requests (macro-require-result-requests result))
+    (define request-imports (macro-require-result-request-imports result))
+    (set! require-resolutions-rev
+          (append (reverse (map cons requests request-imports))
+                  require-resolutions-rev)))
 
   (define (record-export-request! form replace?)
+    (when provide-handler (provide-handler form))
     (set! provide-requests-rev
           (cons (parse-macro-provide-form form 0 (syntax-origin form)
                                           replace? (current-form-index))
@@ -330,8 +378,26 @@
           (set! syntax-rev (cons h syntax-rev))]
          [(#%define-syntaxes) (expand-define-syntaxes! inner #t)]
          [(begin)
+          ;; Rebuild the begin from language-facing children only; pure macro
+          ;; definitions were prepared in the environment pass and must not
+          ;; leak into the language core.
           (define ie (syntax-list-elements inner))
-          (for ([f (in-list (cdr ie))]) (walk! f #t))]
+          (define before syntax-rev)
+          ;; The outer replace wrapper covers every child, so emit the children
+          ;; without individual replace wrappers.
+          (for ([f (in-list (cdr ie))]) (walk! f #f))
+          (define emitted
+            (reverse (take syntax-rev
+                           (- (length syntax-rev) (length before)))))
+          (set! syntax-rev before)
+          (unless (null? emitted)
+            (define inner*
+              (make-form-syntax 'begin (stx-srcloc inner) (stx-scopes inner)
+                                emitted))
+            (set! syntax-rev
+                  (cons (make-form-syntax 'replace (stx-srcloc h)
+                                          (stx-scopes h) (list inner*))
+                        syntax-rev)))]
          [else
           (set! syntax-rev (cons (wrap-language-replace inner) syntax-rev))])]
       [else
@@ -438,8 +504,14 @@
          (raise-syntax-error 'replace "expected (replace form)" f))
        (define inner (cadr e))
        (env-handle-form! inner #t)
+       ;; A begin has to be rebuilt from its surviving language-facing
+       ;; children, so leave it for the body pass.  A replace around such a
+       ;; begin is also left unhandled so the body pass sees the same shape.
        (define inner-mode (hash-ref handled-forms inner #f))
-       (mark-handled! f (if (eq? inner-mode 'skip) 'skip 'emit))]
+       (define inner-head (raw-head-name inner))
+       (unless (or (eq? inner-head 'begin)
+                   (and (eq? inner-head 'replace) (not inner-mode)))
+         (mark-handled! f (if (eq? inner-mode 'skip) 'skip 'emit)))]
       [(define-syntax)
        (define h (expand-head f mectx))
        (env-prepare-syntaxes! h replace?)
@@ -518,7 +590,7 @@
                        (reverse bindings-rev)
                        (reverse import-bindings-rev)
                        (reverse provide-requests-rev)
-                       (reverse require-requests-rev)
+                       (reverse require-resolutions-rev)
                        module-stx)
    phase1-store))
 

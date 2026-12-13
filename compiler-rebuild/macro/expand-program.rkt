@@ -124,6 +124,11 @@
          (expand-module form
                         (lambda (req-form replace? store defs)
                           (handle-require! path req-form replace? store defs))
+                        #:provide-handler
+                        (lambda (provide-form)
+                          (set! mgraph
+                                (module-graph-add-provide-form
+                                 mgraph path provide-form)))
                         #:phase1-store store))
        (hash-set! expanded path mod)
        (hash-set! states path 'expanded)
@@ -134,22 +139,10 @@
   (for ([p (in-list source-order)])
     (define-values (_mod store*) (expand-one! p store))
     (set! store store*))
-  ;; A value-only require may have skipped a provider; expand leftovers.
-  (for ([p (in-list source-order)])
-    (define-values (_mod store*) (expand-one! p store))
-    (set! store store*))
 
   (define modules
     (for/hash ([p (in-list source-order)])
       (values p (hash-ref expanded p))))
-
-  ;; Provide forms are node data, not dependency edges.
-  (for ([p (in-list source-order)])
-    (define m (hash-ref expanded p))
-    (for ([f (in-list (macro-module-syntax m))])
-      (define e (syntax-list-elements f))
-      (when (and e (eq? (stx-e (car e)) 'provide))
-        (set! mgraph (module-graph-add-provide-form mgraph p f)))))
 
   (macro-program source-order modules mgraph
                  (module-graph->macro-graph mgraph)
