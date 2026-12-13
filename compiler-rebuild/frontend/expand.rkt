@@ -37,8 +37,10 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
-         "binding.rkt"
-         "interface.rkt"
+         "macro-binding.rkt"
+         "macro-interface.rkt"
+         "macro-model.rkt"
+         "macro-projection.rkt"
          "context.rkt"
          "error.rkt"
          "initial-env.rkt"
@@ -47,9 +49,7 @@
          "phase1-eval.rkt"
          "phase1-prims.rkt"
          "phase1-store.rkt"
-         "syntax-pattern.rkt"
-         "model.rkt"
-         "spec.rkt")
+         "syntax-pattern.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; basic helpers
@@ -209,7 +209,7 @@
 ;; module expansion
 
 ;; require-handler : (require-form, replace?, phase1-store, defs
-;;                   -> (values require-result phase1-store))
+;;                   -> (values macro-require-result phase1-store))
 ;;
 ;; `phase1-store` holds the opaque transformer values.  It is threaded through
 ;; expansion: a definition adds to it, an import reads from it, and the final
@@ -240,13 +240,12 @@
                            #:phase1-env (make-phase1-frame)))
 
   (define syntax-rev '())
-  (define imports-rev '())
-  (define export-requests-rev '())
-  (define protocol-rev '())
-  (define defined-table (hash))           ; binding.rkt defined-table (immutable)
-  (define definitions-rev '())            ; def-req, source order after reverse
-  (define bindings-rev '())               ; binding-event, source order after reverse
-  (define import-bindings-rev '())        ; binding-event from resolve-imports
+  (define require-requests-rev '())
+  (define provide-requests-rev '())
+  (define defined-table (hash))
+  (define definitions-rev '())            ; macro-def, source order after reverse
+  (define bindings-rev '())               ; local macro-binding
+  (define import-bindings-rev '())        ; imported macro-binding
   (define form-counter 0)
   (define (next-form-index!)
     (begin0 form-counter (set! form-counter (add1 form-counter))))
@@ -255,12 +254,11 @@
   ;; Module-level definitions are collected before body expansion.  This is
   ;; the letrec environment: all names are visible everywhere in the module,
   ;; including macro uses before the macro definition.
-  (define prepared-values (make-hash))    ; id-key -> binding-event
-  (define prepared-macros (make-hash))    ; id-key -> (id rhs hname event state-box)
+  (define prepared-macros (make-hash))    ; id-key -> (id rhs hname binding state-box)
   (define prepared-macro-order '())       ; prepared macro records, source order
-  (define prepared-phase1 (make-hash))    ; id-key -> binding-event
+  (define prepared-phase1 (make-hash))    ; id-key -> macro-binding
   (define prepared-phase1-items '())      ; (id rhs hname), source order
-  (define handled-forms (make-hasheq))      ; original form -> #t (env pass consumed)
+  (define handled-forms (make-hasheq))    ; original form -> skip | emit
   (define prepare-counter 0)
   (define (next-prepare-index!)
     (begin0 prepare-counter (set! prepare-counter (add1 prepare-counter))))
@@ -270,50 +268,64 @@
   (define (id-key phase space id)
     (list phase space (stx-e id) (scope-set-ids (stx-scopes id))))
 
-  ;; Allocate identities for one definition form and remember both the
-  ;; requests (producer data) and the events (identity data).
+  (define (macro-binding->def b)
+    (macro-def (macro-binding-kind b)
+               (macro-binding-phase b)
+               (macro-binding-hname b)
+               (macro-binding-name b)
+               (macro-binding-scope-ids b)
+               (macro-binding-form-index b)
+               (macro-binding-origin b)))
+
   (define (assign-definitions! reqs)
     (define-values (events table)
-      (assign-identities reqs path (scope-set-ids module-scopes) defined-table))
+      (assign-macro-identities reqs path (scope-set-ids module-scopes) defined-table))
     (set! defined-table table)
-    (set! definitions-rev (append (reverse reqs) definitions-rev))
+    (set! definitions-rev
+          (append (reverse (map macro-binding->def events)) definitions-rev))
     (set! bindings-rev (append (reverse events) bindings-rev))
     events)
 
-  (define (def-key phase space name form-index scopes)
-    (list phase space name form-index scopes))
+  (define (entry-key kind phase name form-index scopes)
+    (list kind phase name form-index scopes))
 
-  (define (def-req-key r)
-    (define id (def-req-name-id r))
-    (def-key (def-req-phase r) (def-req-space r) (stx-e id)
-             (def-req-form-index r) (scope-set-ids (stx-scopes id))))
+  (define (macro-def-req-key r)
+    (define id (macro-def-req-name-id r))
+    (entry-key (macro-def-req-kind r) (macro-def-req-phase r) (stx-e id)
+               (macro-def-req-form-index r) (scope-set-ids (stx-scopes id))))
 
-  (define (binding-event-key e)
-    (def-key (binding-event-phase e) (binding-event-space e)
-             (binding-event-name e) (binding-event-form-index e)
-             (binding-event-scope-ids e)))
+  (define (macro-def-key d)
+    (entry-key (macro-def-kind d) (macro-def-phase d) (macro-def-name d)
+               (macro-def-form-index d) (macro-def-scope-ids d)))
 
-  ;; Remove definition/import data that has been superseded.  The actual
-  ;; scope binding is replaced by add-binding!; this keeps the printable
-  ;; module data and export resolution consistent with it.
+  (define (macro-binding-key e)
+    (entry-key (macro-binding-kind e) (macro-binding-phase e)
+               (macro-binding-name e) (macro-binding-form-index e)
+               (macro-binding-scope-ids e)))
+
+  (define (kind->phase/space kind)
+    (case kind
+      [(transformer) (values 0 'macro)]
+      [(phase1-value) (values 1 'value)]
+      [else (error 'expand "unknown macro kind: ~a" kind)]))
+
   (define (remove-definition-data! key-pred)
     (set! definitions-rev
-          (filter (lambda (r) (not (key-pred (def-req-key r))))
+          (filter (lambda (d) (not (key-pred (macro-def-key d))))
                   definitions-rev))
     (set! bindings-rev
-          (filter (lambda (e) (not (key-pred (binding-event-key e))))
+          (filter (lambda (e) (not (key-pred (macro-binding-key e))))
                   bindings-rev))
     (set! import-bindings-rev
-          (filter (lambda (e) (not (key-pred (binding-event-key e))))
+          (filter (lambda (e) (not (key-pred (macro-binding-key e))))
                   import-bindings-rev)))
 
-  (define (remove-prepared-name-space-phase! phase space name)
+  (define (remove-prepared-name-kind-phase! kind phase name)
+    (define-values (phase* space) (kind->phase/space kind))
     (define (matches? k)
-      (and (= (list-ref k 0) phase)
+      (and (= (list-ref k 0) phase*)
            (eq? (list-ref k 1) space)
            (eq? (list-ref k 2) name)))
-    (for ([k (in-list (hash-keys prepared-values))] #:when (matches? k))
-      (hash-remove! prepared-values k))
     (for ([k (in-list (hash-keys prepared-macros))] #:when (matches? k))
       (hash-remove! prepared-macros k))
     (for ([k (in-list (hash-keys prepared-phase1))] #:when (matches? k))
@@ -327,13 +339,13 @@
                     (not (matches? (id-key 1 'value (car item)))))
                   prepared-phase1-items)))
 
-  (define (remove-name-space-phase! phase space name)
+  (define (remove-name-kind-phase! kind phase name)
     (remove-definition-data!
      (lambda (k)
-       (and (= (list-ref k 0) phase)
-            (eq? (list-ref k 1) space)
+       (and (eq? (list-ref k 0) kind)
+            (= (list-ref k 1) phase)
             (eq? (list-ref k 2) name))))
-    (remove-prepared-name-space-phase! phase space name))
+    (remove-prepared-name-kind-phase! kind phase name))
 
   (define (form-origin h)
     (if (stx-property h 'origin) 'macro 'source))
@@ -344,8 +356,8 @@
                   0 replace?)
     (set! phase1-store (phase1-store-set phase1-store hname transformer)))
 
-  ;; The handler parses the require form once and returns both the resolved
-  ;; macro imports, the parsed requests, and the updated phase-1 store.
+  ;; The handler parses the require form once and returns the macro projection,
+  ;; imported bindings, effective local defs, and the updated phase-1 store.
   (define (handle-require-form! req-form replace?)
     (unless require-handler
       (raise-syntax-error 'require "no require handler in this expansion" req-form))
@@ -353,73 +365,62 @@
     (define-values (result store*)
       (require-handler req-form replace? phase1-store old-defs))
     (set! phase1-store store*)
-    (unless (require-result? result)
-      (raise-syntax-error 'require "require handler must return a require-result" req-form))
+    (unless (macro-require-result? result)
+      (raise-syntax-error 'require
+                           "require handler must return a macro-require-result"
+                           req-form))
 
-    ;; A replace require may have removed conflicting local definitions.
-    ;; Keep module data/export resolution in sync with the returned effective
-    ;; definitions before installing the imports.
-    (define effective-defs (require-result-effective-defs result))
+    (define effective-defs (macro-require-result-effective-defs result))
     (define effective-keys
-      (for/list ([e (in-list effective-defs)]) (binding-event-key e)))
-    (define removed-keys
+      (for/list ([e (in-list effective-defs)]) (macro-binding-key e)))
+    (define removed
       (for/list ([e (in-list old-defs)]
-                 #:unless (member (binding-event-key e) effective-keys))
-        (binding-event-key e)))
+                 #:unless (member (macro-binding-key e) effective-keys))
+        e))
     (set! bindings-rev (reverse effective-defs))
-    (when (pair? removed-keys)
+    (when (pair? removed)
       (set! definitions-rev
-            (filter (lambda (r) (not (member (def-req-key r) removed-keys)))
+            (filter (lambda (d)
+                      (not (member (entry-key (macro-def-kind d)
+                                              (macro-def-phase d)
+                                              (macro-def-name d)
+                                              (macro-def-form-index d)
+                                              (macro-def-scope-ids d))
+                                    (for/list ([e (in-list removed)])
+                                      (macro-binding-key e)))))
                     definitions-rev))
-      (for ([e (in-list old-defs)]
-            #:when (member (binding-event-key e) removed-keys))
-        (remove-prepared-name-space-phase! (binding-event-phase e)
-                                           (binding-event-space e)
-                                           (binding-event-name e))))
+      (for ([e (in-list removed)])
+        (remove-prepared-name-kind-phase! (macro-binding-kind e)
+                                          (macro-binding-phase e)
+                                          (macro-binding-name e))))
 
-    (for ([(name import) (in-hash (require-result-imports result))])
-      (match-define (list hname transformer _source-path) import)
-      (install-macro! name hname transformer replace?))
-    (set! imports-rev
-          (append (reverse (require-result-requests result)) imports-rev))
-    ;; The import events are consumed by export resolution.  Their scope ids
-    ;; must match the scope set where install-macro! actually installs the
-    ;; binding.  A macro-generated require carries an introduction scope on
-    ;; its form, but the actual macro binding is installed at module-scopes.
-    (define import-events
-      (for/list ([be (in-list (require-result-import-bindings result))])
-        (struct-copy binding-event be
-                     [scope-ids (scope-set-ids module-scopes)])))
+    ;; Install imported transformer bindings.  Phase-1 values and their store
+    ;; are a later slice; the macro binding data already records them.
+    (for ([be (in-list (macro-require-result-bindings result))]
+          #:when (eq? (macro-binding-kind be) 'transformer))
+      (define hn (macro-binding-hname be))
+      (define transformer (phase1-store-ref store* hn))
+      (unless transformer
+        (raise-syntax-error 'require
+                            (format "macro ~a from ~a has no implementation"
+                                    (macro-binding-name be)
+                                    (macro-binding-source-path be))
+                            req-form))
+      (install-macro! (macro-binding-name be) hn transformer replace?))
+
+    (set! require-requests-rev
+          (append (reverse (macro-require-result-requests result)) require-requests-rev))
     (set! import-bindings-rev
-          (append (reverse import-events) import-bindings-rev)))
+          (append (reverse (macro-require-result-bindings result)) import-bindings-rev)))
 
   (define (syntax-origin f)
     (if (stx-property f 'origin) 'macro 'source))
 
   (define (record-export-request! form replace?)
-    (set! export-requests-rev
-          (cons (export-request (parse-provide-form form)
-                                (syntax-origin form) replace?)
-                export-requests-rev)))
-
-  (define (emit-protocol! kind form replace?)
-    (define e (syntax-list-elements form))
-    (unless e (raise-syntax-error kind "malformed protocol form" form))
-    (case kind
-      [(layout-bind)
-       (unless (= (length e) 3)
-         (raise-syntax-error 'layout-bind "expected (layout-bind id symbol)" form))
-       (unless (symbol? (stx-e (caddr e)))
-         (raise-syntax-error 'layout-bind "layout symbol must be a symbol" form))
-       (set! protocol-rev
-             (cons (protocol-request 'layout-bind (cadr e) (stx-e (caddr e)) replace?)
-                   protocol-rev))]
-      [(bind-rt-entry)
-       (unless (= (length e) 2)
-         (raise-syntax-error 'bind-rt-entry "expected (bind-rt-entry id)" form))
-       (set! protocol-rev
-             (cons (protocol-request 'bind-rt-entry (cadr e) #f replace?)
-                   protocol-rev))]))
+    (set! provide-requests-rev
+          (cons (parse-macro-provide-form form 0 (syntax-origin form)
+                                          replace? (current-form-index))
+                provide-requests-rev)))
 
   (define (expand-define-values! h replace?)
     (define e (syntax-list-elements h))
@@ -429,30 +430,9 @@
     (define ids (syntax-list-elements (cadr e)))
     (unless (and ids (andmap identifier? ids))
       (raise-syntax-error '#%define-values "expected a list of identifiers" h))
-    ;; The module environment pass already allocated and installed source
-    ;; definitions.  Only dynamically generated definitions allocate here.
-    (define prepared
-      (for/list ([id (in-list ids)])
-        (hash-ref prepared-values (id-key 0 'value id) #f)))
-    (define events
-      (cond
-        [(andmap values prepared) prepared]
-        [(not (ormap values prepared))
-         ;; letrec: bind all names before expanding the RHS.
-         (define evs
-           (assign-definitions!
-            (for/list ([id (in-list ids)])
-              (def-req 0 'value id (current-form-index) (form-origin h)))))
-         (for ([id (in-list ids)] [be (in-list evs)])
-           (define hn (binding-event-hname be))
-           (add-binding! (stx-scopes id) 'value (stx-e id)
-                         (make-binding 'variable (hname-id hn) hn)
-                         0 replace?))
-         evs]
-        [else
-         (raise-syntax-error '#%define-values
-                             "mixed prepared/dynamic definition"
-                             h)]))
+    ;; Value definitions belong to the language core.  The macro frontend only
+    ;; expands macros in the RHS and preserves the form; it does not allocate a
+    ;; value binding or insert a value definition.
     (define rhs* (expand-generic (caddr e) mectx))
     (set! syntax-rev
           (cons (make-form-syntax '#%define-values (stx-srcloc h) (stx-scopes h)
@@ -484,13 +464,13 @@
        (define proc (evaluate-phase1 rhs* phase1-mectx))
        (when replace?
          (for ([id (in-list ids)])
-           (remove-name-space-phase! 0 'macro (stx-e id))))
+           (remove-name-kind-phase! 'transformer 0 (stx-e id))))
        (define events
          (assign-definitions!
           (for/list ([id (in-list ids)])
-            (def-req 0 'macro id (current-form-index) (form-origin h)))))
+            (macro-def-req 'transformer 0 id (current-form-index) (form-origin h)))))
        (for ([id (in-list ids)] [be (in-list events)])
-         (define hn (binding-event-hname be))
+         (define hn (macro-binding-hname be))
          (define name (stx-e id))
          (add-binding! (stx-scopes id) 'macro name
                        (make-binding 'transformer (cons hn proc) hn)
@@ -532,18 +512,18 @@
        (define events
          (assign-definitions!
           (for/list ([item (in-list items)])
-            (def-req 1 'value (car item) (current-form-index) (form-origin h)))))
+            (macro-def-req 'phase1-value 1 (car item) (current-form-index) (form-origin h)))))
        (for ([item (in-list items)] [be (in-list events)])
          (define id (car item))
          (add-binding! (stx-scopes id) 'value (stx-e id)
-                       (make-binding 'variable (hname-id (binding-event-hname be))
-                                     (binding-event-hname be))
+                       (make-binding 'variable (hname-id (macro-binding-hname be))
+                                     (macro-binding-hname be))
                        1))
        (for ([item (in-list items)] [be (in-list events)])
          (define rhs* (expand-phase1 (cadr item) phase1-mectx))
          (define v (evaluate-phase1 rhs* phase1-mectx))
          (eval-frame-define! (ectx-phase1-env phase1-mectx)
-                             (hname-id (binding-event-hname be)) v))]))
+                             (hname-id (macro-binding-hname be)) v))]))
 
   (define (wrap-language-replace h)
     (make-form-syntax 'replace (stx-srcloc h) (stx-scopes h)
@@ -572,17 +552,23 @@
     (case (and hr (head-ref-kind hr))
       [(protocol)
        (case (head-ref-symbol hr)
-         [(require) (handle-require-form! inner #t)]
-         [(provide) (record-export-request! inner #t)]
-         [(layout-bind) (emit-protocol! 'layout-bind inner #t)]
-         [(bind-rt-entry) (emit-protocol! 'bind-rt-entry inner #t)]
+         [(require)
+          (handle-require-form! inner #t)
+          (set! syntax-rev (cons h syntax-rev))]
+         [(provide)
+          (record-export-request! inner #t)
+          (set! syntax-rev (cons h syntax-rev))]
+         [(layout-bind bind-rt-entry)
+          (set! syntax-rev (cons h syntax-rev))]
          [else
           (raise-syntax-error 'replace
                               "cannot replace this protocol form"
                               inner)])]
       [(core)
        (case (head-ref-tag hr)
-         [(#%define-values) (expand-define-values! inner #t)]
+         [(#%define-values)
+          ;; value definition: keep the replace wrapper for the language core
+          (set! syntax-rev (cons h syntax-rev))]
          [(#%define-syntaxes) (expand-define-syntaxes! inner #t)]
          [(begin)
           (define ie (syntax-list-elements inner))
@@ -599,29 +585,7 @@
     (define e (syntax-list-elements f))
     (and e (pair? e) (identifier? (car e)) (stx-e (car e))))
 
-  (define (mark-handled! f) (hash-set! handled-forms f #t))
-
-  (define (env-prepare-values! h replace?)
-    (define e (syntax-list-elements h))
-    (unless (and e (= (length e) 3))
-      (raise-syntax-error '#%define-values
-                          "expected (#%define-values (id ...) rhs)" h))
-    (define ids (syntax-list-elements (cadr e)))
-    (unless (and ids (andmap identifier? ids))
-      (raise-syntax-error '#%define-values "expected a list of identifiers" h))
-    (when replace?
-      (for ([id (in-list ids)])
-        (remove-name-space-phase! 0 'value (stx-e id))))
-    (define events
-      (assign-definitions!
-       (for/list ([id (in-list ids)])
-         (def-req 0 'value id (next-prepare-index!) (form-origin h)))))
-    (for ([id (in-list ids)] [be (in-list events)])
-      (define hn (binding-event-hname be))
-      (hash-set! prepared-values (id-key 0 'value id) be)
-      (add-binding! (stx-scopes id) 'value (stx-e id)
-                    (make-binding 'variable (hname-id hn) hn)
-                    0 replace?)))
+  (define (mark-handled! f [mode #t]) (hash-set! handled-forms f mode))
 
   (define (env-prepare-syntaxes! h replace?)
     (define e (syntax-list-elements h))
@@ -634,13 +598,13 @@
     (define rhs (caddr e))
     (when replace?
       (for ([id (in-list ids)])
-        (remove-name-space-phase! 0 'macro (stx-e id))))
+        (remove-name-kind-phase! 'transformer 0 (stx-e id))))
     (define events
       (assign-definitions!
        (for/list ([id (in-list ids)])
-         (def-req 0 'macro id (next-prepare-index!) (form-origin h)))))
+         (macro-def-req 'transformer 0 id (next-prepare-index!) (form-origin h)))))
     (for ([id (in-list ids)] [be (in-list events)])
-      (define hn (binding-event-hname be))
+      (define hn (macro-binding-hname be))
       (define rec (list id rhs hn be (box #f)))
       (hash-set! prepared-macros (id-key 0 'macro id) rec)
       (set! prepared-macro-order (append prepared-macro-order (list rec)))
@@ -673,10 +637,10 @@
     (define events
       (assign-definitions!
        (for/list ([item (in-list items)])
-         (def-req 1 'value (car item) (next-prepare-index!) (form-origin h)))))
+         (macro-def-req 'phase1-value 1 (car item) (next-prepare-index!) (form-origin h)))))
     (for ([item (in-list items)] [be (in-list events)])
       (define id (car item))
-      (define hn (binding-event-hname be))
+      (define hn (macro-binding-hname be))
       (hash-set! prepared-phase1 (id-key 1 'value id) be)
       (set! prepared-phase1-items
             (append prepared-phase1-items (list (list id (cadr item) hn))))
@@ -732,31 +696,26 @@
          (raise-syntax-error 'replace "expected (replace form)" f))
        (define inner (cadr e))
        (env-handle-form! inner #t)
-       (when (hash-ref handled-forms inner #f)
-         (mark-handled! f))]
+       (define inner-mode (hash-ref handled-forms inner #f))
+       (mark-handled! f (if (eq? inner-mode 'skip) 'skip 'emit))]
       [(define-syntax)
        (define h (expand-head f mectx))
        (env-prepare-syntaxes! h replace?)
-       (mark-handled! f)]
+       (mark-handled! f 'skip)]
       [(#%define-syntaxes)
        (env-prepare-syntaxes! f replace?)
-       (mark-handled! f)]
-      [(#%define-values) (env-prepare-values! f replace?)]
+       (mark-handled! f 'skip)]
       [(begin-for-syntax)
        (env-prepare-phase1! f)
-       (mark-handled! f)]
+       (mark-handled! f 'skip)]
       [(require)
        (handle-require-form! f replace?)
-       (mark-handled! f)]
+       (mark-handled! f 'emit)]
       [(provide)
        (record-export-request! f replace?)
-       (mark-handled! f)]
-      [(layout-bind)
-       (emit-protocol! 'layout-bind f replace?)
-       (mark-handled! f)]
-      [(bind-rt-entry)
-       (emit-protocol! 'bind-rt-entry f replace?)
-       (mark-handled! f)]
+       (mark-handled! f 'emit)]
+      [(layout-bind) (mark-handled! f 'emit)]
+      [(bind-rt-entry) (mark-handled! f 'emit)]
       [else (void)]))
 
   (define (walk! f [replace? #f])
@@ -764,9 +723,14 @@
       (walk!* f replace?)))
 
   (define (walk!* f replace?)
-    (if (hash-ref handled-forms f #f)
-        (void)
-        (walk!*unhandled f replace?)))
+    (define mode (hash-ref handled-forms f #f))
+    (cond
+      [(eq? mode 'emit)
+       ;; Protocol forms are preserved for the language core; their macro
+       ;; lifetime is already handled by the environment pass.
+       (set! syntax-rev (cons f syntax-rev))]
+      [mode (void)]
+      [else (walk!*unhandled f replace?)]))
 
   (define (walk!*unhandled f replace?)
     (define h (expand-head f mectx))
@@ -774,10 +738,14 @@
     (case (and hr (head-ref-kind hr))
       [(protocol)
        (case (head-ref-symbol hr)
-         [(require) (handle-require-form! h replace?)]
-         [(provide) (record-export-request! h replace?)]
-         [(layout-bind) (emit-protocol! 'layout-bind h replace?)]
-         [(bind-rt-entry) (emit-protocol! 'bind-rt-entry h replace?)]
+         [(require)
+          (handle-require-form! h replace?)
+          (set! syntax-rev (cons h syntax-rev))]
+         [(provide)
+          (record-export-request! h replace?)
+          (set! syntax-rev (cons h syntax-rev))]
+         [(layout-bind bind-rt-entry)
+          (set! syntax-rev (cons h syntax-rev))]
          [(replace) (handle-replace! h)]
          [else (raise-syntax-error 'module "unknown protocol form" h)])]
       [(core)
@@ -801,40 +769,52 @@
 
   (for ([f (in-list body*)]) (walk! f))
 
-  ;; Resolve macro exports.  Value/type/label exports are deferred to the
-  ;; language consumer; this pass owns macro only.  The expander is the
-  ;; producer for macros, so it also supplies their declarations (kind/type).
-  (define provide-reqs
-    (for/list ([er (in-list (reverse export-requests-rev))])
-      (provide-req 0 (export-request-spec er) (export-request-origin er)
-                   (export-request-replace? er) 0)))
-  (define macro-declarations
-    (for/hash ([be (in-list (append (reverse bindings-rev)
-                                    (reverse import-bindings-rev)))]
-               #:when (eq? (binding-event-space be) 'macro))
-      (values (binding-event-hname be)
-              (declaration 'macro (macro-type (binding-event-phase be))))))
+  ;; Macro-only export resolution.
+  (define provide-requests (reverse provide-requests-rev))
+  (define local-bindings (reverse bindings-rev))
+  (define imported-bindings (reverse import-bindings-rev))
   (define-values (macro-exports provide-diags)
-    (resolve-provides provide-reqs
-                      (reverse bindings-rev)
-                      (reverse import-bindings-rev)
-                      (initial-env->spec (ectx-env mectx))
-                      macro-declarations
-                      #:spaces '(macro)))
+    (resolve-macro-provides provide-requests local-bindings imported-bindings))
   (raise-diagnostics! provide-diags)
 
+  (define macro-imports
+    (for/list ([b (in-list imported-bindings)])
+      (macro-import (macro-binding-name b)
+                    (macro-binding-kind b)
+                    (macro-binding-hname b)
+                    (macro-binding-phase b)
+                    (macro-binding-source-path b))))
+
+  (define iface (assemble-macro-interface path lang macro-exports macro-imports))
+
+  (define require-requests (reverse require-requests-rev))
+  (define protocol
+    (macro-protocol
+     (for/list ([r (in-list require-requests)])
+       (define paths (macro-require-request-paths r))
+       (macro-require (macro-require-request-form r)
+                      paths
+                      (macro-require-request-phase r)
+                      (macro-require-request-origin r)
+                      (macro-require-request-replace? r)
+                      (for/list ([im (in-list macro-imports)]
+                                 #:when (memq (macro-import-source-path im) paths))
+                        im)))
+     (for/list ([r (in-list provide-requests)])
+       (macro-provide (macro-provide-request-form r)
+                      (macro-provide-request-phase r)
+                      (macro-provide-request-origin r)
+                      (macro-provide-request-replace? r)
+                      macro-exports))))
+
   (values
-   (module path lang module-scopes
-           (reverse syntax-rev)
-           (reverse definitions-rev)
-           (reverse bindings-rev)
-           (reverse import-bindings-rev)
-           (reverse imports-rev)
-           (reverse export-requests-rev)
-           (assemble-interface path lang macro-exports
-                               (reverse import-bindings-rev))
-           (reverse protocol-rev)
-           module-stx)
+   (macro-module path lang module-scopes
+                 (reverse syntax-rev)
+                 (reverse definitions-rev)
+                 (append local-bindings imported-bindings)
+                 protocol
+                 iface
+                 module-stx)
    phase1-store))
 
 ;; ---------------------------------------------------------------------------

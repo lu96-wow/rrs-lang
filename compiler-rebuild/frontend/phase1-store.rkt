@@ -16,8 +16,7 @@
          phase1-store->datum)
 
 (require racket/list
-         "../common/api.rkt"
-         "binding.rkt")
+         "../common/api.rkt")
 
 (struct phase1-store (values) #:transparent)   ; hash[hname -> opaque]
 

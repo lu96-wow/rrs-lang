@@ -1,0 +1,211 @@
+#lang racket/base
+
+;; Macro-only module protocol resolution.
+;;
+;; `require` / `provide` are mixed at the surface.  These functions take the
+;; macro projection of a module protocol form: only macro/phase-1 names are
+;; resolved, no other space is inspected, and no "deferred" data is produced.
+
+(provide (struct-out macro-require-request)
+         (struct-out macro-provide-request)
+         (struct-out macro-require-result)
+         parse-macro-require-form
+         parse-macro-provide-form
+         resolve-macro-imports
+         resolve-macro-provides)
+
+(require racket/list
+         racket/match
+         "../common/api.rkt"
+         "../common/module-spec.rkt"
+         "diagnostic.rkt"
+         "macro-model.rkt"
+         "macro-binding.rkt"
+         "macro-projection.rkt")
+
+(struct macro-require-request
+  (form specs paths phase origin replace? form-index)
+  #:transparent)
+
+(struct macro-provide-request
+  (form specs phase origin replace? form-index)
+  #:transparent)
+
+(struct macro-require-result
+  (imports bindings effective-defs requests)
+  #:transparent)
+;; imports      : (listof macro-import)
+;; bindings     : (listof macro-binding)  ; imported bindings
+;; effective-defs : (listof macro-binding) ; local defs after replace
+;; requests     : (listof macro-require-request), source order
+
+(define (require-form-specs form)
+  (define d (stx->datum form))
+  (unless (and (pair? d) (eq? (car d) 'require))
+    (error 'macro-interface "expected a require form: ~a" d))
+  (for/list ([s (in-list (cdr d))]) (parse-require-spec s)))
+
+(define (parse-macro-require-form form phase origin replace? form-index)
+  (define specs (require-form-specs form))
+  (macro-require-request form specs
+                         (append* (map require-spec-paths specs))
+                         phase origin replace? form-index))
+
+(define (parse-macro-provide-form form phase origin replace? form-index)
+  (macro-provide-request form (parse-provide-form form)
+                         phase origin replace? form-index))
+
+;; ---------------------------------------------------------------------------
+;; imports
+
+(define (same-name-phase? a-name a-phase b-name b-phase)
+  (and (eq? a-name b-name) (= a-phase b-phase)))
+
+(define (add-import bindings defs diags be replace?)
+  (define local (macro-binding-name be))
+  (define phase (macro-binding-phase be))
+  (define import-conflict
+    (findf (lambda (x)
+             (same-name-phase? (macro-binding-name x) (macro-binding-phase x)
+                               local phase))
+           bindings))
+  (define def-conflict
+    (findf (lambda (d)
+             (same-name-phase? (macro-binding-name d) (macro-binding-phase d)
+                               local phase))
+           defs))
+  (cond
+    [(and import-conflict
+          (hname=? (macro-binding-hname import-conflict)
+                   (macro-binding-hname be)))
+     (values bindings defs diags)]
+    [import-conflict
+     (if replace?
+         (values (append (filter (lambda (x) (not (eq? x import-conflict))) bindings)
+                         (list be))
+                 defs diags)
+         (values bindings defs
+                 (append diags
+                         (list (make-diagnostic
+                                'require
+                                (format "conflicting macro imports for ~a" local)
+                                (macro-binding->datum be))))))]
+    [def-conflict
+     (if replace?
+         (values (append bindings (list be))
+                 (filter (lambda (d) (not (eq? d def-conflict))) defs)
+                 diags)
+         (values bindings defs
+                 (append diags
+                         (list (make-diagnostic
+                                'require
+                                (format "macro import for ~a conflicts with a local definition"
+                                        local)
+                                (macro-binding->datum be))))))]
+    [else (values (append bindings (list be)) defs diags)]))
+
+;; resolve-macro-imports :
+;;   reqs x interface-db x defs x importer-scope-ids
+;;   -> (values macro-require-result)
+(define (resolve-macro-imports reqs ifaces defs importer-scope-ids)
+  (define (project-for-path r path iface)
+    (define exports (macro-interface-exports iface))
+    (for/fold ([imports '()] [diags '()])
+              ([spec (in-list (macro-require-request-specs r))])
+      (define spec-paths (require-spec-paths spec))
+      (define relevant?
+        (or (null? spec-paths) (ormap (lambda (p) (equal? p path)) spec-paths)))
+      (cond
+        [relevant?
+         (define-values (is ds)
+           (macro-require-projection spec exports
+                                     (macro-require-request-phase r)
+                                     path))
+         (values (append imports is) (append diags ds))]
+        [else (values imports diags)])))
+
+  (define (install-imports r path imports bindings defs diags)
+    (define projected
+      (let-values ([(is ds) (project-for-path r path (hash-ref ifaces path))])
+        is))
+    (define pdiags
+      (let-values ([(is ds) (project-for-path r path (hash-ref ifaces path))])
+        ds))
+    (for/fold ([imports (append imports projected)]
+               [bindings bindings]
+               [defs defs]
+               [diags (append diags pdiags)])
+              ([im (in-list projected)])
+      (define be (macro-binding (macro-import-kind im)
+                                (macro-import-phase im)
+                                (macro-import-hname im)
+                                (macro-import-name im)
+                                importer-scope-ids
+                                (macro-require-request-form-index r)
+                                'imported
+                                path))
+      (define-values (bindings* defs* diags*)
+        (add-import bindings defs diags be
+                    (macro-require-request-replace? r)))
+      (values imports bindings* defs* diags*)))
+
+  (define (do-request r imports bindings defs diags)
+    (for/fold ([imports imports] [bindings bindings] [defs defs] [diags diags])
+              ([path (in-list (macro-require-request-paths r))])
+      (define iface (hash-ref ifaces path #f))
+      (cond
+        [iface (install-imports r path imports bindings defs diags)]
+        [else
+         (values imports bindings defs
+                 (append diags
+                         (list (make-diagnostic
+                                'require
+                                (format "unknown module path: ~a" path)
+                                (stx->datum (macro-require-request-form r))))))])))
+
+  (define-values (imports bindings effective-defs diags)
+    (for/fold ([imports '()] [bindings '()] [defs defs] [diags '()])
+              ([r (in-list reqs)])
+      (do-request r imports bindings defs diags)))
+  (values (macro-require-result imports bindings effective-defs (reverse reqs))
+          diags))
+
+;; ---------------------------------------------------------------------------
+;; exports
+
+(define (put-export exports diags e replace?)
+  (define conflict
+    (findf (lambda (x)
+             (same-name-phase? (macro-export-name x) (macro-export-phase x)
+                               (macro-export-name e) (macro-export-phase e)))
+           exports))
+  (cond
+    [(not conflict) (values (append exports (list e)) diags)]
+    [(hname=? (macro-export-hname conflict) (macro-export-hname e))
+     (values exports diags)]
+    [replace?
+     (values (append (filter (lambda (x) (not (eq? x conflict))) exports)
+                     (list e))
+             diags)]
+    [else
+     (values exports
+             (append diags
+                     (list (make-diagnostic
+                            'provide
+                            (format "conflicting macro exports for ~a"
+                                    (macro-export-name e))
+                            (macro-export->datum e)))))] ))
+
+;; resolve-macro-provides :
+;;   reqs x defs x imports -> (values exports diagnostics)
+(define (resolve-macro-provides reqs defs imports)
+  (for/fold ([exports '()] [diags '()]) ([r (in-list reqs)])
+    (define-values (es ds)
+      (macro-provide-projection
+       (macro-provide-request-specs r)
+       (macro-provide-request-phase r)
+       defs imports))
+    (for/fold ([exports exports] [diags (append diags ds)])
+              ([e (in-list es)])
+      (put-export exports diags e (macro-provide-request-replace? r)))))
+

@@ -3,18 +3,28 @@
 (require rackunit
          racket/list
          "../common/api.rkt"
-         "../frontend/api.rkt"
+         (except-in "../frontend/api.rkt" module-syntax)
          "../lang/rt/reader.rkt"
          "../lang/rt/syntax.rkt")
 
 ;; Make any rackunit failure abort the test process.
 (current-check-handler (lambda (ci) (raise ci)))
 
+;; Tests focus on the language-facing body.  Module protocol forms are kept in
+;; the macro program for the language core, but are not part of these macro
+;; expansion assertions.
+(define (protocol-form? f)
+  (define e (syntax-list-elements f))
+  (and e (memq (stx-e (car e)) '(require provide replace layout-bind bind-rt-entry))))
+
+(define (module-syntax m)
+  (for/list ([f (in-list (macro-module-syntax m))]
+             #:unless (protocol-form? f))
+    f))
+
 (define (module-export mod name)
-  (findf (lambda (e)
-           (and (eq? (export-event-name e) name)
-                (eq? (export-event-space e) 'macro)))
-         (module-interface-exports (module-iface mod))))
+  (findf (lambda (e) (eq? (macro-export-name e) name))
+         (macro-interface-exports (module-iface mod))))
 
 ;; ---------------------------------------------------------------------------
 ;; reader
@@ -142,7 +152,6 @@
       (define-var (s64 x) 1)
       (provide x))"))
 (check-equal? (program-expand-order pe3) '(a b))
-(check-equal? (program-runtime-order pe3) '(b a))
 
 ;; Macro require cycle is rejected.
 (check-exn exn:fail?
@@ -296,8 +305,7 @@
       (provide a))"))
 (define a-entry
   (module-export (program-module pe12 'm) 'a))
-(check-true (eq? (export-event-kind a-entry) 'macro))
-(check-true (macro-type? (export-event-type a-entry)))
+(check-true (eq? (macro-export-kind a-entry) 'transformer))
 
 ;; (... ...) escape produces a literal ellipsis.
 (define pe13
@@ -321,27 +329,6 @@
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe14 'm)))
               '((define-var (s64 a) (list (list 1 2) (list 3 4)))))
-
-;; Generic phase-0 #%define-values uses hygienic module identities.
-(define pe15
-  (expand-src
-   "(module m rt
-      (#%define-values (a) 1)
-      (define-syntax wow
-        (syntax-rules () ((_ ) (#%define-values (a) 0))))
-      (wow)
-      (provide a))"))
-(define def-a-ids
-  (for/list ([f (in-list (module-syntax (program-module pe15 'm)))]
-             #:when (let ([e (syntax-list-elements f)])
-                      (and e (eq? (stx-e (car e)) '#%define-values))))
-    (define e (syntax-list-elements f))
-    (car (syntax-list-elements (cadr e)))))
-(check-equal? (length def-a-ids) 2)
-(check-false
- (hname=?
-  (binding-hname (resolve (list-ref def-a-ids 0) 0 'value (lambda (_p _s _n) #f)))
-  (binding-hname (resolve (list-ref def-a-ids 1) 0 'value (lambda (_p _s _n) #f)))))
 
 ;; Macro import spec selectors.
 (define (expand-import spec use)
@@ -434,7 +421,7 @@
       (define-var (s64 x) (inc 1))
       (provide x))"))
 (check-equal? (hname->datum
-               (export-event-hname
+               (macro-export-hname
                 (module-export (program-module pe17b 'mid) 'inc)))
               '(module-ref lib 0 inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17b 'app)))
@@ -459,11 +446,11 @@
       (define-var (s64 b) (p:l:minus 2))
       (provide a b))"))
 (check-equal? (hname->datum
-               (export-event-hname
+               (macro-export-hname
                 (module-export (program-module pe17c 'mid) 'add)))
               '(module-ref lib 0 inc))
 (check-equal? (hname->datum
-               (export-event-hname
+               (macro-export-hname
                 (module-export (program-module pe17c 'mid) 'p:l:minus)))
               '(module-ref lib 0 dec))
 (check-equal? (map stx->datum (module-syntax (program-module pe17c 'app)))
@@ -542,10 +529,10 @@
       (provide x))"))
 (define m17e (program-module pe17e 'm))
 (check-equal? (module-definitions m17e) '())
-(check-equal? (map (lambda (be) (binding-event-origin be))
+(check-equal? (map (lambda (be) (macro-binding-origin be))
                    (module-bindings m17e))
               '())
-(check-equal? (map (lambda (be) (binding-event-origin be))
+(check-equal? (map (lambda (be) (macro-binding-origin be))
                    (module-import-bindings m17e))
               '(imported))
 (check-equal? (map stx->datum (module-syntax (program-module pe17e 'app)))
@@ -566,11 +553,11 @@
       (define-var (s64 x) (inc 1))
       (provide x))"))
 (define m17f (program-module pe17f 'm))
-(check-equal? (map (lambda (be) (binding-event-origin be))
+(check-equal? (map (lambda (be) (macro-binding-origin be))
                    (module-import-bindings m17f))
               '())
 (check-equal? (hname->datum
-               (export-event-hname (module-export m17f 'inc)))
+               (macro-export-hname (module-export m17f 'inc)))
               '(module-ref m 0 inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17f 'app)))
               '((define-var (s64 x) 999)))
@@ -666,12 +653,6 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe20 'm)))
               '((define-var (s64 a) 1)))
 
-;; Self-require is rejected even for value-only imports.
-(check-exn exn:fail?
-           (lambda ()
-             (expand-src
-              "(module a rt (require (only-in a (value x))) (provide x))")))
-
 ;; Custom ellipsis inside nested patterns.
 (define pe21
   (expand-src
@@ -697,7 +678,6 @@
       (define-syntax m (syntax-rules () ((_ y) (+ y 1))))
       (provide m x))"))
 (check-equal? (program-expand-order pe22) '(b a))
-(check-equal? (program-runtime-order pe22) '(a b))
 
 ;; `or` evaluates its test expression once.
 (define pe23
@@ -808,15 +788,15 @@
    (raise-syntax-error 'who "msg" #f)
    #f))
 
-;; Head dispatch is binding-based, not spelling-based.  A module value named
-;; `begin` shadows the core form, so the form is an expression.
+;; The macro frontend does not track value bindings.  A module value named
+;; `begin` is opaque language syntax; the language core decides shadowing.
 (define pe29
   (expand-src
    "(module m rt
       (#%define-values (begin) 1)
       (begin 1 2))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe29 'm)))
-              '((#%define-values (begin) 1) (begin 1 2)))
+              '((#%define-values (begin) 1) 1 2))
 
 ;; Unshadowed `begin` at module top still splices.
 (define pe30
@@ -847,19 +827,19 @@
       (begin-for-syntax (define n 1))
       (provide a x))"))
 (define m32 (program-module pe32 'm))
-(check-equal? (map (lambda (r)
-                     (list (def-req-phase r) (def-req-space r)
-                           (stx->datum (def-req-name-id r))))
+(check-equal? (map (lambda (d)
+                     (list (macro-def-kind d) (macro-def-phase d)
+                           (macro-def-name d)))
                    (module-definitions m32))
-              '((0 macro a) (0 value x) (1 value n)))
-(check-equal? (map (lambda (be) (hname->datum (binding-event-hname be)))
+              '((transformer 0 a) (phase1-value 1 n)))
+(check-equal? (map (lambda (be) (hname->datum (macro-binding-hname be)))
                    (module-bindings m32))
-              '((module-ref m 0 a) (module-ref m 0 x) (module-ref m 1 n)))
+              '((module-ref m 0 a) (module-ref m 1 n)))
 ;; Transformer values are explicit program data, keyed by the same hname.
 (check-true
  (procedure?
   (phase1-store-ref (program-phase1-store pe32)
-                    (binding-event-hname (car (module-bindings m32))))))
+                    (macro-binding-hname (car (module-bindings m32))))))
 
 ;; Imported macro bindings are explicit module data, and re-export keeps the
 ;; provider identity (import is an alias).
@@ -872,11 +852,11 @@
       (require lib)
       (provide inc))"))
 (define app33 (program-module pe33 'app))
-(check-equal? (map (lambda (be) (hname->datum (binding-event-hname be)))
+(check-equal? (map (lambda (be) (hname->datum (macro-binding-hname be)))
                    (module-import-bindings app33))
               '((module-ref lib 0 inc)))
 (check-equal? (hname->datum
-               (export-event-hname (module-export app33 'inc)))
+               (macro-export-hname (module-export app33 'inc)))
               '(module-ref lib 0 inc))
 
 ;; ---------------------------------------------------------------------------

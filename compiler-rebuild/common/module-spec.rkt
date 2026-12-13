@@ -1,0 +1,322 @@
+#lang racket/base
+
+;; Pure require/provide syntax parsing.
+;;
+;; This module is language-neutral: it only turns surface module protocol
+;; syntax into printable data.  It does not know bindings, macro/value spaces,
+;; languages, or types.  A consumer projects the part it owns.
+
+(provide
+ ;; name specs
+ (struct-out name-spec)
+ name-spec? name-spec-name name-spec-space name-spec->datum
+ ;; require specs
+ (struct-out req-path)
+ (struct-out req-rename)
+ (struct-out req-prefix)
+ (struct-out req-only)
+ (struct-out req-except)
+ parse-require-spec
+ require-spec? require-spec-paths require-spec->datum
+ require-spec-may-import-macro?
+ resolve-require-spec
+ ;; provide specs
+ (struct-out provide-name)
+ (struct-out provide-all-defined)
+ (struct-out provide-all-from)
+ (struct-out provide-rename)
+ (struct-out provide-prefix)
+ (struct-out provide-except)
+ parse-provide-form
+ parse-provide-spec
+ provide-spec? provide-spec->datum)
+
+(require racket/list
+         racket/match
+         "syntax.rkt")
+
+;; ---------------------------------------------------------------------------
+;; name specs
+
+;; A surface name selector.  `space = #f` means the user wrote a bare name.
+(struct name-spec (space name) #:transparent)
+;; space : #f | value | type | macro | label
+;; name  : symbol
+
+(define (datum->name-spec d)
+  (cond
+    [(symbol? d) (name-spec #f d)]
+    [(and (pair? d)
+          (= 2 (length d))
+          (memq (car d) '(value type macro label))
+          (symbol? (cadr d)))
+     (name-spec (car d) (cadr d))]
+    [else (error 'module-spec "bad name spec: ~a" d)]))
+
+(define (name-spec->datum n)
+  (if (name-spec-space n)
+      (list (name-spec-space n) (name-spec-name n))
+      (name-spec-name n)))
+
+;; ---------------------------------------------------------------------------
+;; require specs
+
+(struct req-path (path) #:transparent)
+(struct req-rename (path pairs) #:transparent)
+;; pairs : (listof (list name-spec new-symbol))
+(struct req-prefix (prefix inner) #:transparent)
+(struct req-only (path names) #:transparent)
+;; names : (listof name-spec)
+(struct req-except (path names) #:transparent)
+
+(define (require-spec? x)
+  (or (req-path? x) (req-rename? x) (req-prefix? x)
+      (req-only? x) (req-except? x)))
+
+(define (parse-require-spec spec)
+  (cond
+    [(symbol? spec) (req-path spec)]
+    [(pair? spec)
+     (case (car spec)
+       [(rename-in)
+        (match spec
+          [(list 'rename-in path pairs ...)
+           (req-rename
+            path
+            (for/list ([p (in-list pairs)])
+              (match p
+                [(list old new)
+                 (unless (symbol? new)
+                   (error 'module-spec "rename-in target must be a symbol: ~a" new))
+                 (list (datum->name-spec old) new)]
+                [_ (error 'module-spec "bad rename-in pair: ~a" p)])))]
+          [_ (error 'module-spec "bad rename-in: ~a" spec)])]
+       [(prefix-in)
+        (match spec
+          [(list 'prefix-in prefix inner)
+           (req-prefix (name-spec-name (datum->name-spec prefix))
+                       (parse-require-spec inner))]
+          [_ (error 'module-spec "bad prefix-in: ~a" spec)])]
+       [(only-in)
+        (match spec
+          [(list 'only-in path names ...)
+           (req-only path (map datum->name-spec names))]
+          [_ (error 'module-spec "bad only-in: ~a" spec)])]
+       [(except-in)
+        (match spec
+          [(list 'except-in path names ...)
+           (req-except path (map datum->name-spec names))]
+          [_ (error 'module-spec "bad except-in: ~a" spec)])]
+       [else (error 'module-spec "bad require spec: ~a" spec)])]
+    [else (error 'module-spec "bad require spec: ~a" spec)]))
+
+(define (require-spec-paths spec)
+  (paths-of (if (require-spec? spec) spec (parse-require-spec spec))))
+
+(define (paths-of s)
+  (match s
+    [(req-path p) (list p)]
+    [(req-rename p _) (list p)]
+    [(req-prefix _ inner) (paths-of inner)]
+    [(req-only p _) (list p)]
+    [(req-except p _) (list p)]))
+
+(define (require-spec->datum spec)
+  (cond
+    [(req-path? spec) (req-path-path spec)]
+    [(req-rename? spec)
+     (cons 'rename-in
+           (cons (req-rename-path spec)
+                 (for/list ([pr (in-list (req-rename-pairs spec))])
+                   (list (name-spec->datum (car pr)) (cadr pr)))))]
+    [(req-prefix? spec)
+     (list 'prefix-in (req-prefix-prefix spec)
+           (require-spec->datum (req-prefix-inner spec)))]
+    [(req-only? spec)
+     (cons 'only-in
+           (cons (req-only-path spec)
+                 (map name-spec->datum (req-only-names spec))))]
+    [(req-except? spec)
+     (cons 'except-in
+           (cons (req-except-path spec)
+                 (map name-spec->datum (req-except-names spec))))]
+    [else spec]))
+
+
+(define (name-spec-may-be-macro? n)
+  (let ([sp (name-spec-space n)])
+    (or (not sp) (eq? sp 'macro))))
+
+(define (require-spec-may-import-macro? spec)
+  (let loop ([s (if (require-spec? spec) spec (parse-require-spec spec))])
+    (match s
+      [(req-path _) #t]
+      [(req-rename _ pairs)
+       (for/or ([pr (in-list pairs)]) (name-spec-may-be-macro? (car pr)))]
+      [(req-prefix _ inner) (loop inner)]
+      [(req-only _ names)
+       (for/or ([n (in-list names)]) (name-spec-may-be-macro? n))]
+      [(req-except _ names)
+       (or (null? names)
+           (for/or ([n (in-list names)]) (name-spec-may-be-macro? n)))])))
+
+;; entries : (listof (list name space datum))
+;; -> (values selected missing)
+;; selected : (listof (list local-name space datum explicit?))
+;; missing  : (listof name-spec)     ; only explicit-space selectors
+;;
+;; A bare name that matches nothing is not "missing"; another space may own it.
+(define (resolve-require-spec spec entries)
+  (define (find name space)
+    (for/list ([e (in-list entries)]
+               #:when (and (eq? (car e) name)
+                           (or (not space) (eq? (cadr e) space))))
+      e))
+  (define (explicit? space) (and space #t))
+
+  (let loop ([s (if (require-spec? spec) spec (parse-require-spec spec))])
+    (match s
+      [(req-path _)
+       (values (for/list ([e (in-list entries)])
+                 (list (car e) (cadr e) (caddr e) #f))
+               '())]
+      [(req-rename _ pairs)
+       (for/fold ([selected '()] [missing '()]) ([pr (in-list pairs)])
+         (define old (car pr))
+         (define new (cadr pr))
+         (define hits (find (name-spec-name old) (name-spec-space old)))
+         (values
+          (append selected
+                  (for/list ([e (in-list hits)])
+                    (list new (cadr e) (caddr e) (explicit? (name-spec-space old)))))
+          (if (and (null? hits) (name-spec-space old))
+              (append missing (list old))
+              missing)))]
+      [(req-prefix prefix inner)
+       (define-values (selected missing) (loop inner))
+       (values (for/list ([x (in-list selected)])
+                 (list (string->symbol (format "~a~a" prefix (car x)))
+                       (cadr x) (caddr x) (cadddr x)))
+               missing)]
+      [(req-only _ names)
+       (for/fold ([selected '()] [missing '()]) ([n (in-list names)])
+         (define hits (find (name-spec-name n) (name-spec-space n)))
+         (values
+          (append selected
+                  (for/list ([e (in-list hits)])
+                    (list (car e) (cadr e) (caddr e) (explicit? (name-spec-space n)))))
+          (if (and (null? hits) (name-spec-space n))
+              (append missing (list n))
+              missing)))]
+      [(req-except _ names)
+       (define drop
+         (for/list ([n (in-list names)])
+           (list (name-spec-name n) (name-spec-space n))))
+       (define selected
+         (for/list ([e (in-list entries)]
+                    #:unless (for/or ([d (in-list drop)])
+                               (and (eq? (car e) (car d))
+                                    (or (not (cadr d)) (eq? (cadr e) (cadr d))))))
+           (list (car e) (cadr e) (caddr e) #f)))
+       (define missing
+         (for/list ([n (in-list names)]
+                    #:when (and (name-spec-space n)
+                                (null? (find (name-spec-name n) (name-spec-space n)))))
+           n))
+       (values selected missing)])))
+
+;; ---------------------------------------------------------------------------
+;; provide specs
+
+(struct provide-name (space id) #:transparent)
+;; space : #f | value | type | macro | label
+;; id    : stx identifier | symbol
+
+(struct provide-all-defined () #:transparent)
+(struct provide-all-from (paths) #:transparent)
+(struct provide-rename (pairs) #:transparent)
+;; pairs : (listof (list old-spec new-id))
+(struct provide-prefix (prefix specs) #:transparent)
+(struct provide-except (inner names) #:transparent)
+;; names : (listof name-spec)
+
+(define (provide-spec? x)
+  (or (provide-name? x) (provide-all-defined? x) (provide-all-from? x)
+      (provide-rename? x) (provide-prefix? x) (provide-except? x)))
+
+(define (els s)
+  (and (stx? s) (syntax-list-elements s)))
+
+(define (provide-form-specs form)
+  (define e (els form))
+  (cond
+    [(and e (eq? (stx-e (car e)) 'replace))
+     (provide-form-specs (cadr e))]
+    [(and e (eq? (stx-e (car e)) 'provide))
+     (cdr e)]
+    [else '()]))
+
+(define (parse-provide-form form)
+  (for/list ([s (in-list (provide-form-specs form))])
+    (parse-provide-spec s)))
+
+(define (parse-provide-spec spec)
+  (define e (els spec))
+  (cond
+    [(identifier? spec) (provide-name #f spec)]
+    [(and e (pair? e))
+     (case (stx-e (car e))
+       [(value type macro label)
+        (unless (and (= 2 (length e)) (identifier? (cadr e)))
+          (error 'module-spec "bad provide name spec: ~a" (stx->datum spec)))
+        (provide-name (stx-e (car e)) (cadr e))]
+       [(all-defined-out) (provide-all-defined)]
+       [(all-from-out)
+        (provide-all-from (map stx->datum (cdr e)))]
+       [(rename-out)
+        (provide-rename
+         (for/list ([pr (in-list (cdr e))])
+           (define pe (els pr))
+           (unless (and pe (= 2 (length pe)) (identifier? (cadr pe)))
+             (error 'module-spec "bad rename-out pair: ~a" (stx->datum pr)))
+           (list (parse-provide-spec (car pe)) (cadr pe))))]
+       [(prefix-out)
+        (unless (>= (length e) 3)
+          (error 'module-spec "bad prefix-out: ~a" (stx->datum spec)))
+        (provide-prefix (stx-e (cadr e))
+                        (map parse-provide-spec (cddr e)))]
+       [(except-out)
+        (unless (>= (length e) 2)
+          (error 'module-spec "bad except-out: ~a" (stx->datum spec)))
+        (define names
+          (for/list ([n (in-list (cddr e))])
+            (define d (stx->datum n))
+            (datum->name-spec d)))
+        (provide-except (parse-provide-spec (cadr e)) names)]
+       [else (error 'module-spec "bad provide spec: ~a" (stx->datum spec))])]
+    [else (error 'module-spec "bad provide spec: ~a" (stx->datum spec))]))
+
+(define (provide-spec->datum spec)
+  (cond
+    [(provide-name? spec)
+     (define id (provide-name-id spec))
+     (define name (if (stx? id) (stx->datum id) id))
+     (if (provide-name-space spec)
+         (list (provide-name-space spec) name)
+         name)]
+    [(provide-all-defined? spec) '(all-defined-out)]
+    [(provide-all-from? spec) (cons 'all-from-out (provide-all-from-paths spec))]
+    [(provide-rename? spec)
+     (cons 'rename-out
+           (for/list ([pr (in-list (provide-rename-pairs spec))])
+             (list (provide-spec->datum (car pr))
+                   (stx->datum (cadr pr)))))]
+    [(provide-prefix? spec)
+     (cons 'prefix-out
+           (cons (provide-prefix-prefix spec)
+                 (map provide-spec->datum (provide-prefix-specs spec))))]
+    [(provide-except? spec)
+     (cons 'except-out
+           (cons (provide-spec->datum (provide-except-inner spec))
+                 (map name-spec->datum (provide-except-names spec))))]
+    [else spec]))

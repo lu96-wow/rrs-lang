@@ -47,12 +47,14 @@
  (struct-out hname)
  hname=?
  hname-display
+ hname->datum
  (struct-out key)
  make-key
  (struct-out module-id)
  make-module-id
  make-module-hname
  choose-defined-sym
+ allocate-defined-sym
  ;; tables
  add-binding!
  resolve
@@ -221,6 +223,24 @@
 ;; Racket-style defined-symbol selection.  `base-stx` must carry all of the
 ;; module's base scopes.  `defined-table` maps already chosen defined symbols
 ;; to their declaration identifiers.
+;; Pure defined-symbol allocation over explicit scope-id lists.  This is the
+;; same rule as `choose-defined-sym`, but callers that already have descending
+;; scope-id lists (and a printable defined-table) can use it without syntax
+;; objects.  Macro and language producers share this rule; they do not share
+;; each other's binding-event structs.
+;;
+;; defined-table : immutable hash[defined-sym -> (source-symbol . scope-ids)]
+(define (allocate-defined-sym sym ids base-ids table)
+  (define plain? (equal? ids base-ids))
+  (if plain?
+      (values sym (hash-set table sym (cons sym ids)))
+      (let loop ([n 1])
+        (define candidate (string->symbol (format "~a.~a" sym n)))
+        (define old (hash-ref table candidate #f))
+        (if (and old (not (equal? old (cons sym ids))))
+            (loop (add1 n))
+            (values candidate (hash-set table candidate (cons sym ids)))))))
+
 (define (choose-defined-sym id base-stx defined-table)
   (unless (identifier? id)
     (raise-argument-error 'choose-defined-sym "identifier?" id))
@@ -247,6 +267,15 @@
        (hname? b)
        (eq? (hname-space a) (hname-space b))
        (equal? (hname-id a) (hname-id b))))
+
+
+(define (hname->datum hn)
+  (define id (hname-id hn))
+  (cond
+    [(module-id? id)
+     (list 'module-ref (module-id-path id) (module-id-phase id) (module-id-defined-sym id))]
+    [(key? id) (list 'local-ref (key-name id) (key-id id))]
+    [else id]))
 
 (define (hname-display h [default "?"])
   (cond

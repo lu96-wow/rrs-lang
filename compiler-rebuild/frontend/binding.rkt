@@ -68,14 +68,6 @@
 ;; ---------------------------------------------------------------------------
 ;; datum views
 
-(define (hname->datum hn)
-  (define id (hname-id hn))
-  (cond
-    [(module-id? id)
-     (list 'module-ref (module-id-path id) (module-id-phase id) (module-id-defined-sym id))]
-    [(key? id) (list 'local-ref (key-name id) (key-id id))]
-    [else id]))
-
 (define (def-req->datum r)
   (list 'def-req
         (def-req-phase r)
@@ -112,25 +104,6 @@
 
 (define (ids-proper-subset? a b)
   (and (ids-subset? a b) (not (equal? a b))))
-
-;; Racket-style defined-symbol selection, but as a pure fold over explicit data.
-;;
-;; defined-table : immutable hash[defined-sym -> (source-symbol . scope-ids)]
-;;
-;; It is fully printable and can be threaded across producers: the expander
-;; allocates the names it sees, then a language consumer continues with the
-;; returned table.  Plain names (scope-ids = the module base) keep their
-;; spelling; macro-introduced names get x.1, x.2, ...
-(define (allocate-defined-sym sym ids base-ids table)
-  (define plain? (equal? ids base-ids))
-  (if plain?
-      (values sym (hash-set table sym (cons sym ids)))
-      (let loop ([n 1])
-        (define candidate (string->symbol (format "~a.~a" sym n)))
-        (define old (hash-ref table candidate #f))
-        (if (and old (not (equal? old (cons sym ids))))
-            (loop (add1 n))
-            (values candidate (hash-set table candidate (cons sym ids)))))))
 
 (define (defined-table->datum table)
   (for/list ([pr (in-list (sort (hash->list table) symbol<? #:key car))])

@@ -8,6 +8,7 @@
 
 (define tests
   '("frontend-test.rkt"
+    "../spec/macro/golden.rkt"
     "../spec/binding/golden.rkt"
     "../spec/phase/golden.rkt"
     "../spec/head/golden.rkt"
