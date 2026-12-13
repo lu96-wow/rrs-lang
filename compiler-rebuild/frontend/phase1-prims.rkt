@@ -1,0 +1,144 @@
+#lang racket/base
+
+;; Phase-1 primitives available to macro code.
+
+(provide make-phase1-primitives)
+
+(require racket/list
+         racket/runtime-path
+         "../common/api.rkt"
+         "context.rkt"
+         "initial-env.rkt"
+         "error.rkt"
+         "phase1-env.rkt"
+         "syntax-rules.rkt")
+
+(define-runtime-path expand-path "expand.rkt")
+
+(define (require-context)
+  (or (current-expansion-context)
+      (error 'syntax-local "no active expansion context")))
+
+(define (make-phase1-primitives)
+  (define p (make-hash))
+  (define (add! name proc) (hash-set! p name proc))
+
+  ;; scope / binding
+  (add! 'new-scope (lambda (kind) (new-scope kind)))
+  (add! 'new-interned-scope (lambda (kind) (new-interned-scope kind)))
+  (add! 'add-scope (lambda (s sc) (add-syntax-scope s sc)))
+  (add! 'flip-scope (lambda (s sc) (flip-syntax-scope s sc)))
+  (add! 'syntax-scopes (lambda (s) (stx-scopes s)))
+  (add! 'resolve
+        (lambda (s [phase #f] [space 'value])
+          (define ctx (require-context))
+          (resolve s (or phase (ectx-phase ctx)) space
+                   (initial-lookup (ectx-env ctx)))))
+  (add! 'add-binding!
+        (lambda (scopes space sym b [phase 0] [override? #f])
+          (add-binding! scopes space sym b phase override?)))
+
+  ;; syntax
+  (add! 'syntax? stx?)
+  (add! 'identifier? identifier?)
+  (add! 'syntax-e stx-e)
+  (add! 'syntax->datum stx->datum)
+  (add! 'syntax->list stx->list)
+  (add! 'syntax-srcloc stx-srcloc)
+  (add! 'syntax-property stx-property)
+  (add! 'syntax-property-set stx-property-set)
+  (add! 'datum->syntax datum->syntax)
+  (add! 'free-identifier=?
+        (lambda (a b [phase #f] [space 'all])
+          (define ctx (require-context))
+          (free-identifier=? a b (or phase (ectx-phase ctx)) space
+                             (initial-lookup (ectx-env ctx)))))
+  (add! 'bound-identifier=?
+        (lambda (a b [phase #f])
+          (bound-identifier=? a b (or phase 0))))
+  (add! 'syntax-local-introduce
+        (lambda (s)
+          (for/fold ([s s]) ([sc (in-list (current-introduction-scopes))])
+            (flip-syntax-scope s sc))))
+  (add! 'syntax-local-context
+        (lambda ()
+          (define ctx (require-context))
+          (case (ectx-context ctx)
+            [(module) 'module]
+            [(top) 'top-level]
+            [else 'expression])))
+  (add! 'syntax-local-phase-level
+        (lambda () (ectx-phase (require-context))))
+  (add! 'syntax-local-value
+        (lambda (id [phase #f])
+          (define ctx (require-context))
+          (define ph (or phase (ectx-phase ctx)))
+          (define b (resolve id ph 'macro (initial-lookup (ectx-env ctx))))
+          (cond
+            [(eq? b 'ambiguous)
+             (raise-syntax-error 'syntax-local-value "ambiguous identifier" id)]
+            [(not b)
+             (raise-syntax-error 'syntax-local-value "unbound identifier" id)]
+            [(eq? (binding-kind b) 'transformer)
+             (define payload (binding-payload b))
+             (if (and (pair? payload) (procedure? (cdr payload)))
+                 (cdr payload)
+                 payload)]
+            [else
+             (raise-syntax-error 'syntax-local-value "not a transformer" id)])))
+  (add! 'generate-temporaries
+        (lambda (ids)
+          (define lst (stx->list ids))
+          (unless lst
+            (raise-argument-error 'generate-temporaries "list of syntax" ids))
+          (define fresh (new-scope 'macro))
+          (for/list ([id (in-list lst)])
+            (add-syntax-scope (datum->syntax #f (stx-e id)) fresh))))
+  (add! 'local-expand
+        (lambda (id [ctx* #f])
+          (define expand (dynamic-require expand-path 'local-expand))
+          (expand id (or ctx* (require-context)))))
+  (add! 'raise-syntax-error
+        (lambda (who msg form) (raise-syntax-error who msg form)))
+
+  ;; ordinary values
+  (for ([pr (in-list
+             (list
+              (cons 'pair? pair?) (cons 'null? null?)
+              (cons 'boolean? boolean?) (cons 'number? number?)
+              (cons 'fixnum? fixnum?) (cons 'char? char?)
+              (cons 'string? string?) (cons 'symbol? symbol?)
+              (cons 'vector? vector?) (cons 'bytevector? bytes?)
+              (cons 'procedure? procedure?) (cons 'box? box?)
+              (cons 'eq? eq?) (cons 'eqv? eqv?) (cons 'equal? equal?)
+              (cons 'cons cons) (cons 'car car) (cons 'cdr cdr)
+              (cons 'list? list?) (cons 'length length)
+              (cons 'list-ref list-ref) (cons 'list-tail list-tail)
+              (cons 'append append) (cons 'reverse reverse)
+              (cons '+ +) (cons '- -) (cons '* *) (cons 'quotient quotient)
+              (cons 'remainder remainder) (cons '= =) (cons '< <)
+              (cons '> >) (cons '<= <=) (cons '>= >=)
+              (cons 'zero? zero?) (cons 'negative? negative?)
+              (cons 'positive? positive?) (cons 'abs abs)
+              (cons 'number->string number->string)
+              (cons 'char->integer char->integer) (cons 'integer->char integer->char)
+              (cons 'char=? char=?) (cons 'char<? char<?)
+              (cons 'char>? char>?) (cons 'char<=? char<=?) (cons 'char>=? char>=?)
+              (cons 'string-length string-length) (cons 'string-ref string-ref)
+              (cons 'string=? string=?) (cons 'string<? string<?)
+              (cons 'string-append string-append) (cons 'substring substring)
+              (cons 'string->symbol string->symbol) (cons 'symbol->string symbol->string)
+              (cons 'string->number string->number)
+              (cons 'vector-length vector-length) (cons 'vector-ref vector-ref)
+              (cons 'vector-set! vector-set!) (cons 'vector->list vector->list)
+              (cons 'list->vector list->vector) (cons 'make-vector make-vector)
+              (cons 'bytevector-length bytes-length)
+              (cons 'bytevector-u8-ref bytes-ref)
+              (cons 'bytevector-u8-set! bytes-set!)
+              (cons 'make-bytevector make-bytes)
+              (cons 'bytevector=? bytes=?)
+              (cons 'box box) (cons 'unbox unbox) (cons 'set-box! set-box!)
+              (cons 'error error) (cons 'void void)))])
+    (add! (car pr) (cdr pr)))
+
+  p)

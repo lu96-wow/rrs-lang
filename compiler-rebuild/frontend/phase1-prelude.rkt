@@ -1,0 +1,182 @@
+#lang racket/base
+
+;; Small host-backed phase-1 prelude.
+;;
+;; These are ordinary transformers.  They are installed only at phase 1, so
+;; they do not leak into user modules.
+
+(provide phase1-prelude-macros)
+
+(require racket/list
+         "../common/api.rkt"
+         "context.rkt"
+         "error.rkt")
+
+(define (els s) (syntax-list-elements s))
+
+(define (form head args loc)
+  (make-form-syntax head loc empty-scope-set args))
+
+(define (introduced sym loc)
+  (make-introduced-id sym loc))
+
+(define (id-list ids loc)
+  (make-syntax-list ids loc empty-scope-set))
+
+(define (void-form loc)
+  (form (introduced 'void loc) '() loc))
+
+(define (begin-form forms loc)
+  (cond
+    [(null? forms) (void-form loc)]
+    [(null? (cdr forms)) (car forms)]
+    [else (form 'begin forms loc)]))
+
+(define (binding->stx b loc)
+  (make-syntax-list b loc empty-scope-set))
+
+(define (transformer-define stx)
+  (define e (els stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'define "expected (define target rhs)" stx))
+  (define target (cadr e))
+  (define body (cddr e))
+  (define loc (stx-srcloc stx))
+  (cond
+    [(identifier? target)
+     (define rhs (begin-form body loc))
+     (form (introduced '#%define-values loc)
+           (list (id-list (list target) loc) rhs)
+           loc)]
+    [(and (stx? target) (pair? (stx-e target)) (identifier? (car (stx-e target))))
+     (define name (car (stx-e target)))
+     (define formals (cdr (stx-e target)))
+     (define lam (form (introduced 'lambda loc)
+                       (cons formals body)
+                       loc))
+     (form (introduced '#%define-values loc)
+           (list (id-list (list name) loc) lam)
+           loc)]
+    [else (raise-syntax-error 'define "bad definition target" stx)]))
+
+(define (bindings-of stx loc)
+  (define bs (els stx))
+  (unless bs
+    (raise-syntax-error 'let "expected a binding list" stx))
+  (for/list ([b (in-list bs)])
+    (define be (els b))
+    (unless (and be (= (length be) 2) (identifier? (car be)))
+      (raise-syntax-error 'let "expected (id rhs) bindings" b))
+    (list (car be) (cadr be))))
+
+(define (transformer-let stx)
+  (define e (els stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'let "expected (let ((id rhs) ...) body ...)" stx))
+  (define loc (stx-srcloc stx))
+  (define bs (bindings-of (cadr e) loc))
+  (define ids (map car bs))
+  (define inits (map cadr bs))
+  (define lam (form (introduced 'lambda loc) (cons (id-list ids loc) (cddr e)) loc))
+  (form lam inits loc))
+
+(define (transformer-let* stx)
+  (define e (els stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'let* "expected (let* ((id rhs) ...) body ...)" stx))
+  (define loc (stx-srcloc stx))
+  (define bs (bindings-of (cadr e) loc))
+  (define body (cddr e))
+  (let loop ([bs bs])
+    (cond
+      [(null? bs) (begin-form body loc)]
+      [else
+       (form (introduced 'let loc)
+             (list (make-syntax-list (list (binding->stx (car bs) loc))
+                                     loc empty-scope-set)
+                   (loop (cdr bs)))
+             loc)])))
+
+(define (transformer-cond stx)
+  (define e (els stx))
+  (unless e (raise-syntax-error 'cond "malformed cond" stx))
+  (define loc (stx-srcloc stx))
+  (let loop ([clauses (cdr e)])
+    (cond
+      [(null? clauses) (void-form loc)]
+      [else
+       (define c (car clauses))
+       (define ce (els c))
+       (unless (and ce (pair? ce))
+         (raise-syntax-error 'cond "malformed cond clause" c))
+       (define test (car ce))
+       (define body (cdr ce))
+       (define else? (and (identifier? test) (eq? (stx-e test) 'else)))
+       (cond
+         [else?
+          (when (pair? (cdr clauses))
+            (raise-syntax-error 'cond "else must be last" c))
+          (begin-form body loc)]
+         [(null? body)
+          (form (introduced 'if loc) (list test test (loop (cdr clauses))) loc)]
+         [else
+          (form (introduced 'if loc)
+                (list test (begin-form body loc) (loop (cdr clauses)))
+                loc)])])))
+
+(define (transformer-when stx)
+  (define e (els stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'when "expected (when test body ...)" stx))
+  (form (introduced 'if (stx-srcloc stx))
+        (list (cadr e) (begin-form (cddr e) (stx-srcloc stx)) (void-form (stx-srcloc stx)))
+        (stx-srcloc stx)))
+
+(define (transformer-unless stx)
+  (define e (els stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'unless "expected (unless test body ...)" stx))
+  (form (introduced 'if (stx-srcloc stx))
+        (list (cadr e) (void-form (stx-srcloc stx)) (begin-form (cddr e) (stx-srcloc stx)))
+        (stx-srcloc stx)))
+
+(define (transformer-and stx)
+  (define e (els stx))
+  (unless e (raise-syntax-error 'and "malformed and" stx))
+  (define loc (stx-srcloc stx))
+  (let loop ([xs (cdr e)])
+    (cond
+      [(null? xs) (make-stx #t loc)]
+      [(null? (cdr xs)) (car xs)]
+      [else (form (introduced 'if loc) (list (car xs) (loop (cdr xs)) (make-stx #f loc)) loc)])))
+
+(define (transformer-or stx)
+  (define e (els stx))
+  (unless e (raise-syntax-error 'or "malformed or" stx))
+  (define loc (stx-srcloc stx))
+  (let loop ([xs (cdr e)])
+    (cond
+      [(null? xs) (make-stx #f loc)]
+      [(null? (cdr xs)) (car xs)]
+      [else (form (introduced 'if loc) (list (car xs) (car xs) (loop (cdr xs))) loc)])))
+
+(define (make-stx d loc) (stx d empty-scope-set loc (hash)))
+
+(define (transformer-not stx)
+  (define e (els stx))
+  (unless (and e (= (length e) 2))
+    (raise-syntax-error 'not "expected (not x)" stx))
+  (form (introduced 'if (stx-srcloc stx))
+        (list (cadr e) (make-stx #f (stx-srcloc stx)) (make-stx #t (stx-srcloc stx)))
+        (stx-srcloc stx)))
+
+(define phase1-prelude-macros
+  (hash 'define transformer-define
+        'let transformer-let
+        'let* transformer-let*
+        'cond transformer-cond
+        'when transformer-when
+        'unless transformer-unless
+        'and transformer-and
+        'or transformer-or
+        'not transformer-not))

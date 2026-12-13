@@ -1,0 +1,425 @@
+#lang racket/base
+
+;; Scopes, scope sets, bindings, and hygienic names.
+;;
+;; The representation follows Racket's expander:
+;;
+;;   * a scope has a monotonically increasing id and a stable hash key;
+;;   * a scope set is an immutable, id-descending list together with a count
+;;     and a xor hash code;
+;;   * bindings are attached to the newest scope in a scope set;
+;;   * resolution selects the maximal binding scope-set that is a subset of
+;;     the identifier's scope set, and reports ambiguity otherwise.
+;;
+;; Binding identity is separate from scope-set membership:
+;;
+;;   * local bindings are identified by a freshly allocated key;
+;;   * module bindings are identified by a module-id (path + phase + defined
+;;     symbol);
+;;   * `hname` is the single identity type used by every later pass.
+;;
+;; `spelling` in an hname is only for display, export names, and diagnostics.
+
+(provide
+ ;; scope / scope-set
+ (struct-out scope)
+ new-scope
+ new-interned-scope
+ make-scope-key
+ (struct-out scope-set)
+ empty-scope-set
+ scope-set-empty?
+ scope-set-member?
+ scope-set-add
+ scope-set-remove
+ scope-set-flip
+ scope-set-subset?
+ scope-set=?
+ scope-set-max
+ scope-set-max-id
+ scope-set-key
+ scope-set-key-subset?
+ scope-key-subset?
+ ;; bindings
+ (struct-out binding)
+ make-binding
+ binding-identity=?
+ (struct-out hname)
+ hname=?
+ hname-display
+ (struct-out key)
+ make-key
+ (struct-out module-id)
+ make-module-id
+ make-module-hname
+ choose-defined-sym
+ ;; tables
+ add-binding!
+ resolve
+ identifier-hname
+ resolve-value-hname
+ free-identifier=?
+ bound-identifier=?
+ datum->syntax)
+
+(require racket/list
+         "syntax.rkt")
+
+;; ---------------------------------------------------------------------------
+;; scope identity
+
+(define scope-counter 0)
+
+(define (next-scope-id)
+  (begin0 scope-counter (set! scope-counter (add1 scope-counter))))
+
+;; A stable hash contribution for a scope id.  The exact function is not
+;; semantic; it only lets scope-set equality reject most unequal sets quickly.
+(define (make-scope-key id)
+  (define x (bitwise-and id #x3fffffff))
+  (bitwise-and
+   (bitwise-xor (+ (* x #x9e3779b1) (arithmetic-shift id -11)) #x5bd1e995)
+   #x3fffffff))
+
+(struct scope (id key kind interned? [table #:mutable])
+  #:transparent
+  #:property prop:custom-write
+  (lambda (s port mode)
+    (if (scope? s)
+        (fprintf port "#<scope:~a:~a~a>"
+                 (scope-id s) (scope-kind s) (if (scope-interned? s) ":interned" ""))
+        (display s port))))
+
+;; table : phase -> space -> symbol -> hash[scope-ids -> binding]
+(define (new-scope kind)
+  (define id (next-scope-id))
+  (scope id (make-scope-key id) kind #f (make-hash)))
+
+(define (new-interned-scope kind)
+  (define id (next-scope-id))
+  (scope id (make-scope-key id) kind #t (make-hash)))
+
+;; ---------------------------------------------------------------------------
+;; immutable scope sets
+
+(struct scope-set (scopes ids count code)
+  #:transparent
+  #:property prop:custom-write
+  (lambda (s port mode)
+    (if (scope-set? s)
+        (fprintf port "#<scope-set:~a>" (scope-set-ids s))
+        (display s port))))
+
+(define empty-scope-set (scope-set '() '() 0 0))
+
+(define (make-scope-set scopes)
+  (define sorted
+    (sort (remove-duplicates scopes
+                             #:key scope-id)
+          > #:key scope-id))
+  (if (null? sorted)
+      empty-scope-set
+      (scope-set sorted
+                 (map scope-id sorted)
+                 (length sorted)
+                 (for/fold ([code 0]) ([sc (in-list sorted)])
+                   (bitwise-xor code (scope-key sc))))))
+
+(define (scope-set-empty? s) (zero? (scope-set-count s)))
+
+(define (scope-set-member? s sc)
+  (and (scope? sc)
+       (let ([id (scope-id sc)])
+         (and (memv id (scope-set-ids s)) #t))))
+
+(define (scope-set-add s sc)
+  (cond
+    [(scope-set-member? s sc) s]
+    [else (make-scope-set (cons sc (scope-set-scopes s)))]))
+
+(define (scope-set-remove s sc)
+  (if (not (scope-set-member? s sc))
+      s
+      (make-scope-set
+       (filter (lambda (x) (not (= (scope-id x) (scope-id sc))))
+               (scope-set-scopes s)))))
+
+(define (scope-set-flip s sc)
+  (if (scope-set-member? s sc)
+      (scope-set-remove s sc)
+      (scope-set-add s sc)))
+
+;; Both ids lists are descending.
+(define (ids-subset? a b)
+  (let loop ([a a] [b b])
+    (cond
+      [(null? a) #t]
+      [(null? b) #f]
+      [(= (car a) (car b)) (loop (cdr a) (cdr b))]
+      [(< (car a) (car b)) (loop a (cdr b))]
+      [else #f])))
+
+(define (ids-proper-subset? a b)
+  (and (ids-subset? a b) (not (equal? a b))))
+
+(define (scope-set-subset? a b)
+  (or (eq? a b)
+      (ids-subset? (scope-set-ids a) (scope-set-ids b))))
+
+(define (scope-set=? a b)
+  (or (eq? a b)
+      (and (= (scope-set-count a) (scope-set-count b))
+           (= (scope-set-code a) (scope-set-code b))
+           (equal? (scope-set-ids a) (scope-set-ids b)))))
+
+;; Racket chooses the newest non-interned scope, or the newest scope if all
+;; scopes are interned.
+(define (scope-set-max s)
+  (define scs (scope-set-scopes s))
+  (and (pair? scs)
+       (or (for/first ([sc (in-list scs)] #:unless (scope-interned? sc)) sc)
+           (car scs))))
+
+(define (scope-set-max-id s)
+  (and (pair? (scope-set-ids s)) (car (scope-set-ids s))))
+
+;; The hash key for a binding table entry.
+(define (scope-set-key s) (scope-set-ids s))
+(define (scope-set-key-subset? a b) (ids-subset? a b))
+(define (scope-key-subset? a b) (ids-subset? a b))
+
+;; ---------------------------------------------------------------------------
+;; hygienic names
+
+;; A fresh local binding key.  Two local binders always allocate different
+;; keys, even when their source spelling is the same.
+(struct key (name id) #:transparent)
+
+(define key-counter 0)
+
+(define (make-key name)
+  (begin0 (key name key-counter)
+          (set! key-counter (add1 key-counter))))
+
+;; A module-level binding identity.  `defined-sym` is the Racket-style
+;; defined symbol: the source symbol when the identifier has no extra scopes,
+;; otherwise a generated symbol such as `x.1`.
+(struct module-id (path phase defined-sym) #:transparent)
+
+(define (make-module-id path phase defined-sym)
+  (unless (or (symbol? path) (list? path))
+    (raise-argument-error 'make-module-id "(or/c symbol? list?)" path))
+  (unless (exact-integer? phase)
+    (raise-argument-error 'make-module-id "exact-integer?" phase))
+  (unless (symbol? defined-sym)
+    (raise-argument-error 'make-module-id "symbol?" defined-sym))
+  (module-id path phase defined-sym))
+
+(define (make-module-hname space path phase defined-sym spelling)
+  (hname space (make-module-id path phase defined-sym) spelling))
+
+;; Racket-style defined-symbol selection.  `base-stx` must carry all of the
+;; module's base scopes.  `defined-table` maps already chosen defined symbols
+;; to their declaration identifiers.
+(define (choose-defined-sym id base-stx defined-table)
+  (unless (identifier? id)
+    (raise-argument-error 'choose-defined-sym "identifier?" id))
+  (define sym (stx-e id))
+  (define base-id (datum->syntax base-stx sym))
+  (define plain? (bound-identifier=? id base-id 0))
+  (define chosen
+    (if plain?
+        sym
+        (let loop ([n 1])
+          (define candidate (string->symbol (format "~a.~a" sym n)))
+          (define old (hash-ref defined-table candidate #f))
+          (if (and old (not (bound-identifier=? old id 0)))
+              (loop (add1 n))
+              candidate))))
+  (hash-set! defined-table chosen id)
+  chosen)
+
+;; The universal binding identity.
+(struct hname (space id spelling) #:transparent)
+
+(define (hname=? a b)
+  (and (hname? a)
+       (hname? b)
+       (eq? (hname-space a) (hname-space b))
+       (equal? (hname-id a) (hname-id b))))
+
+(define (hname-display h [default "?"])
+  (cond
+    [(hname? h) (or (hname-spelling h) default)]
+    [else default]))
+
+;; ---------------------------------------------------------------------------
+;; bindings
+
+(struct binding (kind payload hname)
+  #:transparent
+  #:constructor-name raw-binding
+  #:property prop:custom-write
+  (lambda (b port mode)
+    (if (binding? b)
+        (fprintf port "#<binding:~a:~a>" (binding-kind b) (hname-display (binding-hname b)))
+        (display b port))))
+
+(define (default-hname kind payload)
+  (case kind
+    [(core-form) (hname 'core payload (and (symbol? payload) payload))]
+    [(primitive) (hname 'primitive payload (and (symbol? payload) payload))]
+    [(variable)
+     (if (key? payload)
+         (hname 'value payload (key-name payload))
+         (hname 'value payload #f))]
+    [(transformer)
+     (cond
+       [(and (pair? payload) (hname? (car payload))) (car payload)]
+       [else (hname 'macro (make-key 'transformer) 'transformer)])]
+    [(type) (hname 'type payload #f)]
+    [else (hname 'value payload #f)]))
+
+(define (make-binding kind payload [hname #f])
+  (raw-binding kind payload (or hname (default-hname kind payload))))
+
+(define (binding-identity=? a b)
+  (and (binding? a)
+       (binding? b)
+       (hname=? (binding-hname a) (binding-hname b))))
+
+;; ---------------------------------------------------------------------------
+;; binding tables
+
+(define (binding-table-for sc phase space)
+  (define tbl (scope-table sc))
+  (define phase-tbl (hash-ref! tbl phase (lambda () (make-hash))))
+  (hash-ref! phase-tbl space (lambda () (make-hash))))
+
+;; add-binding! : scope-set x space x symbol x binding [phase] [override?]
+(define (add-binding! scopes space sym b [phase 0] [override? #f])
+  (unless (scope-set? scopes) (raise-argument-error 'add-binding! "scope-set?" scopes))
+  (unless (memq space '(value type macro))
+    (raise-argument-error 'add-binding! "(or/c 'value 'type 'macro)" space))
+  (unless (symbol? sym) (raise-argument-error 'add-binding! "symbol?" sym))
+  (unless (binding? b) (raise-argument-error 'add-binding! "binding?" b))
+  (define max-sc (scope-set-max scopes))
+  (unless max-sc
+    (error 'add-binding! "cannot bind in an empty scope set: ~a" sym))
+  (define space-tbl (binding-table-for max-sc phase space))
+  (define sym-tbl (hash-ref! space-tbl sym (lambda () (make-hash))))
+  (define ids (scope-set-ids scopes))
+  (cond
+    [(hash-has-key? sym-tbl ids)
+     (if override?
+         (hash-set! sym-tbl ids b)
+         (error 'add-binding!
+                "duplicate definition of ~a at phase ~a space ~a with scope set ~a"
+                sym phase space ids))]
+    [else (hash-set! sym-tbl ids b)])
+  b)
+
+;; resolve : stx x phase x space x initial-lookup
+;;          -> binding | #f | 'ambiguous
+(define (resolve id phase space initial-lookup)
+  (unless (identifier? id)
+    (raise-argument-error 'resolve "identifier?" id))
+  (unless (memq space '(value type macro))
+    (raise-argument-error 'resolve "(or/c 'value 'type 'macro)" space))
+  (define id-scopes (stx-scopes id))
+  (define id-ids (scope-set-ids id-scopes))
+  (define sym (stx-e id))
+
+  (define candidates
+    (append*
+     (for/list ([sc (in-list (scope-set-scopes id-scopes))])
+       (define space-tbl (binding-table-for sc phase space))
+       (define sym-tbl (hash-ref space-tbl sym #f))
+       (if sym-tbl
+           (for/list ([pr (in-list (hash->list sym-tbl))]
+                      #:when (ids-subset? (car pr) id-ids))
+             pr)
+           '()))))
+
+  (cond
+    [(null? candidates)
+     (and initial-lookup (initial-lookup phase space sym))]
+    [else
+     (define maximal
+       (filter (lambda (cand)
+                 (not (for/or ([other (in-list candidates)])
+                        (and (not (eq? cand other))
+                             (ids-proper-subset? (car cand) (car other))))))
+               candidates))
+     (define first (car maximal))
+     (cond
+       [(null? (cdr maximal)) (cdr first)]
+       [(andmap (lambda (c) (equal? (car c) (car first))) (cdr maximal))
+        (cdr first)]
+       [else 'ambiguous])]))
+
+;; ---------------------------------------------------------------------------
+;; identifier equality
+
+(define (identifier-hname id phase space initial-lookup)
+  (define b (resolve id phase space initial-lookup))
+  (cond
+    [(eq? b 'ambiguous) 'ambiguous]
+    [(binding? b) (binding-hname b)]
+    [else #f]))
+
+(define (resolve-value-hname id)
+  (identifier-hname id 0 'value (lambda (_p _s _n) #f)))
+
+(define (free-identifier=? a b [phase 0] [space 'value] [initial-lookup #f])
+  (unless (identifier? a) (raise-argument-error 'free-identifier=? "identifier?" a))
+  (unless (identifier? b) (raise-argument-error 'free-identifier=? "identifier?" b))
+  (define (lookup id sp)
+    (define r (resolve id phase sp initial-lookup))
+    (when (eq? r 'ambiguous)
+      (error 'free-identifier=? "ambiguous identifier at phase ~a space ~a" phase sp))
+    r)
+  (cond
+    [(eq? space 'all)
+     (define spaces '(value type macro))
+     (define abs (map (lambda (sp) (lookup a sp)) spaces))
+     (define bbs (map (lambda (sp) (lookup b sp)) spaces))
+     (define any-a? (ormap binding? abs))
+     (define any-b? (ormap binding? bbs))
+     (cond
+       [(and (not any-a?) (not any-b?)) (eq? (stx-e a) (stx-e b))]
+       [(or (not any-a?) (not any-b?)) #f]
+       [else
+        (for/and ([ba (in-list abs)] [bb (in-list bbs)])
+          (or (and (not (binding? ba)) (not (binding? bb)))
+              (and (binding? ba) (binding? bb)
+                   (binding-identity=? ba bb))))])]
+    [(memq space '(value type macro))
+     (define ba (lookup a space))
+     (define bb (lookup b space))
+     (cond
+       [(and (binding? ba) (binding? bb)) (binding-identity=? ba bb)]
+       [(and (not ba) (not bb)) (eq? (stx-e a) (stx-e b))]
+       [else #f])]
+    [else
+     (raise-argument-error 'free-identifier=? "(or/c 'value 'type 'macro 'all)" space)]))
+
+(define (bound-identifier=? a b [phase 0])
+  (and (identifier? a)
+       (identifier? b)
+       (eq? (stx-e a) (stx-e b))
+       (scope-set=? (stx-scopes a) (stx-scopes b))))
+
+;; ---------------------------------------------------------------------------
+;; datum->syntax
+
+(define (datum->syntax ctx d)
+  (define sc (if (stx? ctx) (stx-scopes ctx) empty-scope-set))
+  (define loc (and (stx? ctx) (stx-srcloc ctx)))
+  (define props (if (stx? ctx) (stx-props ctx) (hash)))
+  (let rebuild ([d d])
+    (cond
+      [(stx? d) d]
+      [(pair? d) (stx (cons (rebuild (car d)) (rebuild (cdr d))) sc loc props)]
+      [(vector? d) (stx (for/vector ([x (in-vector d)]) (rebuild x)) sc loc props)]
+      [else (stx d sc loc props)])))
