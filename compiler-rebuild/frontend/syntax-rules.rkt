@@ -72,7 +72,7 @@
      (match-pattern pats forms lits lit-syms cmp)]))
 
 (define (match-repeated p forms lits lit-syms cmp)
-  (define vars (pattern-vars-syms p lits))
+  (define vars (pattern-vars-syms p lits (current-ellipsis)))
   (let loop ([fs forms]
              [acc (for/hash ([v (in-list vars)]) (values v '()))])
     (if (null? fs)

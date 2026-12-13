@@ -41,6 +41,10 @@ Implemented:
   - phase-1 prelude: `define`, `let`, `let*`, `cond`, `case`, `when`,
     `unless`, `and`, `or`, `not`, `begin0`
   - `quasiquote` / `unquote` / `unquote-splicing`
+  - phase-1 internal value definitions with letrec semantics; definitions are
+    rejected in expression positions
+  - local macros (`let-syntax`, body-level `define-syntax`) are intentionally
+    not supported; macros are module-level
 - module model:
   - parsed require/provide specs
   - typed namespace (`value` / `type` / `macro` / `label`)

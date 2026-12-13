@@ -160,7 +160,16 @@
     (cond
       [(null? xs) (make-stx #f loc)]
       [(null? (cdr xs)) (car xs)]
-      [else (form (introduced 'if loc) (list (car xs) (car xs) (loop (cdr xs))) loc)])))
+      [else
+       (define t (fresh-id 'or-tmp loc))
+       (form (introduced 'let loc)
+             (list (make-syntax-list
+                    (list (make-syntax-list (list t (car xs)) loc empty-scope-set))
+                    loc empty-scope-set)
+                   (form (introduced 'if loc)
+                         (list t t (loop (cdr xs)))
+                         loc))
+             loc)])))
 
 (define (make-stx d loc) (stx d empty-scope-set loc (hash)))
 

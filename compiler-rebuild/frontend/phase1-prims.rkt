@@ -112,7 +112,9 @@
                (make-ectx (ectx-env base)
                           #:phase (ectx-phase base)
                           #:context context
-                          #:phase1-env (ectx-phase1-env base))]))
+                          #:phase1-env (ectx-phase1-env base)
+                          #:intro (ectx-intro base)
+                          #:only-immediate? (ectx-only-immediate? base))]))
           (expand id ctx)))
   (add! 'raise-syntax-error
         (lambda (who msg form) (raise-syntax-error who msg form)))

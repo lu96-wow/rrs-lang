@@ -5,6 +5,9 @@
          "../common/api.rkt"
          "../frontend/api.rkt")
 
+;; Make any rackunit failure abort the test process.
+(current-check-handler (lambda (ci) (raise ci)))
+
 ;; ---------------------------------------------------------------------------
 ;; reader
 
@@ -18,10 +21,10 @@
 ;; ---------------------------------------------------------------------------
 ;; scope sets and resolution
 
-(define module-scope (new-scope 'module))
+(define test-module-scope (new-scope 'module))
 (define outer (new-scope 'local))
 (define inner (new-scope 'local))
-(define base (scope-set-add empty-scope-set module-scope))
+(define base (scope-set-add empty-scope-set test-module-scope))
 (define outer-ss (scope-set-add base outer))
 (define inner-ss (scope-set-add outer-ss inner))
 
@@ -427,5 +430,138 @@
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe19 'm)))
               '((define-var (s64 a) (a (quasiquote (b (unquote 3)))))))
+
+;; With a language prelude, the module scope is still the binding attach point.
+(define pe20
+  (expand-program
+   (read-syntax-string
+    "(module m rt
+       (define-var (s64 a) (prelude-form 1))
+       (provide a))")
+   #:language-preludes (hash 'rt (hash 'prelude-form (lambda (stx) (datum->syntax stx 1))))))
+(check-eq? (scope-kind (scope-set-max (module-scope (program-module pe20 'm)))) 'module)
+(check-equal? (map stx->datum (module-syntax (program-module pe20 'm)))
+              '((define-var (s64 a) 1)))
+
+;; Self-require is rejected even for value-only imports.
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module a rt (require (only-in a (value x))) (provide x))")))
+
+;; Custom ellipsis inside nested patterns.
+(define pe21
+  (expand-src
+   "(module m rt
+      (define-syntax m
+        (syntax-rules ::: ()
+          ((_ (x :::) :::) (list (list x :::) :::))))
+      (define-var (s64 a) (m (1 2) (3)))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe21 'm)))
+              '((define-var (s64 a) (list (list 1 2) (list 3)))))
+
+;; Cross-kind dependency cycle is legal.
+(define pe22
+  (expand-src
+   "(module a rt
+      (require (only-in b (macro m)))
+      (define-var (s64 x) (m 1))
+      (provide x))
+    (module b rt
+      (require (only-in a (value x)))
+      (define-syntax m (syntax-rules () ((_ y) (+ y 1))))
+      (provide (macro m) x))"))
+(check-equal? (program-expand-order pe22) '(b a))
+(check-equal? (program-runtime-order pe22) '(a b))
+
+;; `or` evaluates its test expression once.
+(define pe23
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define b (box 0))
+        (define n (or (begin (set-box! b (+ (unbox b) 1)) #t) #f))
+        (define c (unbox b)))
+      (define-syntax getn (lambda (stx) (datum->syntax stx n)))
+      (define-syntax getc (lambda (stx) (datum->syntax stx c)))
+      (define-var (s64 a) (getn))
+      (define-var (s64 b) (getc))
+      (provide a b))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe23 'm)))
+              '((define-var (s64 a) #t) (define-var (s64 b) 1)))
+
+;; Phase-1 internal definitions use letrec semantics.
+(define pe24
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define f (lambda ()
+                    (define x (lambda () y))
+                    (define y 1)
+                    (+ (x) 2)))
+        (define n (f)))
+      (define-syntax get (lambda (stx) (datum->syntax stx n)))
+      (define-var (s64 a) (get))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe24 'm)))
+              '((define-var (s64 a) 3)))
+
+;; A definition in an expression position is rejected.
+(check-exn syntax-exn?
+           (lambda ()
+             (expand-src
+              "(module m rt
+                 (begin-for-syntax
+                   (define n (if #t (define x 1) 2)))
+                 (provide n))")))
+
+;; Local macros are intentionally rejected.
+(check-exn syntax-exn?
+           (lambda ()
+             (expand-src
+              "(module m rt
+                 (define-var (s64 a)
+                   ((lambda ()
+                      (define-syntax local (syntax-rules () ((_ ) 1)))
+                      (local))))
+                 (provide a))")))
+
+;; Self-recursive macros.
+(define pe25
+  (expand-src
+   "(module m rt
+      (define-syntax my-or
+        (syntax-rules ()
+          ((_ ) #f)
+          ((_ e) e)
+          ((_ e rest ...) (if e e (my-or rest ...)))))
+      (define-var (s64 a) (my-or 1 2 3))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe25 'm)))
+              '((define-var (s64 a) (if 1 1 (if 2 2 3)))))
+
+;; Mutually recursive macros, including a value binding with the same
+;; spelling as a macro.  Non-operator macro names are not expanded.
+(define pe26
+  (expand-src
+   "(module m rt
+      (define-syntax a (syntax-rules () ((_ x) (b x))))
+      (define-syntax b (syntax-rules () ((_ x) (+ x 1))))
+      (define-var (s64 a) (a 1))
+      (provide a))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe26 'm)))
+              '((define-var (s64 a) (+ 1 1))))
+
+(define pe27
+  (expand-src
+   "(module m rt
+      (define-syntax m (syntax-rules () ((_ x) (+ x 1))))
+      (define-var (s64 m) 5)
+      (define-var (s64 z) (m m))
+      (provide z))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe27 'm)))
+              '((define-var (s64 m) 5)
+                (define-var (s64 z) (+ m 1))))
 
 (printf "frontend-test: ok\n")

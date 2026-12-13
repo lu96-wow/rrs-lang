@@ -110,7 +110,10 @@
          (qq-expand tail level loc 'value)
          (quote-form (datum->syntax #f '()) loc))]
     [(and (null? (cdr parts)) (not tail))
-     (part-expr (car parts))]
+     (define p (car parts))
+     (if (eq? (car p) 'splice)
+         (append-form (list (cadr p) (quote-form (datum->syntax #f '()) loc)) loc)
+         (part-expr p))]
     [else
      (define args
        (append (map part-expr parts)

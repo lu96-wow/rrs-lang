@@ -74,6 +74,8 @@
       (for ([dep (in-list paths)])
         (unless (hash-has-key? module-forms dep)
           (error 'modules "module ~a requires unknown module ~a" importer dep))
+        (when (equal? dep importer)
+          (error 'modules "module ~a requires itself" importer))
         (define dep-mod
           (if (memq 'macro spaces)
               (expand-one! dep)

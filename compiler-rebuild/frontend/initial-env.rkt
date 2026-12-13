@@ -37,6 +37,7 @@
     #%app #%datum #%top
     quote quote-syntax
     if begin lambda set!
+    #%letrec-values
     syntax-rules))
 
 (define phase0-primitive-names '())

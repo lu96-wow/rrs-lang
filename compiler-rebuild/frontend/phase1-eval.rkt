@@ -13,6 +13,8 @@
          "phase1-env.rkt"
          "syntax-rules.rkt")
 
+(define uninitialized (gensym 'uninitialized))
+
 (define (eval-for-syntax stx ctx frame prims)
   (eval-expression stx ctx frame prims))
 
@@ -41,6 +43,7 @@
        [(lambda) (eval-lambda s ctx frame prims)]
        [(set!) (eval-assignment s ctx frame prims)]
        [(#%define-values) (eval-define-values s ctx frame prims)]
+       [(#%letrec-values) (eval-letrec-values s ctx frame prims)]
        [(syntax-rules) (make-syntax-rules-transformer s)]
        [else (error 'phase1 "cannot evaluate core form at phase 1: ~a" tag)])]
     [else (error 'phase1 "cannot evaluate datum at phase 1: ~a" (stx->datum s))]))
@@ -64,7 +67,11 @@
      (define cell (eval-frame-lookup-box frame key))
      (unless cell
        (error 'phase1 "uninitialized phase-1 variable: ~a" (stx->datum s)))
-     (unbox cell)]
+     (define v (unbox cell))
+     (when (eq? v uninitialized)
+       (error 'phase1 "phase-1 variable used before initialization: ~a"
+              (stx->datum s)))
+     v]
     [(eq? (binding-kind b) 'primitive)
      (define id (binding-payload b))
      (or (hash-ref prims id #f)
@@ -152,6 +159,40 @@
      (unless cell (error 'phase1 "uninitialized phase-1 variable: ~a" (stx->datum id)))
      (set-box! cell v)
      (void)]))
+
+(define (eval-letrec-values s ctx frame prims)
+  (define els (stx->list s))
+  (unless (and els (>= (length els) 2))
+    (raise-syntax-error '#%letrec-values "malformed #%letrec-values" s))
+  (define clause-list (stx->list (cadr els)))
+  (unless clause-list
+    (raise-syntax-error '#%letrec-values "malformed clause list" s))
+  (define clauses
+    (for/list ([cl (in-list clause-list)])
+      (define ce (stx->list cl))
+      (unless (and ce (= (length ce) 2))
+        (raise-syntax-error '#%letrec-values "expected ((id) rhs)" cl))
+      (define ids (stx->list (car ce)))
+      (unless (and ids (= (length ids) 1) (identifier? (car ids)))
+        (raise-syntax-error '#%letrec-values "expected one identifier" cl))
+      (list (car ids) (cadr ce))))
+  (define f (make-eval-frame frame))
+  (define keys
+    (for/list ([cl (in-list clauses)])
+      (define id (car cl))
+      (define b (resolve id (ectx-phase ctx) 'value
+                         (initial-lookup (ectx-env ctx))))
+      (unless (and (binding? b) (eq? (binding-kind b) 'variable))
+        (error 'phase1 "letrec identifier has no variable binding: ~a"
+               (stx->datum id)))
+      (define key (binding-payload b))
+      (eval-frame-define! f key uninitialized)
+      key))
+  (for ([cl (in-list clauses)] [key (in-list keys)])
+    (define rhs (cadr cl))
+    (define v (eval-expression rhs ctx f prims))
+    (set-box! (eval-frame-lookup-box f key) v))
+  (eval-body (cddr els) f ctx prims))
 
 (define (eval-define-values s ctx frame prims)
   (define els (stx->list s))
