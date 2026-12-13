@@ -13,6 +13,7 @@
          "../core/api.rkt"
          "../layout/api.rkt"
          "../backend/api.rkt"
+         "boot-labels.rkt"
          "mir.rkt"
          "emit.rkt")
 
@@ -37,7 +38,7 @@
     [_ (errorf "section has no code block for head ~a" head)]))
 
 (define (make-boot-data params rt-entry-code)
-  (define head '(d boot data))
+  (define head boot-data-section-head)
   (define arena-size (image-params-arena-size params))
   (define heap-size (image-params-heap-size params))
   (define entry-layout (mir-code-layout rt-entry-code))
@@ -47,7 +48,7 @@
   (define items
     (list
      (cons 'label head)
-     (cons 'label '(d arena)) (list 'align 16)
+     (cons 'label boot-arena-label) (list 'align 16)
      (list 'value 8 0) (list 'value 8 0)
      (list 'value 8 arena-size) (list 'value 8 frame-size)
      (list 'value 8 1) (list 'value 8 0)
@@ -56,12 +57,12 @@
      (list 'value 8 (append (mir-code-label rt-entry-code) '(layout)))
      (list 'value 8 0)
      (list 'fill (- arena-size 64 frame-size) 0)
-     (cons 'label '(d arena-end))
-     (cons 'label '(d heap)) (list 'align 16)
+     (cons 'label boot-arena-end-label)
+     (cons 'label boot-heap-label) (list 'align 16)
      (list 'fill heap-size 0)
-     (cons 'label '(d heap-end))
+     (cons 'label boot-heap-end-label)
      (list 'align 1)))
-  (make-data-b-section (list '(d boot) 'data) head items))
+  (make-data-b-section (list boot-data-module-path 'data) head items))
 
 (define (code-desc-items c desc-of)
   (define d (hash-ref desc-of (mir-code-sym c)))
@@ -222,4 +223,4 @@
             (for/list ([p (in-list extra-modules)]
                        #:unless (member (path-list p) module-order))
               (path-list p))))
-  (values sections (cons '(d boot) full-order)))
+  (values sections (cons boot-data-module-path full-order)))

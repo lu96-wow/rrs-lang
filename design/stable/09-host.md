@@ -47,14 +47,16 @@
 ```scheme
 (module rt.boot asm
   (label start)
-  (la   s7  (d arena))
+  (la   s7  (layout-label arena))
   (addi s11 s7 64)
-  (la   s8  (d arena-end))
-  (la   s10 (d heap))
-  (la   s9  (d heap-end))
+  (la   s8  (layout-label arena-end))
+  (la   s10 (layout-label heap))
+  (la   s9  (layout-label heap-end))
   (j rt-entry))
 ```
 
+- `(layout-label <name>)` 是 asm 对编译器生成的 boot data 标签的引用；内部
+  label chain（`d.*`）只在编译器里定义，不出现在 asm 源码中。
 - `s7 = seg = d arena`
 - `s11 = sfp = d arena + 64`（首帧）
 - `s8 = slim = d arena-end`
@@ -68,7 +70,8 @@
 
 ## 3. 静态 boot 数据
 
-boot data 是 `(d boot)` 的 `data` section，由后端生成：
+boot data 是 `(d boot)` 的 `data` section，由后端生成（`d.*` 是编译器内部
+标签；asm 源码只通过 `(layout-label <name>)` 引用，不直接写 `d`）：
 
 ```text
 (d arena)

@@ -93,7 +93,7 @@
     (check-operand! x where))
 
   (define (value! x where)
-    (unless (or (m-vreg? x) (m-preg? x) (m-imm? x))
+    (unless (or (m-vreg? x) (m-preg? x) (m-imm? x) (m-code-size? x))
       (errorf "~a: expected value operand, got ~a" where x))
     (check-operand! x where))
 

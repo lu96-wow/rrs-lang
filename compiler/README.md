@@ -9,7 +9,7 @@ text -> frontend (reader / expander / modules) -> program-expansion
      -> lang/rt (declare / binders / parse / typecheck / optimize / flow)
      -> lang/rt/lower -> core (BIR / frame)
      -> asm-region/prepare
-     -> mir/select -> barrier -> ABI -> MIR liveness/regalloc/spill -> finalize
+     -> mir/select -> opt/fold -> barrier -> ABI -> MIR liveness/regalloc/spill -> finalize
      -> mir/emit -> mir/sections
      -> backend (measure / link / image / source map)
      -> flat image
@@ -27,6 +27,7 @@ text -> frontend (reader / expander / modules) -> program-expansion
 | `typecheck/` | 与语言无关的 unify/join/ivar/literal 引擎 |
 | `core/` | BIR、frame/slot、BIR CFG、verify |
 | `regalloc/` | 通用 alloc-node、干涉图、图着色 |
+| `opt/` | MIR 级优化：常量折叠、立即数落地、死 def（`design/notes/optimize.md`） |
 | `mir/` | BIR 之后的 MIR：select、liveness、barrier、spill、allocate、ABI、emit、sections（默认 backend） |
 | `backend/` | section/measure、emit、image、source-map、effects |
 | `lang/rt/` | rt consumer：declare/binders/parse/typecheck/optimize/flow/lower |

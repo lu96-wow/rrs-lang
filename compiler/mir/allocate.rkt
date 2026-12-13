@@ -76,7 +76,7 @@
 ;; 每个 vreg 一个 alloc-node；顺序按 key 定序，保证图与着色确定（S10/E2）。
 (define (make-alloc-nodes c ranges costs)
   (define vars
-    (sort (remove-duplicates (append (hash-keys ranges) (collect-mir-vregs c)))
+    (sort (dedupe-eq (append (hash-keys ranges) (collect-mir-vregs c)))
           string<? #:key mir-vreg-key))
   (define nodes
     (for/list ([v (in-list vars)])
@@ -110,15 +110,26 @@
     (for ([v (in-list d)]) (when (mir-vreg? v) (hash-set! defs-seen v #t))))
   ;; 入口处已经活着、但函数内没有 def 的 vreg 就是参数：它的“定义”在 entry
   ;; 之前（prologue 的 load 是 finalize 之后才补的），不算 orphan。
-  (define entry-live (hash-ref (mir-liveness-info-live-in lv) (mir-code-entry c) (make-hasheq)))
-  (define (orphan? v) (and (not (hash-has-key? defs-seen v)) (not (hash-has-key? entry-live v))))
+  (define (orphan? v) (and (not (hash-has-key? defs-seen v)) (not (memq v entry-live))))
   ;; 只做去重：边的集合与插入顺序无关，图的确定性由 `nodes` 的顺序保证，
   ;; 不必为每个位置排序（大函数上那是 5M 次字符串比较）。
   (define (nodes-of vs)
-    (remove-duplicates
+    (dedupe-eq
      (for/list ([v (in-list vs)] #:when (and (mir-vreg? v) (hash-has-key? have v)))
        (hash-ref have v))))
-  (for/list ([p (in-vector positions)])
+  ;; 参数（= 入口处活着、函数内没有 def 的 vreg）必须互相干涉：它们同时活着。
+  ;; 只看“def × live”的话它们永远不产生边，会被涂成同一个寄存器。
+  (define entry-live
+    (for/list ([v (in-hash-keys (hash-ref (mir-liveness-info-live-in lv) (mir-code-entry c)
+                                          (make-hasheq)))]
+               #:when (mir-vreg? v))
+      v))
+  (define entry-event
+    (if (null? entry-live) '()
+        (list (live-event (nodes-of entry-live) (nodes-of entry-live)))))
+  (append
+   entry-event
+   (for/list ([p (in-vector positions)])
     (define idx (mir-position-idx p))
     (define-values (_u d) (mir-instr-use-def (mir-position-instr p)))
     (define defs
@@ -126,7 +137,7 @@
               (for/list ([v (in-hash-keys (vector-ref live-before idx))]
                          #:when (and (mir-vreg? v) (orphan? v)))
                 v)))
-    (live-event (nodes-of defs) (nodes-of (hash-keys (vector-ref live-after idx))))))
+    (live-event (nodes-of defs) (nodes-of (hash-keys (vector-ref live-after idx)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; 3. 分配
@@ -184,6 +195,28 @@
            '()))))
   (append value-init param-loads))
 
+;; 帧压缩：只留下 final MIR 真正引用的槽 + 参数槽，其余槽从 layout 删除。
+;; 实测（runtime-base main）：51 个槽里只有 3 个还被引用。
+;; 参数槽必须在 keep 里且保持偏移（caller 用立即数偏移写它们）。
+(define (referenced-slots c)
+  (define h (make-hasheq))
+  (define (walk x)
+    (cond
+      [(m-frame? x) (hash-set! h (m-frame-slot x) #t)]
+      [(pair? x) (for-each walk x)]
+      [(vector? x) (for-each walk (vector->list x))]
+      [(hash? x) (for-each walk (hash-values x))]
+      [(m-code-size? x) (void)]
+      [else (void)]))
+  (for ([i (in-list (mir-code-instrs c))]) (walk (mir-instr-args i)))
+  (hash-keys h))
+
+(define (compact-frame c)
+  (define params (for/list ([p (in-list (mir-code-params c))]) (mir-param-slot p)))
+  (define keep (referenced-slots c))
+  (struct-copy mir-code c
+               [layout (frame-layout-repack (mir-code-layout c) keep params)]))
+
 (define (add-prologue c prologue)
   (cond
     [(null? prologue) c]
@@ -222,9 +255,9 @@
   ;; colors 以 alloc-node 为键；materialize 需要 vreg -> preg。
   (define assignment
     (for/hasheq ([(n p) (in-hash colors)]) (values (node-var n) p)))
-  (define-values (c1 loc) (materialize-mir c lv assignment spilled))
+  (define-values (c1 loc) (materialize-mir c lv assignment spilled #:ranges ranges))
   (define prologue (prologue-instrs c (mir-code-layout c1) loc))
-  (define final (add-prologue c1 prologue))
+  (define final (compact-frame (add-prologue c1 prologue)))
   (values final loc
           (hash 'nodes (length nodes)
                 'coloured (hash-count colors)

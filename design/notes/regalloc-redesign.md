@@ -152,6 +152,72 @@ scratch         = mir-allocatable-registers 里第一个不在 busy 的
 | RA5 | 插入的 scratch 在该指令处不活跃、且不与指令已有 preg 重合 |
 | RA6 | value vreg 的 backup 恒为 BIR 帧槽，因此 spill 不新增帧槽 |
 | RA7 | 确定性：节点顺序、spill 选择、scratch 选择、fresh 槽分配全序化 |
+| RA8 | 帧压缩后 `frame-size` 覆盖所有被引用的槽；param 槽偏移不变（caller 用立即数偏移写参） |
+| RA9 | 帧压缩只改 `slot-off` 与 layout 数字字段，不改指令里的槽身份 ⇒ `m-frame` 引用自动跟随 |
+| RA10 | 指令里的“某 code 的帧大小”是符号 `m-code-size`，emit 时按最终 layout 解析（RA 之后帧会变小） |
+| RA11 | two fresh ids 共享槽 ⇔ owner 区间不相交 |
+| RA12 | 段内寄存器的 preg 在该段每个位置都不忙；段不跨 call/barrier；段外不假设寄存器内容 |
+| RA13 | 参数（入口处活着、函数内无 def 的 vreg）必须两两干涉：入口事件把它们连成团 |
+
+## 5.1 帧布局（S5）
+
+分配之后大部分 BIR 槽都不再被引用（实测 `runtime-base main`：51 个槽只剩 3 个），
+所以 `allocate` 的最后一步是 **帧压缩**：
+
+```text
+materialize（spill 物化 + fresh 槽，fresh 槽按 owner 区间复用）
+  -> prologue（value 区初始化 + 参数装回）
+  -> compact-frame（保留“被引用的槽 ∪ param 槽”，其余从 layout 删除并重排）
+```
+
+- `param` 槽 pin 在原偏移：`abi.rkt` 用 `(imm target-off)` 写实参，偏移在 ABI
+  展开时就固化了；
+- 其余槽只改 `slot-off`，槽对象身份不变，所以 `m-frame` 引用自动跟随；
+- 因为压缩发生在 ABI 展开之后，指令里的“帧大小”必须是符号：`(m-code-size code-sym)`，
+  由 emit 按最终 layout 解析（否则 caller 仍按旧大小推进 `sfp`，栈一点不省）；
+- `tailcall` 的 `target-size <= size` 判定继续用展开时的旧值：压小之后该判定只会
+  更保守（放弃可原地重建的机会），不影响正确性。
+
+## 5.2 spill-everywhere（S5c）
+
+被 spill 的 vreg 不再只在每次 use/def 访存。`materialize` 会为它切段：
+
+```text
+对 v 的访问位置按升序扫：
+  若当前段寄存器在“到下一个访问为止”的每个位置都空闲、且中间没有 call/barrier
+    -> 延长当前段
+  否则 flush（访问数 >= 2 才保留），在当前位置重新找空闲寄存器开新段
+段首是读 -> load 一次；段内直接用寄存器；段尾若段内写过且后面还会读 -> store 一次
+保存/恢复点（save/restore）：段覆盖时分别变成 store/load，否则沿用逐次物化
+```
+
+- 常量不参与（`li` 唯一 def ⇒ remat 更便宜）；
+- 段只能占用 `allocation-registers`；逐次物化的 scratch 走 `spill-scratch` +
+  该位置空闲的分配寄存器，并且会被段保留的寄存器挡住（`reserved`）；
+- 压力下降的地方会自动开新段，压力高的地方退回逐次 load/store——所以它在
+  “同一个值在热块里用很多次”的典型场景下把 visit 次数从 N 次访存降到 2 次。
+
+## 5.3 规模（S5d）
+
+原计划是“干涉图数组化（CSR）”，实测后**没有做**，因为真正的热点不是图：
+
+| 阶段（N=400 同时活跃值） | 改造前 | 改造后 |
+|---|---|---|
+| `mir-liveness` | 1.2 s | **0.07 s** |
+| `mir-live-ranges` | 1.2 s | **0.22 s** |
+| 其余（事件/图/着色/物化） | 5.8 s | 1.1 s |
+| 合计 | **600 s**（旧 spill 循环）/ 8.2 s | **1.0 s** |
+
+两处改动：
+
+1. **身份哈希**：vreg / alloc-node 是“一个对象一个身份”，图、活集、颜色、访问表
+   全部改成 `eq?` 哈希；去重用 `dedupe-eq` 而不是 `remove-duplicates`（后者对透明
+   struct 要遍历全部字段）。
+2. **去掉冗余活集拷贝**：`before = (after − defs) ∪ uses` 改成“拷贝一次再原地改”；
+   ranges 直接遍历 before/after，不再先构造 live-at 集合。
+
+剩下的 Θ(位置 × 活值) 是“逐指令活集”本身的成本；若将来函数规模继续变大，正确的
+下一步是把活集换成 bitset（每个 vreg 一位），而不是把图换成 CSR。
 
 ## 6. 迁移阶段
 
@@ -161,7 +227,10 @@ scratch         = mir-allocatable-registers 里第一个不在 busy 的
 | S2 | 单图 explain/select + 循环深度/跨 call 权重；删掉 spill 循环 | ✔ |
 | S3 | `materialize`（分配后物化、scratch 按 live 集合选、常量 remat） | ✔ |
 | S4 | move hint 偏色（`mov` 对优先同色）、`i-const` 折叠成 `m-imm` | 待做 |
-| S5 | 逐块区间复用帧槽、live-range splitting（只在需要时） | 待做 |
+| S5a | fresh 槽按 owner 区间复用（区间图 first-fit） | ✔ |
+| S5b | RA 之后压缩帧（丢弃未被引用的槽）+ 帧大小符号化（`m-code-size`） | ✔ |
+| S5c | 逐段常驻（spill-everywhere / splitting） | ✔ |
+| S5d | 规模：身份哈希 + 去掉冗余活集拷贝（原计划的 CSR 被实测取代，见 §5.2） | ✔ |
 
 验收：`compiler/tests/mir-test.rkt`、新增 `mir-regalloc-test.rkt`、
 `racket compiler/tests/run.rkt -j 4` 全绿；`examples/rt/*` 镜像不变或更好。

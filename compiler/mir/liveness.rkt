@@ -10,6 +10,7 @@
          mir-instr-use-def
          mir-instr-clobbers
          mir-successors
+         mir-vreg-constants
          mir-liveness
          mir-block-depths
          mir-live-ranges
@@ -133,6 +134,22 @@
      (list-ref (mir-instr-args instr) 4)]
     [else '()]))
 
+;; vreg -> 立即数：函数内唯一 def 是 `li v, imm` 的 vreg。
+;; 立即数落地（opt）与常量 remat（materialize）都要求 def 唯一。
+(define (mir-vreg-constants c)
+  (define defs (make-hash))
+  (define vals (make-hash))
+  (for ([i (in-list (mir-code-instrs c))])
+    (define-values (_u d) (mir-instr-use-def i))
+    (for ([x (in-list d)]) (when (mir-vreg? x) (hash-update! defs x add1 0)))
+    (match (mir-instr-args i)
+      [(list dst (m-imm n))
+       (when (and (eq? (mir-instr-op i) 'li) (m-vreg? dst))
+         (hash-set! vals (m-vreg-v dst) n))]
+      [_ (void)]))
+  (for/hash ([(v n) (in-hash defs)] #:when (and (= n 1) (hash-has-key? vals v)))
+    (values v (hash-ref vals v))))
+
 (define (mir-block-instrs+term b)
   (append (mir-block-instrs b)
           (if (mir-block-term b) (list (mir-block-term b)) '())))
@@ -227,9 +244,11 @@
                       (errorf "missing position for MIR instr")))
       (vector-set! after pos live)
       (define-values (u d) (mir-instr-use-def i))
-      (define uh (hash-of u))
-      (define dh (hash-of d))
-      (set! live (hash-union uh (hash-minus live dh)))
+      ;; before = (after − defs) ∪ uses。只拷贝一次再原地改，而不是
+      ;; hash-minus + hash-union 各造一个新表（大活集上那是两倍开销）。
+      (set! live (hash-copy live))
+      (for ([x (in-list d)]) (hash-remove! live x))
+      (for ([x (in-list u)]) (hash-set! live x #t))
       (vector-set! before pos live)))
 
   (mir-liveness-info live-in live-out before after positions-vec block-start block-end))
@@ -345,10 +364,18 @@
             (= pos (add1 (cdr (cdr (car rs))))))
        (hash-set! acc v (cons (cons b (cons (car (cdr (car rs))) pos)) (cdr rs)))]
       [else (hash-set! acc v (cons (cons b (cons pos pos)) rs))]))
+  ;; 直接遍历 live-before / live-after / defs，不先构造 live-at 集合：
+  ;; 大活集上那是一次多余的全表拷贝（400 个元素 × 每条指令）。
   (for ([p (in-vector positions)])
     (define idx (mir-position-idx p))
     (define b (mir-position-block p))
-    (for ([v (in-hash-keys (live-at-set lv idx))])
-      (when (mir-vreg? v) (add! v b idx))))
+    (for ([live (in-list (list (vector-ref (mir-liveness-info-live-before lv) idx)
+                               (vector-ref (mir-liveness-info-live-after lv) idx)))])
+      (for ([v (in-hash-keys live)])
+        (when (mir-vreg? v) (add! v b idx))))
+    (define-values (_u d) (mir-instr-use-def (mir-position-instr p)))
+    (for ([v (in-list d)]) (when (mir-vreg? v) (add! v b idx))))
+  ;; 对外只暴露 (start . end)：块信息只在合并“布局相邻 + CFG 边”时用，
+  ;; 位置号是全局扁平的，丢掉块不影响任何消费者。
   (for/hash ([(v rs) (in-hash acc)])
-    (values v (merge-ranges c (reverse rs)))))
+    (values v (for/list ([r (in-list (merge-ranges c (reverse rs)))]) (cdr r)))))

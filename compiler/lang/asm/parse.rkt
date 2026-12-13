@@ -6,9 +6,12 @@
 ;;     (require rt)
 ;;     (provide start)
 ;;     (label start)
-;;     (la s7 arena)
+;;     (la s7 (layout-label arena))
 ;;     (addi s11 s7 64)
 ;;     (j boot))
+;;
+;; `(layout-label <name>)` 引用编译器生成的 boot data 标签；内部 label chain
+;; 由 driver/compile-image 在装配 b-section 时解析。
 ;;
 ;; 第一版只支持扁平流 + 四种指令：
 ;;   (la   rd label)
@@ -63,9 +66,16 @@
         (hash-ref imports name #f)
         (err "asm: unbound label ~a" name)))
 
+  (define (layout-label-form? x)
+    (and (pair? x) (eq? (car x) 'layout-label)))
+
   (define (resolve-lref x)
     (cond
       [(symbol? x) (resolve-label x)]
+      [(layout-label-form? x)
+       (unless (and (list? x) (= 2 (length x)) (symbol? (cadr x)))
+         (err "bad layout-label: ~a" x))
+       x]
       [(label-chain? x) x]
       [else (err "asm: bad label reference ~a" x)]))
 

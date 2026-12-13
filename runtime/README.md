@@ -18,7 +18,7 @@
 | `alloc` | ✔ 对齐 + `ap/lim` 检查的 bump；慢路径当前自旋 |
 | `alloc-zero` | ✔ `runtime/alloc/alloc.rt` |
 | `rt.object` | ✔ 对象头/type code 的 raw 编解码（`runtime/rt/object.rt`） |
-| boot / 段分配 / GC | boot 已由 `runtime/rt/boot.asm` + 静态 `(d arena)`/`(d heap)` 接管；段分配 / GC 见 `T2` |
+| boot / 段分配 / GC | boot 已由 `runtime/rt/boot.asm` + 静态 boot data 接管（asm 通过 `(layout-label arena)` 等引用）；段分配 / GC 见 `T2` |
 | `__init` / 模块级非字面量初值 | ✘ 当前模块初值只允许字面量 |
 | `alloc` 的真正慢路径 / GC | ✘ 当前 OOM 自旋，等 GC 接入 |
 

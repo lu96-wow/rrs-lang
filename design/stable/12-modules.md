@@ -88,11 +88,14 @@ v1 的 `require` 只允许**同 profile**：
 ```scheme
 (module rt.boot asm
   (label start)
-  (la s7 (d arena))
+  (la s7 (layout-label arena))
   (j rt-entry))
 ```
 
 - `label` 定义本地 code label；label chain = module path + label name。
+- `(layout-label <name>)` 引用编译器生成的 boot data 标签；`<name>` 是固定集合
+  （`arena` / `arena-end` / `heap` / `heap-end`）。内部 `d.*` label chain 由编译器
+  单点定义，asm 源码不直接书写。
 - `provide` 导出 label；`require` 可以导入其他 asm 模块的 label，或 rt module 的 code entry。
 - asm 不产生 code-desc、layout、data 或 bss；只产生 `text` section。
 - asm 指令是扁平直线流；控制转移只允许 `j` 等模块级入口，不进入 BIR。

@@ -36,6 +36,7 @@ text ──reader──> syntax ──expand──> syntax ──parse──> co
 | `core` | `common`、`types` |
 | `liveness` | `common`、`core` |
 | `regalloc` | `common`、`types`、`core`、`liveness` |
+| `opt` | `common`、`types`、`core`、`mir`（只做 MIR 级优化；不认识 BIR 语法与 backend） |
 | `backend` | `common`、`types`、`core`、`layout` |
 | `asm-region` | `common`、`types`、`core`、`liveness`、`regalloc` |
 | `lang/rt` | `common`、`frontend`、`types`、`typecheck`、`core` |
@@ -66,6 +67,7 @@ README §3 的"内存轴 / 控制轴"是透镜，不是目录。`M*`/`C*`/`R*`/`
 | `compiler/typecheck/` | `08 §3` | unify/join/ivar/literal 引擎 |
 | `compiler/core/` | `08 §5` | BIR、frame/slot、BIR CFG、verify |
 | `compiler/regalloc/` | `08 §5` | 通用 `alloc-node`、干涉图、图着色 |
+| `compiler/opt/` | `notes/optimize.md` | MIR 级优化：常量折叠、立即数落地、死 def |
 | `compiler/mir/` | `13`、`notes/mir` | select、liveness、barrier、ABI、RA/spill、finalize、emit、sections |
 | `compiler/backend/` | `13` | effects、section/measure、emit、image、source-map |
 | `compiler/lang/rt/` | `07`/`08` | declare/binders/parse/typecheck/optimize/flow/lower |

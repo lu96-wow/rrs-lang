@@ -19,7 +19,8 @@
          layout-free-temp!
          layout-finish!
          layout-slot
-         frame-layout-add-raw-slots)
+         frame-layout-add-raw-slots
+         frame-layout-repack)
 
 (require racket/list
          "../types/api.rkt")
@@ -96,6 +97,71 @@
                 val-base val-n (length params) (map slot-off params) 0 smap all))
 
 (define (layout-slot l k) (hash-ref (frame-layout-slot-map l) k #f))
+
+;; 压缩帧：只保留 keep 里的槽，按 region/align 紧密重排，其余槽从 layout 里删除。
+;;
+;; 约束：
+;;   - param 槽必须保持原偏移（caller 用立即数偏移写它们）。这里要求 param 槽
+;;     恰好构成从 24 开始的紧密 raw 前缀（lower 就是这么放的），否则原样返回；
+;;   - 槽对象身份不变，只改 `slot-off`，所以指令里的 `m-frame` 引用自动跟随；
+;;   - value 区排在 raw 区之后，`val-base`/`val-n` 重新计算。
+;; 调用时机：spill 物化 + prologue 之后、emit/sections 之前——此时“哪些槽还被
+;; 引用”才是最终答案（RA 之后大部分 BIR 槽都不再被引用）。
+(define (frame-layout-repack l keep params)
+  (define keep* (remove-duplicates (append params keep) eq?))
+  (define (raw? s) (eq? (slot-region s) 'raw))
+  (define (dense-prefix? slots)
+    ;; 从 24 开始按 align 递增，检查 offsets 是否正好吻合 builder 的排版。
+    (let loop ([ss (sort slots < #:key slot-off)] [cursor 24])
+      (cond
+        [(null? ss) #t]
+        [else
+         (define s (car ss))
+         (define want (align-up cursor (max 1 (slot-align s))))
+         (and (= (slot-off s) want)
+              (loop (cdr ss) (+ want (slot-size s))))])))
+  (define raw-params (sort (filter raw? params) < #:key slot-off))
+  (define (survives? s) (and (memq s keep*) #t))
+  (cond
+    [(or (not (dense-prefix? raw-params))
+         (not (= (length raw-params) (length params)))
+         (not (andmap survives? params)))
+     l]
+    [else
+     (define pinned-end
+       (for/fold ([end 24]) ([s (in-list raw-params)])
+         (max end (+ (slot-off s) (slot-size s)))))
+     (define rest-raw
+       (sort (for/list ([s (in-list (frame-layout-slots l))]
+                        #:when (and (raw? s) (survives? s)
+                                    (not (memq s raw-params))))
+               s)
+             < #:key slot-off))
+     (define raw-end
+       (for/fold ([cursor pinned-end]) ([s (in-list rest-raw)])
+         (define off (align-up cursor (max 1 (slot-align s))))
+         (set-slot-off! s off)
+         (+ off (slot-size s))))
+     (define val-base (align-up raw-end 8))
+     (define val-slots
+       (sort (for/list ([s (in-list (frame-layout-slots l))]
+                        #:when (and (eq? (slot-region s) 'value) (survives? s)))
+               s)
+             < #:key slot-off))
+     (for ([s (in-list val-slots)] [i (in-naturals)])
+       (set-slot-off! s (+ val-base (* 8 i))))
+     (define raw-size (- raw-end 24))
+     (define slots* (append raw-params rest-raw val-slots))
+     (struct-copy frame-layout l
+                  [size (align-up (+ val-base (* 8 (length val-slots))) frame-align)]
+                  [raw-base 24]
+                  [raw-n (quotient (+ (max 0 raw-size) 7) 8)]
+                  [val-base val-base]
+                  [val-n (length val-slots)]
+                  [param-slots (map slot-off params)]
+                  [slot-map (for/hash ([s (in-list slots*)] #:when (slot-key s))
+                              (values (slot-key s) s))]
+                  [slots slots*])]))
 
 ;; 在 raw 区尾部、value 区之前插入 n 个 8 字节 spill 槽。
 ;; 现有 raw 槽偏移不变；value 槽整体后移，槽对象本身被更新，BIR 引用仍然有效。

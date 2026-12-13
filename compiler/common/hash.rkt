@@ -14,7 +14,18 @@
          hash-union
          hash-minus
          hash-keep-keys
-         set->hash)
+         set->hash
+         dedupe-eq)
+
+;; 按身份（eq?）去重，保持首次出现顺序。
+;; 用于 vreg / alloc-node 这类“一个对象代表一个身份”的列表：`remove-duplicates`
+;; 默认用 equal?，而这些都是透明 struct，哈希要遍历全部字段——大函数上很贵。
+(define (dedupe-eq xs)
+  (define seen (make-hasheq))
+  (reverse
+   (for/fold ([out '()]) ([x (in-list xs)] #:unless (hash-has-key? seen x))
+     (hash-set! seen x #t)
+     (cons x out))))
 
 (define (hash-copy* h)
   (for/fold ([m (make-hash)]) ([(k v) (in-hash h)])

@@ -87,12 +87,15 @@
       (copy-arg! out target-base (slot-off p) (slot-type p) rand src origin)))
 
   ;; 建目标帧：t0 = s11 + caller-size；SFP[0/1/2] 写入。
+  ;; call 的“推进 sfp”用 m-code-size 而不是立即数：RA 之后帧会被压缩，
+  ;; 只有 emit 才知道最终大小（RA10）。
+  (define self-size (m-code-size (mir-code-sym c)))
   (define (frame-setup! out callee ret-id src origin)
     (define nf (new-temp!))
     (define t1 (new-temp!))
     (define out1
       (cons (mir-instr 'binop
-                       (list 'add (m-vreg nf) (reg 's11) (imm size))
+                       (list 'add (m-vreg nf) (reg 's11) self-size)
                        src origin)
             out))
     (define out2

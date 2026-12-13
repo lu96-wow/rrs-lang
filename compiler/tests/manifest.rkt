@@ -54,6 +54,7 @@
    ;; -- backend -------------------------------------------------------------
    (test 'mir                   'backend  "mir-test.rkt")
    (test 'mir-regalloc          'backend  "mir-regalloc-test.rkt")
+   (test 'opt                   'backend  "opt-test.rkt")
    (test 'rt-asm-ext            'backend  "rt-asm-ext-test.rkt")
    (test 'asm-region            'backend  "asm-region-test.rkt")
    (test 'image                 'backend  "image-test.rkt")

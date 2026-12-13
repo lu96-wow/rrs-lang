@@ -1,10 +1,15 @@
 #lang racket/base
 
+;; 是否跑 MIR 优化层（opt/）。默认开；`cli.rkt --no-opt` 关掉它，
+;; 用来对照"优化前后"的行为（golden/调试）。
+(define current-optimize? (make-parameter #t))
+
 ;; Image driver: rt/asm modules + one layout module + bind-rt-entry.
 ;; BIR -> MIR select/barrier/ABI/RA/spill -> MIR sections -> backend.
 
 (provide (struct-out image-result)
-         compile-image)
+         compile-image
+         current-optimize?)
 
 (require racket/list
          racket/match
@@ -18,6 +23,7 @@
          "../layout/api.rkt"
          "../backend/api.rkt"
          "../mir/api.rkt"
+         "../opt/api.rkt"
          "../mir/sections.rkt"
          "analyze-program.rkt")
 
@@ -123,7 +129,8 @@
     (append
      (list (cons 'block (cons (list head) '())))
      (for/list ([b (in-list (asm-module-blocks am))])
-       (cons 'block (cons (list (asm-block-label b)) (asm-block-instrs b))))))
+       (cons 'block (cons (list (asm-block-label b))
+                          (rewrite-layout-labels (asm-block-instrs b)))))))
   (b-section (list path 'text) blocks '()
              (append (list head)
                      (for/list ([b (in-list (asm-module-blocks am))])
@@ -166,7 +173,8 @@
                          #:physical-register? vasm-physical-register?
                          #:normalize-preg normalize-physical-register))
 
-  (define mir0 (select-module bir0 #:asm-prep asm-prep))
+  (define mir-select (select-module bir0 #:asm-prep asm-prep))
+  (define mir0 (if (current-optimize?) (opt-mir-module mir-select) mir-select))
   (define mir1 (expand-mir-abi (insert-barrier-saves-module mir0)))
   (define machine (allocate-mir-module mir1))
   (define-values (sections collect-order)

@@ -75,11 +75,17 @@
 
 (define (label-chain c id) (append (mir-code-label c) (list 'l id)))
 
-;; 把值操作数装进一个寄存器。imm 使用给定 scratch。
+;; 代码符号 -> 该 code 的最终帧大小。由 emit-mir-code 参数化（RA10）。
+(define current-code-size
+  (make-parameter (lambda (sym) (errorf "unknown code size: ~a" sym))))
+
+;; 把值操作数装进一个寄存器。imm / 帧大小使用给定 scratch。
 (define (value->reg x scratch)
   (cond
     [(m-preg? x) (values '() (m-preg-p x))]
     [(m-imm? x) (values (li-or-addi scratch (m-imm-n x)) scratch)]
+    [(m-code-size? x) (values (li-or-addi scratch ((current-code-size) (m-code-size-sym x)))
+                              scratch)]
     [else (errorf "expected value operand, got ~a" x)]))
 
 (define (frame-slot! x where)
@@ -208,6 +214,21 @@
        [else (list (list 'la-pcrel d s))])]
     [else (errorf "bad li source: ~a" src)]))
 
+;; 立即数形式：只列 riscv-compiler 有编码的（addi/andi/ori/xori/slli/srli/srai）。
+;; 没有立即数形式（mul/div/rem）或超出 12 位时退回“li + 寄存器形式”，
+;; 由 riscv-compiler 的 li 展开负责。
+(define (imm-mnemonic op)
+  (case op
+    [(add) 'addi] [(and) 'andi] [(or) 'ori] [(xor) 'xori]
+    [(shl) 'slli] [(shr) 'srli] [(sar) 'srai]
+    [else #f]))
+
+;; 带立即数时实际写进指令的值；#f = 这条指令不能用立即数形式。
+(define (imm-field op n)
+  (case op
+    [(shl shr sar) (and (<= 0 n 63) n)]
+    [else (and (fits12? n) n)]))
+
 (define (emit-binop op dst a b)
   (define d (preg! dst 'binop))
   (define m
@@ -217,9 +238,25 @@
       [(and) 'and] [(or) 'or] [(xor) 'xor]
       [(shl) 'sll] [(shr) 'srl] [(sar) 'sra]
       [else (errorf "unknown binop ~a" op)]))
-  (define-values (ia ra) (value->reg a 'x31))
-  (define-values (ib rb) (value->reg b 'x30))
-  (append ia ib (list (list m d ra rb))))
+  (define mn (imm-mnemonic op))
+  (cond
+    ;; sub 没有立即数形式，但 sub x, k = addi x, -k。
+    [(and (eq? op 'sub) (m-imm? b) (fits12? (- (m-imm-n b))))
+     (emit-binop-with-imm 'addi dst a (- (m-imm-n b)))]
+    [(and mn (m-imm? b) (imm-field op (m-imm-n b)))
+     (emit-binop-with-imm mn dst a (m-imm-n b))]
+    ;; 交换律：add/and/or/xor 的常量在左侧时同样能用立即数形式。
+    [(and mn (memq op '(add and or xor)) (m-imm? a) (imm-field op (m-imm-n a)))
+     (emit-binop-with-imm mn dst b (m-imm-n a))]
+    [else
+     (define-values (ia ra) (value->reg a 'x31))
+     (define-values (ib rb) (value->reg b 'x30))
+     (append ia ib (list (list m d ra rb)))]))
+
+(define (emit-binop-with-imm mn dst x n)
+  (define d (preg! dst 'binop))
+  (define-values (ix rx) (value->reg x 'x31))
+  (append ix (list (list mn d rx n))))
 
 (define (emit-cmp cc dst a b)
   (define d (preg! dst 'cmp))
@@ -384,6 +421,17 @@
 
 (define (emit-mir-code c by-global by-sym desc-of image has-image?
                        #:asm-native [asm-native #f])
+  (define (code-size-of sym)
+    (cond
+      [(and (hash? by-sym) (hash-has-key? by-sym sym))
+       (frame-layout-size (mir-code-layout (hash-ref by-sym sym)))]
+      [(eq? sym (mir-code-sym c)) (frame-layout-size (mir-code-layout c))]
+      [else (errorf "unknown code size for ~a" sym)]))
+  (parameterize ([current-code-size code-size-of])
+    (emit-mir-code* c by-global by-sym desc-of image has-image? #:asm-native asm-native)))
+
+(define (emit-mir-code* c by-global by-sym desc-of image has-image?
+                        #:asm-native [asm-native #f])
   (define asm-fn
     (or asm-native
         (lambda (datum) (errorf "asm instruction needs #:asm-native: ~a" datum))))

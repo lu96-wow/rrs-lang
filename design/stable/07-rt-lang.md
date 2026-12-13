@@ -22,7 +22,7 @@
 
 **R2** 无重定位：地址全部由 link 文件给出，`la` 用 PC-relative ⇒ 镜像 ≤ ±2 GiB。
 
-`rt` 的模块级 `define-var` / `define-fun` 产生 module-symbol struct：变量的 `type` 是 τ 对应的 `type` struct，函数的 `type.kind` 是 `procedure`；跨模块引用必须经 `require`（`12 §5`）。`rt` 的内部运行时符号（如 `d arena`、`d heap`、`rt.underflow`）不属于用户模块命名空间，可用固定符号表示。
+`rt` 的模块级 `define-var` / `define-fun` 产生 module-symbol struct：变量的 `type` 是 τ 对应的 `type` struct，函数的 `type.kind` 是 `procedure`；跨模块引用必须经 `require`（`12 §5`）。`rt` 的内部运行时符号（如 `d arena`、`d heap`、`rt.underflow`）不属于用户模块命名空间，可用固定符号表示。独立 asm module 不直接书写 `d.*` 内部 label chain：引用编译器生成的 boot data 时使用 `(layout-label <name>)`（`09 §2`、`12 §2.3`）。
 
 **为什么要统一 ABI**：若 `rt` 用标准 ABI，则每次跨界调用都要 marshal 参数到 `a0-a7`、管理溢出区、为每个原语生成 stub、高階控制还要丢弃机器栈。统一之后跨界就是普通调用，这些成本全部归零（`rejected`）。
 

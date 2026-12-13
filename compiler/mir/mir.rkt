@@ -26,6 +26,7 @@
          (struct-out m-frame)
          (struct-out m-fresh)
          (struct-out m-imm)
+         (struct-out m-code-size)
          (struct-out m-label)
          (struct-out m-sym)
          (struct-out m-type)
@@ -113,6 +114,9 @@
 ;; save/restore 或 spilled vreg 的 backup 中。
 (struct m-fresh (id) #:transparent)
 (struct m-imm   (n) #:transparent)
+;; 某个 code 的最终帧大小。ABI 展开时还不知道 RA 之后能压掉多少槽，所以
+;; call 的“推进 sfp”用符号操作数，emit 时按最终 layout 解析（RA10）。
+(struct m-code-size (sym) #:transparent)
 (struct m-label (id) #:transparent)
 (struct m-sym   (s) #:transparent)
 (struct m-type  (t) #:transparent)
@@ -129,6 +133,7 @@
       (m-frame? x)
       (m-fresh? x)
       (m-imm? x)
+      (m-code-size? x)
       (m-label? x)
       (m-sym? x)
       (m-type? x)))

@@ -11,8 +11,8 @@ slot-allocation 路径已删除。
 | `select.rkt` | BIR -> MIR；标量/地址/load/store/branch 已是 native 形状，call/tailcall 为 macro |
 | `liveness.rkt` | MIR CFG liveness、live-before/after、逐块 vreg 区间、循环深度 |
 | `barrier.rkt` | call / safepoint 前后的 save/restore |
-| `allocate.rkt` | 代价模型 + 干涉图 + explain/select（单图、spill 即离图） |
-| `materialize.rkt` | 分配之后：spilled 的 use/def -> load/store（scratch 按 live 集合选）、常量 remat、fresh 槽 |
+| `allocate.rkt` | 代价模型 + 干涉图 + explain/select（单图、spill 即离图）；最后做帧压缩 |
+| `materialize.rkt` | 分配之后：逐段常驻（spill-everywhere）+ 逐次 load/store、常量 remat、fresh 槽按 owner 区间复用 |
 | `abi.rkt` | call / tailcall -> 显式 frame setup、参数复制、call-jump |
 | `emit.rkt` | final MIR -> native datum + marks |
 | `sections.rkt` | MIR -> b-section / code-desc / boot data |
