@@ -364,6 +364,30 @@
                    (module-syntax (program-module (expand-import "(prefix-in l: lib)" "l:inc") 'app)))
               '((define-var (s64 x) (+ 1 1))))
 
+;; Module-local macro names are letrec: a macro can be used before its
+;; definition, and a macro transformer may refer to a later macro.
+(define pe16a
+  (expand-src
+   "(module m rt
+      (define-var (s64 x) (a 1))
+      (define-syntax a (syntax-rules () ((_ n) (b n))))
+      (define-syntax b (syntax-rules () ((_ n) (+ n 1))))
+      (provide x))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe16a 'm)))
+              '((define-var (s64 x) (+ 1 1))))
+
+;; All begin-for-syntax forms of a module form one phase-1 letrec body.
+(define pe16b
+  (expand-src
+   "(module m rt
+      (begin-for-syntax (define a (lambda () b)))
+      (begin-for-syntax (define b 2))
+      (define-syntax get (lambda (stx) (datum->syntax stx (a))))
+      (define-var (s64 x) (get))
+      (provide x))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe16b 'm)))
+              '((define-var (s64 x) 2)))
+
 ;; begin-for-syntax is letrec.
 (define pe16
   (expand-src

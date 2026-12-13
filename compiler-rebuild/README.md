@@ -69,8 +69,9 @@ Also present:
   `resolve-provides` (all with `#:spaces '(macro)`; value/type stay deferred
   to language consumers).  A module carries the assembled macro interface
   (`module-iface`) instead of a namespace, and the program carries an explicit
-  `phase1-store` instead of a mutable macro table.  `begin-for-syntax` is
-  per-form letrec (v1).  Language built-in macros are ordinary modules: the
+  `phase1-store` instead of a mutable macro table.  Module-local names are a
+  letrec environment: all `begin-for-syntax` forms are one phase-1 body, and
+  macros may be used before their definitions.  Language built-in macros are ordinary modules: the
   rt reader injects `(require rt-syntax)`, and `rt-syntax` is a host module
   whose transformer procedures are Racket code.
 
@@ -159,9 +160,12 @@ Not yet implemented in this tree:
    program's explicit `phase1-store`, keyed by hname.
 8. Expansion order and runtime order are derived from different edge kinds;
    they are not the same order.
-9. Surface require/provide use bare names.  value/type/macro/label are separate
+9. Module-local names are letrec.  All definitions are installed before body
+   expansion, so macros and variables are position-independent.  Macro
+   transformers are forced lazily, so a macro may use a later macro.
+10. Surface require/provide use bare names.  value/type/macro/label are separate
    internal spaces; users do not write `(macro x)` or `(value x)`.
-10. There is no silent shadowing.  Same-name conflicts are errors; explicit
+11. There is no silent shadowing.  Same-name conflicts are errors; explicit
     `(replace ...)` is the only way to supersede an existing binding, import,
     definition, or export.  `replace` updates both the scope table and the
     printable module data (`effective-defs`).

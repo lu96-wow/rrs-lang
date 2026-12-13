@@ -261,6 +261,24 @@
     (begin0 form-counter (set! form-counter (add1 form-counter))))
   (define current-form-index (make-parameter 0))
 
+  ;; Module-level definitions are collected before body expansion.  This is
+  ;; the letrec environment: all names are visible everywhere in the module,
+  ;; including macro uses before the macro definition.
+  (define prepared-values (make-hash))    ; id-key -> binding-event
+  (define prepared-macros (make-hash))    ; id-key -> (id rhs hname event state-box)
+  (define prepared-macro-order '())       ; prepared macro records, source order
+  (define prepared-phase1 (make-hash))    ; id-key -> binding-event
+  (define prepared-phase1-items '())      ; (id rhs hname), source order
+  (define handled-forms (make-hasheq))      ; original form -> #t (env pass consumed)
+  (define prepare-counter 0)
+  (define (next-prepare-index!)
+    (begin0 prepare-counter (set! prepare-counter (add1 prepare-counter))))
+
+  (define phase1-mectx (struct-copy ectx mectx [phase 1]))
+
+  (define (id-key phase space id)
+    (list phase space (stx-e id) (scope-set-ids (stx-scopes id))))
+
   ;; Allocate identities for one definition form and remember both the
   ;; requests (producer data) and the events (identity data).
   (define (assign-definitions! reqs)
@@ -298,12 +316,33 @@
           (filter (lambda (e) (not (key-pred (binding-event-key e))))
                   import-bindings-rev)))
 
+  (define (remove-prepared-name-space-phase! phase space name)
+    (define (matches? k)
+      (and (= (list-ref k 0) phase)
+           (eq? (list-ref k 1) space)
+           (eq? (list-ref k 2) name)))
+    (for ([k (in-list (hash-keys prepared-values))] #:when (matches? k))
+      (hash-remove! prepared-values k))
+    (for ([k (in-list (hash-keys prepared-macros))] #:when (matches? k))
+      (hash-remove! prepared-macros k))
+    (for ([k (in-list (hash-keys prepared-phase1))] #:when (matches? k))
+      (hash-remove! prepared-phase1 k))
+    (set! prepared-macro-order
+          (filter (lambda (rec)
+                    (not (matches? (id-key 0 'macro (car rec)))))
+                  prepared-macro-order))
+    (set! prepared-phase1-items
+          (filter (lambda (item)
+                    (not (matches? (id-key 1 'value (car item)))))
+                  prepared-phase1-items)))
+
   (define (remove-name-space-phase! phase space name)
     (remove-definition-data!
      (lambda (k)
        (and (= (list-ref k 0) phase)
             (eq? (list-ref k 1) space)
-            (eq? (list-ref k 2) name)))))
+            (eq? (list-ref k 2) name))))
+    (remove-prepared-name-space-phase! phase space name))
 
   (define (form-origin h)
     (if (stx-property h 'origin) 'macro 'source))
@@ -340,7 +379,12 @@
     (when (pair? removed-keys)
       (set! definitions-rev
             (filter (lambda (r) (not (member (def-req-key r) removed-keys)))
-                    definitions-rev)))
+                    definitions-rev))
+      (for ([e (in-list old-defs)]
+            #:when (member (binding-event-key e) removed-keys))
+        (remove-prepared-name-space-phase! (binding-event-phase e)
+                                           (binding-event-space e)
+                                           (binding-event-name e))))
 
     (for ([(name import) (in-hash (require-result-imports result))])
       (match-define (list hname transformer _source-path) import)
@@ -394,16 +438,30 @@
     (define ids (syntax-list-elements (cadr e)))
     (unless (and ids (andmap identifier? ids))
       (raise-syntax-error '#%define-values "expected a list of identifiers" h))
-    ;; letrec: bind all names before expanding the RHS.
+    ;; The module environment pass already allocated and installed source
+    ;; definitions.  Only dynamically generated definitions allocate here.
+    (define prepared
+      (for/list ([id (in-list ids)])
+        (hash-ref prepared-values (id-key 0 'value id) #f)))
     (define events
-      (assign-definitions!
-       (for/list ([id (in-list ids)])
-         (def-req 0 'value id (current-form-index) (form-origin h)))))
-    (for ([id (in-list ids)] [be (in-list events)])
-      (define hn (binding-event-hname be))
-      (add-binding! (stx-scopes id) 'value (stx-e id)
-                    (make-binding 'variable (hname-id hn) hn)
-                    0 replace?))
+      (cond
+        [(andmap values prepared) prepared]
+        [(not (ormap values prepared))
+         ;; letrec: bind all names before expanding the RHS.
+         (define evs
+           (assign-definitions!
+            (for/list ([id (in-list ids)])
+              (def-req 0 'value id (current-form-index) (form-origin h)))))
+         (for ([id (in-list ids)] [be (in-list evs)])
+           (define hn (binding-event-hname be))
+           (add-binding! (stx-scopes id) 'value (stx-e id)
+                         (make-binding 'variable (hname-id hn) hn)
+                         0 replace?))
+         evs]
+        [else
+         (raise-syntax-error '#%define-values
+                             "mixed prepared/dynamic definition"
+                             h)]))
     (define rhs* (expand-generic (caddr e) mectx))
     (set! syntax-rev
           (cons (make-form-syntax '#%define-values (stx-srcloc h) (stx-scopes h)
@@ -421,24 +479,32 @@
     (define ids (syntax-list-elements (cadr e)))
     (unless (and ids (andmap identifier? ids))
       (raise-syntax-error '#%define-syntaxes "expected a list of identifiers" h))
-    (define rhs (caddr e))
-    (define phase1-ctx (struct-copy ectx mectx [phase 1]))
-    (define rhs* (expand-phase1 rhs phase1-ctx))
-    (define proc (evaluate-phase1 rhs* phase1-ctx))
-    (when replace?
-      (for ([id (in-list ids)])
-        (remove-name-space-phase! 0 'macro (stx-e id))))
-    (define events
-      (assign-definitions!
-       (for/list ([id (in-list ids)])
-         (def-req 0 'macro id (current-form-index) (form-origin h)))))
-    (for ([id (in-list ids)] [be (in-list events)])
-      (define hn (binding-event-hname be))
-      (define name (stx-e id))
-      (add-binding! (stx-scopes id) 'macro name
-                    (make-binding 'transformer (cons hn proc) hn)
-                    0 replace?)
-      (set! phase1-store (phase1-store-set phase1-store hn proc))))
+    (define prepared
+      (for/list ([id (in-list ids)])
+        (hash-ref prepared-macros (id-key 0 'macro id) #f)))
+    (cond
+      [(andmap values prepared) (void)]
+      [(ormap values prepared)
+       (raise-syntax-error '#%define-syntaxes
+                           "mixed prepared/dynamic macro definition" h)]
+      [else
+       (define rhs (caddr e))
+       (define rhs* (expand-phase1 rhs phase1-mectx))
+       (define proc (evaluate-phase1 rhs* phase1-mectx))
+       (when replace?
+         (for ([id (in-list ids)])
+           (remove-name-space-phase! 0 'macro (stx-e id))))
+       (define events
+         (assign-definitions!
+          (for/list ([id (in-list ids)])
+            (def-req 0 'macro id (current-form-index) (form-origin h)))))
+       (for ([id (in-list ids)] [be (in-list events)])
+         (define hn (binding-event-hname be))
+         (define name (stx-e id))
+         (add-binding! (stx-scopes id) 'macro name
+                       (make-binding 'transformer (cons hn proc) hn)
+                       0 replace?)
+         (set! phase1-store (phase1-store-set phase1-store hn proc)))]))
 
   (define (expand-begin-for-syntax! h)
     (define els (syntax-list-elements h))
@@ -452,8 +518,9 @@
           (raise-syntax-error 'begin-for-syntax
                               "body must contain only definitions" form))
         hd))
-    ;; letrec: allocate and install all phase-1 bindings before evaluating any
-    ;; RHS.  All begin-for-syntax forms of the module are one phase body.
+    ;; Source begin-for-syntax forms were collected by the environment pass and
+    ;; evaluated as one module-wide phase body.  Dynamic forms still use this
+    ;; local path.
     (define items
       (for/list ([def (in-list defs)])
         (define fe (syntax-list-elements def))
@@ -462,21 +529,30 @@
           (raise-syntax-error 'begin-for-syntax
                               "only single definitions are supported" def))
         (list (car ids) (caddr fe))))
-    (define events
-      (assign-definitions!
-       (for/list ([item (in-list items)])
-         (def-req 1 'value (car item) (current-form-index) (form-origin h)))))
-    (for ([item (in-list items)] [be (in-list events)])
-      (define id (car item))
-      (add-binding! (stx-scopes id) 'value (stx-e id)
-                    (make-binding 'variable (hname-id (binding-event-hname be))
-                                  (binding-event-hname be))
-                    1))
-    (for ([item (in-list items)] [be (in-list events)])
-      (define rhs* (expand-phase1 (cadr item) phase1-ctx))
-      (define v (evaluate-phase1 rhs* phase1-ctx))
-      (eval-frame-define! (ectx-phase1-env phase1-ctx)
-                          (hname-id (binding-event-hname be)) v)))
+    (define prepared
+      (for/list ([item (in-list items)])
+        (hash-ref prepared-phase1 (id-key 1 'value (car item)) #f)))
+    (cond
+      [(andmap values prepared) (void)]
+      [(ormap values prepared)
+       (raise-syntax-error 'begin-for-syntax
+                           "mixed prepared/dynamic phase-1 definition" h)]
+      [else
+       (define events
+         (assign-definitions!
+          (for/list ([item (in-list items)])
+            (def-req 1 'value (car item) (current-form-index) (form-origin h)))))
+       (for ([item (in-list items)] [be (in-list events)])
+         (define id (car item))
+         (add-binding! (stx-scopes id) 'value (stx-e id)
+                       (make-binding 'variable (hname-id (binding-event-hname be))
+                                     (binding-event-hname be))
+                       1))
+       (for ([item (in-list items)] [be (in-list events)])
+         (define rhs* (expand-phase1 (cadr item) phase1-mectx))
+         (define v (evaluate-phase1 rhs* phase1-mectx))
+         (eval-frame-define! (ectx-phase1-env phase1-mectx)
+                             (hname-id (binding-event-hname be)) v))]))
 
   (define (wrap-language-replace h)
     (make-form-syntax 'replace (stx-srcloc h) (stx-scopes h)
@@ -525,11 +601,184 @@
       [else
        (set! syntax-rev (cons (wrap-language-replace inner) syntax-rev))]))
 
+  ;; -------------------------------------------------------------------------
+  ;; module environment pass (letrec bindings)
+
+  (define (raw-head-name f)
+    (define e (syntax-list-elements f))
+    (and e (pair? e) (identifier? (car e)) (stx-e (car e))))
+
+  (define (mark-handled! f) (hash-set! handled-forms f #t))
+
+  (define (env-prepare-values! h replace?)
+    (define e (syntax-list-elements h))
+    (unless (and e (= (length e) 3))
+      (raise-syntax-error '#%define-values
+                          "expected (#%define-values (id ...) rhs)" h))
+    (define ids (syntax-list-elements (cadr e)))
+    (unless (and ids (andmap identifier? ids))
+      (raise-syntax-error '#%define-values "expected a list of identifiers" h))
+    (when replace?
+      (for ([id (in-list ids)])
+        (remove-name-space-phase! 0 'value (stx-e id))))
+    (define events
+      (assign-definitions!
+       (for/list ([id (in-list ids)])
+         (def-req 0 'value id (next-prepare-index!) (form-origin h)))))
+    (for ([id (in-list ids)] [be (in-list events)])
+      (define hn (binding-event-hname be))
+      (hash-set! prepared-values (id-key 0 'value id) be)
+      (add-binding! (stx-scopes id) 'value (stx-e id)
+                    (make-binding 'variable (hname-id hn) hn)
+                    0 replace?)))
+
+  (define (env-prepare-syntaxes! h replace?)
+    (define e (syntax-list-elements h))
+    (unless (and e (= (length e) 3))
+      (raise-syntax-error '#%define-syntaxes
+                          "expected (#%define-syntaxes (id ...) rhs)" h))
+    (define ids (syntax-list-elements (cadr e)))
+    (unless (and ids (andmap identifier? ids))
+      (raise-syntax-error '#%define-syntaxes "expected a list of identifiers" h))
+    (define rhs (caddr e))
+    (when replace?
+      (for ([id (in-list ids)])
+        (remove-name-space-phase! 0 'macro (stx-e id))))
+    (define events
+      (assign-definitions!
+       (for/list ([id (in-list ids)])
+         (def-req 0 'macro id (next-prepare-index!) (form-origin h)))))
+    (for ([id (in-list ids)] [be (in-list events)])
+      (define hn (binding-event-hname be))
+      (define rec (list id rhs hn be (box #f)))
+      (hash-set! prepared-macros (id-key 0 'macro id) rec)
+      (set! prepared-macro-order (append prepared-macro-order (list rec)))
+      (define placeholder
+        (lambda (stx)
+          ((force-prepared-macro! rec) stx)))
+      (add-binding! (stx-scopes id) 'macro (stx-e id)
+                    (make-binding 'transformer (cons hn placeholder) hn)
+                    0 replace?)))
+
+  (define (env-prepare-phase1! h)
+    (define els (syntax-list-elements h))
+    (unless els (raise-syntax-error 'begin-for-syntax "malformed" h))
+    (define defs
+      (for/list ([form (in-list (cdr els))])
+        (define hd (expand-head form phase1-mectx))
+        (define fe (syntax-list-elements hd))
+        (unless (and fe (eq? (stx-e (car fe)) '#%define-values))
+          (raise-syntax-error 'begin-for-syntax
+                              "body must contain only definitions" form))
+        hd))
+    (define items
+      (for/list ([def (in-list defs)])
+        (define fe (syntax-list-elements def))
+        (define ids (syntax-list-elements (cadr fe)))
+        (unless (and ids (= (length ids) 1) (identifier? (car ids)))
+          (raise-syntax-error 'begin-for-syntax
+                              "only single definitions are supported" def))
+        (list (car ids) (caddr fe))))
+    (define events
+      (assign-definitions!
+       (for/list ([item (in-list items)])
+         (def-req 1 'value (car item) (next-prepare-index!) (form-origin h)))))
+    (for ([item (in-list items)] [be (in-list events)])
+      (define id (car item))
+      (define hn (binding-event-hname be))
+      (hash-set! prepared-phase1 (id-key 1 'value id) be)
+      (set! prepared-phase1-items
+            (append prepared-phase1-items (list (list id (cadr item) hn))))
+      (add-binding! (stx-scopes id) 'value (stx-e id)
+                    (make-binding 'variable (hname-id hn) hn)
+                    1)))
+
+  (define (force-prepared-phase1!)
+    (for ([item (in-list prepared-phase1-items)])
+      (define id (car item))
+      (define rhs (cadr item))
+      (define hn (caddr item))
+      (define rhs* (expand-phase1 rhs phase1-mectx))
+      (define v (evaluate-phase1 rhs* phase1-mectx))
+      (eval-frame-define! (ectx-phase1-env phase1-mectx)
+                          (hname-id hn) v)))
+
+  (define (force-prepared-macro! rec)
+    (define id (car rec))
+    (define rhs (cadr rec))
+    (define hn (caddr rec))
+    (define state (list-ref rec 4))
+    (define st (unbox state))
+    (cond
+      [(procedure? st) st]
+      [(eq? st 'evaluating)
+       (raise-syntax-error 'macro
+                           "macro transformer used before its initialization"
+                           id)]
+      [else
+       (set-box! state 'evaluating)
+       (define rhs* (expand-phase1 rhs phase1-mectx))
+       (define proc (evaluate-phase1 rhs* phase1-mectx))
+       (set-box! state proc)
+       (add-binding! (stx-scopes id) 'macro (stx-e id)
+                     (make-binding 'transformer (cons hn proc) hn)
+                     0 #t)
+       (set! phase1-store (phase1-store-set phase1-store hn proc))
+       proc]))
+
+  (define (force-prepared-macros!)
+    (for ([rec (in-list prepared-macro-order)])
+      (force-prepared-macro! rec)))
+
+  (define (env-handle-form! f replace?)
+    (define head (raw-head-name f))
+    (case head
+      [(begin)
+       (define e (syntax-list-elements f))
+       (for ([x (in-list (cdr e))]) (env-handle-form! x replace?))]
+      [(replace)
+       (define e (syntax-list-elements f))
+       (unless (and e (= (length e) 2))
+         (raise-syntax-error 'replace "expected (replace form)" f))
+       (define inner (cadr e))
+       (env-handle-form! inner #t)
+       (when (hash-ref handled-forms inner #f)
+         (mark-handled! f))]
+      [(define-syntax)
+       (define h (expand-head f mectx))
+       (env-prepare-syntaxes! h replace?)
+       (mark-handled! f)]
+      [(#%define-syntaxes)
+       (env-prepare-syntaxes! f replace?)
+       (mark-handled! f)]
+      [(#%define-values) (env-prepare-values! f replace?)]
+      [(begin-for-syntax)
+       (env-prepare-phase1! f)
+       (mark-handled! f)]
+      [(require)
+       (handle-require-form! f replace?)
+       (mark-handled! f)]
+      [(provide)
+       (record-export-request! f replace?)
+       (mark-handled! f)]
+      [(layout-bind)
+       (emit-protocol! 'layout-bind f replace?)
+       (mark-handled! f)]
+      [(bind-rt-entry)
+       (emit-protocol! 'bind-rt-entry f replace?)
+       (mark-handled! f)]
+      [else (void)]))
+
   (define (walk! f [replace? #f])
     (parameterize ([current-form-index (next-form-index!)])
       (walk!* f replace?)))
 
   (define (walk!* f replace?)
+    (if (hash-ref handled-forms f #f)
+        (void)
+        (walk!*unhandled f replace?)))
+
+  (define (walk!*unhandled f replace?)
     (define h (expand-head f mectx))
     (define hr (classify-form h 'module-top))
     (case (and hr (head-ref-kind hr))
@@ -551,6 +800,14 @@
          [(begin-for-syntax) (expand-begin-for-syntax! h)]
          [else (emit-expression! h replace?)])]
       [else (emit-expression! h replace?)]))
+
+  ;; Environment pass: collect module-level definitions/imports first so all
+  ;; names are letrec-visible regardless of source position, then evaluate
+  ;; phase-1 values and macro transformers.
+  (for ([f (in-list body*)]) (env-handle-form! f #f))
+  (force-prepared-phase1!)
+  (force-prepared-macros!)
+  (set! form-counter prepare-counter)
 
   (for ([f (in-list body*)]) (walk! f))
 

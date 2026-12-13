@@ -148,7 +148,7 @@ racket compiler-rebuild/spec/reader/dump.rkt
 (transformer-def macro-hname eval-phase form-index)
 ;; 宏绑定在 phase 0；transformer 的值在 eval-phase = binding-phase + 1 求值
 
-(phase-body phase definitions)      ; 一个 begin-for-syntax 一个体（v1）
+(phase-body phase definitions)      ; 一个 module 的所有 begin-for-syntax 一个体
 (phase-plan phase definitions eval-order)
 ;; definitions = 全部槽（先分配）；eval-order = RHS 求值顺序
 ;; 两者分开就是 letrec：多个 begin-for-syntax 属于同一个体
@@ -168,7 +168,7 @@ racket compiler-rebuild/spec/reader/dump.rkt
 
 `phase/golden.rkt` 验证：
 
-- p1 的一个 `begin-for-syntax` 形成 `(phase-body 1 (f g))`，plan 的 slots 和 eval-order 都是 `[f g]`；跨 form 按顺序（v1）；
+- p1 的 `begin-for-syntax` 形成 `(phase-body 1 (f g))`，plan 的 slots 和 eval-order 都是 `[f g]`；多个 form 合成一个体；
 - `(transformer (module-ref p1 0 twice) 1 0)`：绑定在 phase 0，值在 phase 1；
 - p2 的 `(require p1)` 只导入 phase-0 的 `twice`/`base`，`(require (for-syntax p1))` 只导入 phase-1 的 `f`/`g`；
 - `syntax-local-value twice 0` 得到 transformer，`syntax-local-value twice 1` 是 `unbound`（不跨 phase 泄漏）；
@@ -347,7 +347,8 @@ pass 只返回 `(listof diagnostic)`，不调 `raise`。边界处：
 
 已在 v1 简化：
 
-- `begin-for-syntax` 按 form 求值（每个 form 一个 letrec 体，跨 form 顺序，v1）；
+- 模块环境 pass：所有定义先安装 binding，再展开 body；宏支持前向引用；
+- 所有 `begin-for-syntax` 合成一个 module-wide phase-1 body；
 - `#:language-preludes` 已删除。语言内置宏就是普通模块；reader 负责注入
   `require`，expander 只有一个隐式入口也没有。
 
