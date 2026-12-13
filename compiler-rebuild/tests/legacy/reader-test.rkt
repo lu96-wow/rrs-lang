@@ -1,13 +1,13 @@
 #lang racket/base
 
-;; spec/reader/golden.rkt — the reader layer output is core s-exp.
+;; tests/legacy/reader-test.rkt — the reader layer output is core s-exp.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
          "../../common/api.rkt"
-         "reader.rkt"
-         "example.rkt")
+         "../../spec/reader/reader.rkt"
+         "../../spec/reader/example.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; sugar becomes reserved #% forms; no char/string/bytes/vector datum remains

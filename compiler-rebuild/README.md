@@ -77,8 +77,10 @@ compiler-rebuild/
     binding/ phase/ head/ reader/   旧参考页
 
   tests/
-    macro-test.rkt       宏前端测试
-    run.rkt
+    run.rkt              并行 runner（自动发现、最大线程、30s timeout）
+    macro/               宏展开 / 宏投影测试
+    graph/               module-graph 投影测试
+    legacy/              旧参考页 golden
 ```
 
 ## 宏前端边界
@@ -151,10 +153,15 @@ value/type/label 子图。
 
 ```sh
 racket compiler-rebuild/tests/run.rkt
-racket compiler-rebuild/tests/macro-test.rkt
-racket compiler-rebuild/spec/graph/golden.rkt
-racket compiler-rebuild/spec/macro/golden.rkt
 ```
+
+runner 自动发现 `tests/<category>/**/*.rkt`：
+
+- 默认使用全部 CPU 线程
+- 每个测试独立 OS 进程
+- 每个测试 30 秒超时，超时杀进程组
+- 先 `raco make -j N` 预编译
+- 不需要命令行参数
 
 ## 尚未实现
 

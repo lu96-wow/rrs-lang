@@ -1,15 +1,15 @@
 #lang racket/base
 
-;; spec/head/golden.rkt — head classification is data, not spelling.
+;; tests/legacy/head-test.rkt — head classification is data, not spelling.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
          racket/list
          "../../common/api.rkt"
-         "../legacy/binding.rkt"
+         "../../spec/legacy/binding.rkt"
          "../../common/diagnostic.rkt"
-         "head.rkt")
+         "../../spec/head/head.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; scopes, bindings, initial env

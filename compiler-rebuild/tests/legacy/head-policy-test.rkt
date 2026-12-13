@@ -1,15 +1,15 @@
 #lang racket/base
 
-;; spec/head/policy-golden.rkt — decision (a) is data and is testable.
+;; tests/legacy/head-policy-test.rkt — decision (a) is data and is testable.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
          racket/list
          "../../common/api.rkt"
-         "../legacy/binding.rkt"
-         "head.rkt"
-         "policy.rkt")
+         "../../spec/legacy/binding.rkt"
+         "../../spec/head/head.rkt"
+         "../../spec/head/policy.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; scopes, bindings, initial env (same shape as head-golden)

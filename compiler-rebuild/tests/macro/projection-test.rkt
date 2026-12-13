@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; spec/macro/golden.rkt — macro projection is exact, not a guess.
+;; tests/macro/projection-test.rkt — macro projection is exact, not a guess.
 ;;
 ;; The macro frontend owns only macro/phase-1 names.  A bare name that is not a
 ;; macro is simply absent from the projection; it is not "deferred".
@@ -238,4 +238,4 @@
    (map diagnostic-msg diags))
  '("undefined macro export: missing"))
 
-(printf "spec/macro/golden: ok\n")
+(printf "tests/macro/projection: ok\n")

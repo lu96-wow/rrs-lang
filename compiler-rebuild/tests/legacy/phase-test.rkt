@@ -1,16 +1,16 @@
 #lang racket/base
 
-;; spec/phase/golden.rkt — assert the phase products as s-expressions.
+;; tests/legacy/phase-test.rkt — assert the phase products as s-expressions.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
          "../../common/api.rkt"
-         "../legacy/binding.rkt"
-         "../legacy/interface.rkt"
+         "../../spec/legacy/binding.rkt"
+         "../../spec/legacy/interface.rkt"
          "../../common/diagnostic.rkt"
-         "phase.rkt"
-         "example.rkt")
+         "../../spec/phase/phase.rkt"
+         "../../spec/phase/example.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; one begin-for-syntax form = one phase body = one letrec plan

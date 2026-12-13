@@ -538,7 +538,7 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 | 阶段 | 状态 | 产物 |
 |---|---|---|
 | M1 | ✔ | `macro/model.rkt`：`macro-program` / `macro-module` / `macro-*` + datum |
-| M2 | ✔ | `common/module-spec.rkt` + `macro/protocol-projection.rkt` + `spec/macro/golden.rkt` |
+| M2 | ✔ | `common/module-spec.rkt` + `macro/protocol-projection.rkt` + `tests/macro/projection-test.rkt` |
 | M3 | ✔ | `macro/binding.rkt` + `macro/interface.rkt`；scope-aware 宏身份/导入/导出 + golden |
 | M4 | ✔ | `expand.rkt` 不再安装 module-level value binding；`#%define-values` 展开 RHS 后保留；require/provide/replace/layout-bind/bind-rt-entry 保留在 language-facing syntax |
 | M5 | ✔ | `expand-program.rkt` 只建 macro graph；删除 value/type 图、runtime order、profile/layout/rt-entry 检查 |
@@ -594,6 +594,8 @@ compiler-rebuild/
     binding/ phase/ head/ reader/   旧参考页
 
   tests/
-    macro-test.rkt       宏前端测试
-    run.rkt
+    run.rkt              并行 runner（自动发现、最大线程、30s timeout）
+    macro/               宏展开 / 宏投影测试
+    graph/               module-graph 投影测试
+    legacy/              旧参考页 golden
 ```

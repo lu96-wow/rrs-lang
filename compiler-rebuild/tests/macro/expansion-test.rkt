@@ -2,10 +2,10 @@
 
 (require rackunit
          racket/list
-         "../common/api.rkt"
-         (except-in "../macro/api.rkt" module-syntax)
-         "../lang/rt/reader.rkt"
-         "../lang/rt/syntax.rkt")
+         "../../common/api.rkt"
+         (except-in "../../macro/api.rkt" module-syntax)
+         "../../lang/rt/reader.rkt"
+         "../../lang/rt/syntax.rkt")
 
 ;; Make any rackunit failure abort the test process.
 (current-check-handler (lambda (ci) (raise ci)))
@@ -963,4 +963,4 @@
                   (let (((bool cond-tmp) #f))
                     (if cond-tmp (lambda-ptr-call f cond-tmp) 0)))))
 
-(printf "frontend-test: ok\n")
+(printf "tests/macro/expansion: ok\n")

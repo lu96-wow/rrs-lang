@@ -1,16 +1,16 @@
 #lang racket/base
 
-;; spec/binding/golden.rkt — assert the products of spec/binding/example.rkt.
+;; tests/legacy/binding-test.rkt — assert the products of spec/binding/example.rkt.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
          "../../common/api.rkt"
-         "../legacy/binding.rkt"
-         "../legacy/interface.rkt"
+         "../../spec/legacy/binding.rkt"
+         "../../spec/legacy/interface.rkt"
          "../../common/diagnostic.rkt"
          "../../common/error.rkt"
-         "example.rkt")
+         "../../spec/binding/example.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; lib

@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; spec/graph/golden.rkt — one shared module graph, independent projections.
+;; tests/graph/module-graph-test.rkt — one shared module graph, independent projections.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
@@ -70,4 +70,4 @@
                ((require lib) (require (only-in util (value x))))
                ((provide y))))
 
-(printf "spec/graph/golden: ok\n")
+(printf "tests/graph/module-graph: ok\n")

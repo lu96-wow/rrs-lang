@@ -24,12 +24,14 @@ syntax
 | `../macro/expand.rkt` | 宏展开 + module macro env + phase-1 |
 | `../macro/expand-program.rkt` | 模块展开、module-graph、macro-program |
 
-对应 golden：
+对应测试在 `../tests/`：
 
 | 文件 | 作用 |
 |---|---|
-| `macro/golden.rkt` | 宏投影、宏身份、宏 import/export |
-| `graph/golden.rkt` | 共享 module-graph 与 macro 投影 |
+| `../tests/macro/expansion-test.rkt` | 宏展开、卫生性、module macro env |
+| `../tests/macro/projection-test.rkt` | 宏投影、宏身份、宏 import/export |
+| `../tests/graph/module-graph-test.rkt` | 共享 module-graph 与 macro 投影 |
+| `../tests/legacy/*.rkt` | 旧 reference pages 的 golden |
 
 ## Legacy 参考页
 
@@ -73,15 +75,8 @@ Legacy 页不再是生产 API；新代码不要 require `spec/legacy/`。
 ## 跑
 
 ```sh
-racket compiler-rebuild/spec/macro/golden.rkt
-racket compiler-rebuild/spec/graph/golden.rkt
-
-# legacy reference pages
-racket compiler-rebuild/spec/binding/golden.rkt
-racket compiler-rebuild/spec/phase/golden.rkt
-racket compiler-rebuild/spec/head/golden.rkt
-racket compiler-rebuild/spec/head/policy-golden.rkt
-racket compiler-rebuild/spec/reader/golden.rkt
+racket compiler-rebuild/tests/run.rkt
 ```
 
-`tests/run.rkt` 是统一入口。
+`tests/run.rkt` 自动发现 `tests/<category>/**/*.rkt`，默认最大线程、每测试
+30s timeout、先预编译；不需要命令行参数。
