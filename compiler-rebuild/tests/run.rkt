@@ -7,7 +7,7 @@
 (define-runtime-path here ".")
 
 (define tests
-  '("frontend-test.rkt"
+  '("macro-test.rkt"
     "../spec/macro/golden.rkt"
     "../spec/graph/golden.rkt"
     "../spec/binding/golden.rkt"

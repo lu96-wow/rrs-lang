@@ -5,8 +5,9 @@
 ;; This is the "single-step verification" view: each stage's output is a value
 ;; you can read, diff, or paste into golden.rkt.
 
-(require "../../frontend/binding.rkt"
-         "../../frontend/interface.rkt"
+(require "../legacy/binding.rkt"
+         "../legacy/interface.rkt"
+         "../../common/diagnostic.rkt"
          "example.rkt")
 
 (define (show label datum)

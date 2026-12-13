@@ -11,11 +11,11 @@
          racket/list
          "../../common/api.rkt"
          "../../common/module-spec.rkt"
-         "../../frontend/macro-model.rkt"
-         "../../frontend/macro-projection.rkt"
-         "../../frontend/macro-binding.rkt"
-         "../../frontend/macro-interface.rkt"
-         "../../frontend/diagnostic.rkt")
+         "../../macro/model.rkt"
+         "../../macro/protocol-projection.rkt"
+         "../../macro/binding.rkt"
+         "../../macro/interface.rkt"
+         "../../common/diagnostic.rkt")
 
 (define (mh path name)
   (make-module-hname 'macro path 0 name name))

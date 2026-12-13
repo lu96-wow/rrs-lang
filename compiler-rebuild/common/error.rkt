@@ -5,7 +5,7 @@
          raise-diagnostics!)
 
 (require racket/string
-         "../common/api.rkt"
+         "api.rkt"
          "diagnostic.rkt")
 
 ;; A syntax error is a real `exn:fail` subtype, so `exn?`, `exn:fail?`,

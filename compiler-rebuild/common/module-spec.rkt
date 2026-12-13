@@ -9,7 +9,7 @@
 (provide
  ;; name specs
  (struct-out name-spec)
- name-spec? name-spec-name name-spec-space name-spec->datum
+ name-spec-name name-spec-space name-spec->datum
  ;; require specs
  (struct-out req-path)
  (struct-out req-rename)

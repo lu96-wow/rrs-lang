@@ -1,8 +1,8 @@
 #lang racket/base
 
-;; Compatibility accessors over macro-program / macro-module.
-;; These names let tests and transitional callers keep the old vocabulary
-;; while production data is already macro-only.
+;; Convenience accessors over macro-program / macro-module.
+;; They keep tests and transitional callers readable without exposing the
+;; underlying field order everywhere.
 
 (provide program-module
          program-module-graph
@@ -15,7 +15,7 @@
          module-iface)
 
 (require racket/list
-         "macro-model.rkt")
+         "model.rkt")
 
 (define (program-module p path)
   (hash-ref (macro-program-modules p) path #f))

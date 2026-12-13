@@ -43,7 +43,7 @@ core IR -> cfg -> liveness -> allocate -> materialize -> frame -> emit
 
 ### 0.1 宏前端只做宏
 
-本文把 `compiler-rebuild/frontend` 明确定义为 **宏前端**（macro frontend）。
+本文把 `compiler-rebuild/macro`（原 `frontend/`）明确定义为 **宏前端**（macro frontend）。
 完整的边界、数据形状和迁移步骤见 `macro-frontend.md`。
 
 | 宏前端拥有 | 宏前端不拥有 |
@@ -1052,7 +1052,8 @@ spill victim / scratch / register 顺序固定。
 建议文件布局：
 
 ```text
-compiler-rebuild/frontend/     ; 宏前端：reader/syntax/scope/hygiene/macro expander/macro module
+compiler-rebuild/common/        ; syntax/scope/reader/module-spec/module-graph
+compiler-rebuild/macro/         ; 宏前端：model/binding/interface/expand/host-module
 
 compiler-rebuild/lang/rt/
   api.rkt          ; 门面

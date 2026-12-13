@@ -35,14 +35,14 @@
  transformer-def->datum
  phase-body->datum
  phase-plan->datum
- (all-from-out "../../frontend/phase1-store.rkt"))
+ (all-from-out "../../macro/phase1-store.rkt"))
 
 (require racket/list
          "../../common/api.rkt"
-         "../../frontend/spec.rkt"
-         "../../frontend/binding.rkt"
-         "../../frontend/interface.rkt"
-         "../../frontend/phase1-store.rkt")
+         "../legacy/spec.rkt"
+         "../legacy/binding.rkt"
+         "../legacy/interface.rkt"
+         "../../macro/phase1-store.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; transformer values: the macro binding and its phase-1 value are separate

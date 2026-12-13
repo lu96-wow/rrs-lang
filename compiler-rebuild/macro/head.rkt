@@ -20,7 +20,7 @@
 
 (require "../common/api.rkt"
          "context.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "initial-env.rkt")
 
 (define protocol-heads

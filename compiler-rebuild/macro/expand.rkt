@@ -37,12 +37,12 @@
 (require racket/list
          racket/match
          "../common/api.rkt"
-         "macro-binding.rkt"
-         "macro-interface.rkt"
-         "macro-model.rkt"
-         "macro-projection.rkt"
+         "binding.rkt"
+         "interface.rkt"
+         "model.rkt"
+         "protocol-projection.rkt"
          "context.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "initial-env.rkt"
          "head.rkt"
          "phase1-env.rkt"
@@ -289,11 +289,6 @@
   (define (entry-key kind phase name form-index scopes)
     (list kind phase name form-index scopes))
 
-  (define (macro-def-req-key r)
-    (define id (macro-def-req-name-id r))
-    (entry-key (macro-def-req-kind r) (macro-def-req-phase r) (stx-e id)
-               (macro-def-req-form-index r) (scope-set-ids (stx-scopes id))))
-
   (define (macro-def-key d)
     (entry-key (macro-def-kind d) (macro-def-phase d) (macro-def-name d)
                (macro-def-form-index d) (macro-def-scope-ids d)))
@@ -347,7 +342,7 @@
             (eq? (list-ref k 2) name))))
     (remove-prepared-name-kind-phase! kind phase name))
 
-  (define (form-origin h)
+  (define (syntax-origin h)
     (if (stx-property h 'origin) 'macro 'source))
 
   (define (install-macro! local-name hname transformer replace?)
@@ -379,15 +374,9 @@
         e))
     (set! bindings-rev (reverse effective-defs))
     (when (pair? removed)
+      (define removed-keys (map macro-binding-key removed))
       (set! definitions-rev
-            (filter (lambda (d)
-                      (not (member (entry-key (macro-def-kind d)
-                                              (macro-def-phase d)
-                                              (macro-def-name d)
-                                              (macro-def-form-index d)
-                                              (macro-def-scope-ids d))
-                                    (for/list ([e (in-list removed)])
-                                      (macro-binding-key e)))))
+            (filter (lambda (d) (not (member (macro-def-key d) removed-keys)))
                     definitions-rev))
       (for ([e (in-list removed)])
         (remove-prepared-name-kind-phase! (macro-binding-kind e)
@@ -413,16 +402,13 @@
     (set! import-bindings-rev
           (append (reverse (macro-require-result-bindings result)) import-bindings-rev)))
 
-  (define (syntax-origin f)
-    (if (stx-property f 'origin) 'macro 'source))
-
   (define (record-export-request! form replace?)
     (set! provide-requests-rev
           (cons (parse-macro-provide-form form 0 (syntax-origin form)
                                           replace? (current-form-index))
                 provide-requests-rev)))
 
-  (define (expand-define-values! h replace?)
+  (define (expand-define-values! h _replace?)
     (define e (syntax-list-elements h))
     (unless (and e (= (length e) 3))
       (raise-syntax-error '#%define-values
@@ -468,7 +454,7 @@
        (define events
          (assign-definitions!
           (for/list ([id (in-list ids)])
-            (macro-def-req 'transformer 0 id (current-form-index) (form-origin h)))))
+            (macro-def-req 'transformer 0 id (current-form-index) (syntax-origin h)))))
        (for ([id (in-list ids)] [be (in-list events)])
          (define hn (macro-binding-hname be))
          (define name (stx-e id))
@@ -512,7 +498,7 @@
        (define events
          (assign-definitions!
           (for/list ([item (in-list items)])
-            (macro-def-req 'phase1-value 1 (car item) (current-form-index) (form-origin h)))))
+            (macro-def-req 'phase1-value 1 (car item) (current-form-index) (syntax-origin h)))))
        (for ([item (in-list items)] [be (in-list events)])
          (define id (car item))
          (add-binding! (stx-scopes id) 'value (stx-e id)
@@ -602,7 +588,7 @@
     (define events
       (assign-definitions!
        (for/list ([id (in-list ids)])
-         (macro-def-req 'transformer 0 id (next-prepare-index!) (form-origin h)))))
+         (macro-def-req 'transformer 0 id (next-prepare-index!) (syntax-origin h)))))
     (for ([id (in-list ids)] [be (in-list events)])
       (define hn (macro-binding-hname be))
       (define rec (list id rhs hn be (box #f)))
@@ -637,7 +623,7 @@
     (define events
       (assign-definitions!
        (for/list ([item (in-list items)])
-         (macro-def-req 'phase1-value 1 (car item) (next-prepare-index!) (form-origin h)))))
+         (macro-def-req 'phase1-value 1 (car item) (next-prepare-index!) (syntax-origin h)))))
     (for ([item (in-list items)] [be (in-list events)])
       (define id (car item))
       (define hn (macro-binding-hname be))

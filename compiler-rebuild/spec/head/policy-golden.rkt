@@ -7,7 +7,7 @@
 (require rackunit
          racket/list
          "../../common/api.rkt"
-         "../../frontend/binding.rkt"
+         "../legacy/binding.rkt"
          "head.rkt"
          "policy.rkt")
 

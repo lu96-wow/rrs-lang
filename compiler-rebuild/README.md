@@ -1,178 +1,164 @@
 # compiler-rebuild
 
-Clean rewrite of the compiler frontend.  This tree does not try to be
-compatible with `compiler/`; it preserves the core design ideas while using a
-single, explicit module model.
+Clean rewrite of the compiler.  This tree does not try to be compatible with
+`compiler/`; it preserves the design intent while using explicit, printable
+data between stages.
 
 设计记录在 `../design-rebuild/`；原 `compiler/` 的文档继续留在 `design/`。
+
+当前工作范围是**宏前端**。rt 语言核心与后端尚未迁移进来。
 
 ## Current slice
 
 ```text
 text
-  -> reader.rkt                 default reader: syntax objects + srcloc (nil spine)
-  -> expand.rkt                 generic macro expander + module walker
-  -> expand-program.rkt         on-demand module expansion + typed graph
-  -> program                    pure module data + explicit phase1-store
+  -> common/reader.rkt          default reader: syntax objects + srcloc
+  -> macro/expand.rkt           macro expander + module macro environment
+  -> macro/expand-program.rkt   on-demand module expansion
+  -> macro-program
+       syntax                    language-facing expanded syntax
+       module-graph              full syntax-level require/provide graph
+       macro-graph               macro-relevance projection
+       phase1-store              opaque transformer values
 ```
 
-`frontend/` file map:
+模块协议是共享图 + 投影：
 
-| 文件 | 作用 |
-|---|---|
-| `reader.rkt` | 默认 reader（语言 reader 独立实现，不用这里的 normalizer） |
-| `head.rkt` | `classify-head`：protocol / macro / core / variable / primitive / opaque |
-| `binding.rkt` | `def-req` / `binding-event` / `assign-identities` / `lookup-binding` |
-| `interface.rkt` | `require-req` / `provide-req` / `resolve-imports` / `resolve-provides` |
-| `diagnostic.rkt` | diagnostic 数据 |
-| `error.rkt` | `syntax-exn` / `raise-diagnostics!` |
-| `phase1-store.rkt` | `phase1-store`：hname -> opaque transformer value |
-| `host-module.rkt` | 用 Racket 过程实现的内建模块（interface + phase1-store） |
-| `expand.rkt` | 宏展开器 + 模块遍历 |
-| `expand-program.rkt` | 模块图 + 按需展开 |
-| `model.rkt` | `program` / `module` / graph 数据 |
-| `spec.rkt` | require/provide 规格解析（纯数据） |
-| `initial-env.rkt` | core / primitive / prelude 初始环境 |
-| `context.rkt` / `phase1-*.rkt` / `syntax-*.rkt` | phase-1 宏语言 |
+```text
+require forms
+  -> module-graph                完整 require 边，带 form/spec/phase
+       -> macro-graph            宏相关投影
+       -> (future) value/type/label subgraph
 
-`lang/rt/reader.rkt` is an independent rt reader: it normalizes surface datum
-to core s-exp (so `"..."`, `#\...`, `#x...`, `#(...)` do not survive) and
-injects `(require rt-syntax)` into every rt module it reads.  `#%...` forms
-are explicit compiler-evaluation forms that become atoms; they are not macros.
+provide forms
+  -> module-node 数据，不产生依赖边
+```
 
-`lang/rt/syntax.rkt` is the `rt-syntax` host module.  rt is a compiled,
-statically typed language, so its built-in macros are written as **Racket
-transformer procedures**, not as rt/Scheme source.  `expand-program` resolves
-the reader-injected path through an explicit `#:host-modules` table; there is
-no per-language prelude table.
+## 目录
 
-Also present:
+```text
+compiler-rebuild/
+  common/
+    api.rkt              syntax + scope 基础门面
+    syntax.rkt           syntax object / srcloc / nil spine
+    scope.rkt            scope / hname / key / module-id
+    reader.rkt           默认 reader（语言 reader 独立）
+    diagnostic.rkt       diagnostic 数据
+    error.rkt            syntax-exn / raise-diagnostics!
+    module-spec.rkt      require/provide 语法解析
+    module-graph.rkt     共享 syntax-level require/provide 图
 
-- `spec/` — executable shape spec for the module front half: explicit
-  `def-req` / `require-req` / `provide-req` / `binding-event` /
-  `export-event` / `module-interface` data, plus three pure passes
-  (`assign-identities`, `resolve-imports`, `resolve-provides`), plus an
-  explicit phase page (`phase1-store`, `phase-body`, `phase-plan`,
-  `syntax-local-value`), a head classifier (`protocol` / `macro` / `core` /
-  `variable` / `opaque`), a reader-normalization page (core datum is
-  `symbol / integer / boolean / nil`; everything else becomes a reserved
-  `#%...` form), and a diagnostics-to-`exn:fail` boundary.  Every product has a `->datum` view;
-  `spec/binding/golden.rkt` / `spec/phase/golden.rkt` assert the products and
-  `spec/binding/dump.rkt` / `spec/phase/dump.rkt` print them.  The production
-  shapes and passes live in `frontend/binding.rkt`, `frontend/interface.rkt`,
-  `frontend/diagnostic.rkt`, and `frontend/error.rkt`.
+  macro/
+    api.rkt              宏前端门面
+    model.rkt            macro-program / macro-module / macro-* 数据
+    binding.rkt          macro-def-req / macro-binding / 身份分配
+    interface.rkt        macro import/export 解析
+    protocol-projection.rkt  macro require/provide 投影
+    module-graph-view.rkt    module-graph -> macro-graph 投影
+    accessors.rkt        macro-program / macro-module 访问器
+    expand.rkt           宏展开 + module macro env + phase-1
+    expand-program.rkt   模块展开、module-graph、macro-program
+    host-module.rkt      Racket 宿主宏模块
+    initial-binding.rkt  宏语言初始 binding 数据
+    initial-env.rkt      宏语言初始环境
+    context.rkt          expansion context
+    phase1-*.rkt         phase-1 求值 / prelude / primitives / store
+    syntax-*.rkt         syntax-rules / syntax-case / quasiquote / pattern
+    head.rkt             head 分类
 
-  Wired into the front end so far: head classification
-  (`frontend/head.rkt`), `exn:fail` syntax errors, explicit
-  `module-definitions` / `module-bindings` from `assign-identities`, macro
-  imports through `resolve-imports`, and macro exports through
-  `resolve-provides` (all with `#:spaces '(macro)`; value/type stay deferred
-  to language consumers).  A module carries the assembled macro interface
-  (`module-iface`) instead of a namespace, and the program carries an explicit
-  `phase1-store` instead of a mutable macro table.  Module-local names are a
-  letrec environment: all `begin-for-syntax` forms are one phase-1 body, and
-  macros may be used before their definitions.  Language built-in macros are ordinary modules: the
-  rt reader injects `(require rt-syntax)`, and `rt-syntax` is a host module
-  whose transformer procedures are Racket code.
+  lang/rt/
+    reader.rkt           rt 独立 reader
+    syntax.rkt           rt-syntax host module（cond）
 
-Implemented:
+  spec/
+    legacy/              旧 binding/interface/spec 参考数据页
+    macro/               macro 数据与投影 golden
+    graph/               module-graph 投影 golden
+    binding/ phase/ head/ reader/   旧参考页
 
-- custom reader (lists, vectors, bytes, quote, comments, fixnums)
-- `nil` is the only empty list; syntax spines are nil-terminated
-  (`syntax-nil?` / `syntax-end?` / `make-syntax-nil`)
-- the default reader is in `frontend/reader.rkt`; language readers are
-  independent (no shared tokenizer/normalizer).  `lang/rt/reader.rkt` has its
-  own tokenizer and emits core s-exp only: explicit `#%...` evaluation forms,
-  injected `require`, and character literals that keep their surface name
-- explicit `phase1-store` is threaded through module expansion; transformer
-  closures are not hidden in a mutable hash
-- explicit `host-module` support: a compiler-provided module has the same
-  `module-interface` + `phase1-store` shape as a source module, and is reached
-  through a reader-injected ordinary `require`
-- `lang/rt/syntax.rkt`: `rt-syntax` host module; ports the original rt `cond`
-  prelude macro (`else`, test-only, `=>`).  `#%...` literal forms are NOT
-  macros: the expander leaves them opaque and the core evaluator turns them
-  into atoms.
-- Racket-style scope sets:
-  - monotonic scope ids, stable hash keys
-  - immutable, id-descending scope sets with count + xor code
-  - binding tables `symbol -> scope-set -> binding`
-  - maximal-subset resolution and ambiguity
-- hygienic names:
-  - `hname` is the single binding identity used by later passes
-  - local bindings get fresh keys at binder time
-  - module bindings use `module-id` = path + phase + defined symbol
-  - module-level defined-symbol selection follows Racket's `def-id.rkt`
-- phase 0 generic expander:
-  - `module` / `begin` / `require` / `provide` / `replace`
-  - `layout-bind` / `bind-rt-entry`
-  - `#%define-values` / `#%define-syntaxes` / `begin-for-syntax`
-  - language forms remain opaque
-- phase 1 macro language:
-  - `#%app`, `#%datum`, `#%top`, `quote`, `quote-syntax`
-  - `if`, `begin`, `lambda`, `set!`, `#%define-values`
-  - host-backed `syntax-rules` with literals, `_`, ellipsis, custom ellipsis,
-    nested ellipsis, `(... ...)` escape, lists, vectors
-  - `syntax-case` with fenders, `with-syntax`, `syntax`
-  - phase-1 prelude: `define`, `let`, `let*`, `cond`, `case`, `when`,
-    `unless`, `and`, `or`, `not`, `begin0`
-  - `quasiquote` / `unquote` / `unquote-splicing`
-  - phase-1 internal value definitions with letrec semantics; definitions are
-    rejected in expression positions
-  - local macros (`let-syntax`, body-level `define-syntax`) are intentionally
-    not supported; macros are module-level
-- module model:
-  - parsed require/provide specs
-  - explicit definitions / bindings / import-bindings, source order
-  - protocol requests
-  - assembled macro interface (`module-iface`)
-- typed dependency graph:
-  - edges carry kinds (`macro`, `value`, `type`, `label`, `protocol`)
-  - separate expansion and runtime order
-  - macro cycles are detected during expansion
-- module protocol checks:
-  - protocol forms are rejected outside module top level
-  - provide conflicts are rejected unless `replace`
-  - layout module / profile / bind-rt-entry count checks
+  tests/
+    macro-test.rkt       宏前端测试
+    run.rkt
+```
 
-Not yet implemented in this tree:
+## 宏前端边界
 
-- language consumers (`rt`, `asm`, `scheme`)
-- value/type/label export materialization by language consumers
-- backend / code generation
-- rt reader surface coverage will grow with the language (for example the
-  string/bytevector split)
-- rt literal support (char / string / bytes / vector) in the rt consumer
+宏前端只回答：
 
-## Design invariants
+```text
+哪些名字是宏
+宏展开成什么
+宏依赖谁、展开顺序是什么
+展开后的 syntax 是什么
+```
 
-1. Binding-sensitive maps are keyed by `hname`, never by a bare symbol.
-2. `spelling` in `hname` is only for display, export names, and diagnostics.
-3. Local identity is a fresh key allocated by the binder.  Scope sets decide
-   which binding a reference resolves to.
-4. Module identity is `module-id(path, phase, defined-sym)`.  An identifier
-   with extra scopes gets a generated defined symbol such as `x.1`.
-5. `free-identifier=?` compares binding identities; `bound-identifier=?`
-   compares symbol + scope set.
-6. Macro expansion flips a fresh introduction scope on input and output, so
-   macro-introduced bindings never collide with use-site bindings.
-7. Module interfaces are pure data.  Transformer procedures live in the
-   program's explicit `phase1-store`, keyed by hname.
-8. Expansion order and runtime order are derived from different edge kinds;
-   they are not the same order.
-9. Module-local names are letrec.  All definitions are installed before body
-   expansion, so macros and variables are position-independent.  Macro
-   transformers are forced lazily, so a macro may use a later macro.
-10. Surface require/provide use bare names.  value/type/macro/label are separate
-   internal spaces; users do not write `(macro x)` or `(value x)`.
-11. There is no silent shadowing.  Same-name conflicts are errors; explicit
-    `(replace ...)` is the only way to supersede an existing binding, import,
-    definition, or export.  `replace` updates both the scope table and the
-    printable module data (`effective-defs`).
+不回答：
 
-## Run
+```text
+value/type/label 的 binding identity
+语言 module interface
+值类型、函数签名、storage
+运行时依赖图
+layout-bind / bind-rt-entry
+语言属性/attribute
+```
+
+`require` / `provide` / `replace` / `layout-bind` / `bind-rt-entry` 原形式保留在
+language-facing syntax 中，交给语言核心。纯宏定义（`define-syntax` /
+`#%define-syntaxes` / `begin-for-syntax`）只影响宏环境，不进入 language-facing
+syntax。
+
+## 模块协议
+
+共享图：
+
+```scheme
+(module-graph
+  (source-order (app lib util))
+  (nodes
+    ((app (module-node app rt <require-forms> <provide-forms>))
+     ...))
+  (require-edges
+    ((require-edge app lib <require-form> <require-spec>
+                   0 source #f <form-index>)
+     ...)))
+```
+
+宏投影：
+
+```scheme
+(macro-graph
+  ((macro-edge app lib 0 3) ...))
+```
+
+图不删除、不改写。语言核心以后从同一张 `module-graph` 投影自己的
+value/type/label 子图。
+
+## 设计不变量
+
+1. 宏前端输出不含 value/type/label 的 binding identity。
+2. 宏前端输出不含语言 module interface、导出类型、函数签名。
+3. `macro-binding` 只有 transformer / phase1-value，没有 `space` 字段。
+4. `require` / `provide` 是同一 surface form 的独立投影；不重写 surface form。
+5. 裸名字不是宏就不进入宏投影；显式 `(macro x)` 缺失才报错。
+6. `module-graph` 是完整的、只读的；`macro-graph` 是投影，不是删减后的整图。
+7. `phase1-store` 是唯一的 opaque 边；transformer 值不在可打印数据里。
+8. 模块内名字是 letrec；名字冲突默认报错，显式 `replace` 才能替换。
+9. `hname` 是唯一绑定身份；spelling 只用于显示、导出名和诊断。
+10. 阶段间只传纯数据；诊断是数据，只在边界抛异常。
+
+## 跑
 
 ```sh
-racket compiler-rebuild/tests/frontend-test.rkt
 racket compiler-rebuild/tests/run.rkt
+racket compiler-rebuild/tests/macro-test.rkt
+racket compiler-rebuild/spec/graph/golden.rkt
+racket compiler-rebuild/spec/macro/golden.rkt
 ```
+
+## 尚未实现
+
+- rt 语言核心：declare / parse / check / storage / lower
+- rt backend：core IR / liveness / regalloc / emit
+- value/type/label 的 module-graph 投影与运行时顺序
+- scheme consumer、asm module、layout module

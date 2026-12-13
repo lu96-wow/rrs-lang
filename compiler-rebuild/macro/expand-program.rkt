@@ -13,13 +13,13 @@
          "../common/api.rkt"
          "../common/module-spec.rkt"
          "../common/module-graph.rkt"
-         "module-graph-projection.rkt"
-         "error.rkt"
+         "module-graph-view.rkt"
+         "../common/error.rkt"
          "host-module.rkt"
          "phase1-store.rkt"
          "expand.rkt"
-         "macro-model.rkt"
-         "macro-interface.rkt")
+         "model.rkt"
+         "interface.rkt")
 
 (define (module-form-path form)
   (define els (syntax-list-elements form))
@@ -155,5 +155,5 @@
                  store))
 
 (define (program-expand-order program)
-  (macro-graph-order (macro-program-graph program)
+  (macro-graph-order (macro-program-macro-graph program)
                      (macro-program-source-order program)))

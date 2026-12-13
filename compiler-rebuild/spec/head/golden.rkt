@@ -7,8 +7,8 @@
 (require rackunit
          racket/list
          "../../common/api.rkt"
-         "../../frontend/binding.rkt"
-         "../../frontend/diagnostic.rkt"
+         "../legacy/binding.rkt"
+         "../../common/diagnostic.rkt"
          "head.rkt")
 
 ;; ---------------------------------------------------------------------------

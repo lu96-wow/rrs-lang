@@ -20,7 +20,7 @@
          "../common/api.rkt"
          "context.rkt"
          "initial-env.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "syntax-pattern.rkt")
 
 (struct rule (pattern template) #:transparent)

@@ -2,7 +2,7 @@
 
 ;; Macro-frontend identity allocation and lookup.
 ;;
-;; This is the macro-only counterpart of frontend/binding.rkt.  It allocates
+;; This is the macro-only counterpart of the legacy spec/binding.rkt.  It allocates
 ;; identities for transformer and phase-1-value bindings only; it never creates
 ;; a language value/type/label binding.
 
@@ -14,7 +14,7 @@
 
 (require racket/list
          "../common/api.rkt"
-         "macro-model.rkt")
+         "model.rkt")
 
 ;; kind : transformer | phase1-value
 (struct macro-def-req (kind phase name-id form-index origin) #:transparent)

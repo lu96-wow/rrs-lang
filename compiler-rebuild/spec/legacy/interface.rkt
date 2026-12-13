@@ -22,15 +22,15 @@
 
 (require racket/list
          racket/match
-         "../common/api.rkt"
+         "../../common/api.rkt"
          "spec.rkt"
          "binding.rkt"
-         "diagnostic.rkt")
+         "../../common/diagnostic.rkt")
 
 
 ;; One parsed require spec.  `spaces`/`paths` are cached views of `spec`.
 (struct require-req (spec paths spaces phase origin replace? form-index) #:transparent)
-;; spec       : require-spec (frontend/spec.rkt)
+;; spec       : require-spec (spec/legacy/spec.rkt)
 ;; phase      : exact-nonnegative-integer      ; 0 today; 1 for (for-syntax ...)
 ;; origin     : 'source | 'macro
 ;; replace?  : boolean

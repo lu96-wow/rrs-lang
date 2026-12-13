@@ -9,8 +9,8 @@
          "../../common/api.rkt"
          "../../common/module-spec.rkt"
          "../../common/module-graph.rkt"
-         "../../frontend/module-graph-projection.rkt"
-         "../../frontend/macro-model.rkt")
+         "../../macro/module-graph-view.rkt"
+         "../../macro/model.rkt")
 
 (define g0 empty-module-graph)
 (define g1 (module-graph-add-node g0 'app 'rt))

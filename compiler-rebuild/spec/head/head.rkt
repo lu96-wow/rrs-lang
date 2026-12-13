@@ -25,8 +25,8 @@
          head-ref->datum)
 
 (require "../../common/api.rkt"
-         "../../frontend/binding.rkt"
-         "../../frontend/diagnostic.rkt")
+         "../legacy/binding.rkt"
+         "../../common/diagnostic.rkt")
 
 ;; Module-level reserved spellings (12 §2).  Not shadowable.
 (define protocol-heads

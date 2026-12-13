@@ -14,7 +14,7 @@
 
 (require racket/list
          "../../common/api.rkt"
-         "../../frontend/api.rkt")
+         "../../macro/api.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; helpers

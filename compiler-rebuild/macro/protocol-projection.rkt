@@ -8,16 +8,14 @@
 
 (provide macro-require-projection
          macro-provide-projection
-         macro-require-projection-from-form
-         macro-provide-projection-from-form
          assemble-macro-interface)
 
 (require racket/list
          racket/match
          "../common/api.rkt"
          "../common/module-spec.rkt"
-         "diagnostic.rkt"
-         "macro-model.rkt")
+         "../common/diagnostic.rkt"
+         "model.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; require projection
@@ -60,21 +58,6 @@
        (name-spec->datum n))))
 
   (values imports (append missing-diags phase-diags)))
-
-(define (macro-require-projection-from-form form exports phase origin replace? source)
-  (define d (stx->datum form))
-  (define specs
-    (cond
-      [(and (pair? d) (eq? (car d) 'require))
-       (map parse-require-spec (cdr d))]
-      [else (list (parse-require-spec d))]))
-  (unless (= 1 (length specs))
-    (error 'macro-require "projection-from-form expects one require spec: ~a" d))
-  (define spec (car specs))
-  (define-values (imports diags)
-    (macro-require-projection spec exports phase source))
-  (values (macro-require form (require-spec-paths spec) phase origin replace? imports)
-          diags))
 
 ;; ---------------------------------------------------------------------------
 ;; provide projection
@@ -181,12 +164,6 @@
   (for/fold ([exports '()] [diags '()]) ([spec (in-list specs)])
     (define-values (es ds) (materialize spec))
     (values (append exports es) (append diags ds))))
-
-(define (macro-provide-projection-from-form form phase origin replace? defs imports)
-  (define specs (parse-provide-form form))
-  (define-values (exports diags)
-    (macro-provide-projection specs phase defs imports))
-  (values (macro-provide form phase origin replace? exports) diags))
 
 ;; ---------------------------------------------------------------------------
 

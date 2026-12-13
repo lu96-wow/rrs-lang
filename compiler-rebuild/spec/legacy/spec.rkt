@@ -38,7 +38,7 @@
 
 (require racket/list
          racket/match
-         "../common/api.rkt")
+         "../../common/api.rkt")
 ;; NB: interface entry shape is (list name space binding-entry).  This module
 ;; does not depend on the namespace struct.
 

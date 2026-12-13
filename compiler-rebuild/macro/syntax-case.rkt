@@ -25,7 +25,7 @@
 (require racket/list
          "../common/api.rkt"
          "context.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "syntax-pattern.rkt")
 
 (struct clause (pattern pvars fender body) #:transparent)

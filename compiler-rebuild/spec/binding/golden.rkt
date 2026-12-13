@@ -6,10 +6,10 @@
 
 (require rackunit
          "../../common/api.rkt"
-         "../../frontend/binding.rkt"
-         "../../frontend/interface.rkt"
-         "../../frontend/diagnostic.rkt"
-         "../../frontend/error.rkt"
+         "../legacy/binding.rkt"
+         "../legacy/interface.rkt"
+         "../../common/diagnostic.rkt"
+         "../../common/error.rkt"
          "example.rkt")
 
 ;; ---------------------------------------------------------------------------

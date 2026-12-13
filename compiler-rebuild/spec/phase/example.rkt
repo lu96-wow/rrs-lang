@@ -32,9 +32,9 @@
 (require racket/list
          racket/hash
          "../../common/api.rkt"
-         "../../frontend/spec.rkt"
-         "../../frontend/binding.rkt"
-         "../../frontend/interface.rkt"
+         "../legacy/spec.rkt"
+         "../legacy/binding.rkt"
+         "../legacy/interface.rkt"
          "phase.rkt")
 
 ;; ---------------------------------------------------------------------------

@@ -2,8 +2,9 @@
 
 ;; spec/phase/dump.rkt — print the phase products as s-expressions.
 
-(require "../../frontend/binding.rkt"
-         "../../frontend/interface.rkt"
+(require "../legacy/binding.rkt"
+         "../legacy/interface.rkt"
+         "../../common/diagnostic.rkt"
          "phase.rkt"
          "example.rkt")
 

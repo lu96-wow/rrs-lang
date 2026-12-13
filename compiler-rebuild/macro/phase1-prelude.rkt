@@ -10,7 +10,7 @@
 (require racket/list
          "../common/api.rkt"
          "context.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "syntax-case.rkt"
          "quasiquote.rkt")
 

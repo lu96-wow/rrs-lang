@@ -10,6 +10,7 @@
 (provide (struct-out def-req)
          (struct-out binding-event)
          (struct-out declaration)
+         ;; re-exported from macro/initial-binding.rkt
          (struct-out initial-binding)
          empty-initial-env
          initial-env-add
@@ -22,7 +23,8 @@
          lookup-binding)
 
 (require racket/list
-         "../common/api.rkt")
+         "../../common/api.rkt"
+         "../../macro/initial-binding.rkt")
 
 (struct def-req (phase space name-id form-index origin) #:transparent)
 ;; phase      : exact-nonnegative-integer      ; the *binding* phase
@@ -48,22 +50,6 @@
   (phase space hname name scope-ids form-index origin source-path)
   #:transparent)
 ;; hname : hname (common/scope.rkt)
-
-;; ---------------------------------------------------------------------------
-;; initial env (explicit data, not hidden in an expansion context)
-
-;; One initial binding.  `origin` is core-form | primitive | prelude; `payload`
-;; is the core-form tag when origin = core-form.
-(struct initial-binding (origin payload) #:transparent)
-
-;; immutable hash[(list phase space name) -> initial-binding]
-(define empty-initial-env (hash))
-
-(define (initial-env-add env phase space name origin [payload #f])
-  (hash-set env (list phase space name) (initial-binding origin payload)))
-
-(define (initial-env-ref env phase space name)
-  (hash-ref env (list phase space name) #f))
 
 ;; ---------------------------------------------------------------------------
 ;; datum views

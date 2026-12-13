@@ -6,14 +6,13 @@
 ;; macro-relevance subgraph; later language consumers can ask for their own
 ;; value/type/label subgraphs without mutating the full graph.
 
-(provide module-graph->macro-graph
-         require-edge-macro-relevant?)
+(provide module-graph->macro-graph)
 
 (require racket/list
          "../common/api.rkt"
          "../common/module-graph.rkt"
          "../common/module-spec.rkt"
-         "macro-model.rkt")
+         "model.rkt")
 
 (define (require-edge-macro-relevant? e)
   (require-spec-may-import-macro? (require-edge-spec e)))

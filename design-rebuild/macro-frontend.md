@@ -1,6 +1,6 @@
 # 宏前端边界：只做宏、卫生性与模块宏协议
 
-> 状态：重构设计稿，待评审。目标是 `compiler-rebuild/frontend/`。
+> 状态：重构设计稿，待评审。目标是 `compiler-rebuild/macro/`（原 `frontend/`）。
 > 本文把现有 frontend 明确定义为 **宏前端**，并给出 target 数据形状和迁移步骤。
 > 语言核心（rt）的数据形状见 `rt-overall.md`。
 
@@ -8,7 +8,7 @@
 
 ## 0. 结论
 
-现有 `compiler-rebuild/frontend/` 同时承担了：
+原有 `compiler-rebuild/frontend/` 同时承担了：
 
 - reader / syntax / scope / hygiene；
 - 宏展开、phase-1 store；
@@ -375,16 +375,16 @@ surface require/provide
 
 | 现有文件 | 改法 |
 |---|---|
-| `frontend/spec.rkt` | 移到 `common/module-spec.rkt`：只做 require/provide 语法解析，不做 binding/space 拥有判断 |
-| `frontend/model.rkt` | 改成宏模型：`macro-program` / `macro-module` / `macro-protocol` / `macro-graph`；删除 `namespace` / `binding-entry` / `protocol-request` / `layout-module` |
-| `frontend/binding.rkt` | 改成 `macro-def-req` / `macro-binding`；删除 `declaration`；`assign-identities` -> `assign-macro-identities`；`lookup-binding` -> `lookup-macro-binding` |
-| `frontend/interface.rkt` | 改成 `macro-export` / `macro-interface`；删除 value/type/label、`export-event-kind/type`；`resolve-imports` / `resolve-provides` -> `resolve-macro-imports` / `resolve-macro-provides` |
-| `frontend/expand.rkt` | 删除 module-level value binding 安装；只保留 macro/phase-1 env；宏处理 effect 与 syntax 输出分离；保留混合协议 form |
-| `frontend/expand-program.rkt` | 只建宏图/宏展开顺序；删除 profile 检查、layout module、`bind-rt-entry` 计数、runtime order |
-| `frontend/head.rkt` | `protocol-heads` 只保留 `require provide replace`；`layout-bind` / `bind-rt-entry` 归 opaque；不再把语言 value binding 用于 head 分类 |
-| `frontend/initial-env.rkt` | phase-0 core forms 只保留 module 级通用形式；删除 `layout-bind` / `bind-rt-entry`；phase-1 不变 |
-| `frontend/host-module.rkt` | 只产出 `macro-interface`，不产出 language interface |
-| `frontend/context.rkt` / `phase1-*` / `syntax-*` | 基本不变；它们属于宏语言 |
+| `spec/legacy/spec.rkt` | 旧文件已移到 `spec/legacy/`；生产解析在 `common/module-spec.rkt` |
+| `macro/model.rkt` | 宏模型：`macro-program` / `macro-module` / `macro-protocol` / `macro-graph`；不含 value/type/label |
+| `macro/binding.rkt` | `macro-def-req` / `macro-binding` / `assign-macro-identities` / `lookup-macro-binding` |
+| `macro/interface.rkt` | `macro-export` / `macro-interface`；`resolve-macro-imports` / `resolve-macro-provides` |
+| `macro/expand.rkt` | 只保留 macro/phase-1 env；`#%define-values` 不再装 value binding；协议 form 保留 |
+| `macro/expand-program.rkt` | 维护共享 `module-graph`，投影 `macro-graph`，决定宏展开顺序 |
+| `macro/head.rkt` | `protocol-heads` 只保留 `require provide replace`；`layout-bind` / `bind-rt-entry` 归 opaque |
+| `macro/initial-env.rkt` / `macro/initial-binding.rkt` | 宏语言初始环境；不含语言 value/type |
+| `macro/host-module.rkt` | 只产出 `macro-interface` |
+| `macro/context.rkt` / `phase1-*` / `syntax-*` | 宏语言实现 |
 | `common/scope.rkt` | 增加通用 `allocate-defined-sym` / hname 规则，供宏前端和 rt 共用 |
 | 新增 `common/module-spec.rkt` | 通用 require/provide 语法解析；不含类型/绑定信息 |
 
@@ -471,8 +471,8 @@ expand-macro-program
 宏前端只使用：
 
 ```scheme
-(require-spec-macro-projection spec)   ; 只保留实际存在的宏
-(provide-spec-macro-projection spec)   ; 只保留实际存在的宏
+(macro-require-projection spec exports phase source)
+(macro-provide-projection specs phase defs imports)
 ```
 
 语言核心以后使用：
@@ -528,7 +528,8 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 3. **`common/module-spec.rkt` 是否接受？**
    推荐：接受。它是纯语法解析，不决定 value/type 语义。
 4. **是否把 `frontend/` 目录改名为 `macro/`？**
-   推荐：先保留路径，文档和 API 改成 macro；等 M6 再决定是否重命名目录。
+   已改：生产目录是 `compiler-rebuild/macro/`；旧 binding/interface/spec 移到
+   `compiler-rebuild/spec/legacy/`。
 
 ---
 
@@ -536,17 +537,63 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 
 | 阶段 | 状态 | 产物 |
 |---|---|---|
-| M1 | ✔ | `frontend/macro-model.rkt`：`macro-program` / `macro-module` / `macro-*` + datum |
-| M2 | ✔ | `common/module-spec.rkt` + `frontend/macro-projection.rkt` + `spec/macro/golden.rkt` |
-| M3 | ✔ | `frontend/macro-binding.rkt` + `frontend/macro-interface.rkt`；scope-aware 宏身份/导入/导出 + golden |
+| M1 | ✔ | `macro/model.rkt`：`macro-program` / `macro-module` / `macro-*` + datum |
+| M2 | ✔ | `common/module-spec.rkt` + `macro/protocol-projection.rkt` + `spec/macro/golden.rkt` |
+| M3 | ✔ | `macro/binding.rkt` + `macro/interface.rkt`；scope-aware 宏身份/导入/导出 + golden |
 | M4 | ✔ | `expand.rkt` 不再安装 module-level value binding；`#%define-values` 展开 RHS 后保留；require/provide/replace/layout-bind/bind-rt-entry 保留在 language-facing syntax |
 | M5 | ✔ | `expand-program.rkt` 只建 macro graph；删除 value/type 图、runtime order、profile/layout/rt-entry 检查 |
 | M6 | ✔ | 内部改用 `macro-binding` / `macro-interface`；删除 `macro-convert` / `model.rkt`；host module 直接产 `macro-interface` |
-| M6.5 | ✔ | `common/module-graph.rkt` + `frontend/module-graph-projection.rkt`；`macro-program` 同时携带完整 module-graph 和 macro 子图 |
+| M6.5 | ✔ | `common/module-graph.rkt` + `macro/module-graph-view.rkt`；`macro-program` 同时携带完整 module-graph 和 macro 子图 |
 | M7 | 下一步 | rt `declare` 消费 `macro-program` / `module-graph` |
 
 M1–M6 已完成：production `expand-program` 直接产出 `macro-program`；module env、
 require/provide、macro graph、host module 都使用 `macro-binding` /
 `macro-interface`。旧的 `macro-convert` / `model.rkt` 已删除。旧
 `binding.rkt` / `interface.rkt` / `spec.rkt` 只保留给 `spec/` 数据页，不再从
-`frontend/api.rkt` 导出。
+`macro/api.rkt` 导出。
+
+
+---
+
+## 9. 当前文件结构
+
+```text
+compiler-rebuild/
+  common/
+    api.rkt              syntax + scope 基础门面
+    syntax.rkt           syntax object / srcloc / nil spine
+    scope.rkt            scope / hname / key / module-id
+    reader.rkt           默认 reader（语言 reader 独立）
+    diagnostic.rkt       diagnostic 数据
+    error.rkt            syntax-exn / raise-diagnostics!
+    module-spec.rkt      require/provide 语法解析
+    module-graph.rkt     共享 syntax-level require/provide 图
+
+  macro/
+    api.rkt              宏前端门面
+    model.rkt            macro-program / macro-module / macro-* 数据
+    binding.rkt          macro-def-req / macro-binding / 身份分配
+    interface.rkt        macro-require/provide 解析、import/export
+    protocol-projection.rkt  macro require/provide 投影
+    module-graph-view.rkt    module-graph -> macro-graph 投影
+    accessors.rkt        macro-program / macro-module 便利访问器
+    expand.rkt           宏展开 + module macro env + phase-1
+    expand-program.rkt   按需展开模块，维护 module-graph，产出 macro-program
+    host-module.rkt      Racket 宿主宏模块
+    initial-binding.rkt  宏语言初始 binding 数据
+    initial-env.rkt      宏语言初始环境
+    context.rkt          expansion context
+    phase1-*.rkt         phase-1 求值 / prelude / primitives / store
+    syntax-*.rkt         syntax-rules / syntax-case / quasiquote / pattern
+    head.rkt             head 分类
+
+  spec/
+    legacy/              旧 binding/interface/spec 参考数据页
+    macro/               macro 数据与投影 golden
+    graph/               module-graph 投影 golden
+    binding/ phase/ head/ reader/   旧参考页
+
+  tests/
+    macro-test.rkt       宏前端测试
+    run.rkt
+```

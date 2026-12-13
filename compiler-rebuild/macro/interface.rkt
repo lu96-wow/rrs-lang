@@ -18,10 +18,10 @@
          racket/match
          "../common/api.rkt"
          "../common/module-spec.rkt"
-         "diagnostic.rkt"
-         "macro-model.rkt"
-         "macro-binding.rkt"
-         "macro-projection.rkt")
+         "../common/diagnostic.rkt"
+         "model.rkt"
+         "binding.rkt"
+         "protocol-projection.rkt")
 
 (struct macro-require-request
   (form specs paths phase origin replace? form-index)
@@ -125,12 +125,8 @@
         [else (values imports diags)])))
 
   (define (install-imports r path imports bindings defs diags)
-    (define projected
-      (let-values ([(is ds) (project-for-path r path (hash-ref ifaces path))])
-        is))
-    (define pdiags
-      (let-values ([(is ds) (project-for-path r path (hash-ref ifaces path))])
-        ds))
+    (define-values (projected pdiags)
+      (project-for-path r path (hash-ref ifaces path)))
     (for/fold ([imports (append imports projected)]
                [bindings bindings]
                [defs defs]
@@ -194,7 +190,7 @@
                             'provide
                             (format "conflicting macro exports for ~a"
                                     (macro-export-name e))
-                            (macro-export->datum e)))))] ))
+                            (macro-export->datum e)))))]))
 
 ;; resolve-macro-provides :
 ;;   reqs x defs x imports -> (values exports diagnostics)

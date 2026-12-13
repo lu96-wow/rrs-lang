@@ -3,7 +3,7 @@
 (require rackunit
          racket/list
          "../common/api.rkt"
-         (except-in "../frontend/api.rkt" module-syntax)
+         (except-in "../macro/api.rkt" module-syntax)
          "../lang/rt/reader.rkt"
          "../lang/rt/syntax.rkt")
 

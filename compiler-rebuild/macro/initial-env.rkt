@@ -21,16 +21,15 @@
          variable-binding?)
 
 (require "../common/api.rkt"
-         "binding.rkt"
+         "initial-binding.rkt"
          "context.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "phase1-prelude.rkt")
 
 (define core-form-tags
   '(module
     begin
     require provide replace
-    layout-bind bind-rt-entry
     #%define-values #%define-syntaxes begin-for-syntax
     quote quote-syntax #%datum))
 

@@ -8,8 +8,8 @@
 
 (require racket/list
          "../common/api.rkt"
-         "macro-model.rkt"
-         "macro-projection.rkt"
+         "model.rkt"
+         "protocol-projection.rkt"
          "phase1-store.rkt")
 
 (struct host-module (path lang interface transformers) #:transparent)

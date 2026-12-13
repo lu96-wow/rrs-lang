@@ -9,7 +9,7 @@
          "../common/api.rkt"
          "context.rkt"
          "initial-env.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "phase1-env.rkt"
          "syntax-rules.rkt")
 

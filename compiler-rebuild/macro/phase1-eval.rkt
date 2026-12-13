@@ -8,7 +8,7 @@
 (require racket/list
          "../common/api.rkt"
          "context.rkt"
-         "error.rkt"
+         "../common/error.rkt"
          "initial-env.rkt"
          "phase1-env.rkt"
          "syntax-rules.rkt")

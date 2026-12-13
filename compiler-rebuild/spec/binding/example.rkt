@@ -23,9 +23,9 @@
 
 (require racket/list
          "../../common/api.rkt"
-         "../../frontend/spec.rkt"
-         "../../frontend/binding.rkt"
-         "../../frontend/interface.rkt")
+         "../legacy/spec.rkt"
+         "../legacy/binding.rkt"
+         "../legacy/interface.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; scopes and syntax helpers
