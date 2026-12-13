@@ -19,6 +19,7 @@
          "phase1-store.rkt"
          "expand.rkt"
          "model.rkt"
+         "graph.rkt"
          "interface.rkt")
 
 (define (module-form-path form)

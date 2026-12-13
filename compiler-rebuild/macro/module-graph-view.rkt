@@ -12,7 +12,7 @@
          "../common/api.rkt"
          "../common/module-graph.rkt"
          "../common/module-spec.rkt"
-         "model.rkt")
+         "graph.rkt")
 
 (define (require-edge-macro-relevant? e)
   (require-spec-may-import-macro? (require-edge-spec e)))

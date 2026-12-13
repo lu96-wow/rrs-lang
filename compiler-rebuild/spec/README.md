@@ -17,11 +17,18 @@ syntax
 | `../common/module-spec.rkt` | require/provide 语法解析 |
 | `../common/module-graph.rkt` | 共享 module-graph |
 | `../macro/model.rkt` | `macro-program` / `macro-module` / `macro-*` 数据 |
+| `../macro/graph.rkt` | `macro-graph` / `macro-edge` / `macro-graph-order` |
 | `../macro/binding.rkt` | `macro-def-req` / `macro-binding` / 宏身份分配 |
 | `../macro/interface.rkt` | macro import/export 解析 |
 | `../macro/protocol-projection.rkt` | macro require/provide 投影 |
 | `../macro/module-graph-view.rkt` | module-graph -> macro-graph 投影 |
-| `../macro/expand.rkt` | 宏展开 + module macro env + phase-1 |
+| `../macro/expand.rkt` | 展开 facade |
+| `../macro/expand-basic.rkt` | 通用宏展开 |
+| `../macro/module-expand.rkt` | module macro env 编排 / require / provide |
+| `../macro/module-env.rkt` | 宏环境 pure key/identity helpers |
+| `../macro/module-phase1.rkt` | `begin-for-syntax` 定义解析 |
+| `../macro/module-output.rkt` | `macro-module` / protocol / interface 装配 |
+| `../macro/phase1-expand.rkt` | phase-1 宏语言展开/求值 |
 | `../macro/expand-program.rkt` | 模块展开、module-graph、macro-program |
 
 对应测试在 `../tests/`：

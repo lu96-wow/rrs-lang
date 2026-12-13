@@ -10,7 +10,7 @@
          "../../common/module-spec.rkt"
          "../../common/module-graph.rkt"
          "../../macro/module-graph-view.rkt"
-         "../../macro/model.rkt")
+         "../../macro/graph.rkt")
 
 (define g0 empty-module-graph)
 (define g1 (module-graph-add-node g0 'app 'rt))

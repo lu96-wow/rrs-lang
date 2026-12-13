@@ -13,7 +13,9 @@ data between stages.
 ```text
 text
   -> common/reader.rkt          default reader: syntax objects + srcloc
-  -> macro/expand.rkt           macro expander + module macro environment
+  -> macro/expand-basic.rkt     generic macro expansion
+  -> macro/module-expand.rkt    module macro environment
+  -> macro/phase1-expand.rkt    phase-1 expansion / evaluation
   -> macro/expand-program.rkt   on-demand module expansion
   -> macro-program
        syntax                    language-facing expanded syntax
@@ -51,12 +53,19 @@ compiler-rebuild/
   macro/
     api.rkt              宏前端门面
     model.rkt            macro-program / macro-module / macro-* 数据
+    graph.rkt            macro-graph / macro-edge / 依赖顺序
     binding.rkt          macro-def-req / macro-binding / 身份分配
     interface.rkt        macro import/export 解析
     protocol-projection.rkt  macro require/provide 投影
     module-graph-view.rkt    module-graph -> macro-graph 投影
     accessors.rkt        macro-program / macro-module 访问器
-    expand.rkt           宏展开 + module macro env + phase-1
+    expand.rkt           展开 facade
+    expand-basic.rkt     通用宏展开、head 解析、transformer 应用
+    module-expand.rkt    module macro env 编排、letrec、require/provide
+    module-env.rkt       宏环境 pure key/identity helpers
+    module-phase1.rkt    begin-for-syntax 定义解析
+    module-output.rkt    macro-module / protocol / interface 装配
+    phase1-expand.rkt    phase-1 宏语言展开/求值
     expand-program.rkt   模块展开、module-graph、macro-program
     host-module.rkt      Racket 宿主宏模块
     initial-binding.rkt  宏语言初始 binding 数据

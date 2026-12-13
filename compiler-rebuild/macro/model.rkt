@@ -16,10 +16,6 @@
  (struct-out macro-require)
  (struct-out macro-provide)
  (struct-out macro-interface)
- (struct-out macro-graph)
- (struct-out macro-edge)
- empty-macro-graph
- macro-graph-add-edge
  macro-program->datum
  macro-module->datum
  macro-def->datum
@@ -30,14 +26,12 @@
  macro-require->datum
  macro-provide->datum
  macro-interface->datum
- macro-graph->datum
- macro-edge->datum
- macro-graph-order
  hname->datum)
 
 (require racket/list
          "../common/api.rkt"
          "../common/module-graph.rkt"
+         "graph.rkt"
          "phase1-store.rkt")
 
 (struct macro-program (source-order modules module-graph macro-graph phase1-store) #:transparent)
@@ -87,23 +81,6 @@
 ;; exports : (listof macro-export)
 
 (struct macro-interface (path lang exports imports) #:transparent)
-
-(struct macro-graph (edges) #:transparent)
-(struct macro-edge (from to phase form-index) #:transparent)
-
-(define empty-macro-graph (macro-graph '()))
-
-(define (macro-graph-add-edge g from to phase form-index)
-  (define old
-    (for/first ([e (in-list (macro-graph-edges g))]
-                #:when (and (equal? (macro-edge-from e) from)
-                            (equal? (macro-edge-to e) to)
-                            (= (macro-edge-phase e) phase)))
-      e))
-  (if old
-      g
-      (macro-graph (append (macro-graph-edges g)
-                           (list (macro-edge from to phase form-index))))))
 
 ;; ---------------------------------------------------------------------------
 ;; datum views
@@ -174,16 +151,6 @@
         (map macro-export->datum (macro-interface-exports i))
         (map macro-import->datum (macro-interface-imports i))))
 
-(define (macro-edge->datum e)
-  (list 'macro-edge
-        (macro-edge-from e)
-        (macro-edge-to e)
-        (macro-edge-phase e)
-        (macro-edge-form-index e)))
-
-(define (macro-graph->datum g)
-  (list 'macro-graph (map macro-edge->datum (macro-graph-edges g))))
-
 (define (macro-module->datum m)
   (list 'macro-module
         (macro-module-path m)
@@ -208,37 +175,3 @@
         (phase1-store->datum (macro-program-phase1-store p))))
 
 
-;; Deterministic macro dependency order.  Edge direction is dependent -> provider.
-(define (macro-graph-order g source-order)
-  (define nodes (remove-duplicates source-order))
-  (define edges
-    (for/list ([e (in-list (macro-graph-edges g))]
-               #:when (and (memq (macro-edge-from e) nodes)
-                           (memq (macro-edge-to e) nodes)))
-      e))
-  (define pending (make-hash))
-  (define dependents (make-hash))
-  (for ([n (in-list nodes)])
-    (hash-set! pending n 0)
-    (hash-set! dependents n '()))
-  (for ([e (in-list edges)])
-    (define from (macro-edge-from e))
-    (define to (macro-edge-to e))
-    (unless (equal? from to)
-      (hash-set! pending from (add1 (hash-ref pending from 0)))
-      (hash-set! dependents to (cons from (hash-ref dependents to '())))))
-  (let loop ([remaining nodes] [result '()])
-    (define ready
-      (for/list ([n (in-list remaining)]
-                 #:when (zero? (hash-ref pending n 0)))
-        n))
-    (cond
-      [(null? ready)
-       (if (null? remaining)
-           (reverse result)
-           (error 'macro-graph "macro dependency cycle: ~a" remaining))]
-      [else
-       (define n (car ready))
-       (for ([from (in-list (hash-ref dependents n '()))])
-         (hash-set! pending from (sub1 (hash-ref pending from 0))))
-       (loop (remove n remaining) (cons n result))])))

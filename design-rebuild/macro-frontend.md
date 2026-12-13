@@ -544,6 +544,7 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 | M5 | ✔ | `expand-program.rkt` 只建 macro graph；删除 value/type 图、runtime order、profile/layout/rt-entry 检查 |
 | M6 | ✔ | 内部改用 `macro-binding` / `macro-interface`；删除 `macro-convert` / `model.rkt`；host module 直接产 `macro-interface` |
 | M6.5 | ✔ | `common/module-graph.rkt` + `macro/module-graph-view.rkt`；`macro-program` 同时携带完整 module-graph 和 macro 子图 |
+| M6.6 | ✔ | `macro/expand.rkt` 拆为 `expand-basic` / `module-expand` / `phase1-expand` + facade |
 | M7 | 下一步 | rt `declare` 消费 `macro-program` / `module-graph` |
 
 M1–M6 已完成：production `expand-program` 直接产出 `macro-program`；module env、
@@ -572,12 +573,19 @@ compiler-rebuild/
   macro/
     api.rkt              宏前端门面
     model.rkt            macro-program / macro-module / macro-* 数据
+    graph.rkt            macro-graph / macro-edge / 依赖顺序
     binding.rkt          macro-def-req / macro-binding / 身份分配
     interface.rkt        macro-require/provide 解析、import/export
     protocol-projection.rkt  macro require/provide 投影
     module-graph-view.rkt    module-graph -> macro-graph 投影
     accessors.rkt        macro-program / macro-module 便利访问器
-    expand.rkt           宏展开 + module macro env + phase-1
+    expand.rkt           展开 facade
+    expand-basic.rkt     通用宏展开 / head / transformer 应用
+    module-expand.rkt    module macro env 编排 / letrec / require / provide
+    module-env.rkt       宏环境 pure key/identity helpers
+    module-phase1.rkt    begin-for-syntax 定义解析
+    module-output.rkt    macro-module / protocol / interface 装配
+    phase1-expand.rkt    phase-1 宏语言展开 / 求值
     expand-program.rkt   按需展开模块，维护 module-graph，产出 macro-program
     host-module.rkt      Racket 宿主宏模块
     initial-binding.rkt  宏语言初始 binding 数据

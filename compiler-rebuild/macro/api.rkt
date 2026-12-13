@@ -15,6 +15,7 @@
          (all-from-out "expand.rkt")
          (all-from-out "expand-program.rkt")
          (all-from-out "model.rkt")
+         (all-from-out "graph.rkt")
          (all-from-out "accessors.rkt")
          (all-from-out "protocol-projection.rkt")
          (all-from-out "binding.rkt")
@@ -31,6 +32,7 @@
          "expand.rkt"
          "expand-program.rkt"
          "model.rkt"
+         "graph.rkt"
          "accessors.rkt"
          "protocol-projection.rkt"
          "binding.rkt"
