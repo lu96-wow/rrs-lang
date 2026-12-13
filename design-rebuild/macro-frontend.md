@@ -80,7 +80,8 @@ text
 (macro-program
   (source-order (app lib ...))
   (modules ((app . <macro-module>) ...))
-  (macro-graph <macro-graph>)
+  (module-graph <module-graph>)   ; full syntax-level require/provide graph
+  (macro-graph <macro-graph>)     ; macro-relevance projection
   (phase1-store <phase1-store>))
 ```
 
@@ -206,14 +207,40 @@ text
 没有 `export-event` 的 `kind : 'variable|'procedure|'type`，
 也没有 `type` 字段。宏导出只有 transformer / phase-1 value。
 
-### 2.8 `macro-graph`
+### 2.8 `module-graph`
+
+共享的 syntax-level 模块图。`require` 产生边，`provide` 是节点数据。
+
+```scheme
+(module-graph
+  (source-order (app lib ...))
+  (nodes
+    ((app (module-node app rt <require-forms> <provide-forms>))
+     ...))
+  (require-edges
+    ((require-edge app lib <require-form> <require-spec>
+                   0 source #f <form-index>)
+     ...)))
+```
+
+边保留原始 form 和 parsed spec，所以宏前端和语言核心都能从同一张图投影：
+
+```scheme
+module-graph -> macro-relevance subgraph
+module-graph -> future value/type/label subgraph
+```
+
+不删除整图里的宏信息；宏子图是只读投影。
+
+### 2.9 `macro-graph`
 
 ```scheme
 (macro-graph
   ((macro-edge (from app) (to lib) (phase 0) (form-index 3)) ...))
 ```
 
-只有宏依赖。语言核心的 value/type 依赖图不在宏前端。
+`macro-graph` 是 `module-graph` 的宏相关投影。只有可能引入宏的
+require-edge 才进入这个子图。语言核心的 value/type 依赖图不在宏前端。
 
 ### 2.9 `phase1-store`
 
@@ -514,8 +541,9 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 | M3 | ✔ | `frontend/macro-binding.rkt` + `frontend/macro-interface.rkt`；scope-aware 宏身份/导入/导出 + golden |
 | M4 | ✔ | `expand.rkt` 不再安装 module-level value binding；`#%define-values` 展开 RHS 后保留；require/provide/replace/layout-bind/bind-rt-entry 保留在 language-facing syntax |
 | M5 | ✔ | `expand-program.rkt` 只建 macro graph；删除 value/type 图、runtime order、profile/layout/rt-entry 检查 |
-| M6 | 下一步 | 内部改用 `macro-binding` / `macro-interface`；去掉 `macro-convert` 和旧 `model.rkt` 输出转换 |
-| M7 | 待做 | rt `declare` 消费 `macro-program` |
+| M6 | ✔ | 内部改用 `macro-binding` / `macro-interface`；删除 `macro-convert` / `model.rkt`；host module 直接产 `macro-interface` |
+| M6.5 | ✔ | `common/module-graph.rkt` + `frontend/module-graph-projection.rkt`；`macro-program` 同时携带完整 module-graph 和 macro 子图 |
+| M7 | 下一步 | rt `declare` 消费 `macro-program` / `module-graph` |
 
 M1–M6 已完成：production `expand-program` 直接产出 `macro-program`；module env、
 require/provide、macro graph、host module 都使用 `macro-binding` /

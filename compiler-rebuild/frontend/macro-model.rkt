@@ -37,12 +37,14 @@
 
 (require racket/list
          "../common/api.rkt"
+         "../common/module-graph.rkt"
          "phase1-store.rkt")
 
-(struct macro-program (source-order modules graph phase1-store) #:transparent)
+(struct macro-program (source-order modules module-graph graph phase1-store) #:transparent)
 ;; source-order : (listof module-path)
 ;; modules      : hash[module-path -> macro-module]
-;; graph        : macro-graph
+;; module-graph : module-graph          ; full syntax-level require/provide graph
+;; graph        : macro-graph           ; macro-relevance projection
 ;; phase1-store : phase1-store
 
 (struct macro-module
@@ -201,6 +203,7 @@
           (cons path
                 (macro-module->datum
                  (hash-ref (macro-program-modules p) path))))
+        (module-graph->datum (macro-program-module-graph p))
         (macro-graph->datum (macro-program-graph p))
         (phase1-store->datum (macro-program-phase1-store p))))
 

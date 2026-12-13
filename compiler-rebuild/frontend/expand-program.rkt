@@ -12,6 +12,8 @@
 (require racket/list
          "../common/api.rkt"
          "../common/module-spec.rkt"
+         "../common/module-graph.rkt"
+         "module-graph-projection.rkt"
          "error.rkt"
          "host-module.rkt"
          "phase1-store.rkt"
@@ -28,6 +30,13 @@
     (error 'modules "module path must be a symbol: ~a" p))
   p)
 
+(define (module-form-lang form)
+  (define els (syntax-list-elements form))
+  (define l (stx->datum (caddr els)))
+  (unless (symbol? l)
+    (error 'modules "module language must be a symbol: ~a" l))
+  l)
+
 (define (expand-program forms #:host-modules [host-modules (hash)])
   (define module-forms (make-hash))
   (define source-order '())
@@ -42,14 +51,30 @@
 
   (define states (make-hash))
   (define expanded (make-hash))
-  (define graph (macro-graph '()))
+  (define mgraph empty-module-graph)
+  (for ([p (in-list source-order)])
+    (set! mgraph (module-graph-add-node mgraph p (module-form-lang (hash-ref module-forms p)))))
+  (define require-counter 0)
+  (define (next-require-index!)
+    (begin0 require-counter (set! require-counter (add1 require-counter))))
   (define stack '())
 
   (define (state p) (hash-ref states p 'unstarted))
 
   (define (handle-require! importer req-form replace? store importer-defs)
     (define origin (if (stx-property req-form 'origin) 'macro 'source))
-    (define request (parse-macro-require-form req-form 0 origin replace? 0))
+    (define form-index (next-require-index!))
+    (define request (parse-macro-require-form req-form 0 origin replace? form-index))
+    (define specs (macro-require-request-specs request))
+
+    ;; Record the full require graph first.  Projections decide what each
+    ;; consumer owns; the graph itself is not filtered here.
+    (set! mgraph (module-graph-add-require-form mgraph importer req-form))
+    (for ([spec (in-list specs)])
+      (for ([dep (in-list (require-spec-paths spec))])
+        (set! mgraph
+              (module-graph-add-require-edge mgraph importer dep req-form spec
+                                             0 origin replace? form-index))))
 
     (define relevant-paths
       (remove-duplicates
@@ -82,8 +107,6 @@
                              (scope-set-ids (stx-scopes req-form))))
     (raise-diagnostics! diags)
 
-    (for ([dep (in-list relevant-paths)])
-      (set! graph (macro-graph-add-edge graph importer dep 0 0)))
     (values result store))
 
   (define (expand-one! path store)
@@ -119,7 +142,17 @@
     (for/hash ([p (in-list source-order)])
       (values p (hash-ref expanded p))))
 
-  (macro-program source-order modules graph store))
+  ;; Provide forms are node data, not dependency edges.
+  (for ([p (in-list source-order)])
+    (define m (hash-ref expanded p))
+    (for ([f (in-list (macro-module-syntax m))])
+      (define e (syntax-list-elements f))
+      (when (and e (eq? (stx-e (car e)) 'provide))
+        (set! mgraph (module-graph-add-provide-form mgraph p f)))))
+
+  (macro-program source-order modules mgraph
+                 (module-graph->macro-graph mgraph)
+                 store))
 
 (define (program-expand-order program)
   (macro-graph-order (macro-program-graph program)

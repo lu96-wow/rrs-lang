@@ -5,6 +5,7 @@
 ;; while production data is already macro-only.
 
 (provide program-module
+         program-module-graph
          module-syntax
          module-scope
          program-phase1-store
@@ -18,6 +19,8 @@
 
 (define (program-module p path)
   (hash-ref (macro-program-modules p) path #f))
+
+(define (program-module-graph p) (macro-program-module-graph p))
 
 (define (module-syntax m) (macro-module-syntax m))
 (define (module-scope m) (macro-module-scope m))

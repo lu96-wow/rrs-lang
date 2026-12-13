@@ -1,0 +1,73 @@
+#lang racket/base
+
+;; spec/graph/golden.rkt — one shared module graph, independent projections.
+
+(current-check-handler (lambda (ci) (raise ci)))
+
+(require rackunit
+         racket/list
+         "../../common/api.rkt"
+         "../../common/module-spec.rkt"
+         "../../common/module-graph.rkt"
+         "../../frontend/module-graph-projection.rkt"
+         "../../frontend/macro-model.rkt")
+
+(define g0 empty-module-graph)
+(define g1 (module-graph-add-node g0 'app 'rt))
+(define g2 (module-graph-add-node g1 'lib 'rt))
+(define g3 (module-graph-add-node g2 'util 'rt))
+
+(define req-macro-form (datum->syntax #f '(require lib)))
+(define req-value-form (datum->syntax #f '(require (only-in util (value x)))))
+(define req-bare-form (datum->syntax #f '(require util)))
+
+(define g4 (module-graph-add-require-form g3 'app req-macro-form))
+(define g5 (module-graph-add-require-form g4 'app req-value-form))
+
+(define g6
+  (module-graph-add-require-edge
+   g5 'app 'lib req-macro-form (parse-require-spec 'lib) 0 'source #f 0))
+
+(define g7
+  (module-graph-add-require-edge
+   g6 'app 'util req-value-form
+   (parse-require-spec '(only-in util (value x))) 0 'source #f 1))
+
+(define g8
+  (module-graph-add-require-edge
+   g7 'app 'util req-bare-form (parse-require-spec 'util) 0 'source #f 2))
+
+(define g9 (module-graph-add-provide-form g8 'app (datum->syntax #f '(provide y))))
+
+;; The full graph keeps value-only and macro-relevant edges.
+(check-equal?
+ (map require-edge->datum (module-graph-require-edges g9))
+ '((require-edge app lib (require lib) lib 0 source #f 0)
+   (require-edge app util
+                 (require (only-in util (value x)))
+                 (only-in util (value x)) 0 source #f 1)
+   (require-edge app util (require util) util 0 source #f 2)))
+
+;; Macro projection is exact from spec syntax, and does not mutate the full graph.
+(check-equal?
+ (map macro-edge->datum
+      (macro-graph-edges (module-graph->macro-graph g9)))
+ '((macro-edge app lib 0 0)
+   (macro-edge app util 0 2)))
+
+(check-equal?
+ (map require-edge->datum (module-graph-require-edges g9))
+ '((require-edge app lib (require lib) lib 0 source #f 0)
+   (require-edge app util
+                 (require (only-in util (value x)))
+                 (only-in util (value x)) 0 source #f 1)
+   (require-edge app util (require util) util 0 source #f 2)))
+
+;; provide is node data, not an edge.
+(check-equal?
+ (module-node->datum (module-graph-node g9 'app))
+ '(module-node app rt
+               ((require lib) (require (only-in util (value x))))
+               ((provide y))))
+
+(printf "spec/graph/golden: ok\n")

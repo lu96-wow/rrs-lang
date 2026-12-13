@@ -61,7 +61,8 @@ core IR -> cfg -> liveness -> allocate -> materialize -> frame -> emit
   (source-order ...)
   (modules
     ((path . (macro-module path lang syntax macro-bindings macro-protocol macro-interface)) ...))
-  (macro-graph ...)
+  (module-graph ...)   ; shared syntax-level require/provide graph
+  (macro-graph ...)    ; macro-relevance projection
   (phase1-store ...))
 ```
 
