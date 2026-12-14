@@ -7,7 +7,8 @@
 ;; concrete size is needed.  Scalar and array sizes are enough for backend
 ;; tests and for spill-slot classification.
 
-(provide (struct-out type-error)
+(provide type-error
+         type-fault?
          type?
          type-bnum?
          type-ptr?
@@ -33,7 +34,10 @@
          addr-type
          val-type)
 
-(struct type-error exn:fail (type message) #:transparent)
+(struct type-fault exn:fail (type) #:transparent)
+
+(define (type-error t message)
+  (raise (type-fault message (current-continuation-marks) t)))
 
 (define bool-type 'bool)
 (define void-type 'void)
@@ -81,7 +85,7 @@
     [(memq t '(addr val)) 8]
     [(type-ptr? t) 8]
     [(type-lambda-ptr? t) 8]
-    [else (raise (type-error t (format "no scalar width for ~s" t)))]))
+    [else (type-error t (format "no scalar width for ~s" t))]))
 
 (define (align-up n a)
   (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
@@ -91,8 +95,8 @@
     [(type-scalar? t) (min 8 (type-width t))]
     [(type-array? t) (type-align (cadr t))]
     [(type-struct? t)
-     (raise (type-error t "struct alignment needs a layout table"))]
-    [else (raise (type-error t (format "no alignment for ~s" t)))]))
+     (type-error t "struct alignment needs a layout table")]
+    [else (type-error t (format "no alignment for ~s" t))]))
 
 (define (type-size t)
   (cond
@@ -103,7 +107,7 @@
      (define stride (align-up (type-size elem) (type-align elem)))
      (* stride n)]
     [(type-struct? t)
-     (raise (type-error t "struct size needs a layout table"))]
-    [else (raise (type-error t (format "no size for ~s" t)))]))
+     (type-error t "struct size needs a layout table")]
+    [else (type-error t (format "no size for ~s" t))]))
 
 (define (type=? a b) (equal? a b))

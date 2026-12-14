@@ -163,7 +163,8 @@
 (define (core-operand-preg-name x) (cadr x))
 
 (define (core-label? x)
-  (or (symbol? x) (exact-integer? x) (string? x)))
+  (or (symbol? x) (exact-integer? x) (string? x)
+      (and (list? x) (andmap core-label? x))))
 
 (define term-ops '(jump brz brnz ret))
 

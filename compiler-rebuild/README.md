@@ -6,8 +6,9 @@ data between stages.
 
 设计记录在 `../design-rebuild/`；原 `compiler/` 的文档继续留在 `design/`。
 
-当前工作范围是**宏前端 + rt 后端垂直片**。rt 语言核心（declare/parse/check/storage/lower）
-尚未迁移进来；后端目前消费手写 core IR，已覆盖到 `final core IR`。
+当前工作范围是**宏前端 + rt 后端垂直片 + rt lower 最小切片**。
+declare/parse/check/storage 尚未迁移进来；lower 目前消费手写 typed AST + storage-plan，
+已经能产出 core IR 并接现有后端。
 
 ## Current slice
 
@@ -128,8 +129,11 @@ compiler-rebuild/
     riscv-compiler/tools/instruction-effects/   指令读写分析
 
   lang/rt/
-    reader.rkt           rt 独立 reader
-    syntax.rkt           rt-syntax host module（cond）
+    api.rkt               rt 前端门面
+    reader.rkt            rt 独立 reader
+    syntax.rkt            rt-syntax host module（cond）
+    datum.rkt             typed AST / storage-plan / declarations s-exp
+    lower.rkt             typed AST + storage-plan -> core IR
 
   spec/
     legacy/              旧 binding/interface/spec 参考数据页
@@ -139,7 +143,8 @@ compiler-rebuild/
     run.rkt              并行 runner（自动发现、最大线程、30s timeout）
     macro/               宏展开 / 宏投影测试
     graph/               module-graph 投影测试
-    core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit/encode/image
+    core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit/image
+    rt/                  typed AST + storage-plan -> core IR lower 测试
     legacy/              旧参考页 golden
 ```
 
@@ -254,7 +259,8 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 
 ## 尚未实现
 
-- rt 语言核心：declare / parse / check / storage / lower
+- rt 前端剩余部分：declare / parse / check / storage
+- lower 的聚合、asm、sret、多模块路径
 - 长跳转/分支松弛、hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / remat）、ranges、frame compaction
 - value/type/label 的 module-graph 投影与运行时顺序

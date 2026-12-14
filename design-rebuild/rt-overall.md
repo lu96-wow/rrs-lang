@@ -11,6 +11,10 @@
 `rt` 重建后只保留四种自己拥有的表示：typed ast、core IR、final core IR、asm。
 syntax 来自宏前端，image 是后端产物。
 
+> 当前实现进度：typed AST / storage-plan / lower v1 已在
+> `compiler-rebuild/lang/rt/` 落地；declare/parse/check/storage 尚未实现。
+> lower 现在先用手写 typed AST + storage-plan 验证，细节见 `rt-lower.md`。
+
 ```text
 syntax                 宏前端产出
   -> typed ast         rt：名字已解析、类型已收口

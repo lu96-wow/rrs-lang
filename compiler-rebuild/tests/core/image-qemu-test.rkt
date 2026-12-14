@@ -8,7 +8,8 @@
          racket/list
          racket/port
          racket/path
-         "../../core/api.rkt")
+         "../../core/api.rkt"
+         "../../lang/rt/api.rkt")
 
 (define b32 '(bnum 32 #t))
 (define b8 '(bnum 8 #f))
@@ -77,7 +78,7 @@
                        (error 'image-qemu "qemu-system-riscv64 not found")))
   (define-values (proc stdout stdin stderr)
     (subprocess #f #f #f
-                timeout-exe "2"
+                timeout-exe "-k" "1" "2"
                 qemu-exe
                 "-machine" "virt"
                 "-nographic"
@@ -107,5 +108,49 @@
                                   (list (call-main-fun) (callee-fun)))))
 (define call-output (run-qemu call-image))
 (check-regexp-match #rx"AOK" call-output)
+
+
+
+
+;; ---------------------------------------------------------------------------
+;; typed AST -> lower -> core IR -> image -> QEMU
+
+(define lower-callee-tf
+  (make-typed-fun 'callee "callee"
+                  (list (make-typed-formal 'x b32 "x"))
+                  b32
+                  (ast-return #f b32
+                              (ast-prim #f b32 '+
+                                        (list (ast-var #f b32 'x)
+                                              (ast-literal #f b32 1))))
+                  #f))
+(define lower-callee-plan
+  (make-storage-plan
+   (list (make-plan-vreg 0 'x b32 'param "x"))
+   (list (make-plan-slot 0 'x 'param b32 "x"))
+   (list (make-plan-param 0 'x 0))
+   '()))
+(define lower-main-tf
+  (make-typed-fun 'main "main" '() b32
+                  (ast-return #f b32
+                              (ast-call #f b32 'callee
+                                        (list (ast-literal #f b32 7))))
+                  #f))
+(define lower-decls
+  (make-rt-declarations
+   'm
+   (list (make-fun-decl 'callee 'callee b32 (list b32)))
+   '()))
+(define-values (lower-callee-core lower-callee-diags)
+  (lower-fun lower-callee-tf lower-callee-plan lower-decls))
+(define-values (lower-main-core lower-main-diags)
+  (lower-fun lower-main-tf (make-storage-plan '() '() '() '()) lower-decls))
+(check-equal? lower-callee-diags '())
+(check-equal? lower-main-diags '())
+(define lower-core-module
+  (make-core-module 'm '() (list lower-callee-core lower-main-core)))
+(check-equal? (verify-core lower-core-module) '())
+(define lower-image (module-image lower-core-module))
+(check-regexp-match #rx"OK" (run-qemu lower-image))
 
 (printf "tests/core/image-qemu: ok\n")

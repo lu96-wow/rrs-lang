@@ -1,0 +1,216 @@
+#lang racket/base
+
+;; rt frontend data: typed AST, storage-plan, and the minimal declarations
+;; needed by `lower`.
+;;
+;; All public shapes are printable s-exp.  Lower consumes these directly and
+;; emits core IR; it does not look at syntax or scope.
+
+(provide
+ ;; typed function
+ typed-fun? make-typed-fun
+ typed-fun-label typed-fun-name typed-fun-formals typed-fun-ret
+ typed-fun-body typed-fun-src
+ typed-formal? make-typed-formal
+ typed-formal-key typed-formal-type typed-formal-name
+
+ ;; typed ast
+ ast? ast-tag ast-src ast-type ast-fields ast-ref
+ ast-literal ast-var ast-set ast-if ast-when ast-while ast-return
+ ast-begin ast-let ast-call ast-lambda-ptr ast-call-ptr ast-prim
+ ast-void
+ binding? make-binding binding-key binding-type binding-init binding-src
+
+ ;; place
+ place? place-tag place-src place-type place-fields place-ref
+ place-var place-field place-index place-deref
+
+ ;; storage plan
+ storage-plan? make-storage-plan
+ storage-plan-vregs storage-plan-slots storage-plan-params storage-plan-sret
+ plan-vreg? make-plan-vreg
+ plan-vreg-id plan-vreg-key plan-vreg-type plan-vreg-kind plan-vreg-name
+ plan-slot? make-plan-slot
+ plan-slot-id plan-slot-key plan-slot-kind plan-slot-type plan-slot-name
+ plan-param? make-plan-param
+ plan-param-index plan-param-key plan-param-slot
+
+ ;; declarations
+ rt-declarations? make-rt-declarations
+ rt-declarations-path rt-declarations-funs rt-declarations-globals
+ rt-declarations-structs
+ fun-decl? make-fun-decl
+ fun-decl-key fun-decl-label fun-decl-ret fun-decl-param-types
+ global-decl? make-global-decl
+ global-decl-key global-decl-label global-decl-type global-decl-init
+ struct-decl? make-struct-decl
+ struct-decl-key struct-decl-size struct-decl-align struct-decl-fields
+ decl-fun decl-global decl-struct struct-field-offset)
+
+(require racket/list)
+
+(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
+(define (field x key) (cadr (assq key (cdr x))))
+
+;; ---------------------------------------------------------------------------
+;; typed function
+
+(define (typed-fun? x) (tagged? x 'typed-fun))
+(define (make-typed-fun label name formals ret body src)
+  (list 'typed-fun label name formals ret body src))
+(define (typed-fun-label f) (list-ref f 1))
+(define (typed-fun-name f) (list-ref f 2))
+(define (typed-fun-formals f) (list-ref f 3))
+(define (typed-fun-ret f) (list-ref f 4))
+(define (typed-fun-body f) (list-ref f 5))
+(define (typed-fun-src f) (list-ref f 6))
+
+(define (typed-formal? x) (tagged? x 'typed-formal))
+(define (make-typed-formal key type name) (list 'typed-formal key type name))
+(define (typed-formal-key f) (list-ref f 1))
+(define (typed-formal-type f) (list-ref f 2))
+(define (typed-formal-name f) (list-ref f 3))
+
+;; ---------------------------------------------------------------------------
+;; typed ast
+
+(define (ast? x) (tagged? x 'ast))
+(define (ast-tag e) (list-ref e 1))
+(define (ast-src e) (list-ref e 2))
+(define (ast-type e) (list-ref e 3))
+(define (ast-fields e) (cddddr e))
+(define (ast-ref e i) (list-ref (ast-fields e) i))
+
+(define (ast-literal src type datum) (list 'ast 'literal src type datum))
+(define (ast-var src type key) (list 'ast 'var src type key))
+(define (ast-set src type place value) (list 'ast 'set src type place value))
+(define (ast-if src type test then else) (list 'ast 'if src type test then else))
+(define (ast-when src type test body) (list 'ast 'when src type test body))
+(define (ast-while src type test body) (list 'ast 'while src type test body))
+(define (ast-return src type value) (list 'ast 'return src type value))
+(define (ast-begin src type exprs) (list 'ast 'begin src type exprs))
+(define (ast-let src type bindings body) (list 'ast 'let src type bindings body))
+(define (ast-call src type callee rands) (list 'ast 'call src type callee rands))
+(define (ast-lambda-ptr src type target) (list 'ast 'lambda-ptr src type target))
+(define (ast-call-ptr src type target rands) (list 'ast 'call-ptr src type target rands))
+(define (ast-prim src type name rands) (list 'ast 'prim src type name rands))
+(define (ast-void src type) (list 'ast 'void src type))
+
+(define (binding? x) (tagged? x 'binding))
+(define (make-binding key type init [src #f]) (list 'binding key type init src))
+(define (binding-key b) (list-ref b 1))
+(define (binding-type b) (list-ref b 2))
+(define (binding-init b) (list-ref b 3))
+(define (binding-src b) (list-ref b 4))
+
+;; ---------------------------------------------------------------------------
+;; place
+
+(define (place? x) (tagged? x 'place))
+(define (place-tag p) (list-ref p 1))
+(define (place-src p) (list-ref p 2))
+(define (place-type p) (list-ref p 3))
+(define (place-fields p) (cddddr p))
+(define (place-ref p i) (list-ref (place-fields p) i))
+
+(define (place-var src type key) (list 'place 'var src type key))
+(define (place-field src type base field-key)
+  (list 'place 'field src type base field-key))
+(define (place-index src type base index)
+  (list 'place 'index src type base index))
+(define (place-deref src type ptr) (list 'place 'deref src type ptr))
+
+;; ---------------------------------------------------------------------------
+;; storage plan
+
+(define (storage-plan? x) (tagged? x 'storage-plan))
+(define (make-storage-plan vregs slots params sret)
+  (list 'storage-plan
+        (list 'vregs vregs)
+        (list 'slots slots)
+        (list 'params params)
+        (list 'sret sret)))
+(define (storage-plan-vregs p) (field p 'vregs))
+(define (storage-plan-slots p) (field p 'slots))
+(define (storage-plan-params p) (field p 'params))
+(define (storage-plan-sret p) (field p 'sret))
+
+(define (plan-vreg? x) (tagged? x 'plan-vreg))
+(define (make-plan-vreg id key type kind name)
+  (list 'plan-vreg id key type kind name))
+(define (plan-vreg-id v) (list-ref v 1))
+(define (plan-vreg-key v) (list-ref v 2))
+(define (plan-vreg-type v) (list-ref v 3))
+(define (plan-vreg-kind v) (list-ref v 4))
+(define (plan-vreg-name v) (list-ref v 5))
+
+(define (plan-slot? x) (tagged? x 'plan-slot))
+(define (make-plan-slot id key kind type name)
+  (list 'plan-slot id key kind type name))
+(define (plan-slot-id s) (list-ref s 1))
+(define (plan-slot-key s) (list-ref s 2))
+(define (plan-slot-kind s) (list-ref s 3))
+(define (plan-slot-type s) (list-ref s 4))
+(define (plan-slot-name s) (list-ref s 5))
+
+(define (plan-param? x) (tagged? x 'plan-param))
+(define (make-plan-param index key slot) (list 'plan-param index key slot))
+(define (plan-param-index p) (list-ref p 1))
+(define (plan-param-key p) (list-ref p 2))
+(define (plan-param-slot p) (list-ref p 3))
+
+;; ---------------------------------------------------------------------------
+;; declarations
+
+(define (rt-declarations? x) (tagged? x 'rt-declarations))
+(define (make-rt-declarations path funs globals [structs '()])
+  (list 'rt-declarations
+        (list 'path path)
+        (list 'funs funs)
+        (list 'globals globals)
+        (list 'structs structs)))
+(define (rt-declarations-path d) (field d 'path))
+(define (rt-declarations-funs d) (field d 'funs))
+(define (rt-declarations-globals d) (field d 'globals))
+(define (rt-declarations-structs d) (field d 'structs))
+
+(define (fun-decl? x) (tagged? x 'fun-decl))
+(define (make-fun-decl key label ret param-types)
+  (list 'fun-decl key label ret param-types))
+(define (fun-decl-key f) (list-ref f 1))
+(define (fun-decl-label f) (list-ref f 2))
+(define (fun-decl-ret f) (list-ref f 3))
+(define (fun-decl-param-types f) (list-ref f 4))
+
+(define (global-decl? x) (tagged? x 'global-decl))
+(define (make-global-decl key label type init)
+  (list 'global-decl key label type init))
+(define (global-decl-key g) (list-ref g 1))
+(define (global-decl-label g) (list-ref g 2))
+(define (global-decl-type g) (list-ref g 3))
+(define (global-decl-init g) (list-ref g 4))
+
+(define (struct-decl? x) (tagged? x 'struct-decl))
+(define (make-struct-decl key size align fields)
+  (list 'struct-decl key size align fields))
+(define (struct-decl-key s) (list-ref s 1))
+(define (struct-decl-size s) (list-ref s 2))
+(define (struct-decl-align s) (list-ref s 3))
+(define (struct-decl-fields s) (list-ref s 4))
+
+(define (decl-fun d key)
+  (findf (lambda (f) (equal? key (fun-decl-key f)))
+         (rt-declarations-funs d)))
+
+(define (decl-global d key)
+  (findf (lambda (g) (equal? key (global-decl-key g)))
+         (rt-declarations-globals d)))
+
+(define (decl-struct d key)
+  (findf (lambda (s) (equal? key (struct-decl-key s)))
+         (rt-declarations-structs d)))
+
+(define (struct-field-offset s field-key)
+  (define p (findf (lambda (f) (equal? field-key (car f)))
+                   (struct-decl-fields s)))
+  (and p (cadr p)))
