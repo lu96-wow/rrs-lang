@@ -63,7 +63,8 @@ text
                                                     └─ image          flat image
 ```
 
-当前 rt 前端只在单模块内跑到 core IR，**尚未接入 driver/后端主流程**；
+当前 rt 前端只在单模块内跑到 core IR，**尚未接入顶层 driver/镜像主流程**；
+rt 前端与 core 后端阶段已经由编译流管理层（`flow/flow.rkt`）按数据 key 组织。
 后端测试既消费手写 core IR，也有 lower → core IR → image → QEMU 的端到端用例。
 跨模块 value/type 导入、聚合 lower/sret、string/bytes 常量发射等见 §11。
 
@@ -444,8 +445,10 @@ core IR
   -> emit-module               asm（含 call/tailcall/栈检查/overflow/underflow）
 ```
 
-`compiler-rebuild/core/pipeline.rkt` 是唯一串联入口；`backend-result` 保留所有
-中间数据。
+`compiler-rebuild/core/backend-flow.rkt` 通过编译流管理层组织各 stage；
+`compiler-rebuild/core/pipeline.rkt` 保留 `run-backend` / `run-module-backend` 结果
+视图。编译流管理层（`flow/flow.rkt`、`design-rebuild/compile-flow.md`）只负责
+数据 alist 与 stage 依赖/产出编排，pass 不接收 flow context、也不透传无关数据。
 
 ### 8.2 liveness 与寄存器分配
 
@@ -499,8 +502,12 @@ core IR
 - rt 帧 `SFP[1]=0` 表示 raw/no-scan；scheme GC 不扫描 rt 帧，边界对象由显式
   root table/handle/adapter 管理；
 - 当前落地：统一 raw frame layout、call/tailcall/栈检查/4096B 段 overflow/
-  underflow smoke、固定返回序列、inline asm；聚合 sret、完整 scheme 边界与
-  运行时栈段服务待实现。
+  underflow smoke、固定返回序列、inline asm、聚合参数/返回/sret；
+- 聚合全局初始化：lower 生成 `#%image-init` wrapper（聚合 global init 后 tailcall
+  用户入口），由 `#:image-init?` 控制是否发射；`#:entry` 指定入口函数；
+  `emit-module-data` 发射 global storage；boot 按 `#:image-init?` 跳到 wrapper 或
+  直接入口；
+- 完整 scheme 边界与运行时栈段服务待实现。
 
 ### 9.2 Scheme ABI / GC（设计稿）
 
@@ -569,7 +576,7 @@ compiler-rebuild/core/
 | 后端 B1–B9 | 已完成：core IR/verify/cfg/liveness/interference/allocate/spill/materialize/frame/emit/image/boot |
 | 表达式级 asm A1–A6 | 已完成并接入前端 lower |
 | spill-plan / 权重 / DCE / tailcall / 栈 overflow-underflow | 已完成 |
-| R7 聚合数据切面（lower/sret） | 已实现：聚合构造/read/赋值/if/let、按值参数复制、hidden sret 返回；聚合 tailcall 转发 sret（保守 fallback） |
+| R7 聚合数据切面（lower/sret/init） | 已实现：聚合构造/read/赋值/if/let、按值参数复制、hidden sret 返回、聚合 global init 经 `#%image-init`；聚合 tailcall 转发 sret（保守 fallback） |
 | 多模块 value/type 投影、runtime graph、layout-bind/bind-rt-entry | 未完成 |
 | code-map、长跳转松弛、hole/bss 正式段 | 未完成 |
 | 可选 scheme boundary adapter / root table | 未完成（不属于 rt trunk） |

@@ -20,6 +20,7 @@
 | `rt-spill-plan.md` | 已实现 | barrier 活跃性、权重、dead-pure DCE、spill 槽复用、spill-plan 寄存器段、栈检查/overflow/tailcall |
 | `rt-asm.md` | A1–A6 已实现 | inline asm：分析边界、in/out/inout 复用变量 vreg、temp 新 vreg、fixed 只钉 temp、asm clique |
 | `s-exp-shapes.md` | 设计约定 | 全流 s-exp 编码规则、各层形状、拆分/组合边界 |
+| `compile-flow.md` | 已实现 | 编译流管理层：stage 依赖/产出声明、数据切片、诊断短路、rt 前端与 core 后端 flow |
 | `rt-abi.md` | 设计稿（RA1–RA2/栈与 tailcall 已落地） | rt ABI：rt 无 GC；共享帧/分段栈骨架，统一 raw 槽区、no-scan 标记、hidden sret；聚合/sret 与 scheme 边界待实现 |
 | `rt-syntax-and-literals.md` | 细节说明 | reader、`#%...` 求值形式、char/string/bytes、`cond` 宏与常量分支后续设计 |
 | `macro-frontend.md` | M1–M6 已实现 | 宏前端职责边界、`macro-program` 数据形状、混合 require/provide 的宏投影机制 |

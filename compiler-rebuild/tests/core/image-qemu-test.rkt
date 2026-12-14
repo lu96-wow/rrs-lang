@@ -59,12 +59,17 @@
                             (ins 'ret #f (v 1))))
                  #f))
 
-(define (module-image module)
+(define (module-image module #:image-init? [image-init? #f])
   (define result (run-module-backend module))
   (check-equal? (cadr (assq 'diagnostics (cdr result))) '())
+  (define final-module (cadr (assq 'final (cdr result))))
   (define module-asm (cadr (assq 'asm (cdr result))))
-  (define code-items (append (boot-items 'main 'halt) (asm-items module-asm)))
-  (make-image code-items (boot-data-items)))
+  (define code-items
+    (append (boot-items 'main 'halt #:image-init? image-init?)
+            (asm-items module-asm)))
+  (define data-items
+    (append (boot-data-items) (emit-module-data final-module)))
+  (make-image code-items data-items))
 
 (define (run-qemu image)
   (define path
@@ -325,5 +330,73 @@
   (make-core-module 'm '() (list aggr-main-core aggr-mk-core aggr-mod-core)))
 (check-equal? (verify-core aggr-core-module) '())
 (check-regexp-match #rx"JOK" (run-qemu (module-image aggr-core-module)))
+
+
+;; ---------------------------------------------------------------------------
+;; aggregate global initialization via #%image-init
+
+(define g-point (list 'struct 'Point))
+(define g-ptr-point (list 'ptr g-point))
+(define g-b32 b32)
+(define g-decls
+  (make-rt-declarations
+   'm
+   (list (make-fun-decl 'main 'main 'void '()))
+   (list (make-global-decl 'g 'g g-point))
+   (list (make-struct-decl 'Point 8 4
+                           (list (list 'x 0 g-b32)
+                                 (list 'y 4 g-b32))))))
+(define g-init
+  (ast-make #f g-point g-point
+            (list (cons 'x (ast-literal #f g-b32 5))
+                  (cons 'y (ast-literal #f g-b32 6)))))
+(define g-typed-module
+  (make-rt-module 'm
+                  (list (make-rt-global 'g 'g g-point g-init))
+                  (list
+                   (make-typed-fun
+                    'main "main" '() 'void
+                    (ast-let #f 'void
+                             (list (make-let-binding
+                                    'x g-b32
+                                    (ast-read #f g-b32
+                                              (place-field #f g-b32
+                                                           (place-var #f g-point 'g) 'y))))
+                             (ast-begin #f 'void
+                                        (list
+                                         (ast-asm #f 'void
+                                                  '((uart temp #f (ptr (bnum 8 #f)))
+                                                    (ch temp #f (bnum 8 #f))
+                                                    (x in x (bnum 32 #t)))
+                                                  '()
+                                                  '(:memory-write)
+                                                  (list (list '(li uart #x10000000) #f)
+                                                        (list '(addi ch x 65) #f)
+                                                        (list '(sb 0 uart ch) #f)))
+                                         (ast-return #f 'void #f))))
+                    #f))))
+(define g-plan-module
+  (make-storage-plan-module
+   (list (list 'main
+               (make-storage-plan
+                (list (make-plan-vreg 0 'x g-b32 'local "x"))
+                '() '() '())))))
+(define-values (g-core g-diags)
+  (lower-typed-module g-typed-module g-decls g-plan-module
+                      #:entry 'main #:image-init? #t))
+(check-equal? g-diags '())
+(check-true (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
+                   (core-module-funs g-core)))
+(check-equal? (verify-core g-core) '())
+(check-regexp-match #rx"GOK"
+                    (run-qemu (module-image g-core #:image-init? #t)))
+
+;; image-init disabled: function is not emitted
+(define-values (g-core-noinit g-diags-noinit)
+  (lower-typed-module g-typed-module g-decls g-plan-module
+                      #:entry 'main #:image-init? #f))
+(check-equal? g-diags-noinit '())
+(check-false (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
+                    (core-module-funs g-core-noinit)))
 
 (printf "tests/core/image-qemu: ok\n")

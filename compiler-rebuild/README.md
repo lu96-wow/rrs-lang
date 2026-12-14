@@ -74,12 +74,18 @@ provide forms
 
 ```text
 compiler-rebuild/
+  flow/
+    flow.rkt             编译流引擎：stage 依赖/产出声明、数据 alist、诊断短路、flow-result
+    api.rkt              flow 门面
+
   common/
     api.rkt              syntax + scope 基础门面
     syntax.rkt           syntax object / srcloc / nil spine
     scope.rkt            scope / hname / key / module-id
     phase.rkt            named phase symbols / phase-name? / phase=?
     reader.rkt           默认 reader（语言 reader 独立）
+    module-path.rkt      核心模块路径 s-exp 表示与判定
+    protocol-path.rkt    reader / 宏展开边界：协议形式路径规范化与文件路径转换
     diagnostic.rkt       diagnostic 数据
     error.rkt            syntax-exn / raise-diagnostics!
     module-spec.rkt      require/provide 语法解析
@@ -140,7 +146,8 @@ compiler-rebuild/
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
     image.rkt            asm/data -> core-flow -> build -> flat image
     boot.rkt             固定 boot：初始化 seg/slim/sfp/seg-arena、假调用帧、UART OK
-    pipeline.rkt         纯组合：core fun -> 所有中间数据 -> final fun
+    backend-flow.rkt     后端 flow：单函数 stages + 模块 stages 的数据依赖编排
+    pipeline.rkt         legacy 结果视图 facade：run-backend / run-module-backend
     registers.rkt        ABI 角色名 / 候选寄存器 / spill scratch / emitter scratch
     verify.rkt           core/final IR 校验，返回 diagnostic
 
@@ -151,7 +158,8 @@ compiler-rebuild/
 
   lang/rt/
     api.rkt               rt 前端门面
-    reader.rkt            rt 独立 reader
+    reader.rkt            rt 独立 reader；文件首词 rt 自动包 module、相对 require 解析、依赖文件加载、入口标识提取
+    frontend-flow.rkt     rt 前端 flow：declare/parse/check/storage/lower 的数据依赖编排
     syntax.rkt            rt-syntax host module（cond）
     datum.rkt             typed AST / storage-plan / declarations s-exp
     lower.rkt             typed AST + storage-plan -> core IR

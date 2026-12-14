@@ -8,7 +8,8 @@
 ;; image/encoder layer.
 
 (provide emit-fun
-         emit-module)
+         emit-module
+         emit-module-data)
 
 (require racket/list
          "ir.rkt"
@@ -756,3 +757,28 @@
                  globals
                  code-info)))
     runtime-helpers)))
+
+
+;; ---------------------------------------------------------------------------
+;; module global data items
+
+(define (emit-module-data module)
+  (append*
+   (for/list ([g (in-list (core-module-globals module))])
+     (define t (core-global-type g))
+     (define init (core-global-init g))
+     (define agg? (type-aggregate? t))
+     (define size (if agg? (type-size t) (type-width t)))
+     (define align (if agg? (type-align t) (max 1 (min 8 size))))
+     (define payload
+       (cond
+         [agg? (list 'reserve size)]
+         [(and (pair? init) (eq? (car init) 'bytes))
+          (list 'bytes (apply bytes (cadr init)))]
+         [(and (core-operand-imm? init)
+               (exact-integer? (core-operand-imm-value init)))
+          (list 'value size (core-operand-imm-value init))]
+         [else (list 'reserve size)]))
+     (list (list 'align align)
+           (asm-label (core-global-label g))
+           payload))))

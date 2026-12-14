@@ -77,6 +77,10 @@ rt 使用独立 reader。非统一表面写法在 reader 阶段变成核心 s-ex
   - `bytes` 是 mutable bytevector。
 - `#\...` 保留表面名，reader 不调用 `char->integer`；字符名是否合法由语言层求值。
 - 读入的 module 自动注入 `(require rt-syntax)`；`rt-syntax` 是 host module。
+- 源文件可以用首词 `rt` 省略 `(module ...)` 外壳，reader 按文件绝对路径自动补
+  module；核心模块路径用 s-exp 表示：`a/b/c` -> `(a b c)`，绝对路径 `/a/b/c` ->
+  `(/ a b c)`。路径字符串解析、相对 require 解析和依赖文件列表只在 reader/loader
+  层完成，核心只消费绝对 s-exp 路径标识。
 
 ### 1.4 `#%...` 编译器求值形式
 
@@ -135,7 +139,19 @@ rt **没有** quote / quasiquote / unquote：
   form ...)
 ```
 
-- `<path>` 是不解析的模块路径符号（如 `app`、`rt.mem`）。
+- 源文件简写：第一个 datum 写语言标签 `rt`，其余 form 自动包成
+  `(module <absolute-file-path> rt form ...)`。
+- `<path>` 核心表示是 Linux 绝对路径的 s-exp 分量 `(/ a b c)`（相对写法
+  `(a b c)` 仅作路径分量形式；旧单段符号路径仍兼容）。绝对路径就是文件唯一身份，
+  不另设 base-address；文件 reader 会把自身和 require 的相对路径解析成绝对 s-exp
+  路径标识，路径字符串不进入核心。
+- 文件 reader 的 `require` 支持相对路径（如 `"../path/file.rt"` 或
+  `../path/file.rt`），并返回解析后的依赖文件列表；`rename-in` / `only-in` /
+  `except-in` / `prefix-in` / `for-phase` / `for-syntax` 内的路径同样解析。
+- 宏生成的 `require` / `provide` 在模块展开处理协议形式时做同样的路径规范化；
+  绝对模块路径可用于 `expand-program #:load-module` 按需加载宏展开才发现的依赖。
+- 源文件顶层 `(bind-rt-entry <id>)` 由 reader 提取成独立入口标识
+  `(entry <module-path> <id>)`，不再作为模块体形式交给后续阶段。
 - 运行期 module 同一 profile 才能互相 `require`。
 - rt 模块顶层允许：`struct`、`layout-struct`、`define-var`、`define-fun`、
   `define`（归一成变量/函数）、`lambda-ptr` 声明糖、模块协议形式。
@@ -158,7 +174,8 @@ rt **没有** quote / quasiquote / unquote：
 `require-spec`：
 
 ```text
-<module-path>
+<module-path>                         ; symbol / s-exp path list
+"<file-path>" | <path-like-symbol>    ; 仅源文件 reader 解析为绝对 s-exp 路径
 (rename-in <path> (<old> <new>) ...)
 (prefix-in <prefix> <require-spec>)
 (only-in <path> <name-spec> ...)
@@ -186,7 +203,8 @@ rt **没有** quote / quasiquote / unquote：
 
 - `require` 导入绑定是别名，不复制全局/代码；未导出的名字不可见。
 - 冲突默认报错；`replace` 只替换被包住的形式涉及的项。
-- `bind-rt-entry` 全程序恰好一个，指向本模块零参数 `define-fun`。
+- `bind-rt-entry` 全程序恰好一个，指向本模块零参数 `define-fun`；源文件 reader
+  把它提取为独立入口标识数据 `(entry <module-path> <id>)`。
 - `layout-bind` 把本模块自己定义的变量/函数钉到 layout 显式符号；
   不参与 provide/require。
 - 当前 rebuild rt 前端单模块已解析 `provide`；跨模块 value/type 导入投影仍在接入中

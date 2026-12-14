@@ -27,8 +27,8 @@
   (unless (and els (>= (length els) 4))
     (error 'modules "bad module form: ~a" (stx->datum form)))
   (define p (stx->datum (cadr els)))
-  (unless (symbol? p)
-    (error 'modules "module path must be a symbol: ~a" p))
+  (unless (module-path? p)
+    (error 'modules "module path must be a symbol or path list: ~a" p))
   p)
 
 (define (module-form-lang form)
@@ -38,23 +38,43 @@
     (error 'modules "module language must be a symbol: ~a" l))
   l)
 
-(define (expand-program forms #:host-modules [host-modules (hash)])
+(define (expand-program forms
+                       #:host-modules [host-modules (hash)]
+                       #:load-module [load-module #f])
   (define module-forms (make-hash))
   (define source-order '())
-  (for ([form (in-list forms)])
+  (define mgraph empty-module-graph)
+
+  (define (register-form! form)
     (define p (module-form-path form))
     (when (hash-has-key? module-forms p)
       (error 'modules "duplicate module path: ~a" p))
     (when (hash-has-key? host-modules p)
       (error 'modules "module path collides with a host module: ~a" p))
     (hash-set! module-forms p form)
-    (set! source-order (append source-order (list p))))
+    (set! source-order (append source-order (list p)))
+    (set! mgraph (module-graph-add-node mgraph p (module-form-lang form)))
+    p)
+
+  (for ([form (in-list forms)]) (register-form! form))
+
+  (define (ensure-module-loaded! dep importer)
+    (cond
+      [(hash-has-key? module-forms dep) (void)]
+      [load-module
+       (define form (load-module dep))
+       (unless (stx? form)
+         (error 'modules "module loader returned no module for ~a (required by ~a)"
+                dep importer))
+       (define p (module-form-path form))
+       (unless (equal? p dep)
+         (error 'modules "loaded module path ~a does not match required path ~a"
+                p dep))
+       (register-form! form)]
+      [else (void)]))
 
   (define states (make-hash))
   (define expanded (make-hash))
-  (define mgraph empty-module-graph)
-  (for ([p (in-list source-order)])
-    (set! mgraph (module-graph-add-node mgraph p (module-form-lang (hash-ref module-forms p)))))
   (define require-counter 0)
   (define (next-require-index!)
     (begin0 require-counter (set! require-counter (add1 require-counter))))
@@ -101,15 +121,19 @@
         [host
          (set! store (phase-store-merge store (host-module-transformers host)))
          (hash-set! ifaces dep (host-module-interface host))]
-        [(hash-has-key? module-forms dep)
+        [else
          (when (equal? dep importer)
            (error 'modules "module ~a requires itself" importer))
-         (define-values (dep-mod store*)
-           (expand-one! dep store))
-         (set! store store*)
-         (hash-set! ifaces dep (macro-module-interface dep-mod))]
-        [else
-         (error 'modules "module ~a requires unknown module ~a" importer dep)]))
+         (ensure-module-loaded! dep importer)
+         (cond
+           [(hash-has-key? module-forms dep)
+            (define-values (dep-mod store*)
+              (expand-one! dep store))
+            (set! store store*)
+            (hash-set! ifaces dep (macro-module-interface dep-mod))]
+           [else
+            (error 'modules "module ~a requires unknown module ~a"
+                   importer dep)])]))
 
     (define filtered-request
       (struct-copy macro-require-request request [paths relevant-paths]))

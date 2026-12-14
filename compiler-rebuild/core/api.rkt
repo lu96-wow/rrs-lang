@@ -25,6 +25,7 @@
          (all-from-out "emit.rkt")
          (all-from-out "image.rkt")
          (all-from-out "boot.rkt")
+         (all-from-out "backend-flow.rkt")
          (all-from-out "pipeline.rkt"))
 
 (require "bitset.rkt"
@@ -48,4 +49,5 @@
          "emit.rkt"
          "image.rkt"
          "boot.rkt"
+         "backend-flow.rkt"
          "pipeline.rkt")

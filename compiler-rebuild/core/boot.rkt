@@ -16,7 +16,8 @@
 (define (i mnemonic . operands)
   (apply asm-insn mnemonic operands))
 
-(define (boot-items [main 'main] [halt 'halt])
+(define (boot-items [main 'main] [halt 'halt]
+                   #:image-init? [image-init? #f])
   (list
    (asm-label 'boot)
 
@@ -45,7 +46,7 @@
    (i 'sd 'x31 abi-sfp 8)
    (i 'sd 'x31 abi-sfp 16)
 
-   (i 'j (asm-sym main))
+   (i 'j (asm-sym (if image-init? '#%image-init main)))
 
    (asm-label halt)
 

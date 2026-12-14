@@ -37,7 +37,8 @@
 (require racket/list
          racket/match
          "syntax.rkt"
-         "phase.rkt")
+         "phase.rkt"
+         "module-path.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; name specs
@@ -80,10 +81,12 @@
   (or (req-path? x) (req-rename? x) (req-prefix? x)
       (req-only? x) (req-except? x) (req-for-phase? x)))
 
+(define require-operators
+  '(rename-in prefix-in only-in except-in for-phase for-syntax))
+
 (define (parse-require-spec spec)
   (cond
-    [(symbol? spec) (req-path spec)]
-    [(pair? spec)
+    [(and (pair? spec) (memq (car spec) require-operators))
      (case (car spec)
        [(rename-in)
         (match spec
@@ -132,6 +135,7 @@
            (req-for-phase phase-syntax (map parse-require-spec inner))]
           [_ (error 'module-spec "bad for-syntax: ~a" spec)])]
        [else (error 'module-spec "bad require spec: ~a" spec)])]
+    [(module-path? spec) (req-path spec)]
     [else (error 'module-spec "bad require spec: ~a" spec)]))
 
 (define (require-spec-paths spec)

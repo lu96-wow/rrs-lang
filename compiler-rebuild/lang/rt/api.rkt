@@ -16,6 +16,7 @@
          (all-from-out "storage.rkt")
          (all-from-out "lower.rkt")
          (all-from-out "frontend.rkt")
+         (all-from-out "frontend-flow.rkt")
          (all-from-out "reader.rkt")
          (all-from-out "syntax.rkt"))
 
@@ -29,5 +30,6 @@
          "storage.rkt"
          "lower.rkt"
          "frontend.rkt"
+         "frontend-flow.rkt"
          "reader.rkt"
          "syntax.rkt")

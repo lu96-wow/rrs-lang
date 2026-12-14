@@ -35,6 +35,11 @@
 
 ### 列表与引用
 
+- 模块路径是 Linux 绝对路径的 s-exp 分量：`/a/b/c` -> `(/ a b c)`；
+  路径字符串解析、相对路径解析、文件读取与依赖列表收集都在 reader/loader 层，
+  核心只比较/携带绝对 s-exp 路径标识；
+- 入口标识是独立数据：`(entry <module-path> <name>)`，由 reader 从
+  `(bind-rt-entry <name>)` 提取；
 - 列表是有序序列：源码顺序或显式 id/排序顺序；
 - 表/entries 用 `((key value) ...)` 或 record 字段表示；
 - 阶段之间不用 hash/vector/struct 作为契约；struct 只做 pass 内部状态；
@@ -133,7 +138,10 @@ pass 本身仍拆开接收三部分，输出 `core-module`。
 - final IR 与 core IR 同形，但 `vregs` 为空；materialize 不引入新形状；
 - 前端 `(struct label)` 在 core 投影为 `(struct label size align)`，使 frame/emit
   在不知 declarations 时也能算 size/align；聚合表达式结果是指向存储的 `(ptr τ)` vreg，
-  聚合复制/清零用 `copy-bytes` / `zero-bytes`。
+  聚合复制/清零用 `copy-bytes` / `zero-bytes`；
+- 聚合 global runtime init 仅进入 `#%image-init` 合成函数，其数据是普通 core fun；
+  全局存储从 `(emit-module-data module)` 发射为 data items；`#:image-init?` 控制
+  wrapper 是否生成/是否作为 boot 入口。
 
 ---
 

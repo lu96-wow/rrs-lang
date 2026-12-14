@@ -42,6 +42,48 @@ text
 
 ## 2. reader 输出
 
+### 2.0 文件入口、模块路径与依赖
+
+独立 `.rt` 文件的第一个 datum 可以是语言标签 `rt`：
+
+```scheme
+rt
+(define (wow (s64 x)) s64
+  (return x))
+```
+
+reader 自动包成：
+
+```scheme
+(module <absolute-file-path> rt
+  (require rt-syntax)
+  (define (wow (s64 x)) s64
+    (return x)))
+```
+
+- 核心模块路径是 Linux 绝对路径的 s-exp 分量，不是文件系统字符串：
+  - 相对写法 `a/b/c` -> `(a b c)`；
+  - Linux 绝对路径 `/a/b/c` -> `(/ a b c)`。
+  绝对路径本身就是文件唯一身份，不需要另设 base-address 配置。
+- 路径字符串的解析、相对路径解析和文件访问只隔离在 reader/loader 与
+  `common/protocol-path.rkt`；require 进入核心前已经变成唯一的绝对 s-exp 路径标识。
+- 相对 require 的解析目录来自当前模块自己的绝对模块路径；不额外传 base 参数。
+- 文件模式下的 `require` 识别字符串路径和路径样式的符号（如
+  `"../path/file.rt"` / `../path/file.rt`），相对当前文件目录解析；
+  `rename-in` / `only-in` / `except-in` / `prefix-in` / `for-phase` /
+  `for-syntax` 内的路径同样展开。
+- 宏生成的 `require` / `provide` 也走同一套路径规范化：模块展开处理协议形式时，
+  从当前模块绝对路径取出源目录，把路径字符串解析成绝对 s-exp 路径后再交给
+  module-spec / module-graph；`provide` 的 `all-from-out` 路径同样处理。
+- `read-module-file` 返回 `(values module-syntax dependencies entry)`：
+  dependencies 是解析后的绝对模块路径列表，entry 是独立的入口标识数据或 `#f`；
+  `read-program-file` 递归读取依赖文件并返回 `(values modules entry)`，
+  modules 可直接送入 `expand-program`。
+- 源文件顶层 `(bind-rt-entry <id>)` 由 reader 提取为独立数据：
+  `(entry <module-path> <id>)`，并从模块体中消费掉；重复或格式错误在 reader 报错。
+- `expand-program` 可传 `#:load-module` 回调，在遇到尚未加载的 require 路径时
+  按绝对 s-exp 路径读取模块文件；宏展开后才出现的依赖也走这个回调。 
+
 ### 2.1 规范化表
 
 ```scheme
@@ -78,6 +120,8 @@ text
 - 括号 `(...)` / `[...]` / `{...}` 等价配对；支持行注释 `;`、可嵌套块注释
   `#|...|#`、datum 注释 `#;`、`|escaped symbol|`；
 - 读入的 module 自动注入 `(require rt-syntax)`；`rt-syntax` 是 host module。
+- 路径核心表示与文件加载见 §2.0；核心数据中不保留 require/provide 路径字符串。
+- 路径规范化 helper 在 `common/protocol-path.rkt`，由 rt reader 和宏模块展开共用。
 
 ### 2.2 srcloc
 

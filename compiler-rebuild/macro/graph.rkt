@@ -97,8 +97,8 @@
   (define nodes (remove-duplicates source-order))
   (define edges
     (for/list ([e (in-list (macro-graph-edges g))]
-               #:when (and (memq (macro-edge-from e) nodes)
-                           (memq (macro-edge-to e) nodes)))
+               #:when (and (member (macro-edge-from e) nodes)
+                           (member (macro-edge-to e) nodes)))
       e))
   (define pending (make-hash))
   (define dependents (make-hash))

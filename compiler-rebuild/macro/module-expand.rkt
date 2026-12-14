@@ -11,6 +11,7 @@
          racket/match
          "../common/api.rkt"
          "../common/error.rkt"
+         "../common/protocol-path.rkt"
          "expand-basic.rkt"
          "phase-expand.rkt"
          "context.rkt"
@@ -42,12 +43,20 @@
   (unless (and els (>= (length els) 4))
     (raise-syntax-error 'module "expected (module path lang form ...)" module-stx))
   (match-define (list _ path-stx lang-stx body ...) els)
-  (unless (symbol? (stx-e path-stx))
-    (raise-syntax-error 'module "module path must be a symbol" path-stx))
+  (define path (stx->datum path-stx))
+  (unless (module-path? path)
+    (raise-syntax-error 'module "module path must be a symbol or path list" path-stx))
   (unless (symbol? (stx-e lang-stx))
     (raise-syntax-error 'module "module language must be a symbol" lang-stx))
-  (define path (stx-e path-stx))
   (define lang (stx-e lang-stx))
+  (define source-dir (module-source-directory path))
+
+  ;; Resolve source paths in protocol forms at the module boundary too, so
+  ;; macro-generated require/provide with path strings use the same absolute
+  ;; s-exp identifiers as reader-normalized source forms.
+  (define (normalize-protocol-form form)
+    (define-values (form* _deps) (resolve-protocol-form form source-dir))
+    form*)
 
   (define module-scope (new-scope 'module))
   (define module-scopes (scope-set-add empty-scope-set module-scope))
@@ -80,6 +89,7 @@
   (define prepared-phase (make-hash))    ; id-key -> macro-binding
   (define prepared-phase-items '())      ; (id rhs hname), source order
   (define handled-forms (make-hasheq))    ; original form -> skip | emit
+  (define normalized-forms (make-hasheq)) ; original form -> normalized form
   (define prepare-counter 0)
   (define (next-prepare-index!)
     (begin0 prepare-counter (set! prepare-counter (add1 prepare-counter))))
@@ -155,9 +165,11 @@
   (define (handle-require-form! req-form replace?)
     (unless require-handler
       (raise-syntax-error 'require "no require handler in this expansion" req-form))
+    (define req-form* (normalize-protocol-form req-form))
+    (hash-set! normalized-forms req-form req-form*)
     (define old-defs (reverse bindings-rev))
     (define-values (result store*)
-      (require-handler req-form replace? phase-store old-defs))
+      (require-handler req-form* replace? phase-store old-defs))
     (set! phase-store store*)
     (unless (macro-require-result? result)
       (raise-syntax-error 'require
@@ -253,14 +265,18 @@
     (define request-imports (macro-require-result-request-imports result))
     (set! require-resolutions-rev
           (append (reverse (map cons requests request-imports))
-                  require-resolutions-rev)))
+                  require-resolutions-rev))
+    req-form*)
 
   (define (record-export-request! form replace?)
-    (when provide-handler (provide-handler form))
+    (define form* (normalize-protocol-form form))
+    (hash-set! normalized-forms form form*)
+    (when provide-handler (provide-handler form*))
     (set! provide-requests-rev
-          (cons (parse-macro-provide-form form phase-runtime (syntax-origin form)
+          (cons (parse-macro-provide-form form* phase-runtime (syntax-origin form*)
                                           replace? (current-form-index))
-                provide-requests-rev)))
+                provide-requests-rev))
+    form*)
 
   (define (define-values-parts h)
     (define e (syntax-list-elements h))
@@ -570,7 +586,8 @@
       [(eq? mode 'emit)
        ;; Protocol forms are preserved for the language core; their macro
        ;; lifetime is already handled by the environment pass.
-       (set! syntax-rev (cons f syntax-rev))]
+       (set! syntax-rev
+             (cons (hash-ref normalized-forms f f) syntax-rev))]
       [mode (void)]
       [else (walk!*unhandled f replace?)]))
 
@@ -581,11 +598,11 @@
       [(protocol)
        (case (head-ref-symbol hr)
          [(require)
-          (handle-require-form! h replace?)
-          (set! syntax-rev (cons h syntax-rev))]
+          (set! syntax-rev
+                (cons (handle-require-form! h replace?) syntax-rev))]
          [(provide)
-          (record-export-request! h replace?)
-          (set! syntax-rev (cons h syntax-rev))]
+          (set! syntax-rev
+                (cons (record-export-request! h replace?) syntax-rev))]
          [(layout-bind bind-rt-entry)
           (set! syntax-rev (cons h syntax-rev))]
          [(replace) (handle-replace! h)]

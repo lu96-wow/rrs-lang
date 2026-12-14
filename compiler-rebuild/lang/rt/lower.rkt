@@ -18,7 +18,8 @@
          "../../common/diagnostic.rkt"
          "../../core/api.rkt"
          (prefix-in rt: "types.rkt")
-         "datum.rkt")
+         "datum.rkt"
+         "storage.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; internal state
@@ -1362,7 +1363,30 @@
           (append-global-diags '() diags)))
 
 ;; Full typed-module lowering used by the rebuilt rt frontend.
-(define (lower-typed-module typed-module decls plan-module)
+(define (resolve-entry-fun decls entry)
+  (define fds (rt-declarations-funs decls))
+  (or (findf (lambda (fd) (equal? (fun-decl-label fd) entry)) fds)
+      (findf (lambda (fd) (equal? (fun-decl-key fd) entry)) fds)
+      (and (symbol? entry)
+           (findf (lambda (fd)
+                    (define l (fun-decl-label fd))
+                    (and (pair? l) (eq? (last l) entry)))
+                  fds))))
+
+(define (lower-image-init-fun typed-module decls gls)
+  (define src #f)
+  (define init-sets
+    (for/list ([g (in-list gls)]
+               #:when (and (rt:type-aggregate? (rt-global-type g))
+                           (rt-global-init g)))
+      (ast-set src 'void
+               (place-var src (rt-global-type g) (rt-global-key g))
+               (rt-global-init g))))
+  init-sets)
+
+(define (lower-typed-module typed-module decls plan-module
+                            #:entry [entry 'main]
+                            #:image-init? [image-init? #t])
   (define entries (storage-plan-module-entries plan-module))
   (define plan-by-label (make-hash))
   (for ([e (in-list entries)])
@@ -1385,5 +1409,34 @@
                  (append ds cd))])))
   (define gls (rt-module-globals typed-module))
   (define globals (append consts (core-globals-from-defs gls decls)))
-  (values (make-core-module (rt-module-path typed-module) globals funs)
-          (append-global-diags gls diags)))
+  (define-values (funs* diags*)
+    (if (not image-init?)
+        (values funs diags)
+        (let ([fd (resolve-entry-fun decls entry)])
+          (cond
+            [(not fd)
+             ;; No entry to wrap (e.g. library-only module); no image-init.
+             (values funs diags)]
+            [(not (null? (fun-decl-param-types fd)))
+             (values funs
+                     (append diags
+                             (list (make-diagnostic
+                                    'rt-lower
+                                    "#%image-init entry function must take no parameters"
+                                    (fun-decl-label fd)))))]
+            [else
+             (define init-sets (lower-image-init-fun typed-module decls gls))
+             (define entry-call
+               (ast-call #f (fun-decl-ret fd) (fun-decl-key fd) '()))
+             (define body
+               (ast-begin #f 'void (append init-sets (list entry-call))))
+             (define init-tf
+               (make-typed-fun '#%image-init "#%image-init" '() 'void body #f))
+             (define init-plan (plan-typed-fun init-tf))
+             (define-values (init-core init-consts init-diags)
+               (lower-fun* init-tf init-plan decls))
+             (values (append funs (list init-core))
+                     (append diags init-diags))]))))
+  (values (make-core-module (rt-module-path typed-module)
+                            globals funs*)
+          (append-global-diags gls diags*)))
