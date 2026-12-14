@@ -116,26 +116,30 @@ compiler-rebuild/
     quasiquote.rkt           quasiquote
 
   core/
+    README.md            后端主干流/数据契约/文件结构
     api.rkt              后端门面
     bitset.rkt           s-exp bitset（活集/邻接）
-    types.rkt            rt 类型 s-exp + size/align
+    types.rkt            rt 类型 s-exp + size/align + raw/val/allocatable 分类
     ir.rkt               core IR / operand 构造器与访问器
     schema.rkt           指令操作数角色表（liveness/verify/materialize 共用）
     cfg.rkt              dense block id / succ / pred / rpo / depth / positions
-    liveness.rkt         块 use/def + worklist + call-live + 反向 fold
+    liveness.rkt         块 use/def + worklist + barrier-sites/call-live/dead-pure + 反向 fold
+    dce.rkt              dead-pure 指令不动点清理
+    weights.rkt          ref/save/move 权重（纯 s-exp）
     interference.rkt     defs × (live-after ∪ defs) -> ra-problem
     allocate.rkt         simplify/select + move-hint -> allocation
-    spill.rkt            spill-map / 槽复用 / const remat
-    materialize.rkt      按操作数角色重写，插入 load/store，输出 final IR
-    frame.rkt            frame-layout / frame-map
+    spill.rkt            spill-map / 参数槽 home / size-class+move 槽复用 / remat
+    spill-plan.rkt       跨 barrier、跨线性 block 的寄存器段计划
+    materialize.rkt      按操作数角色重写，按 spill-plan 插 load/store，输出 final IR
+    frame.rkt            frame-layout / frame-map / runtime layout 投影
     asm.rkt              asm s-exp：label / insn / sym / raw
     asm-analysis.rkt     inline asm：instruction-effects、方向/effects/fixed 校验
-    emit.rkt             final IR -> asm；call 展开、返回序列、asm -> raw
+    emit.rkt             final IR -> asm；call/tailcall 展开、栈检查/溢出、返回、asm
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
     image.rkt            asm/data -> core-flow -> build -> flat image
     boot.rkt             固定 boot：初始化 s7-s11、假调用帧、UART OK
     pipeline.rkt         纯组合：core fun -> 所有中间数据 -> final fun
-    registers.rkt        候选寄存器 / spill scratch / emitter scratch
+    registers.rkt        ABI 角色名 / 候选寄存器 / spill scratch / emitter scratch
     verify.rkt           core/final IR 校验，返回 diagnostic
 
   RISC-V 后端不复制进本树；接口经 `refs/racket-s-compiler/riscv/`：

@@ -1,23 +1,32 @@
 #lang racket/base
 
-;; Materialize: final core IR with no vregs.
+;; Materialize: core IR + liveness + allocation + spill-map + spill-plan ->
+;; final core IR with no vregs.
 ;;
-;; Every block is walked backwards with the liveness recurrence.  For each
-;; instruction, operand roles decide whether a spilled vreg becomes a load to
-;; scratch, a store from scratch, or a direct slot operand.  Inserted load/store
-;; instructions always use physical registers, never new vregs.
+;; Two explicit entry points:
+;; - `materialize-fun` is the main-flow stage: consumes an explicit spill-plan
+;;   (register segments / boundary load-store) and keeps one cache state across
+;;   linear block groups;
+;; - `materialize-fallback-fun` is the no-plan per-use path, kept only as an
+;;   explicit diagnostic/test entry.
+;;
+;; Operand roles come from `schema.rkt`; inserted load/store instructions use
+;; physical registers only and never create new vregs.
 
 (provide materialize-fun
-         materialize
+         materialize-fallback-fun
          final-fun-no-vregs?)
 
 (require racket/list
+         racket/match
          "ir.rkt"
          "bitset.rkt"
          "schema.rkt"
+         "cfg.rkt"
          "liveness.rkt"
          "allocate.rkt"
          "spill.rkt"
+         "spill-plan.rkt"
          "registers.rkt")
 
 (define (vector-set-default! v i x)
@@ -138,8 +147,9 @@
               (core-operand-vreg? (car args))
               (vector-ref remat (core-operand-vreg-id (car args)))))))
 
-;; Rewrite one instruction.  Returns (pre ... instr' post ...).
-(define (rewrite-instr instr colors types spilled spill-slot remat n before after)
+;; Rewrite one instruction.  Returns (pre ... rewritten-instr post ...).
+(define (rewrite-instr instr colors types spilled spill-slot remat n before after
+                        [cache #f])
   (define op (core-instr-op instr))
   (cond
     [(eq? op 'asm)
@@ -156,7 +166,7 @@
                  ([arg (in-list args)] [pos (in-naturals)])
          (define role (instr-role op pos nargs))
          (define-values (arg* pre* post* busy*)
-           (rewrite-arg op src arg role colors types spilled spill-slot remat n busy))
+           (rewrite-arg op src arg role colors types spilled spill-slot remat n busy cache))
          (values (append args* (list arg*))
                  (append pre pre*)
                  (append post post*)
@@ -165,17 +175,21 @@
              (list (cons op (cons src new-args)))
              posts)]))
 
-(define (rewrite-arg op src arg role colors types spilled spill-slot remat n busy)
+(define (rewrite-arg op src arg role colors types spilled spill-slot remat n busy
+                     [cache #f])
   (define (spilled-vreg? id) (bits-member? spilled id))
   (cond
     [(not (core-operand-vreg? arg))
      (values arg '() '() busy)]
     [else
      (define v (core-operand-vreg-id arg))
+     (define cached-preg (and cache (vector-ref cache v)))
      (define remat-op (vector-ref remat v))
      (define spilled? (spilled-vreg? v))
      (define color (vector-ref colors v))
      (cond
+       [cached-preg
+        (values (core-p cached-preg) '() '() busy)]
        [remat-op
         (case role
           [(value addr)
@@ -261,7 +275,94 @@
   (define instrs (drop-right all 1))
   (make-core-block (core-block-label blk) instrs term (core-block-src blk)))
 
-(define (materialize-fun fun live allocation spill-map)
+;; ---------------------------------------------------------------------------
+;; planned materialization (spill-plan register segments)
+
+(define (liveness-vectors fun live)
+  (define cfg (live-info-cfg live))
+  (define npos
+    (for/fold ([m 0]) ([b (in-range (cfg-nblocks cfg))])
+      (max m (cfg-block-end cfg b))))
+  (define before-v (make-vector npos #f))
+  (define after-v (make-vector npos #f))
+  (for ([b (in-range (cfg-nblocks cfg))])
+    (fold-block-live
+     fun live b (void)
+     (lambda (pos instr before after acc)
+       (vector-set! before-v pos before)
+       (vector-set! after-v pos after)
+       acc)))
+  (values before-v after-v))
+
+(define (plan-start-end-maps plan)
+  (define starts (make-hash))
+  (define ends (make-hash))
+  (for ([row (in-list (spill-plan-segments plan))])
+    (define v (car row))
+    (for ([seg (in-list (cadr row))])
+      (match-define (list first last preg load? store?) seg)
+      (define entry (list v first last preg load? store?))
+      (hash-set! starts first (cons entry (hash-ref starts first '())))
+      (hash-set! ends last (cons entry (hash-ref ends last '())))))
+  (values starts ends))
+
+(define (rewrite-block-planned fun live b colors types spilled spill-slot remat n
+                               before-v after-v starts ends block-end cache)
+  (define cfg (live-info-cfg live))
+  (define blk (list-ref (core-fun-blocks fun) b))
+  (define first (cfg-block-first cfg b))
+  (define chunks '())
+  (for ([instr (in-list (core-block-instrs+term blk))]
+        [pos (in-naturals first)])
+    (define src (core-instr-src instr))
+    (define term? (= pos (sub1 block-end)))
+    (define starts-here
+      (sort (hash-ref starts pos '()) < #:key car))
+    (define ends-here
+      (sort (hash-ref ends pos '()) < #:key car))
+    ;; activate segments starting here, emitting initial loads before instr
+    (define load-insns
+      (append*
+       (for/list ([entry (in-list starts-here)])
+         (match-define (list v _first _last preg load? _store?) entry)
+         (vector-set! cache v preg)
+         (if load?
+             (let* ([ty (type-of! types v)]
+                    [sl (slot-of! spill-slot v)])
+               (list (core-instr 'load src ty (core-p preg)
+                                 (core-s sl) (core-i 0))))
+             '()))))
+    (define rw (rewrite-instr instr colors types spilled spill-slot remat n
+                              (vector-ref before-v pos)
+                              (vector-ref after-v pos)
+                              cache))
+    ;; deactivate segments ending here, emitting stores (before terminator
+    ;; because a terminator leaves the block immediately)
+    (define store-insns
+      (append*
+       (for/list ([entry (in-list ends-here)])
+         (match-define (list v _first _last preg _load? store?) entry)
+         (vector-set! cache v #f)
+         (if store?
+             (let* ([ty (type-of! types v)]
+                    [sl (slot-of! spill-slot v)])
+               (list (core-instr 'store src ty (core-s sl) (core-i 0)
+                                 (core-p preg))))
+             '()))))
+    (define chunk
+      (if term?
+          (append load-insns (drop-right rw 1) store-insns (list (last rw)))
+          (append load-insns rw store-insns)))
+    (set! chunks (cons chunk chunks)))
+  (define all (append* (reverse chunks)))
+  (unless (pair? all)
+    (raise-arguments-error 'materialize "empty block" "block" b))
+  (define term (last all))
+  (define instrs (drop-right all 1))
+  (values (make-core-block (core-block-label blk) instrs term (core-block-src blk))
+          cache))
+
+(define (prepare-materialize fun allocation spill-map)
   (define n (core-fun-nvregs fun))
   (define colors (make-lookup n (allocation-colors allocation) cadr))
   (define types
@@ -280,14 +381,38 @@
       (for ([entry (in-list (spill-map-remat spill-map))])
         (vector-set! v (car entry) (cadr entry)))
       v))
+  (values n colors types spilled spill-slot remat))
+
+;; Main flow: materialize uses an explicit spill-plan.
+(define (materialize-fun fun live allocation spill-map plan)
+  (define-values (n colors types spilled spill-slot remat)
+    (prepare-materialize fun allocation spill-map))
+  (define-values (before-v after-v) (liveness-vectors fun live))
+  (define-values (starts ends) (plan-start-end-maps plan))
+  (define cfg (live-info-cfg live))
+  (define-values (blocks _cache)
+    (for/fold ([acc '()] [cache (make-vector n #f)])
+              ([b (in-range (length (core-fun-blocks fun)))])
+      (define-values (blk cache*)
+        (rewrite-block-planned fun live b colors types spilled spill-slot
+                               remat n before-v after-v starts ends
+                               (cfg-block-end cfg b) cache))
+      (values (cons blk acc) cache*)))
+  (define with-slots (append-spill-slots fun spill-map))
+  (core-fun-with-blocks (core-fun-with-vregs with-slots '())
+                        (reverse blocks)))
+
+;; Explicit no-spill-plan path: per-use load/store using spill scratch only.
+;; Kept as a separate stage entry for unit tests / diagnostic fallback; the
+;; main pipeline always calls `materialize-fun`.
+(define (materialize-fallback-fun fun live allocation spill-map)
+  (define-values (n colors types spilled spill-slot remat)
+    (prepare-materialize fun allocation spill-map))
   (define blocks
     (for/list ([b (in-range (length (core-fun-blocks fun)))])
       (rewrite-block fun live colors types spilled spill-slot remat n b)))
   (define with-slots (append-spill-slots fun spill-map))
   (core-fun-with-blocks (core-fun-with-vregs with-slots '()) blocks))
-
-(define (materialize fun live allocation spill-map)
-  (materialize-fun fun live allocation spill-map))
 
 (define (final-fun-no-vregs? fun)
   (and (null? (core-fun-vregs fun))

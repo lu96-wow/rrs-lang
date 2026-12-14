@@ -21,7 +21,7 @@
   (make-diagnostic 'core-verify msg form))
 
 (define (known-op? op)
-  (or (eq? op 'call) (eq? op 'asm) (and (assq op op-schema) #t)))
+  (or (memq op '(call tailcall)) (eq? op 'asm) (and (assq op op-schema) #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; shape checks
@@ -197,6 +197,9 @@
        [(eq? op 'call)
         (when (< nargs 3)
           (set! ds (cons (diag "call needs dst, code, and ret label" instr) ds)))]
+       [(eq? op 'tailcall)
+        (when (< nargs 1)
+          (set! ds (cons (diag "tailcall needs a code operand" instr) ds)))]
        [else
         (define entry (op-schema-ref op))
         (when entry
@@ -230,8 +233,11 @@
   (unless (vreg-id-list-dense? ids)
     (set! ds (cons (diag "vreg ids are not dense 0..n-1" ids) ds)))
   (for ([v (in-list vregs)])
-    (unless (core-vreg? v)
-      (set! ds (cons (diag "malformed vreg entry" v) ds))))
+    (cond
+      [(not (core-vreg? v))
+       (set! ds (cons (diag "malformed vreg entry" v) ds))]
+      [(not (type-register-allocatable? (core-vreg-type v)))
+       (set! ds (cons (diag "vreg type is not register-allocatable" v) ds))]))
   ds)
 
 (define (verify-fun-slots fun)

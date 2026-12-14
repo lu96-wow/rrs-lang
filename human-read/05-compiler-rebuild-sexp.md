@@ -435,18 +435,53 @@ all-asm-vregs × (live-after ∪ all-asm-vregs)
 
 ### 4.7 frame-layout / frame-map（`core/frame.rkt`）
 
+当前按 `rt-abi.md` RA1 收口：低地址到高地址是
+`header 24 | ptr 区 | raw 区 | value 区`；`align >= 8`，不再是固定 16；
+`val` 类型槽进 value 区，`kind = ptr` 的槽进 ptr 区，其余进 raw 区。
+
 ```scheme
 (frame-layout
   (size n)
-  (align n)
-  (header n)
-  (params ((param-index offset) ...))
+  (align n)                              ; >= 8，按 raw 字段最大自然对齐
+  (header 24)
+  (params ((param-index offset kind width align) ...))
+  ;; kind = raw | value | ptr | sret；sret 在源级参数之后
   (slots  ((slot-id offset) ...))
-  (raw (base size count))
-  (val (base size count)))
+  (ptr (base count))                     ; rt 源语言默认 count = 0
+  (raw (base size count))                ; count = ceil(size / 8)
+  (val (base count)))                    ; 8 字节 / 槽
 
 (frame-map ((fun-label frame-layout) ...))
 ```
+
+编译期 frame-layout 到运行时/GC `layout` 描述符的投影：
+
+```scheme
+(frame-layout->layout fl)
+=>
+(layout
+  (size n)
+  (align n)
+  (ptr (base count))
+  (raw (base size count))
+  (val (base count))
+  (n-param <源级形参数>)
+  (params ((i offset kind width align) ...))
+  (flags (sret? <bool>)
+         (all-value-init? <bool>)
+         (has-raw? <bool>)))
+```
+
+槽分类/类型约束：
+
+```scheme
+type-value?                  ; val
+type-raw-scalar?             ; bnum / bool / addr / (ptr τ) / lambda-ptr
+type-register-allocatable?   ; = type-raw-scalar?；val 与聚合不能进 vreg
+```
+
+`verify-core` 会拒绝 type 不是 `type-register-allocatable?` 的 vreg；
+`lower` 也会对 `storage-plan` 里的非法 vreg 类型产生 diagnostic。
 
 ### 4.8 pipeline 结果
 
@@ -620,9 +655,9 @@ frame-map 与 emitted asm：
 
 ```scheme
 (frame-map
-  ((main (frame-layout (size 32) (align 16) (header 24)
+  ((main (frame-layout (size 24) (align 8) (header 24)
                        (params ()) (slots ())
-                       (raw (24 0 0)) (val (24 0 0))))))
+                       (ptr (24 0)) (raw (24 0 0)) (val (24 0))))))
 
 (asm ((label main)
       (label (main (block 0)))
@@ -694,6 +729,15 @@ frame-map 与 emitted asm：
 8. **槽复用/remat/move hint 已接入**：`spill-slots` 接受可选 live-info 以启用
    同类型非干涉槽复用；`spill-map` 新增 `remat` 字段；`ra-problem` 新增 `moves`
    字段用于 `mov` 的 coalescing hint。
+9. **RA1 已接入**：frame layout 改为 `ptr | raw | value` 三区、`align >= 8`、
+   param 带 `kind/width/align`、提供 `frame-layout->layout` 运行时描述投影；
+   `val` 不允许进 vreg。
+10. **RA2 已接入（收窄版）**：`registers.rkt` 定义 ABI 角色常量
+    `abi-zero/abi-rv/abi-seg/abi-slim/abi-lim/abi-ap/abi-sfp`，emit/boot 使用语义名
+    而非裸寄存器名；`layout` 数据（`frame-layout->layout`）保留在编译器里，
+    **暂不生成到镜像**：`emit-call` 把 `SFP[1]` 写 0 占位，`image.rkt` 不再为
+    `(layout ...)` 标签自动补 0 数据。prologue / 栈检查 / code-desc / GC 扫描
+    仍属于后续（且运行时部分不在 rt 编译器中设计）。
 
 ---
 
@@ -714,7 +758,7 @@ frame-map 与 emitted asm：
 | `compiler-rebuild/core/allocate.rkt` | allocation |
 | `compiler-rebuild/core/spill.rkt` | spill-map / 槽复用 / const remat |
 | `compiler-rebuild/core/materialize.rkt` | final core IR |
-| `compiler-rebuild/core/frame.rkt` | frame-layout / frame-map |
+| `compiler-rebuild/core/frame.rkt` | frame-layout / frame-map / layout 投影 |
 | `compiler-rebuild/core/asm.rkt` | asm item（label / insn / raw / sym） |
 | `compiler-rebuild/core/emit.rkt` | final IR → asm |
 | `compiler-rebuild/core/image.rkt` | asm/data → core-flow → image |

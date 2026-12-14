@@ -32,7 +32,8 @@
          instr-arg
          instr-operand-vreg-ids
          role-writes?
-         role-reads?)
+         role-reads?
+         op-pure?)
 
 (require racket/list
          "bitset.rkt"
@@ -73,6 +74,8 @@
        [(= pos 1) 'code]
        [(= pos (sub1 nargs)) 'label]
        [else 'mem-value])]
+    [(tailcall)
+     (if (= pos 0) 'code 'mem-value)]
     [(asm)
      ;; v1 does not lower asm, but keeping every operand a value lets the
      ;; generic verifier report a meaningful shape instead of crashing.
@@ -82,6 +85,12 @@
      (and entry
           (let ([pair (assv pos (cdr entry))])
             (and pair (cadr pair))))]))
+
+
+;; Pure value-producing ops: no memory side effects, no control transfer, and
+;; safe to drop when their single vreg result is dead.
+(define (op-pure? op)
+  (and (memq op '(const mov binop cmp norm lea)) #t))
 
 (define (role-reads? role)
   (memq role '(value mem-value addr)))

@@ -5,11 +5,24 @@
 ;; The candidate list is a fixed-order s-exp, not a hash iteration order.
 ;; Spill scratch and emitter scratch are disjoint from candidates.
 
-(provide allocation-registers
+(provide abi-zero abi-rv
+         abi-seg abi-slim abi-lim abi-ap abi-sfp
+         allocation-registers
          spill-scratch-registers
          emitter-scratch-registers
          candidate-registers?
          register-sets-disjoint?)
+
+;; rt-abi / scheme-abi fixed roles.  `rv` (x10) is the single-value return
+;; register at call/return boundaries; otherwise it is an ordinary scratch
+;; candidate.  sp/ra are not ABI roles.
+(define abi-zero 'x0)
+(define abi-rv   'x10)
+(define abi-seg  'x23)
+(define abi-slim 'x24)
+(define abi-lim  'x25)
+(define abi-ap   'x26)
+(define abi-sfp  'x27)
 
 (define allocation-registers
   '(x8 x9

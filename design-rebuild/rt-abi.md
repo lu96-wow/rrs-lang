@@ -1,6 +1,11 @@
 # rt ABI：复用纯 Scheme 帧设计的静态机器层调用约定
 
-> 状态：设计稿，尚未实现。目标位置是 `compiler-rebuild/` 的 rt consumer。
+> 状态：RA1 已落地（slot 分类含 val/value、ptr/raw/value 三区、动态 align、
+> param kind/width/align、`frame-layout->layout` 投影）；RA2 已落地收窄版
+> （ABI 角色语义名 `rv/sfp/seg/...`、call/return 使用 `rv`；layout 数据保留在
+> 编译器但暂不生成到镜像，`SFP[1]` 写 0 占位）。back-end 已接入栈检查、
+> 固定 4096B 段 overflow/underflow smoke、tailcall（原地重建 + 重叠 fallback）；
+> 运行时/GC/聚合 sret 尚未实现。目标位置是 `compiler-rebuild/` 的 rt consumer。
 > 前提：`scheme-abi.md` 已完成纯 Scheme ABI 重构。本文定义 rt 如何**直接复用**
 > 这套帧/栈/调用协议，同时保留 rt 作为“静态类型 + 指针/数组/值聚合 + 运行时
 > 实现语言”的差异。
@@ -89,6 +94,35 @@ v1 rt ABI 不做：
 - asm 块通过 `fixed-reg` 接触 `s7–s11` 等角色寄存器时，必须遵守本 ABI；
 - `x0/x1(ra)/x2(sp)` 的 `fixed-reg` 限制沿用现有 rt 规则；这不把 `ra/sp`
   变成调用 ABI。
+
+### 2.3 caller-saved / callee-saved 与性能取舍
+
+rt 与 scheme 共享默认 ABI：**没有 callee-saved scratch**，所有 scratch 都是
+caller-clobbered。
+
+- raw 标量/`addr`/`(ptr τ)`/`lambda-ptr` 可以寄存器分配；
+- 跨调用仍 live 的寄存器值由 caller 按 liveness spill 到 raw 帧槽；
+- `val`/`ptr`/聚合始终帧槽，不需要额外寄存器保存；
+- 固定角色 `sfp/seg/slim/ap/lim` 由 ABI 全局维护，不是 callee-saved scratch；
+- `rv` 是返回寄存器，调用后立即读取，不跨调用保存。
+
+为什么 rt 也沿用这一选择：
+
+1. **与 scheme 共用同一调用约定**：rt 运行时函数会被 scheme/GC/段管理路径调用，
+   统一 clobber 规则避免两套 register-save 协议和 marshal/stub；
+2. **GC 可能在任何 rt 运行时调用内部触发**：`val`/`ptr` 必须在帧槽，寄存器
+   不能作为 GC root；
+3. **callee 轻量**：rt 大量小函数/asm 块不需要统一保存固定 callee-save 集合；
+4. **caller 精确 liveness**：只保存跨 call live 的 raw 寄存器值，不是保存全部
+   寄存器堆。
+
+性能上：
+
+- 短函数/leaf/动态调用多：caller-save 更合适；
+- 长 live range 跨大量小调用：callee-save 可能更省，可用内联、直接调用过程间
+  clobber 特化、帧槽布局优化、精确 liveness spill 缓解；
+- 若将来证明某条无 GC 热路径必须用 callee-saved，应作为显式扩展 calling
+  convention，不改变默认 rt/scheme ABI。
 
 ---
 
@@ -460,6 +494,7 @@ runtime GC 入口（rt 函数或 asm 入口）
 | RTA10 | rt 运行时不得把 managed scheme heap 指针保存在 raw 槽并期待 GC 追踪；需要保存时用 `val`/`ptr`/root table |
 | RTA11 | 尾调用原地重建目标帧，转发 sret，参数槽不覆盖帧头；栈空间 O(1) |
 | RTA12 | 任何 C/FFI 支持只能通过独立 adapter；不改变上述 rt/scheme 帧与返回协议 |
+| RTA13 | 默认 rt ABI 无 callee-saved scratch；跨调用 live 的 raw 标量由 caller 按 liveness spill 到 raw 槽；`val`/`ptr`/聚合固定帧槽 |
 
 ---
 

@@ -98,7 +98,7 @@
 (check-equal? (live-info-call-live loop-live) '())
 
 ;; At the compare, v1 is defined while v0 is live.
-(define loop-problem (interference loop-fun loop-live))
+(define loop-problem (interference loop-fun loop-live (compute-weights loop-fun loop-live)))
 (check-equal? (ra-problem-forced loop-problem) '())
 (check-equal? (ra-problem-adj loop-problem)
               '((1) (0)))
@@ -107,8 +107,8 @@
 ;; Multi-block materialization preserves block order and keeps terminators last.
 (define-values (loop-alloc loop-diags) (allocate loop-problem))
 (check-equal? loop-diags '())
-(define loop-spill-map (spill-slots loop-fun loop-alloc))
-(define loop-final (materialize-fun loop-fun loop-live loop-alloc loop-spill-map))
+(define loop-spill-map (spill-slots loop-fun loop-alloc loop-live '()))
+(define loop-final (materialize-fallback-fun loop-fun loop-live loop-alloc loop-spill-map))
 (check-true (final-fun-no-vregs? loop-final))
 (check-equal? (verify-final loop-final) '())
 (check-equal? (map core-block-label (core-fun-blocks loop-final))
@@ -125,9 +125,9 @@
          (ins 'ret #f (v 1))))))
 (check-equal? (verify-core (make-core-module 'm '() (list mov-fun))) '())
 (define mov-live (liveness mov-fun (build-cfg mov-fun)))
-(define mov-problem (interference mov-fun mov-live))
+(define mov-problem (interference mov-fun mov-live (compute-weights mov-fun mov-live)))
 (check-equal? (ra-problem-adj mov-problem) '(() ()))
-(check-equal? (ra-problem-moves mov-problem) '((1 0)))
+(check-equal? (ra-problem-moves mov-problem) '((0 1 2)))
 
 ;; ---------------------------------------------------------------------------
 ;; call-live -> forced spill
@@ -147,7 +147,7 @@
 (define call-live (liveness call-fun (build-cfg call-fun)))
 (check-equal? (live-info-call-live call-live) '(1))
 
-(define call-problem (interference call-fun call-live))
+(define call-problem (interference call-fun call-live (compute-weights call-fun call-live)))
 (check-equal? (ra-problem-forced call-problem) '(1))
 (check-equal? (list-ref (ra-problem-adj call-problem) 1) '())
 (check-equal? (ra-problem-spillable call-problem) '(0 2))
@@ -163,7 +163,7 @@
 (define triangle
   (make-ra-problem 3 2 '(x8 x9)
                    '((1 2) (0 2) (0 1))
-                   '() '() '() '(0 1 2) '() '(0 0 0)))
+                   '() '() '() '(0 1 2) '() '(0 0 0) '()))
 (define-values (triangle-alloc triangle-diags) (allocate triangle))
 (check-equal? triangle-diags '())
 (check-equal? (allocation-spilled triangle-alloc) '(0))
@@ -174,7 +174,7 @@
 
 ;; forced nodes are already out of the graph.
 (define forced-problem
-  (make-ra-problem 2 2 '(x8 x9) '(() ()) '() '() '(0) '(1) '() '(0 0)))
+  (make-ra-problem 2 2 '(x8 x9) '(() ()) '() '() '(0) '(1) '() '(0 0) '()))
 (define-values (forced-alloc forced-diags) (allocate forced-problem))
 (check-equal? forced-diags '())
 (check-equal? (allocation-spilled forced-alloc) '(0))
@@ -182,7 +182,7 @@
 
 ;; no spillable victim and no colour -> diagnostic, not an exception.
 (define stuck-problem
-  (make-ra-problem 2 1 '(x8) '((1) (0)) '() '() '() '() '(0 1) '(0 0)))
+  (make-ra-problem 2 1 '(x8) '((1) (0)) '() '() '() '() '(0 1) '(0 0) '()))
 (define-values (_stuck-alloc stuck-diags) (allocate stuck-problem))
 (check-true (pair? stuck-diags))
 
@@ -205,14 +205,14 @@
 (define spill-alloc
   (make-allocation '((0 x8)) '(1 2 3) '()
                    '((k 16) (nodes 4) (colored 1) (spilled 3))))
-(define spill-map (spill-slots spill-fun spill-alloc))
+(define spill-map (spill-slots spill-fun spill-alloc spill-live '()))
 (check-equal? (map (lambda (p) (core-slot-id (cadr p))) (spill-map-slots spill-map))
               '(0))
 (check-equal? (spill-map-remat spill-map) '((1 (i 2)) (2 (i 3))))
 (check-false (spill-map-slot-of spill-map 1))
 (check-false (spill-map-slot-of spill-map 2))
 
-(define spill-final (materialize-fun spill-fun spill-live spill-alloc spill-map))
+(define spill-final (materialize-fallback-fun spill-fun spill-live spill-alloc spill-map))
 (check-true (final-fun-no-vregs? spill-final))
 (check-equal? (verify-final spill-final) '())
 (check-equal? (core-fun-vregs spill-final) '())
@@ -249,12 +249,12 @@
 (define reuse-alloc
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
-(define reuse-map (spill-slots reuse-fun reuse-alloc reuse-live))
+(define reuse-map (spill-slots reuse-fun reuse-alloc reuse-live '()))
 (check-equal? (map (lambda (p) (core-slot-id (cadr p))) (spill-map-slots reuse-map))
               '(1 1))
 (check-equal? (map core-slot-id (spill-map-new-slots reuse-map)) '(1))
 (check-equal? (spill-map-remat reuse-map) '())
-(define reuse-final (materialize-fun reuse-fun reuse-live reuse-alloc reuse-map))
+(define reuse-final (materialize-fallback-fun reuse-fun reuse-live reuse-alloc reuse-map))
 (check-equal? (verify-final reuse-final) '())
 (check-equal? (map core-slot-id (core-fun-slots reuse-final)) '(0 1))
 
@@ -274,7 +274,7 @@
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
 (define typed-spill-map
-  (spill-slots typed-spill-fun typed-spill-alloc typed-spill-live))
+  (spill-slots typed-spill-fun typed-spill-alloc typed-spill-live '()))
 (check-equal? (map (lambda (p) (core-slot-id (cadr p)))
                    (spill-map-slots typed-spill-map))
               '(1 2))
@@ -286,7 +286,7 @@
   (make-ra-problem 3 2 '(x8 x9)
                    '(() (2) (1))
                    '() '() '() '(0 1 2) '() '(0 0 0)
-                   '((0 1))))
+                   '((0 1 1))))
 (define-values (hint-alloc hint-diags) (allocate hint-problem))
 (check-equal? hint-diags '())
 (check-equal? (allocation-colors hint-alloc)
@@ -294,7 +294,7 @@
 (define no-hint-problem
   (make-ra-problem 3 2 '(x8 x9)
                    '(() (2) (1))
-                   '() '() '() '(0 1 2) '() '(0 0 0)))
+                   '() '() '() '(0 1 2) '() '(0 0 0) '()))
 (define-values (no-hint-alloc no-hint-diags) (allocate no-hint-problem))
 (check-equal? no-hint-diags '())
 (check-equal? (allocation-colors no-hint-alloc)
@@ -304,9 +304,9 @@
 (define call-spill-alloc
   (make-allocation '() '(0 1 2) '()
                    '((k 16) (nodes 3) (colored 0) (spilled 3))))
-(define call-map (spill-slots call-fun call-spill-alloc))
+(define call-map (spill-slots call-fun call-spill-alloc (liveness call-fun (build-cfg call-fun)) '()))
 (define call-live-info (liveness call-fun (build-cfg call-fun)))
-(define call-final (materialize-fun call-fun call-live-info call-spill-alloc call-map))
+(define call-final (materialize-fallback-fun call-fun call-live-info call-spill-alloc call-map))
 (check-true (final-fun-no-vregs? call-final))
 (check-equal? (verify-final call-final) '())
 (check-equal? (spill-map-remat call-map) '((0 (i 1))))

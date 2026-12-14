@@ -154,6 +154,50 @@ layout，代价是死槽保守保活；以后需要精确回收时再增加 per-
   寄存器当前**不固定到角色**，但全部登记为 §2.3 的保留设计项；未来可以自由设计
   是否寄存器化、用哪个物理寄存器，以及对应的协议。
 
+### 2.2.1 为什么没有 callee-saved scratch（性能取舍）
+
+纯 Scheme ABI 没有 callee-saved 通用寄存器：
+
+- **有 caller-saved 语义**：所有 scratch 寄存器都可被 callee 破坏；caller 只在调用点
+  保存“跨调用还 live”的值；
+- **没有 callee-saved scratch**：callee 不做保存/恢复寄存器的 prologue/epilogue；
+- **固定角色寄存器不是普通 callee-saved scratch**：`sfp/seg/slim/ap/lim` 是由双方
+  按 ABI 协议维护的全局角色，不分配给普通变量。
+
+设计原因：
+
+1. **safepoint/GC 要求活值在帧槽**：safepoint 上所有 `value`/`ptr` 活值必须在
+   home slot，寄存器不是 GC root；即使有 callee-saved GC 指针也必须在 safepoint
+   前 spill，收益被抵消。
+2. **continuation 复制的是栈段**：capture/resume 要求纯字节复制、零重定位、
+   不遍历帧；callee-saved 寄存器会引入独立的寄存器现场保存/恢复问题。
+3. **callee 轻量**：没有 callee-save prologue/epilogue；尾调用直接原地重建帧；
+   动态 closure 调用也不需要区分不同 callee 的保存集合。
+4. **caller 知道精确 liveness**：调用点只保存真正跨调用 live 的值，不保存整个
+   寄存器堆；`val`/`ptr`/聚合本来就在帧槽，固定角色和 `rv` 不需要跨调用保存。
+
+成本模型：
+
+```text
+caller-save 成本
+  = 每个调用点 live-across-call 的寄存器值数量 × (store + load) + 帧槽
+
+callee-save 成本
+  = 每个 callee 实际用到的 callee-saved 寄存器数量 × (prologue store + epilogue load)
+  + 固定 callee-save 集合带来的寄存器压力
+```
+
+两者是权衡：
+
+- 短函数/leaf、动态调用多、closure/continuation/GC 密集：caller-save 更自然；
+- 单个值跨大量小而频繁的调用长期存活、且没有 safepoint 的场景：callee-save
+  可能减少重复 spill/reload；
+- 不改变 ABI 的缓解手段：精确调用点 liveness spill、内联 primitive/小函数、
+  尾调用优化、直接调用的过程间 clobber 特化、帧槽布局优化、rt 中 raw 标量
+  继续寄存器分配；
+- 若将来测量证明某条无 GC 热路径确实需要 callee-saved，应作为**显式扩展 calling
+  convention** 引入，而不是修改默认纯 Scheme ABI。
+
 ### 2.3 被去掉/隔离的寄存器功能：保留设计项
 
 以下记录 Chez 中这些寄存器的原始用途，以及在本纯 Scheme ABI 下的当前状态。
@@ -684,6 +728,7 @@ jalr x0, x30, 0
 | SA13 | 任何 C/FFI 支持只能通过独立 adapter 层；不得改变 Scheme 帧、返回、段、GC 协议 |
 | SA14 | `sp`/`ra` 不是 Scheme ABI 角色；`rv` 是 Scheme 返回寄存器，不是 C 寄存器别名 |
 | SA15 | 被去掉/隔离的 Chez 寄存器功能（`%tc/%trap/%eap/%esp/%ac0/%ac1/%cp/%xp/%yp/%ts/%td/%ret/%Carg*/%Cfparg*/%sp/%ra` 等）必须作为保留设计项记录；当前不固定占寄存器，未来可自由设计，但启用时须显式修订 ABI 与分配约束 |
+| SA16 | 默认 ABI 无 callee-saved scratch；跨调用 live 值由 caller 按 liveness 存到帧槽；固定角色寄存器按协议全局维护，不属于普通 scratch 保存集合 |
 
 ---
 

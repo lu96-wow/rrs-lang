@@ -16,6 +16,9 @@
          type-struct?
          type-array?
          type-scalar?
+         type-value?
+         type-raw-scalar?
+         type-register-allocatable?
          type-aggregate?
          type-void?
          type-never?
@@ -66,11 +69,28 @@
 (define (type-struct? t) (and (pair? t) (eq? (car t) 'struct)))
 (define (type-array? t) (and (pair? t) (eq? (car t) 'array)))
 
+;; Every type with a fixed scalar size/alignment.  `val` is included here
+;; because frame layout still sizes value slots; it is NOT register-allocatable.
 (define (type-scalar? t)
   (or (type-bnum? t)
       (type-ptr? t)
       (type-lambda-ptr? t)
       (memq t '(bool addr val))))
+
+(define (type-value? t) (eq? t 'val))
+
+;; Raw machine scalars (rt-abi §3.2/§3.4).  `(ptr τ)` is a raw typed pointer,
+;; not a GC-managed scheme pointer.
+(define (type-raw-scalar? t)
+  (or (type-bnum? t)
+      (type-ptr? t)
+      (type-lambda-ptr? t)
+      (memq t '(bool addr))))
+
+;; Only raw scalars may live in a vreg.  `val`, aggregates, void and never are
+;; frame-slot-only / non-values.
+(define (type-register-allocatable? t)
+  (type-raw-scalar? t))
 
 (define (type-aggregate? t)
   (or (type-struct? t) (type-array? t)))

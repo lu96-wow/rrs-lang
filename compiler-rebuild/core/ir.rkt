@@ -194,7 +194,7 @@
   (for/list ([pair (in-list (core-asm-instrs x))])
     (if (pair? pair) (car pair) pair)))
 
-(define term-ops '(jump brz brnz ret))
+(define term-ops '(jump brz brnz ret tailcall))
 
 (define (core-term-op? op) (memq op term-ops))
 (define (core-term? x)

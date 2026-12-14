@@ -1,10 +1,13 @@
 #lang racket/base
 
-;; Interference graph construction: core IR + live-info -> ra-problem.
+;; Interference graph construction: core IR + live-info + weights -> ra-problem.
 ;;
 ;; The graph is an explicit s-exp datum.  Edges are `defs × (live-after ∪ defs)`,
 ;; never `defs × live-before`: the destination may reuse the register of the
 ;; last source read by the same instruction.
+;;
+;; `interference` requires `weights` explicitly; `ra-problem.moves` is the only
+;; move-hint representation and is always `((v1 v2 weight) ...)`.
 
 (provide ra-problem?
          make-ra-problem
@@ -29,6 +32,7 @@
          "bitset.rkt"
          "schema.rkt"
          "liveness.rkt"
+         "weights.rkt"
          "registers.rkt")
 
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
@@ -36,7 +40,8 @@
 
 (define (ra-problem? x) (tagged? x 'ra-problem))
 (define (make-ra-problem nvregs k candidates adj fixed forbidden
-                         forced spillable unspillable cost [moves '()])
+                         forced spillable unspillable cost moves)
+  ;; moves : ((v1 v2 weight) ...), explicit weighted move hints only.
   (list 'ra-problem
         (list 'nvregs nvregs)
         (list 'k k)
@@ -62,6 +67,7 @@
 (define (ra-problem-moves p)
   (define row (assq 'moves (cdr p)))
   (if row (cadr row) '()))
+
 
 ;; ---------------------------------------------------------------------------
 ;; graph construction
@@ -151,28 +157,7 @@
           acc]))))
   (for/list ([xs (in-vector adj)]) xs))
 
-;; mov dst, src pairs are soft coalescing hints, never constraints.
-(define (collect-move-hints fun)
-  (define out
-    (for/fold ([acc '()]) ([instr (in-list (core-fun-instrs fun))])
-      (cond
-        [(eq? (core-instr-op instr) 'mov)
-         (define args (core-instr-args instr))
-         (define dst (car args))
-         (define src (cadr args))
-         (cond
-           [(and (core-operand-vreg? dst)
-                 (core-operand-vreg? src)
-                 (not (= (core-operand-vreg-id dst)
-                         (core-operand-vreg-id src))))
-            (cons (list (core-operand-vreg-id dst)
-                        (core-operand-vreg-id src))
-                  acc)]
-           [else acc])]
-        [else acc])))
-  (remove-duplicates (reverse out)))
-
-(define (interference fun live)
+(define (interference fun live weights)
   (define n (live-info-nvregs live))
   (define forced-list (live-info-call-live live))
   (define forced (ids->bits n forced-list))
@@ -185,6 +170,12 @@
                #:unless (or (bits-member? forced v)
                             (bits-member? fixed-bits v)))
       v))
+  ;; Weighted move hints are explicit data from `weights`; no legacy pair
+  ;; form and no implicit weight=1 fallback.
+  (define moves
+    (for/list ([m (in-list (weights-moves weights))]
+               #:when (and (< (car m) n) (< (cadr m) n)))
+      m))
   (make-ra-problem n
                    (length allocation-registers)
                    allocation-registers
@@ -195,4 +186,4 @@
                    spillable
                    fixed-ids
                    (interference-cost fun live)
-                   (collect-move-hints fun)))
+                   moves))

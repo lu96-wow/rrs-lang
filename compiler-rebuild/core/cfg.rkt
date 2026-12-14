@@ -71,7 +71,7 @@
     [(jump) (list (list-ref (core-instr-args t) 0))]
     [(brz brnz) (list (list-ref (core-instr-args t) 1)
                       (list-ref (core-instr-args t) 2))]
-    [(ret) '()]
+    [(ret tailcall) '()]
     [else
      (raise-arguments-error 'cfg "block does not end in a terminator"
                             "term" t)]))

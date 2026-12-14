@@ -10,7 +10,8 @@
 (provide boot-items
          boot-data-items)
 
-(require "asm.rkt")
+(require "asm.rkt"
+         "registers.rkt")
 
 (define (i mnemonic . operands)
   (apply asm-insn mnemonic operands))
@@ -20,21 +21,29 @@
    (asm-label 'boot)
 
    ;; s7 = seg = arena
-   (i 'la 'x23 (asm-sym 'arena))
+   (i 'la abi-seg (asm-sym 'arena))
    ;; s11 = sfp = arena + 64 (leaves room for the fake caller frame)
-   (i 'addi 'x27 'x23 64)
-   ;; s8 = slim = heap-end, s9 = lim = heap-end, s10 = ap = heap
-   (i 'la 'x24 (asm-sym 'heap-end))
-   (i 'la 'x25 (asm-sym 'heap-end))
-   (i 'la 'x26 (asm-sym 'heap))
+   (i 'addi abi-sfp abi-seg 64)
+   ;; s8 = slim = current segment limit (arena-end), s9 = lim = heap-end,
+   ;; s10 = ap = heap (simple bump allocator for overflow smoke tests)
+   (i 'la abi-slim (asm-sym 'arena-end))
+   (i 'la abi-lim (asm-sym 'heap-end))
+   (i 'la abi-ap (asm-sym 'heap))
+
+   ;; initial segment header: link=0, limit=4096, flags=bottom(1)
+   (i 'sd 'x0 abi-seg 0)
+   (i 'li 'x31 4096)
+   (i 'sd 'x31 abi-seg 16)
+   (i 'li 'x31 1)
+   (i 'sd 'x31 abi-seg 32)
 
    ;; fake caller frame for main:
    ;;   SFP[0] = halt, SFP[1] = 0, SFP[2] = 0
    (i 'la 'x31 (asm-sym halt))
-   (i 'sd 'x31 'x27 0)
+   (i 'sd 'x31 abi-sfp 0)
    (i 'li 'x31 0)
-   (i 'sd 'x31 'x27 8)
-   (i 'sd 'x31 'x27 16)
+   (i 'sd 'x31 abi-sfp 8)
+   (i 'sd 'x31 abi-sfp 16)
 
    (i 'j (asm-sym main))
 
@@ -61,6 +70,7 @@
    (list 'align 8)
    (asm-label 'arena)
    (list 'reserve 4096)
+   (asm-label 'arena-end)
    (list 'align 8)
    (asm-label 'heap)
    (list 'reserve 4096)

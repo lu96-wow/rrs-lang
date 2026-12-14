@@ -130,18 +130,6 @@
       [(bytes-item? it) (+ cursor (bytes-length (cadr it)))]
       [else (raise-arguments-error 'image "bad data item" "item" it)])))
 
-(define (layout-label-refs code-items)
-  (remove-duplicates
-   (for/list ([it (in-list code-items)]
-              #:when (asm-insn? it)
-              #:when (eq? (asm-insn-mnemonic it) 'la)
-              #:do [(define ops (asm-insn-operands it))
-                    (define target (and (pair? (cdr ops)) (cadr ops)))
-                    (define label (and target (asm-sym? target)
-                                       (asm-sym-label target)))]
-              #:when (and label (pair? label) (eq? (car label) 'layout)))
-     label)))
-
 ;; ---------------------------------------------------------------------------
 ;; build -> image
 
@@ -227,21 +215,11 @@
 ;; entry
 
 (define (make-image code-items data-items #:base [base default-image-base])
-  ;; Layout labels referenced by `la` get a zero descriptor for now.
-  (define existing (for/list ([it (in-list data-items)] #:when (data-label? it))
-                     (asm-label-name it)))
-  (define missing
-    (for/list ([l (in-list (layout-label-refs code-items))]
-               #:unless (member l existing))
-      l))
-  (define auto-data
-    (append* (for/list ([l (in-list missing)])
-               (list (asm-label l) (list 'value 8 0)))))
-
   ;; Always give the data segment an anchor label, so place can find it.
+  ;; Layout descriptors are not emitted into the image yet (rt-abi RA2);
+  ;; frame-layout->layout data stays in the compiler for later use.
   (define data-items*
     (append (list (asm-label 'data-start))
-            auto-data
             data-items))
 
   (define program-items (asm-items->program-items code-items))

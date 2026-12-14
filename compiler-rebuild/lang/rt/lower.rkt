@@ -90,6 +90,12 @@
   (make-core-slot (plan-slot-id s) (plan-slot-type s)
                   (plan-slot-kind s) (plan-slot-name s)))
 
+(define (check-plan-vregs plan st)
+  (for/fold ([st st]) ([pv (in-list (storage-plan-vregs plan))])
+    (if (type-register-allocatable? (plan-vreg-type pv))
+        st
+        (add-diag st "storage-plan vreg type is not register-allocatable" pv))))
+
 (define (initial-state plan)
   (define pvs (storage-plan-vregs plan))
   (define pss (storage-plan-slots plan))
@@ -632,11 +638,21 @@
      (define-values (_v st*) (lower-expr ctx env st e))
      st*]))
 
+(define (tail-call-expr? e)
+  (and (pair? e) (memq (ast-tag e) '(call call-ptr))))
+
 (define (lower-return ctx env st e)
   (define src (ast-src e))
   (define value-e (ast-ref e 0))
   (cond
     [(not value-e) (emit-ret st src #f)]
+    [(and (tail-call-expr? value-e)
+          (not (aggregate? (ast-type value-e))))
+     (define-values (handled? st*) (lower-tail-call ctx env st value-e))
+     (if handled?
+         st*
+         (let-values ([(v st1) (lower-expr ctx env st value-e)])
+           (emit-ret st1 src v)))]
     [else
      (define-values (v st1) (lower-expr ctx env st value-e))
      (cond
@@ -667,13 +683,23 @@
      (define st1 (lower-stmt ctx env st e))
      (emit-ret st1 (ast-src e) #f)]
     [else
-     (define-values (v st1) (lower-expr ctx env st e))
      (cond
-       [(void-or-never? ret-type) (emit-ret st1 (ast-src e) #f)]
-       [(aggregate? ret-type)
-        (emit-ret (add-diag st1 "aggregate return is not lowered yet" e)
-                  (ast-src e) #f)]
-       [else (emit-ret st1 (ast-src e) v)])]))
+       [(and (tail-call-expr? e)
+             (not (aggregate? (ast-type e)))
+             (not (aggregate? ret-type)))
+        (define-values (handled? st1) (lower-tail-call ctx env st e))
+        (if handled?
+            st1
+            (let-values ([(v st2) (lower-expr ctx env st e)])
+              (emit-ret st2 (ast-src e) v)))]
+       [else
+        (define-values (v st1) (lower-expr ctx env st e))
+        (cond
+          [(void-or-never? ret-type) (emit-ret st1 (ast-src e) #f)]
+          [(aggregate? ret-type)
+           (emit-ret (add-diag st1 "aggregate return is not lowered yet" e)
+                     (ast-src e) #f)]
+          [else (emit-ret st1 (ast-src e) v)])])]))
 
 (define (lower-if-tail ctx env st e ret-type)
   (define src (ast-src e))
@@ -690,6 +716,31 @@
 
 (define (lower-rands ctx env st rands)
   (lower-exprs ctx env st rands))
+
+(define (lower-tail-call ctx env st e)
+  (define src (ast-src e))
+  (define type (ast-type e))
+  (define ptr? (eq? (ast-tag e) 'call-ptr))
+  (define callee (ast-ref e 0))
+  (define rands (ast-ref e 1))
+  (define-values (ops st1) (lower-rands ctx env st rands))
+  (define target
+    (cond
+      [ptr? callee]
+      [else
+       (define d (decl-fun (lctx-decls ctx) callee))
+       (and d (fun-decl-label d))]))
+  (cond
+    [(not target)
+     (values #t (emit-ret (add-diag st1 "call to unknown function" callee)
+                          src #f))]
+    [(aggregate? type)
+     (values #f st1)]
+    [else
+     (define instr
+       (apply core-instr
+              (append (list 'tailcall src (core-c target)) ops)))
+     (values #t (emit-term st1 instr))]))
 
 (define (lower-call ctx env st e ptr?)
   (define src (ast-src e))
@@ -888,7 +939,7 @@
 
 (define (lower-fun tf plan decls)
   (define ctx (lctx plan decls))
-  (define st0 (initial-state plan))
+  (define st0 (check-plan-vregs plan (initial-state plan)))
   (define env0 (global-env decls))
   (define-values (env1 st1) (lower-params ctx tf st0 env0))
   (define ret (typed-fun-ret tf))

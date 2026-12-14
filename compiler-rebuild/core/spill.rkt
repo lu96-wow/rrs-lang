@@ -1,16 +1,22 @@
 #lang racket/base
 
-;; Spill map: allocation -> slot-backed spilled vregs + rematerialized vregs.
+;; Spill homes: allocation + live-info + weighted moves -> spill-map.
 ;;
 ;;   (spill-map
 ;;     (slots ((vreg (slot id type kind name)) ...))
 ;;     (remat ((vreg const-operand) ...)))
 ;;
-;; - slot ids start after the function's existing slots;
-;; - non-interfering spilled vregs of the same type may share a slot when
-;;   live-info is supplied (spill-slot reuse);
+;; Rules:
+;; - spill slots are assigned after the function's existing slots;
+;; - a spilled scalar parameter may reuse its incoming param slot as home when
+;;   that slot has no other reference/escape;
+;; - non-interfering spilled vregs of the same (size align) class may share a
+;;   slot, preferring move-related homes;
 ;; - a spilled vreg whose unique definition is a pure `const` is rematerialized
 ;;   instead of occupying a slot.
+;;
+;; `spill-slots` requires explicit live-info and weighted moves; there is no
+;; "no-live" fallback mode in the main flow.
 
 (provide spill-map?
          make-spill-map
@@ -27,6 +33,7 @@
 (require racket/list
          "ir.rkt"
          "schema.rkt"
+         "types.rkt"
          "allocate.rkt"
          "interference.rkt")
 
@@ -100,7 +107,76 @@
     (define s (hash-ref assigned nbr #f))
     (if s (cons (core-slot-id s) acc) acc)))
 
-(define (spill-slots fun allocation [live #f])
+(define (slot-class-compatible? slot ty)
+  ;; Same size and alignment can share a spill slot even if signedness differs:
+  ;; every materialized access still carries the vreg's own type.
+  (define st (core-slot-type slot))
+  (and (type-scalar? st)
+       (type-scalar? ty)
+       (equal? (list (type-size st) (type-align st))
+               (list (type-size ty) (type-align ty)))))
+
+(define (move-related-vregs moves v)
+  (for/fold ([acc '()]) ([m (in-list moves)])
+    (define a (car m)) (define b (cadr m))
+    (cond
+      [(= a v) (cons b acc)]
+      [(= b v) (cons a acc)]
+      [else acc])))
+
+;; ---------------------------------------------------------------------------
+;; parameter-slot home reuse
+;;
+;; A scalar parameter is loaded once from its incoming param slot.  If that
+;; slot is not mentioned anywhere else in the function (no store/lea/address
+;; escape), it is safe to use the parameter slot itself as the vreg's spill
+;; home: the callee owns its copy of the parameter slot in its own frame.
+
+(define (entry-param-homes fun)
+  (define params (core-fun-params fun))
+  (define param-slot-ids
+    (for/list ([p (in-list params)]) (core-param-slot p)))
+  (define slot-by-id (make-hash))
+  (for ([sl (in-list (core-fun-slots fun))])
+    (hash-set! slot-by-id (core-slot-id sl) sl))
+  (define counts (make-hash))
+  (define load-vreg (make-hash))
+  (for ([instr (in-list (core-fun-instrs fun))])
+    (for ([arg (in-list (core-instr-args instr))])
+      (when (core-operand-slot? arg)
+        (define id (core-operand-slot-id arg))
+        (hash-set! counts id (add1 (hash-ref counts id 0)))))
+    (when (eq? (core-instr-op instr) 'load)
+      (define args (core-instr-args instr))
+      (define dst (list-ref args 1))
+      (define addr (list-ref args 2))
+      (define off (list-ref args 3))
+      (when (and (core-operand-vreg? dst)
+                 (core-operand-slot? addr)
+                 (core-operand-imm? off)
+                 (= 0 (core-operand-imm-value off)))
+        (define sid (core-operand-slot-id addr))
+        (when (member sid param-slot-ids)
+          (define old (hash-ref load-vreg sid #f))
+          (hash-set! load-vreg sid
+                     (cond
+                       [(not old) (core-operand-vreg-id dst)]
+                       [(= old (core-operand-vreg-id dst)) old]
+                       [else 'multi]))))))
+  (define homes (make-hash))
+  (for ([p (in-list params)])
+    (define sid (core-param-slot p))
+    (define ty (core-param-type p))
+    (define sv (hash-ref load-vreg sid #f))
+    (define sl (hash-ref slot-by-id sid #f))
+    (when (and sv (exact-nonnegative-integer? sv)
+               (= 1 (hash-ref counts sid 0))
+               sl
+               (slot-class-compatible? sl ty))
+      (hash-set! homes sv sl)))
+  homes)
+
+(define (spill-slots fun allocation [live #f] [moves '()])
   (define existing (core-fun-slots fun))
   (define next-id0
     (if (null? existing)
@@ -129,12 +205,12 @@
   (define slot-vregs (reverse slot-vregs-rev))
   (define remat-entries (sort (reverse remat-rev) < #:key car))
 
-  (define adj
-    (and live (pair? slot-vregs)
-         (build-interference-adj fun live)))   ; full graph, forced included
-  (define adj-vec (and adj (list->vector adj)))
+  ;; full interference graph (forced nodes included) so non-interfering
+  ;; spilled vregs can share home slots
+  (define adj-vec (list->vector (build-interference-adj fun live)))
 
   (define assigned (make-hash))
+  (define param-homes (entry-param-homes fun))
   (define created-rev '())
   (define next-id next-id0)
   (for ([v (in-list slot-vregs)])
@@ -143,15 +219,20 @@
     (define neighbors
       (if adj-vec (vector-ref adj-vec v) '()))
     (define used-ids (neighbor-slot-ids assigned neighbors))
+    (define move-slots
+      (for/list ([other (in-list (move-related-vregs moves v))]
+                 #:when (hash-has-key? assigned other))
+        (hash-ref assigned other)))
+    (define allowed?
+      (lambda (s)
+        (and (slot-class-compatible? s ty)
+             (not (member (core-slot-id s) used-ids)))))
     (define reusable
-      (if live
-          (for/first ([s (in-list (reverse created-rev))]
-                      #:when (and (equal? (core-slot-type s) ty)
-                                  (not (member (core-slot-id s) used-ids))))
-            s)
-          #f))
+      (or (findf allowed? move-slots)
+          (findf allowed? (reverse created-rev))))
     (define chosen
-      (or reusable
+      (or (hash-ref param-homes v #f)
+          reusable
           (let ([s (make-core-slot next-id ty 'spill
                                    (or (core-vreg-name vr) 'spill))])
             (set! next-id (add1 next-id))
@@ -165,6 +246,10 @@
   (make-spill-map slot-entries remat-entries))
 
 (define (append-spill-slots fun spill-map)
-  (core-fun-with-slots fun
-                       (append (core-fun-slots fun)
-                               (spill-map-new-slots spill-map))))
+  (define existing-ids (map core-slot-id (core-fun-slots fun)))
+  (core-fun-with-slots
+   fun
+   (append (core-fun-slots fun)
+           (filter (lambda (sl)
+                     (not (member (core-slot-id sl) existing-ids)))
+                   (spill-map-new-slots spill-map)))))

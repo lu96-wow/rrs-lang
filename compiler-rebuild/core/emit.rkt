@@ -14,6 +14,7 @@
          "ir.rkt"
          "asm.rkt"
          "frame.rkt"
+         "registers.rkt"
          "types.rkt")
 
 (define (errorf who fmt . args)
@@ -86,8 +87,8 @@
          [(core-operand-imm? off)
           (define total (+ so (core-operand-imm-value off)))
           (if (fits12? total)
-              (list (asm-insn m d 'x27 total))
-              (append (address+ 'x31 'x27 total)
+              (list (asm-insn m d abi-sfp total))
+              (append (address+ 'x31 abi-sfp total)
                       (list (asm-insn m d 'x31 0))))]
          [else (errorf 'emit "load offset must be immediate: ~a" off)])]
       [(core-operand-preg? base)
@@ -124,8 +125,8 @@
          [(core-operand-imm? off)
           (define total (+ so (core-operand-imm-value off)))
           (if (fits12? total)
-              (list (asm-insn m s 'x27 total))
-              (append (address+ 'x31 'x27 total)
+              (list (asm-insn m s abi-sfp total))
+              (append (address+ 'x31 abi-sfp total)
                       (list (asm-insn m s 'x31 0))))]
          [else (errorf 'emit "store offset must be immediate: ~a" off)])]
       [(core-operand-preg? base)
@@ -149,15 +150,15 @@
      (define so (slot-off! layout (core-operand-slot-id base)))
      (cond
        [(core-operand-imm? off)
-        (address+ d 'x27 (+ so (core-operand-imm-value off)))]
+        (address+ d abi-sfp (+ so (core-operand-imm-value off)))]
        [(core-operand-preg? off)
         (define o (core-operand-preg-name off))
         (cond
           [(eq? d o)
-           (append (address+ 'x31 'x27 so)
+           (append (address+ 'x31 abi-sfp so)
                    (list (asm-insn 'add d 'x31 o)))]
           [else
-           (append (address+ d 'x27 so)
+           (append (address+ d abi-sfp so)
                    (list (asm-insn 'add d d o)))])]
        [else (errorf 'emit "bad lea offset: ~a" off)])]
     [(core-operand-preg? base)
@@ -249,7 +250,7 @@
     [(core-operand-preg? x) (core-operand-preg-name x)]
     [(core-operand-slot? x)
      (define so (slot-off! layout (core-operand-slot-id x)))
-     (address+ scratch 'x27 so)
+     (address+ scratch abi-sfp so)
      scratch]
     [else (errorf 'emit "expected address operand, got ~a" x)]))
 
@@ -297,6 +298,7 @@
     [else (errorf 'emit "bad const dst: ~a" dst)]))
 
 (define current-fun (make-parameter #f))
+(define current-tail-id (make-parameter 0))
 
 (define (emit-mov layout dst src)
   (cond
@@ -342,6 +344,62 @@
 ;; ---------------------------------------------------------------------------
 ;; call
 
+(define overflow-segment-size 4096)
+
+(define (emit-arg-copies layout callee callee-layout rands base who)
+  (define params (core-fun-params callee))
+  (unless (= (length rands) (length params))
+    (errorf who "~a arguments for ~a parameters"
+            (length rands) (length params)))
+  (append*
+   (for/list ([rand (in-list rands)]
+              [p (in-list params)]
+              [i (in-naturals)])
+     (define pslot (core-fun-slot-by-id callee (core-param-slot p)))
+     (unless pslot
+       (errorf who "callee ~a parameter slot missing" (core-fun-label callee)))
+     (define ptype (core-slot-type pslot))
+     (define off (or (frame-layout-param-offset callee-layout i)
+                     (errorf who "callee ~a has no param offset ~a"
+                             (core-fun-label callee) i)))
+     (define-values (pre r)
+       (operand->reg layout ptype rand 'x29))
+     (define m (store-mnemonic ptype))
+     (append pre
+             (if (fits12? off)
+                 (list (asm-insn m r base off))
+                 (append (address+ 'x31 base off)
+                         (list (asm-insn m r 'x31 0))))))))
+
+;; Allocate a fresh segment from the bump region (ap/lim), write the 64-byte
+;; segment header and the first frame header (SFP[0]=underflow_entry,
+;; SFP[1]=layout placeholder, SFP[2]=0).  On entry, x30 is not yet defined;
+;; on return x30 = new frame base and x23/x24 still describe the old segment.
+;; `ur-insns` fills the underflow record at -24(x30) / -16(x30).
+(define (emit-overflow-prologue ur-insns)
+  (append
+   (list (asm-insn 'li 'x31 overflow-segment-size)
+         (asm-insn 'add 'x29 'x26 'x31)
+         (asm-insn 'bltu abi-lim 'x29 (asm-sym 'stack-fault))
+         (asm-insn 'addi 'x30 'x26 64)
+         (asm-insn 'addi 'x26 'x29 0)
+         (asm-insn 'sd abi-seg 'x30 -64)      ; link = parent seg
+         (asm-insn 'li 'x31 overflow-segment-size)
+         (asm-insn 'sd 'x31 'x30 -48)         ; limit
+         (asm-insn 'sd abi-zero 'x30 -32))    ; flags
+   ur-insns
+   (list (asm-insn 'la 'x31 (asm-sym 'underflow_entry))
+         (asm-insn 'sd 'x31 'x30 0)
+         (asm-insn 'sd abi-zero 'x30 8)
+         (asm-insn 'sd abi-zero 'x30 16))))
+
+(define (emit-overflow-finish callee-label)
+  (list (asm-insn 'addi abi-seg 'x30 -64)
+        (asm-insn 'li 'x31 (- overflow-segment-size 64))
+        (asm-insn 'add abi-slim 'x30 'x31)
+        (asm-insn 'addi abi-sfp 'x30 0)
+        (asm-insn 'j (asm-sym callee-label))))
+
 (define (emit-call fun layout globals code-info instr)
   (define args (core-instr-args instr))
   (define nargs (length args))
@@ -354,70 +412,155 @@
   (unless info (errorf 'emit "call to unknown code ~a" code-label))
   (define callee (car info))
   (define callee-layout (cdr info))
-  (define params (core-fun-params callee))
-  (unless (= (length rands) (length params))
-    (errorf 'emit "call ~a: ~a arguments for ~a parameters"
-            code-label (length rands) (length params)))
   (define self-size (frame-layout-size layout))
+  (define callee-size (frame-layout-size callee-layout))
   (define ret-address (qualify fun ret-label))
+  (define slow-label (list (core-fun-label fun) 'overflow ret-label))
 
-  (define header
-    (append
-     (address+ 'x30 'x27 self-size)
-     (list (asm-insn 'la 'x31 (asm-sym ret-address))
-           (asm-insn 'sd 'x31 'x30 0)
-           (asm-insn 'la 'x31 (asm-sym (list 'layout code-label)))
-           (asm-insn 'sd 'x31 'x30 8)
-           (asm-insn 'sub 'x31 'x27 'x23)
-           (asm-insn 'sd 'x31 'x30 16))))
-
+  (define fast-base (address+ 'x30 abi-sfp self-size))
+  (define stack-check
+    (append fast-base
+            (list (asm-insn 'li 'x31 callee-size)
+                  (asm-insn 'add 'x31 'x30 'x31)
+                  (asm-insn 'bltu abi-slim 'x31 (asm-sym slow-label)))))
+  (define fast-header
+    (list (asm-insn 'la 'x31 (asm-sym ret-address))
+          (asm-insn 'sd 'x31 'x30 0)
+          ;; SFP[1] layout pointer: layout data is not emitted into the image
+          ;; yet, so write a null placeholder (ABI slot is still reserved).
+          (asm-insn 'sd abi-zero 'x30 8)
+          (asm-insn 'sub 'x31 abi-sfp abi-seg)
+          (asm-insn 'sd 'x31 'x30 16)))
   (define arg-insns
-    (append*
-     (for/list ([rand (in-list rands)]
-                [p (in-list params)]
-                [i (in-naturals)])
-       (define pslot (core-fun-slot-by-id callee (core-param-slot p)))
-       (unless pslot
-         (errorf 'emit "callee ~a parameter slot missing" code-label))
-       (define ptype (core-slot-type pslot))
-       (define off (or (frame-layout-param-offset callee-layout i)
-                       (errorf 'emit "callee ~a has no param offset ~a"
-                               code-label i)))
-       (define-values (pre r)
-         (operand->reg layout ptype rand 'x29))
-       (define m (store-mnemonic ptype))
-       (append pre
-               (if (fits12? off)
-                   (list (asm-insn m r 'x30 off))
-                   (append (address+ 'x31 'x30 off)
-                           (list (asm-insn m r 'x31 0))))))))
+    (emit-arg-copies layout callee callee-layout rands 'x30 code-label))
+
+  (define slow-ur
+    (list (asm-insn 'la 'x31 (asm-sym ret-address))
+          (asm-insn 'sd 'x31 'x30 -24)
+          (asm-insn 'sub 'x31 abi-sfp abi-seg)
+          (asm-insn 'sd 'x31 'x30 -16)))
+  (define slow-seq
+    (append (emit-overflow-prologue slow-ur)
+            arg-insns
+            (emit-overflow-finish code-label)))
 
   (define ret-insns
     (cond
       [(not dst) '()]
       [(core-operand-preg? dst)
        (define d (core-operand-preg-name dst))
-       (if (eq? d 'x10) '() (list (asm-insn 'addi d 'x10 0)))]
+       (if (eq? d abi-rv) '() (list (asm-insn 'addi d abi-rv 0)))]
       [(core-operand-slot? dst)
        (define id (core-operand-slot-id dst))
        (define t (slot-type! fun id))
-       (emit-store* layout t (core-s id) (core-i 0) (core-p 'x10))]
+       (emit-store* layout t (core-s id) (core-i 0) (core-p abi-rv))]
       [else (errorf 'emit "bad call dst: ~a" dst)]))
 
-  (append header
+  (append stack-check
+          fast-header
           arg-insns
-          (list (asm-insn 'addi 'x27 'x30 0)
+          (list (asm-insn 'addi abi-sfp 'x30 0)
                 (asm-insn 'j (asm-sym code-label))
-                (asm-label ret-address))
+                (asm-label slow-label))
+          slow-seq
+          (list (asm-label ret-address))
           ret-insns))
+
+;; ---------------------------------------------------------------------------
+;; tailcall
+;;
+;; Tailcall reuses the current frame in place: SFP[0] (return address) and
+;; SFP[2] (parent offset) stay unchanged, SFP[1] is overwritten with the target
+;; layout placeholder, and arguments are copied into the target parameter slots
+;; relative to the current sfp.  If a source argument slot overlaps a target
+;; parameter slot in a non-trivial way, emit falls back to an ordinary call
+;; followed by return; that path is still semantically a tail call but uses a
+;; fresh frame.
+
+(define (tailcall-overlap-safe? fun layout callee callee-layout rands)
+  (define params (core-fun-params callee))
+  (unless (= (length rands) (length params))
+    (errorf 'emit "tailcall: ~a arguments for ~a parameters"
+            (length rands) (length params)))
+  (define dests
+    (for/list ([p (in-list params)] [i (in-naturals)])
+      (define pslot (core-fun-slot-by-id callee (core-param-slot p)))
+      (unless pslot
+        (errorf 'emit "tailcall callee ~a parameter slot missing"
+                (core-fun-label callee)))
+      (define ptype (core-slot-type pslot))
+      (define off (or (frame-layout-param-offset callee-layout i)
+                      (errorf 'emit "tailcall callee ~a has no param offset ~a"
+                              (core-fun-label callee) i)))
+      (list i off (type-size ptype))))
+  (for/and ([rand (in-list rands)] [i (in-naturals)])
+    (cond
+      [(not (core-operand-slot? rand)) #t]
+      [else
+       (define sid (core-operand-slot-id rand))
+       (define so (or (frame-layout-slot-offset layout sid)
+                      (errorf 'emit "tailcall source slot ~a has no offset" sid)))
+       (define sw (type-size (slot-type! fun sid)))
+       (for/and ([d (in-list dests)])
+         (define-values (j do dw) (values (car d) (cadr d) (caddr d)))
+         (define overlaps?
+           (and (< so (+ do dw))
+                (< do (+ so sw))))
+         (or (not overlaps?)
+             (and (= i j) (= so do) (= sw dw))))])))
+
+(define (emit-tailcall fun layout globals code-info instr)
+  (define args (core-instr-args instr))
+  (define code (car args))
+  (define rands (cdr args))
+  (define code-label (core-operand-code-label code))
+  (define info (hash-ref code-info code-label #f))
+  (unless info (errorf 'emit "tailcall to unknown code ~a" code-label))
+  (define callee (car info))
+  (define callee-layout (cdr info))
+  (define tid (current-tail-id))
+  (current-tail-id (add1 tid))
+  (define slow-label (list (core-fun-label fun) 'tail-overflow tid))
+  (cond
+    [(tailcall-overlap-safe? fun layout callee callee-layout rands)
+     (define callee-size (frame-layout-size callee-layout))
+     (define stack-check
+       (list (asm-insn 'li 'x31 callee-size)
+             (asm-insn 'add 'x31 abi-sfp 'x31)
+             (asm-insn 'bltu abi-slim 'x31 (asm-sym slow-label))))
+     (define fast
+       (append
+        (list (asm-insn 'sd abi-zero abi-sfp 8)) ; layout placeholder
+        (emit-arg-copies layout callee callee-layout rands abi-sfp code-label)
+        (list (asm-insn 'j (asm-sym code-label)))))
+     (define slow-ur
+       (list (asm-insn 'ld 'x31 abi-sfp 0)
+             (asm-insn 'sd 'x31 'x30 -24)
+             (asm-insn 'ld 'x31 abi-sfp 16)
+             (asm-insn 'sd 'x31 'x30 -16)))
+     (define slow
+       (append (emit-overflow-prologue slow-ur)
+               (emit-arg-copies layout callee callee-layout rands 'x30 code-label)
+               (emit-overflow-finish code-label)))
+     (append stack-check fast (list (asm-label slow-label)) slow)]
+    [else
+     ;; Overlapping argument slots: use a normal call + return.
+     (define ret-label (list 'tailret tid))
+     (define call-instr
+       (apply core-instr
+              (append (list 'call (core-instr-src instr) #f code)
+                      rands
+                      (list ret-label))))
+     (append (emit-call fun layout globals code-info call-instr)
+             (return-seq))]))
 
 ;; ---------------------------------------------------------------------------
 ;; return
 
 (define (return-seq)
-  (list (asm-insn 'ld 'x30 'x27 0)
-        (asm-insn 'ld 'x31 'x27 16)
-        (asm-insn 'add 'x27 'x23 'x31)
+  (list (asm-insn 'ld 'x30 abi-sfp 0)
+        (asm-insn 'ld 'x31 abi-sfp 16)
+        (asm-insn 'add abi-sfp abi-seg 'x31)
         (asm-insn 'jalr 'x0 'x30 0)))
 
 (define (emit-ret fun layout value)
@@ -431,16 +574,16 @@
        (cond
          [(core-operand-preg? value)
           (define p (core-operand-preg-name value))
-          (if (eq? p 'x10) '() (list (asm-insn 'addi 'x10 p 0)))]
+          (if (eq? p abi-rv) '() (list (asm-insn 'addi abi-rv p 0)))]
          [(core-operand-slot? value)
-          (emit-load* layout (or t 'val) (core-p 'x10) value (core-i 0))]
+          (emit-load* layout (or t 'val) (core-p abi-rv) value (core-i 0))]
          [(core-operand-imm? value)
-          (list (asm-insn 'li 'x10 (core-operand-imm-value value)))]
+          (list (asm-insn 'li abi-rv (core-operand-imm-value value)))]
          [(core-operand-global? value)
-          (list (asm-insn 'la 'x10
+          (list (asm-insn 'la abi-rv
                           (asm-sym (core-operand-global-label value))))]
          [(core-operand-code? value)
-          (list (asm-insn 'la 'x10
+          (list (asm-insn 'la abi-rv
                           (asm-sym (core-operand-code-label value))))]
          [else (errorf 'emit "bad ret value: ~a" value)]))
      (append pre (return-seq))]))
@@ -482,6 +625,7 @@
       [(global-get) (emit-global-get layout globals (list-ref args 0) (list-ref args 1))]
       [(global-set) (emit-global-set layout globals (list-ref args 0) (list-ref args 1))]
       [(call) (emit-call fun layout globals code-info instr)]
+      [(tailcall) (emit-tailcall fun layout globals code-info instr)]
       [(jump) (list (asm-insn 'j (target (list-ref args 0))))]
       [(brz)
        (define-values (pre r) (value->reg (list-ref args 0) 'x31))
@@ -501,6 +645,7 @@
 ;; module
 
 (define (emit-fun fun layout globals code-info)
+  (current-tail-id 0)
   (define items (list (asm-label (core-fun-label fun))))
   (for ([b (in-list (core-fun-blocks fun))])
     (set! items
@@ -528,10 +673,26 @@
           (errorf 'emit "no frame layout for ~a" (core-fun-label f)))
         (hash-set! h (core-fun-label f) (cons f layout)))
       h))
+  (define runtime-helpers
+    (list
+     (asm-label 'underflow_entry)
+     (asm-insn 'ld 'x30 abi-seg 40)
+     (asm-insn 'ld 'x31 abi-seg 48)
+     (asm-insn 'ld 'x29 abi-seg 0)
+     (asm-insn 'beq 'x29 abi-zero (asm-sym 'stack-fault))
+     (asm-insn 'addi abi-seg 'x29 0)
+     (asm-insn 'ld 'x29 abi-seg 16)
+     (asm-insn 'add abi-slim abi-seg 'x29)
+     (asm-insn 'add abi-sfp abi-seg 'x31)
+     (asm-insn 'jalr 'x0 'x30 0)
+     (asm-label 'stack-fault)
+     (asm-insn 'j (asm-sym 'stack-fault))))
   (make-asm
-   (append*
-    (for/list ([f (in-list funs)])
-      (emit-fun f
-                (cdr (hash-ref code-info (core-fun-label f)))
-                globals
-                code-info)))))
+   (append
+    (append*
+     (for/list ([f (in-list funs)])
+       (emit-fun f
+                 (cdr (hash-ref code-info (core-fun-label f)))
+                 globals
+                 code-info)))
+    runtime-helpers)))

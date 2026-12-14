@@ -131,18 +131,26 @@
   bad)
 
 (define (hint-colours moves colors v)
-  (define out '())
-  (for ([m (in-list moves)])
-    (define a (car m))
-    (define b (cadr m))
-    (define other (cond
-                    [(= v a) b]
-                    [(= v b) a]
-                    [else #f]))
-    (when (and other (< other (vector-length colors)))
-      (define c (vector-ref colors other))
-      (when c (set! out (cons c out)))))
-  (reverse out))
+  ;; moves : ((v1 v2 weight) ...), sorted/preferred by descending weight.
+  (define out
+    (for/list ([m (in-list moves)])
+      (define a (car m))
+      (define b (cadr m))
+      (define w (caddr m))
+      (define other (cond
+                      [(= v a) b]
+                      [(= v b) a]
+                      [else #f]))
+      (and other (< other (vector-length colors))
+           (let ([c (vector-ref colors other)]) (and c (cons c w))))))
+  (define weighted (filter values out))
+  (map car
+       (sort weighted
+             (lambda (x y)
+               (cond
+                 [(> (cdr x) (cdr y)) #t]
+                 [(< (cdr x) (cdr y)) #f]
+                 [else #f])))))
 
 (define (select stack adj colors candidates forbidden moves)
   (for/fold ([colors colors] [diags '()]) ([v (in-list stack)])

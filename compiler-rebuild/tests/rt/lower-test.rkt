@@ -97,7 +97,7 @@
   (lower-fun call-main empty-plan call-decls))
 (check-lowered call-core call-diags call-decls)
 (check-true
- (ormap (lambda (i) (eq? (core-instr-op i) 'call))
+ (ormap (lambda (i) (and (memq (core-instr-op i) '(call tailcall)) #t))
         (core-fun-instrs call-core)))
 (define call-module
   (make-core-module 'm '() (list add-core call-core)))
@@ -246,7 +246,7 @@
   (lower-fun ptr-tf ptr-plan ptr-decls))
 (check-lowered ptr-core ptr-diags ptr-decls)
 (check-true
- (ormap (lambda (i) (eq? (core-instr-op i) 'call))
+ (ormap (lambda (i) (and (memq (core-instr-op i) '(call tailcall)) #t))
         (core-fun-instrs ptr-core)))
 (check-true
  (ormap (lambda (i)
@@ -375,5 +375,18 @@
 (check-true
  (ormap (lambda (i) (eq? (core-instr-op i) 'brz))
         (core-fun-instrs when-core)))
+
+; ---------------------------------------------------------------------------
+;; val is not register-allocatable (rt-abi RTA7)
+
+(define val-plan
+  (make-storage-plan
+   (list (make-plan-vreg 0 'x 'val 'local "x"))
+   '() '() '()))
+(define val-tf
+  (make-typed-fun 'v "v" '() 'val (varref 'val 'x) #f))
+(define-values (_val-core val-diags)
+  (lower-fun val-tf val-plan empty-decls))
+(check-true (pair? val-diags))
 
 (printf "tests/rt/lower: ok\n")

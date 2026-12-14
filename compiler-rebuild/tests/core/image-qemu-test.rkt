@@ -113,6 +113,46 @@
 
 
 ;; ---------------------------------------------------------------------------
+;; deep recursion crosses a segmented-stack overflow and returns via underflow
+
+(define (rec-fun)
+  (make-core-fun 'rec 'rec
+                 (list (make-core-param 0 b32 'n))
+                 b32
+                 (list (make-core-vreg 0 b32 'param "n" #f)
+                       (make-core-vreg 1 b32 'local "n-1" #f)
+                       (make-core-vreg 2 b32 'local "r" #f))
+                 (list (make-core-slot 0 b32 'param "n"))
+                 'entry
+                 (list
+                  (blk 'entry
+                       (list (ins 'load #f b32 (v 0) (s 0) (im 0)))
+                       (ins 'brz #f (v 0) 'base 'rec))
+                  (blk 'base
+                       '()
+                       (ins 'ret #f (im 0)))
+                  (blk 'rec
+                       (list (ins 'binop #f 'sub (v 1) (v 0) (im 1))
+                             (ins 'call #f (v 2) (c 'rec) (v 1) 'ret1))
+                       (ins 'ret #f (v 2))))
+                 #f))
+
+(define (deep-main-fun)
+  (make-core-fun 'main 'main '() b32
+                 (list (make-core-vreg 0 b32 'local "r" #f))
+                 '() 'entry
+                 (list (blk 'entry
+                            (list (ins 'call #f (v 0) (c 'rec) (im 200) 'ret0))
+                            (ins 'ret #f (v 0))))
+                 #f))
+
+(define deep-image
+  (module-image (make-core-module 'm '()
+                                  (list (deep-main-fun) (rec-fun)))))
+(check-regexp-match #rx"OK" (run-qemu deep-image))
+
+
+;; ---------------------------------------------------------------------------
 ;; typed AST -> lower -> core IR -> image -> QEMU
 
 (define lower-callee-tf

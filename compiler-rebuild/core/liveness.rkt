@@ -2,18 +2,20 @@
 
 ;; Liveness for core IR.
 ;;
-;; Public result is deliberately small:
+;; Public result is explicit s-exp data:
 ;;
 ;;   (live-info
 ;;     (cfg cfg)
 ;;     (nvregs n)
-;;     (live-in  (bits ... ...))     ; index = block id
+;;     (live-in  (bits ... ...))          ; index = block id
 ;;     (live-out (bits ... ...))
-;;     (call-live (vreg-id ...)))
+;;     (call-live (vreg-id ...))          ; union of call barrier-live sets
+;;     (barrier-sites ((pos kind (v ...)) ...)) ; kind = call | tailcall | asm
+;;     (dead-pure (pos ...)))             ; pure ops with dead single result
 ;;
-;; Per-instruction live-before/live-after are not stored.  Consumers use
-;; `fold-block-live`, which walks a block backwards with the same recurrence.
-;; This keeps the pass boundary printable and avoids O(P) live-set tables.
+;; Per-instruction live-before/live-after are derived on demand by
+;; `fold-block-live`; they are not stored.  The constructor has no optional
+;; fields so every stage artifact is complete and printable.
 
 (provide live-info?
          make-live-info
@@ -23,6 +25,10 @@
          live-info-live-out
          live-info-call-live
          live-info-call-live-bits
+         live-info-barrier-sites
+         live-info-dead-pure
+         barrier-sites
+         dead-pure-sites
          live-in-bits
          live-out-bits
          liveness
@@ -33,6 +39,7 @@
          verify-live-info)
 
 (require racket/list
+         racket/match
          "../common/diagnostic.rkt"
          "ir.rkt"
          "cfg.rkt"
@@ -42,13 +49,15 @@
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
 (define (live-info? x) (tagged? x 'live-info))
-(define (make-live-info cfg n live-in live-out call-live)
+(define (make-live-info cfg n live-in live-out call-live barrier-sites dead-pure)
   (list 'live-info
         (list 'cfg cfg)
         (list 'nvregs n)
         (list 'live-in live-in)
         (list 'live-out live-out)
-        (list 'call-live call-live)))
+        (list 'call-live call-live)
+        (list 'barrier-sites barrier-sites)
+        (list 'dead-pure dead-pure)))
 (define (field x key) (cadr (assq key (cdr x))))
 (define (live-info-cfg i) (field i 'cfg))
 (define (live-info-nvregs i) (field i 'nvregs))
@@ -57,6 +66,12 @@
 (define (live-info-call-live i) (field i 'call-live))
 (define (live-info-call-live-bits i)
   (ids->bits (live-info-nvregs i) (live-info-call-live i)))
+(define (live-info-barrier-sites i)
+  (define row (assq 'barrier-sites (cdr i)))
+  (if row (cadr row) '()))
+(define (live-info-dead-pure i)
+  (define row (assq 'dead-pure (cdr i)))
+  (if row (cadr row) '()))
 (define (live-in-bits i b) (list-ref (live-info-live-in i) b))
 (define (live-out-bits i b) (list-ref (live-info-live-out i) b))
 
@@ -175,18 +190,67 @@
      (if (= p pos) after acc))))
 
 ;; ---------------------------------------------------------------------------
-;; call-live
+;; barrier sites / call-live
+;;
+;; A barrier site records the vregs that are live across an instruction whose
+;; side effects/clobbers invalidate register contents.  For rt v1 the kinds are
+;; `call` (all candidate registers are clobbered) and `asm` (raw asm boundary;
+;; a segment cannot span it even though asm vregs are handled by their local
+;; clique).  The `call-live` set remains the union of all `call` sites for
+;; compatibility with the forced-spill allocator; `spill-plan` consumes the
+;; per-site information for local register caching.
+
+(define (barrier-kind op)
+  (cond
+    [(eq? op 'call) 'call]
+    [(eq? op 'tailcall) 'tailcall]
+    [(eq? op 'asm) 'asm]
+    [else #f]))
+
+(define (barrier-sites fun info0)
+  (define n (live-info-nvregs info0))
+  (define cfg (live-info-cfg info0))
+  (define sites
+    (for/fold ([acc '()]) ([b (in-range (cfg-nblocks cfg))])
+      (fold-block-live
+       fun info0 b acc
+       (lambda (pos instr before after acc)
+         (define kind (barrier-kind (core-instr-op instr)))
+         (cond
+           [kind
+            (define live (bits->ids
+                          (bits-diff after (instr-writes-bits n instr))))
+            (cons (list pos kind live) acc)]
+           [else acc])))))
+  (sort sites < #:key car))
+
+(define (dead-pure-sites fun info0)
+  (define n (live-info-nvregs info0))
+  (define cfg (live-info-cfg info0))
+  (define dead
+    (for/fold ([acc '()]) ([b (in-range (cfg-nblocks cfg))])
+      (fold-block-live
+       fun info0 b acc
+       (lambda (pos instr before after acc)
+         (define op (core-instr-op instr))
+         (cond
+           [(op-pure? op)
+            (define writes (instr-writes instr))
+            (cond
+              [(and (= (length writes) 1)
+                    (not (bits-member? after (car writes))))
+               (cons pos acc)]
+              [else acc])]
+           [else acc])))))
+  (sort (remove-duplicates dead) <))
 
 (define (compute-call-live fun info0)
   (define n (live-info-nvregs info0))
-  (define cfg (live-info-cfg info0))
-  (for/fold ([acc (bits-empty n)]) ([b (in-range (cfg-nblocks cfg))])
-    (fold-block-live
-     fun info0 b acc
-     (lambda (pos instr before after acc)
-       (if (eq? (core-instr-op instr) 'call)
-           (bits-union acc (bits-diff after (instr-writes-bits n instr)))
-           acc)))))
+  (for/fold ([acc (bits-empty n)]) ([site (in-list (barrier-sites fun info0))])
+    (match-define (list _pos kind live) site)
+    (if (eq? kind 'call)
+        (bits-union acc (ids->bits n live))
+        acc)))
 
 (define (liveness fun cfg)
   (define n (core-fun-nvregs fun))
@@ -194,12 +258,20 @@
   (define info0 (make-live-info cfg n
                                 (for/list ([b (in-vector in-vec)]) b)
                                 (for/list ([b (in-vector out-vec)]) b)
-                                '()))
-  (define call-live-bits (compute-call-live fun info0))
+                                '() '() '()))
+  (define sites (barrier-sites fun info0))
+  (define call-live-bits
+    (for/fold ([acc (bits-empty n)]) ([site (in-list sites)])
+      (match-define (list _pos kind live) site)
+      (if (eq? kind 'call)
+          (bits-union acc (ids->bits n live))
+          acc)))
   (make-live-info cfg n
                   (live-info-live-in info0)
                   (live-info-live-out info0)
-                  (bits->ids call-live-bits)))
+                  (bits->ids call-live-bits)
+                  sites
+                  (dead-pure-sites fun info0)))
 
 (define (verify-live-info fun info)
   (define ds '())
@@ -230,5 +302,21 @@
                     "call-live set does not match backward scan"
                     (list 'expected expected-call-live
                           'got (live-info-call-live info)))
+                   ds)))
+  (define expected-sites (barrier-sites fun info))
+  (unless (equal? expected-sites (live-info-barrier-sites info))
+    (set! ds (cons (make-diagnostic
+                    'liveness
+                    "barrier sites do not match backward scan"
+                    (list 'expected expected-sites
+                          'got (live-info-barrier-sites info)))
+                   ds)))
+  (define expected-dead (dead-pure-sites fun info))
+  (unless (equal? expected-dead (live-info-dead-pure info))
+    (set! ds (cons (make-diagnostic
+                    'liveness
+                    "dead-pure positions do not match backward scan"
+                    (list 'expected expected-dead
+                          'got (live-info-dead-pure info)))
                    ds)))
   (reverse ds))
