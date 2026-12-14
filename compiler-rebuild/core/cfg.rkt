@@ -30,9 +30,7 @@
          cfg-block-depth
          cfg-block-first
          cfg-block-end
-         cfg-block-pos-count
-         cfg-successors
-         cfg-term-successors)
+         cfg-block-pos-count)
 
 (require racket/list
          "ir.rkt")
@@ -75,15 +73,6 @@
     [else
      (raise-arguments-error 'cfg "block does not end in a terminator"
                             "term" t)]))
-
-(define (cfg-term-successors c t)
-  (for/list ([label (in-list (term-targets t))])
-    (or (cfg-label->id c label)
-        (raise-arguments-error 'cfg "unknown branch target"
-                               "label" label))))
-
-(define (cfg-successors c id)
-  (cfg-block-succs c id))
 
 ;; ---------------------------------------------------------------------------
 ;; construction

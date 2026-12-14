@@ -64,12 +64,6 @@
     [(deref) (walk-expr (place-ref p 0))]
     [else (void)]))
 
-(define (walk-expr-tree e walk-expr collect-var)
-  (for ([p (in-list (expr-places e))])
-    (walk-place p walk-expr collect-var))
-  (for ([c (in-list (ast-children e))])
-    (walk-expr c)))
-
 ;; Collect variable keys referenced by an address-of place chain.
 (define (place-root-vars p)
   (case (place-tag p)
@@ -123,9 +117,8 @@
 ;; ---------------------------------------------------------------------------
 ;; plan
 
-(define (aggregate? t) (type-aggregate? t))
 (define (slot-needed? type address-taken?)
-  (or (aggregate? type) (type-value? type) address-taken?))
+  (or (type-aggregate? type) (type-value? type) address-taken?))
 
 (define (plan-typed-fun fun)
   (define addr-taken (address-taken-keys fun))
@@ -168,7 +161,7 @@
     (define name (key-display-name key))
     (cond
       [(slot-needed? type (hash-has-key? addr-set key))
-       (define kind (if (aggregate? type) 'aggregate 'local))
+       (define kind (if (type-aggregate? type) 'aggregate 'local))
        (new-slot! key type kind name)]
       [(type-register-allocatable? type)
        (new-vreg! key type 'local name)]

@@ -17,8 +17,8 @@
 ;;     (val (base count)))
 ;;
 ;; `kind` for params is raw | value | ptr | sret.  Slot identity is stable; this
-;; pass only assigns offsets.  `frame-layout->layout` projects the runtime/GC
-;; `layout` descriptor (rt-abi §4.3).
+;; pass only assigns offsets.  `frame-layout->layout` projects the ABI layout
+;; descriptor (rt-abi §4.3); rt itself does not scan frames or run a GC.
 
 (provide frame-layout?
          make-frame-layout
@@ -94,9 +94,9 @@
   t)
 
 ;; Slot region (rt-abi §3.2/§3.4):
-;;   kind ptr            -> ptr region (internal managed scheme pointers; rt empty)
+;;   kind ptr            -> ptr region (ABI seam; rt normally empty)
 ;;   kind sret           -> raw region (hidden sret is a raw pointer)
-;;   type val            -> value region
+;;   type val            -> value region (opaque value slot)
 ;;   everything else     -> raw region
 (define (slot-region s)
   (cond
@@ -206,7 +206,7 @@
                      (list val-base val-count)))
 
 ;; ---------------------------------------------------------------------------
-;; runtime/GC layout descriptor projection (rt-abi §4.3)
+;; ABI layout descriptor projection (rt-abi §4.3)
 
 (define (frame-layout->layout fl)
   (define params (frame-layout-params fl))

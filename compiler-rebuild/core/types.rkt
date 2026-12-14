@@ -25,7 +25,6 @@
          type-size
          type-align
          type-width
-         type=?
          make-bnum
          make-ptr
          make-lambda-ptr
@@ -70,7 +69,8 @@
 (define (type-array? t) (and (pair? t) (eq? (car t) 'array)))
 
 ;; Every type with a fixed scalar size/alignment.  `val` is included here
-;; because frame layout still sizes value slots; it is NOT register-allocatable.
+;; because frame layout still sizes value slots; it is not register-allocatable.
+;; rt itself has no GC; `val` is only an opaque word/slot type.
 (define (type-scalar? t)
   (or (type-bnum? t)
       (type-ptr? t)
@@ -79,8 +79,7 @@
 
 (define (type-value? t) (eq? t 'val))
 
-;; Raw machine scalars (rt-abi §3.2/§3.4).  `(ptr τ)` is a raw typed pointer,
-;; not a GC-managed scheme pointer.
+;; Raw machine scalars (rt-abi §3.2/§3.4).  `(ptr τ)` is a raw typed pointer.
 (define (type-raw-scalar? t)
   (or (type-bnum? t)
       (type-ptr? t)
@@ -129,5 +128,3 @@
     [(type-struct? t)
      (type-error t "struct size needs a layout table")]
     [else (type-error t (format "no size for ~s" t))]))
-
-(define (type=? a b) (equal? a b))

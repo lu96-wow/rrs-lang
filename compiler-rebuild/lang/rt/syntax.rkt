@@ -42,6 +42,17 @@
 (define (aux-keyword? s name)
   (and (identifier? s) (eq? (stx-e s) name)))
 
+;; (let (((bool t) test)) (make-body t)), where t is fresh at the test loc.
+(define (cond-temp-let loc test make-body)
+  (define t (intro-id 'cond-tmp (loc-of test)))
+  (define binding
+    (list-stx
+     (list (list-stx (list (intro-id 'bool loc) t) loc) test)
+     loc))
+  (intro-form 'let loc
+              (list (list-stx (list binding) loc)
+                    (make-body t))))
+
 ;; ---------------------------------------------------------------------------
 ;; cond
 ;;
@@ -81,32 +92,22 @@
          [(and (pair? body) (aux-keyword? (car body) '=>))
           (unless (and (= 2 (length body)) (not (aux-keyword? (cadr body) 'else)))
             (errorf 'cond "`=>` clause must be (test => receiver)" clause-syn))
-          (define t (intro-id 'cond-tmp (loc-of test)))
           (define recv (cadr body))
           (define rest (loop (cdr clauses)))
           ;; (let (((bool t) test)) (if t (lambda-ptr-call recv t) rest))
-          (define binding
-            (list-stx
-             (list (list-stx (list (intro-id 'bool loc) t) loc) test)
-             loc))
-          (intro-form 'let loc
-                      (list (list-stx (list binding) loc)
-                            (intro-form 'if loc
-                                        (list t
-                                              (intro-form 'lambda-ptr-call loc
-                                                          (list recv t))
-                                              rest))))]
+          (cond-temp-let loc test
+                         (lambda (t)
+                           (intro-form 'if loc
+                                       (list t
+                                             (intro-form 'lambda-ptr-call loc
+                                                         (list recv t))
+                                             rest))))]
          [(null? body)
           ;; (let (((bool t) test)) (if t t rest))
-          (define t (intro-id 'cond-tmp (loc-of test)))
           (define rest (loop (cdr clauses)))
-          (define binding
-            (list-stx
-             (list (list-stx (list (intro-id 'bool loc) t) loc) test)
-             loc))
-          (intro-form 'let loc
-                      (list (list-stx (list binding) loc)
-                            (intro-form 'if loc (list t t rest))))]
+          (cond-temp-let loc test
+                         (lambda (t)
+                           (intro-form 'if loc (list t t rest))))]
          [else
           (define rest (loop (cdr clauses)))
           (intro-form 'if loc (list test (body-begin body loc) rest))])])))

@@ -7,7 +7,7 @@
 ;;   (#%utf8 spec)    -> (char n)
 ;;   (#%string b ...) -> (string b ...)     ; valid UTF-8 bytes
 ;;   (#%bytes b ...)  -> (bytes b ...)      ; 0..255
-;;   (#%vector e ...) -> handled by parse as vector-literal-expr
+;;   (#%vector e ...) -> handled by parse as vector-literal
 ;;
 ;; There is no `#%quote` / `#%quasiquote` evaluation form: quote syntax is not
 ;; part of rt and is rejected by the rt reader as a syntax error.
@@ -22,12 +22,7 @@
          char-form?
          string-form?
          bytes-form?
-         vector-form?
-
-         literal-datum-kind
-         char-literal-codepoint
-         string-literal-bytes
-         bytes-literal-bytes)
+         vector-form?)
 
 (require racket/list
          racket/string
@@ -48,16 +43,13 @@
 (define (bytes-form? s) (head-is? s '#%bytes))
 (define (vector-form? s) (head-is? s '#%vector))
 
-(define (literal-datum-kind d)
-  (cond
-    [(and (pair? d) (eq? (car d) 'char)) 'char]
-    [(and (pair? d) (eq? (car d) 'string)) 'string]
-    [(and (pair? d) (eq? (car d) 'bytes)) 'bytes]
-    [else #f]))
-
-(define (char-literal-codepoint d) (and (pair? d) (eq? (car d) 'char) (cadr d)))
-(define (string-literal-bytes d) (and (pair? d) (eq? (car d) 'string) (cdr d)))
-(define (bytes-literal-bytes d) (and (pair? d) (eq? (car d) 'bytes) (cdr d)))
+(define (form-elements s expected src)
+  (define es (syntax-list-elements s))
+  (unless (and es (identifier? (car es)) (eq? (stx-e (car es)) expected))
+    (rt-fail 'rt-literal
+             (format "expected (~a ...)" expected)
+             (stx->datum s) src))
+  es)
 
 ;; ---------------------------------------------------------------------------
 ;; character names
@@ -104,11 +96,10 @@
     [else (rt-fail 'rt-literal "bad #%utf8 payload" spec src)]))
 
 (define (eval-char-form s src)
-  (define es (syntax-list-elements s))
-  (unless (and es (= 2 (length es)))
+  (define es (form-elements s '#%utf8 src))
+  (unless (= 2 (length es))
     (rt-fail 'rt-literal "expected (#%utf8 spec)" (stx->datum s) src))
-  (define payload (stx-e (cadr es)))
-  (list 'char (resolve-char-spec payload src)))
+  (list 'char (resolve-char-spec (stx-e (cadr es)) src)))
 
 (define (byte-payloads es src)
   (for/list ([x (in-list es)])
@@ -118,7 +109,7 @@
     d))
 
 (define (eval-string-form s src)
-  (define es (syntax-list-elements s))
+  (define es (form-elements s '#%string src))
   (define bs (byte-payloads (cdr es) src))
   ;; A string literal is immutable UTF-8.  Reject invalid byte sequences at
   ;; the literal boundary rather than deferring an encoding error.
@@ -129,5 +120,5 @@
   (cons 'string bs))
 
 (define (eval-bytes-form s src)
-  (define es (syntax-list-elements s))
+  (define es (form-elements s '#%bytes src))
   (cons 'bytes (byte-payloads (cdr es) src)))

@@ -47,9 +47,6 @@
    'sizeof '(1 . 1) 'alignof '(1 . 1) 'offsetof '(2 . 2)
    'array-bytes '(1 . 1)))
 
-(define type-taking-prims '(load store sizeof alignof offsetof array-bytes
-                            truncate zext sext bitcast
-                            object-as-layout layout-as-object))
 (define place-prims '(field-ref index-ref deref))
 
 (define (prim-name? n)
@@ -68,8 +65,7 @@
 
 (struct pctx
   (decls path module-scope
-   type-env fun-by-key fun-by-label global-by-key global-by-label
-   fun-decl-by-key fun-decl-by-label struct-by-key)
+   type-env fun-by-key global-by-key fun-decl-by-key)
   #:transparent)
 
 (define (build-pctx decls path module-scope)
@@ -78,25 +74,15 @@
     (when (type-decl? td)
       (hash-set! type-env (type-decl-key td) (type-decl-type td))))
   (define fun-by-key (make-hash))
-  (define fun-by-label (make-hash))
   (define fun-decl-by-key (make-hash))
-  (define fun-decl-by-label (make-hash))
   (for ([fd (in-list (rt-declarations-funs decls))])
     (hash-set! fun-by-key (fun-decl-key fd) (list (fun-decl-key fd) (fun-decl-label fd)))
-    (hash-set! fun-by-label (fun-decl-label fd) fd)
-    (hash-set! fun-decl-by-key (fun-decl-key fd) fd)
-    (hash-set! fun-decl-by-label (fun-decl-label fd) fd))
+    (hash-set! fun-decl-by-key (fun-decl-key fd) fd))
   (define global-by-key (make-hash))
-  (define global-by-label (make-hash))
   (for ([gd (in-list (rt-declarations-globals decls))])
-    (hash-set! global-by-key (global-decl-key gd) gd)
-    (hash-set! global-by-label (global-decl-label gd) gd))
-  (define struct-by-key (make-hash))
-  (for ([sd (in-list (rt-declarations-structs decls))])
-    (hash-set! struct-by-key (struct-decl-key sd) sd))
+    (hash-set! global-by-key (global-decl-key gd) gd))
   (pctx decls path module-scope
-        type-env fun-by-key fun-by-label global-by-key global-by-label
-        fun-decl-by-key fun-decl-by-label struct-by-key))
+        type-env fun-by-key global-by-key fun-decl-by-key))
 
 (define (els s) (and (stx? s) (syntax-list-elements s)))
 (define (head-name s)
@@ -123,8 +109,7 @@
   (parse-type-syntax form
                      (lambda (id) (lookup-type-key-in c id))
                      (pctx-type-env c)
-                     (pctx-fun-by-key c)
-                     (pctx-fun-by-label c)))
+                     (pctx-fun-by-key c)))
 
 ;; ---------------------------------------------------------------------------
 ;; local bindings

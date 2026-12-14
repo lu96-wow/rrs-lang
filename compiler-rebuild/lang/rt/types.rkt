@@ -23,34 +23,22 @@
 
 (provide
  type?
- check-core? check-core-equal?
+ check-core-equal?
  type->check-core type->lower-type
  type->string
- type-bnum? type-int?
- type-bool? type-void? type-never? type-addr? type-val?
+ type-bnum?
+ type-bool? type-void? type-never? type-addr?
  type-char? type-string? type-bytes?
  type-ptr? type-lambda-ptr? type-struct? type-array? type-vector?
- type-scalar? type-aggregate? type-value?
+ type-aggregate? type-value?
  type-register-allocatable?
  type-size type-align type-field-offset
- check-bnum? check-bnum-width check-bnum-signed?
  make-bnum make-ptr make-array make-vector
  bool-type void-type never-type addr-type val-type char-type string-type bytes-type
- bnum-type-named
- int-type-by-name
  builtin-type-table
  builtin-type-name?)
 
 (require racket/list)
-
-(define bnum-type-named
-  (lambda (name)
-    (case name
-      [(b8) (make-bnum 8 #f)] [(b16) (make-bnum 16 #f)]
-      [(b32) (make-bnum 32 #f)] [(b64) (make-bnum 64 #f)]
-      [(s8) (make-bnum 8 #t)] [(s16) (make-bnum 16 #t)]
-      [(s32) (make-bnum 32 #t)] [(s64) (make-bnum 64 #t)]
-      [else #f])))
 
 (define (make-bnum width signed?) (list 'bnum width (and signed? #t)))
 (define (make-ptr pointee) (list 'ptr pointee))
@@ -88,17 +76,11 @@
 
 (define (builtin-type-name? s) (and (assq s builtin-type-table) #t))
 
-(define (int-type-by-name name)
-  (or (bnum-type-named name)
-      (error 'rt-types "unknown integer type ~a" name)))
-
 (define (type-bnum? t) (and (pair? t) (eq? (car t) 'bnum)))
-(define (type-int? t) (type-bnum? t))
 (define (type-bool? t) (eq? t 'bool))
 (define (type-void? t) (eq? t 'void))
 (define (type-never? t) (eq? t 'never))
 (define (type-addr? t) (eq? t 'addr))
-(define (type-val? t) (eq? t 'val))
 (define (type-char? t) (eq? t 'char))
 (define (type-string? t) (eq? t 'string))
 (define (type-bytes? t) (eq? t 'bytes))
@@ -113,10 +95,6 @@
       (and (pair? t)
            (memq (car t) '(bnum ptr lambda-ptr struct array vector)))))
 
-(define (type-scalar? t)
-  (or (type-bnum? t) (type-ptr? t) (type-lambda-ptr? t)
-      (memq t '(bool addr val char string bytes))))
-
 (define (type-aggregate? t)
   (or (type-struct? t) (type-array? t) (type-vector? t)))
 
@@ -128,17 +106,11 @@
 
 ;; ---------------------------------------------------------------------------
 ;; checking core
-
-(define (check-bnum? t) (and (pair? t) (eq? (car t) 'bnum)))
-(define (check-bnum-width t) (cadr t))
-(define (check-bnum-signed? t) (caddr t))
-
+;;
 ;; Type checking uses a projection that keeps the language distinctions that
 ;; matter for typing (including char/string/bytes), while keeping core bnum,
 ;; ptr, lambda-ptr, struct and aggregate identity.
 (define (type->check-core t) t)
-
-(define (check-core? x) (type? x))
 
 (define (check-core-equal? a b) (equal? a b))
 

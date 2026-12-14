@@ -2,9 +2,10 @@
 
 ;; rt typed AST + storage-plan -> core IR.
 ;;
-;; v1 slice: scalar values, let/begin/if/when/while/return, direct calls,
-;; lambda-ptr/call-ptr, arithmetic/comparison primitives, scalar globals.
-;; Aggregates and asm are diagnosed as unsupported for now.
+;; Main lowering path: scalar values, let/begin/if/when/while/return, direct
+;; calls and tailcalls, lambda-ptr/call-ptr, primitives, scalar globals, places
+;; and inline asm.  Aggregate construction/copying and vector literals are still
+;; diagnosed as unsupported.
 
 (provide lower-fun
          lower-fun*
@@ -125,14 +126,6 @@
           (struct-copy lstate st
                        [next-vreg (add1 id)]
                        [vregs-rev (cons v (lstate-vregs-rev st))])))
-
-(define (new-slot st type kind name)
-  (define id (lstate-next-slot st))
-  (define s (make-core-slot id (project-type type) kind name))
-  (values id
-          (struct-copy lstate st
-                       [next-slot (add1 id)]
-                       [slots-rev (cons s (lstate-slots-rev st))])))
 
 (define (fresh-block st)
   (define label (list 'block (lstate-next-block st)))
@@ -289,9 +282,6 @@
 (define (emit-global-get st src dst global)
   (emit-instr st (i 'global-get src dst global)))
 
-(define (emit-global-set st src global val)
-  (emit-instr st (i 'global-set src global val)))
-
 (define (emit-binop st src op dst a b)
   (emit-instr st (i 'binop src op dst a b)))
 
@@ -323,12 +313,6 @@
   (or (rt:type-void? t) (rt:type-never? t)))
 
 (define (aggregate? t) (rt:type-aggregate? t))
-
-(define (bnum-narrow? t)
-  (and (rt:type-bnum? t) (< (cadr t) 64)))
-
-(define (align-up n a)
-  (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
 
 (define (array-stride elem decls)
   (rt:type-size elem (rt-declarations-structs decls)))
@@ -810,22 +794,24 @@
 ;; ---------------------------------------------------------------------------
 ;; calls
 
-(define (lower-rands ctx env st rands)
-  (lower-exprs ctx env st rands))
-
-(define (lower-tail-call ctx env st e)
-  (define src (ast-src e))
-  (define type (ast-type e))
-  (define ptr? (eq? (ast-tag e) 'call-ptr))
+(define (lower-call-parts ctx env st e ptr?)
   (define callee (ast-ref e 0))
   (define rands (ast-ref e 1))
-  (define-values (ops st1) (lower-rands ctx env st rands))
+  (define-values (ops st1) (lower-exprs ctx env st rands))
   (define target
     (cond
       [ptr? callee]
       [else
        (define d (decl-fun (lctx-decls ctx) callee))
        (and d (fun-decl-label d))]))
+  (values target callee ops st1))
+
+(define (lower-tail-call ctx env st e)
+  (define src (ast-src e))
+  (define type (ast-type e))
+  (define ptr? (eq? (ast-tag e) 'call-ptr))
+  (define-values (target callee ops st1)
+    (lower-call-parts ctx env st e ptr?))
   (cond
     [(not target)
      (values #t (emit-ret (add-diag st1 "call to unknown function" callee)
@@ -841,15 +827,8 @@
 (define (lower-call ctx env st e ptr?)
   (define src (ast-src e))
   (define type (ast-type e))
-  (define callee (ast-ref e 0))
-  (define rands (ast-ref e 1))
-  (define-values (ops st1) (lower-rands ctx env st rands))
-  (define target
-    (cond
-      [ptr? callee]
-      [else
-       (define d (decl-fun (lctx-decls ctx) callee))
-       (and d (fun-decl-label d))]))
+  (define-values (target callee ops st1)
+    (lower-call-parts ctx env st e ptr?))
   (cond
     [(not target)
      (values (core-i 0) (add-diag st1 "call to unknown function" callee))]

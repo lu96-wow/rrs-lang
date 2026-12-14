@@ -2,9 +2,8 @@
 
 ;; Macro-frontend identity allocation and lookup.
 ;;
-;; This is the macro-only counterpart of the legacy spec/binding.rkt.  It allocates
-;; identities for transformer and phase-value bindings only; it never creates
-;; a language value/type/label binding.
+;; It allocates identities for transformer and phase-value bindings only; it
+;; never creates a language value/type/label binding.
 
 (provide (struct-out macro-def-req)
          macro-def-req->datum
@@ -36,17 +35,8 @@
     [(phase-value) 'value]
     [else (error 'macro-binding "unknown macro binding kind: ~a" kind)]))
 
-(define (ids-subset? a b)
-  (let loop ([a a] [b b])
-    (cond
-      [(null? a) #t]
-      [(null? b) #f]
-      [(= (car a) (car b)) (loop (cdr a) (cdr b))]
-      [(< (car a) (car b)) (loop a (cdr b))]
-      [else #f])))
-
 (define (ids-proper-subset? a b)
-  (and (ids-subset? a b) (not (equal? a b))))
+  (and (scope-key-subset? a b) (not (equal? a b))))
 
 ;; assign-macro-identities :
 ;;   (listof macro-def-req) x path x base-scope-ids [defined-table]
@@ -81,7 +71,7 @@
                #:when (and (eq? (macro-binding-name b) name)
                            (phase=? (macro-binding-phase b) phase)
                            (or (not kind) (eq? (macro-binding-kind b) kind))
-                           (ids-subset? (macro-binding-scope-ids b) id-scopes)))
+                           (scope-key-subset? (macro-binding-scope-ids b) id-scopes)))
       b))
   (define maximal
     (filter (lambda (c)

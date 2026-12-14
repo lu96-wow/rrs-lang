@@ -2,12 +2,11 @@
 
 ;; Head classification for the module walker.
 ;;
-;; The rule is fixed in spec/head.rkt and this file mirrors it on top of the
-;; current scope tables:
+;; Resolution is layered on the scope tables:
 ;;
-;;   - module protocol forms are reserved SPELLINGS at module top level
-;;     (require / provide / replace / layout-bind / bind-rt-entry, 12 §2);
-;;   - every other head is resolved as a BINDING.  Core forms live in the
+;;   - module protocol forms are reserved spellings at module top level
+;;     (require / provide / replace / layout-bind / bind-rt-entry);
+;;   - every other head is resolved as a binding.  Core forms live in the
 ;;     explicit initial env, so a local definition shadows `begin` / `if` /
 ;;     `#%define-values` the same way it shadows anything else.
 ;;

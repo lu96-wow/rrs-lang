@@ -202,9 +202,8 @@
         be))
 
     ;; Install imported macro-language bindings.  Transformers go into the
-    ;; Transformers go into the macro space at runtime phase; phase values
-    ;; go into the value space at the syntax phase and into this module's
-    ;; phase frame.
+    ;; macro space at runtime phase; phase values go into the value space at
+    ;; the syntax phase and into this module's phase frame.
     (for ([be (in-list pending-imports)])
       (define hn (macro-binding-hname be))
       (define name (macro-binding-name be))
@@ -263,7 +262,7 @@
                                           replace? (current-form-index))
                 provide-requests-rev)))
 
-  (define (expand-define-values! h _replace?)
+  (define (define-values-parts h)
     (define e (syntax-list-elements h))
     (unless (and e (= (length e) 3))
       (raise-syntax-error '#%define-values
@@ -271,10 +270,25 @@
     (define ids (syntax-list-elements (cadr e)))
     (unless (and ids (andmap identifier? ids))
       (raise-syntax-error '#%define-values "expected a list of identifiers" h))
+    (values ids (caddr e)))
+
+  (define (define-syntaxes-parts h)
+    (define e (syntax-list-elements h))
+    (unless (and e (= (length e) 3))
+      (raise-syntax-error '#%define-syntaxes
+                          "expected (#%define-syntaxes (id ...) rhs)" h))
+    (define ids (syntax-list-elements (cadr e)))
+    (unless (and ids (andmap identifier? ids))
+      (raise-syntax-error '#%define-syntaxes "expected a list of identifiers" h))
+    (values ids (caddr e)))
+
+  (define (expand-define-values! h _replace?)
+    (define e (syntax-list-elements h))
+    (define-values (ids rhs) (define-values-parts h))
     ;; Value definitions belong to the language core.  The macro frontend only
     ;; expands macros in the RHS and preserves the form; it does not allocate a
     ;; value binding or insert a value definition.
-    (define rhs* (expand-generic (caddr e) mectx))
+    (define rhs* (expand-generic rhs mectx))
     (set! syntax-rev
           (cons (make-form-syntax '#%define-values (stx-srcloc h) (stx-scopes h)
                                   (list (make-syntax-list ids
@@ -284,13 +298,7 @@
                 syntax-rev)))
 
   (define (expand-define-syntaxes! h replace?)
-    (define e (syntax-list-elements h))
-    (unless (and e (= (length e) 3))
-      (raise-syntax-error '#%define-syntaxes
-                          "expected (#%define-syntaxes (id ...) rhs)" h))
-    (define ids (syntax-list-elements (cadr e)))
-    (unless (and ids (andmap identifier? ids))
-      (raise-syntax-error '#%define-syntaxes "expected a list of identifiers" h))
+    (define-values (ids rhs) (define-syntaxes-parts h))
     (define prepared
       (for/list ([id (in-list ids)])
         (hash-ref prepared-macros (id-key phase-runtime 'macro id) #f)))
@@ -300,7 +308,6 @@
        (raise-syntax-error '#%define-syntaxes
                            "mixed prepared/dynamic macro definition" h)]
       [else
-       (define rhs (caddr e))
        (define rhs* (expand-phase rhs phase-mectx))
        (define proc (evaluate-phase rhs* phase-mectx))
        (when replace?
@@ -436,14 +443,7 @@
   (define (mark-handled! f [mode #t]) (hash-set! handled-forms f mode))
 
   (define (env-prepare-syntaxes! h replace?)
-    (define e (syntax-list-elements h))
-    (unless (and e (= (length e) 3))
-      (raise-syntax-error '#%define-syntaxes
-                          "expected (#%define-syntaxes (id ...) rhs)" h))
-    (define ids (syntax-list-elements (cadr e)))
-    (unless (and ids (andmap identifier? ids))
-      (raise-syntax-error '#%define-syntaxes "expected a list of identifiers" h))
-    (define rhs (caddr e))
+    (define-values (ids rhs) (define-syntaxes-parts h))
     (when replace?
       (for ([id (in-list ids)])
         (remove-name-kind-phase! 'transformer phase-runtime (stx-e id))))

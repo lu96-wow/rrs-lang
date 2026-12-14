@@ -77,8 +77,8 @@
     [(tailcall)
      (if (= pos 0) 'code 'mem-value)]
     [(asm)
-     ;; v1 does not lower asm, but keeping every operand a value lets the
-     ;; generic verifier report a meaningful shape instead of crashing.
+     ;; Asm operand roles are carried by the asm fields (reads/writes/fixed),
+     ;; not by the generic schema; expose value roles for shape diagnostics.
      'value]
     [else
      (define entry (op-schema-ref op))

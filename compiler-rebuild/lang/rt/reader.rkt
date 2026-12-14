@@ -30,22 +30,21 @@
 ;; injects `(require rt-syntax)` as an ordinary require form.
 
 (provide read-program-string
-         read-program-syntax
-         rt-reader-spec)
+         read-program-syntax)
 
 (require racket/list
          racket/port
          "../../common/api.rkt")
 
-;; The language difference is data.  The front end never consults this table.
-(struct reader-spec
-  (lang char-head string-head bytes-head vector-head inject-requires)
-  #:transparent)
+;; Reader-level normalization heads.  These are compiler-evaluation forms,
+;; not macros; the macro frontend leaves them opaque.
+(define char-head '#%utf8)
+(define string-head '#%string)
+(define bytes-head '#%bytes)
+(define vector-head '#%vector)
+(define injected-requires '(rt-syntax))
 
-(define rt-reader-spec
-  (reader-spec 'rt
-               '#%utf8 '#%string '#%bytes '#%vector
-               '(rt-syntax)))
+(define empty-props (hash))
 
 (struct reader-error exn:fail (srcloc) #:transparent)
 
@@ -78,18 +77,23 @@
 ;; core syntax construction
 
 (define (atom-stx d loc)
-  (stx d empty-scope-set loc (hash)))
+  (stx d empty-scope-set loc empty-props))
 
 (define (nil-stx loc)
-  (make-syntax-nil empty-scope-set loc))
+  (make-syntax-nil empty-scope-set loc empty-props))
 
-(define (chain-stx elems tail loc)
-  (for/fold ([out tail]) ([x (in-list (reverse elems))])
-    (stx (cons x out) empty-scope-set loc (hash))))
+;; Build a syntax list from elements in reverse order (the reader's native
+;; accumulator order).  The spine shares the list's srcloc; each element keeps
+;; its own srcloc.
+(define (spine-stx rev tail loc)
+  (for/fold ([out tail]) ([x (in-list rev)])
+    (stx (cons x out) empty-scope-set loc empty-props)))
+
+(define (list-stx elems tail loc)
+  (spine-stx (reverse elems) tail loc))
 
 (define (form-stx head args loc)
-  (chain-stx (cons (atom-stx head loc) args) (nil-stx loc) loc))
-
+  (list-stx (cons (atom-stx head loc) args) (nil-stx loc) loc))
 
 ;; ---------------------------------------------------------------------------
 ;; whitespace and comments
@@ -112,8 +116,9 @@
                [(eqv? d #\newline) (loop)]
                [else (skip)]))]
       [(and (eqv? c #\#) (eqv? (r-peek st 1) #\|))
+       (define start (rstate-pos st))
        (r-next! st) (r-next! st)
-       (skip-block-comment! st 1)
+       (skip-block-comment! st start 1)
        (loop)]
       [(and (eqv? c #\#) (eqv? (r-peek st 1) #\;))
        (r-next! st) (r-next! st)
@@ -124,20 +129,20 @@
        (loop)]
       [else (void)])))
 
-(define (skip-block-comment! st depth)
+(define (skip-block-comment! st start depth)
   (cond
-    [(r-eof? st) (reader-fail st 0 "unterminated block comment")]
+    [(r-eof? st) (reader-fail st start "unterminated block comment")]
     [else
      (define a (r-next! st))
      (define b (r-peek st))
      (cond
        [(and (eqv? a #\|) (eqv? b #\#))
         (r-next! st)
-        (unless (= depth 1) (skip-block-comment! st (sub1 depth)))]
+        (unless (= depth 1) (skip-block-comment! st start (sub1 depth)))]
        [(and (eqv? a #\#) (eqv? b #\|))
         (r-next! st)
-        (skip-block-comment! st (add1 depth))]
-       [else (skip-block-comment! st depth)])]))
+        (skip-block-comment! st start (add1 depth))]
+       [else (skip-block-comment! st start depth)])]))
 
 ;; ---------------------------------------------------------------------------
 ;; datum reader
@@ -176,7 +181,7 @@
       [(eqv? c close-ch)
        (r-next! st)
        (define loc (r-loc st start))
-       (chain-stx (reverse rev) (nil-stx loc) loc)]
+       (spine-stx rev (nil-stx loc) loc)]
       [(or (eqv? c #\)) (eqv? c #\]) (eqv? c #\}))
        (reader-fail st (rstate-pos st) "mismatched closing bracket: expected ~a, got ~a"
                     close-ch c)]
@@ -194,7 +199,7 @@
                          close-ch (if tail-close tail-close 'eof)))
           (r-next! st)
           (define loc (r-loc st start))
-          (chain-stx (reverse rev) tail loc)]
+          (spine-stx rev tail loc)]
          [else (loop (cons d rev))])])))
 
 ;; ---------------------------------------------------------------------------
@@ -211,13 +216,12 @@
     [else
      (define n (string->number tok))
      (cond
-       [(and n (exact-integer? n))
-        (unless (fixnum? n)
-          (reader-fail st start "integer literal out of fixnum range: ~a" tok))
-        (atom-stx n (r-loc st start))]
-       [(and n (not (exact-integer? n)))
+       [(not n) (atom-stx (string->symbol tok) (r-loc st start))]
+       [(not (exact-integer? n))
         (reader-fail st start "only fixnum integer literals are supported: ~a" tok)]
-       [else (atom-stx (string->symbol tok) (r-loc st start))])]))
+       [(not (fixnum? n))
+        (reader-fail st start "integer literal out of fixnum range: ~a" tok)]
+       [else (atom-stx n (r-loc st start))])]))
 
 (define (scan-token st)
   (let loop ([acc '()])
@@ -237,7 +241,7 @@
       [(not c) (reader-fail st start "unterminated string")]
       [(eqv? c #\")
        (define bs (string->bytes/utf-8 (list->string (reverse acc))))
-       (form-stx (reader-spec-string-head rt-reader-spec)
+       (form-stx string-head
                  (for/list ([b (in-bytes bs)]) (atom-stx b (r-loc st start)))
                  (r-loc st start))]
       [(eqv? c #\\)
@@ -273,6 +277,9 @@
        (loop (cons e acc))]
       [else (loop (cons c acc))])))
 
+(define (char-form-stx name loc)
+  (form-stx char-head (list (atom-stx name loc)) loc))
+
 (define (read-char-datum st start)
   ;; Current position is just after `#\`.
   (define c (r-peek st))
@@ -286,87 +293,78 @@
          [(char=? c #\newline) 'newline]
          [(char=? c #\tab) 'tab]
          [else (string->symbol (string c))]))
-     (form-stx (reader-spec-char-head rt-reader-spec)
-               (list (atom-stx name (r-loc st start)))
-               (r-loc st start))]
+     (char-form-stx name (r-loc st start))]
     [else
      (define tok (scan-token st))
      (when (string=? tok "")
        (reader-fail st start "empty character literal"))
      ;; Keep the surface name.  `wow`, `space`, `A`, `x41` are all payloads for
      ;; the language layer; this reader does not call char->integer.
-     (form-stx (reader-spec-char-head rt-reader-spec)
-               (list (atom-stx (string->symbol tok) (r-loc st start)))
-               (r-loc st start))]))
+     (char-form-stx (string->symbol tok) (r-loc st start))]))
 
 ;; ---------------------------------------------------------------------------
 ;; dispatch
+
+(define (starts-with? st s)
+  (for/and ([c (in-string s)] [k (in-naturals)])
+    (eqv? c (r-peek st k))))
+
+(define (skip-string! st s)
+  (for ([_ (in-string s)]) (r-next! st)))
+
+(define (read-boolean-or-token st start)
+  (define tok (scan-token st))
+  (cond
+    [(member tok '("#t" "#true")) (atom-stx #t (r-loc st start))]
+    [(member tok '("#f" "#false")) (atom-stx #f (r-loc st start))]
+    [(string=? tok "#") (atom-stx (string->symbol "#") (r-loc st start))]
+    [else (token->atom st start tok)]))
 
 (define (read-dispatch st start)
   ;; Current character is `#`.
   (define c1 (r-peek st 1))
   (cond
     [(eqv? c1 #\() (r-next! st) (read-vector-datum st start)]
-    [(and (eqv? c1 #\u)
-          (eqv? (r-peek st 2) #\8)
-          (eqv? (r-peek st 3) #\())
-     (r-next! st) (r-next! st) (r-next! st)
+    [(starts-with? st "#u8(")
+     (skip-string! st "#u8")
      (read-bytevector-datum st start)]
-    [(and (eqv? c1 #\v)
-          (eqv? (r-peek st 2) #\u)
-          (eqv? (r-peek st 3) #\8)
-          (eqv? (r-peek st 4) #\())
-     (r-next! st) (r-next! st) (r-next! st) (r-next! st)
+    [(starts-with? st "#vu8(")
+     (skip-string! st "#vu8")
      (read-bytevector-datum st start)]
     [(eqv? c1 #\\) (r-next! st) (r-next! st) (read-char-datum st start)]
-    [(eqv? c1 #\t)
-     (define tok (scan-token st))
-     (cond [(member tok '("#t" "#true")) (atom-stx #t (r-loc st start))]
-           [else (atom-stx (string->symbol tok) (r-loc st start))])]
-    [(eqv? c1 #\f)
-     (define tok (scan-token st))
-     (cond [(member tok '("#f" "#false")) (atom-stx #f (r-loc st start))]
-           [else (atom-stx (string->symbol tok) (r-loc st start))])]
-    [else
-     (define tok (scan-token st))
-     (cond
-       [(string=? tok "#") (atom-stx (string->symbol "#") (r-loc st start))]
-       [else (token->atom st start tok)])]))
+    [(or (eqv? c1 #\t) (eqv? c1 #\f))
+     (read-boolean-or-token st start)]
+    [else (read-boolean-or-token st start)]))
 
-(define (read-vector-datum st start)
-  ;; Current char is `(`; `#` already consumed.
+(define (read-sharp-sequence st start head what check-element)
+  ;; Current char is `(`; the `#<prefix>` part was already consumed.
   (r-next! st)
-  (let loop ([acc '()])
+  (let loop ([rev '()])
     (skip-space! st)
     (define c (r-peek st))
     (cond
-      [(not c) (reader-fail st start "unterminated vector")]
+      [(not c) (reader-fail st start "unterminated ~a" what)]
       [(eqv? c #\))
        (r-next! st)
-       (form-stx (reader-spec-vector-head rt-reader-spec)
-                 (reverse acc) (r-loc st start))]
+       (form-stx head (reverse rev) (r-loc st start))]
       [(or (eqv? c #\]) (eqv? c #\}))
-       (reader-fail st start "mismatched bracket in vector")]
-      [else (loop (cons (read-datum st) acc))])))
-
-(define (read-bytevector-datum st start)
-  ;; Current char is `(`; `#u8` / `#vu8` already consumed.
-  (r-next! st)
-  (let loop ([acc '()])
-    (skip-space! st)
-    (define c (r-peek st))
-    (cond
-      [(not c) (reader-fail st start "unterminated bytevector")]
-      [(eqv? c #\))
-       (r-next! st)
-       (form-stx (reader-spec-bytes-head rt-reader-spec)
-                 (reverse acc) (r-loc st start))]
+       (reader-fail st start "mismatched bracket in ~a" what)]
       [else
        (define d (read-datum st))
-       (unless (and (stx? d) (exact-integer? (stx-e d))
-                    (<= 0 (stx-e d) 255))
-         (reader-fail st start "bytevector element must be an exact integer in 0..255"))
-       (loop (cons d acc))])))
+       (check-element d)
+       (loop (cons d rev))])))
+
+(define (read-vector-datum st start)
+  (read-sharp-sequence st start vector-head "vector" (lambda (_d) (void))))
+
+(define (read-bytevector-datum st start)
+  (read-sharp-sequence
+   st start bytes-head "bytevector"
+   (lambda (d)
+     (unless (and (stx? d) (exact-integer? (stx-e d))
+                  (<= 0 (stx-e d) 255))
+       (reader-fail st start
+                    "bytevector element must be an exact integer in 0..255")))))
 
 ;; ---------------------------------------------------------------------------
 ;; top-level module injection
@@ -376,17 +374,16 @@
   (cond
     [(and elems
           (>= (length elems) 4)
-          (symbol? (stx-e (car elems)))
           (eq? (stx-e (car elems)) 'module))
      (define loc (stx-srcloc s))
      (define header (take elems 3))
      (define body (drop elems 3))
      (define injected
        (form-stx 'require
-                 (for/list ([m (in-list (reader-spec-inject-requires rt-reader-spec))])
+                 (for/list ([m (in-list injected-requires)])
                    (atom-stx m loc))
                  loc))
-     (chain-stx (append header (list injected) body) (nil-stx loc) loc)]
+     (list-stx (append header (list injected) body) (nil-stx loc) loc)]
     [else s]))
 
 (define (read-program-syntax in [name '<rt>])

@@ -60,6 +60,23 @@
 (define (fail who msg form src)
   (rt-fail who msg form src))
 
+;; If a and b are compatible composite types, unify their element types and
+;; return the merged type; otherwise #f.
+(define (compatible-composite a b st who form src)
+  (cond
+    [(and (type-vector? a) (type-vector? b)
+          (= (caddr a) (caddr b)))
+     (unify! (cadr a) (cadr b) st who form src)
+     a]
+    [(and (type-array? a) (type-array? b)
+          (= (caddr a) (caddr b)))
+     (unify! (cadr a) (cadr b) st who form src)
+     a]
+    [(and (type-ptr? a) (type-ptr? b))
+     (unify! (cadr a) (cadr b) st who form src)
+     a]
+    [else #f]))
+
 (define (unify! a b st who form src)
   (define a* (deref a st))
   (define b* (deref b st))
@@ -70,17 +87,7 @@
          (begin (bind-ivar! (ivar-id a*) b* st) a*))]
     [(ivar? a*) (bind-ivar! (ivar-id a*) b* st) b*]
     [(ivar? b*) (bind-ivar! (ivar-id b*) a* st) a*]
-    [(and (type-vector? a*) (type-vector? b*)
-          (= (caddr a*) (caddr b*)))
-     (unify! (cadr a*) (cadr b*) st who form src)
-     a*]
-    [(and (type-array? a*) (type-array? b*)
-          (= (caddr a*) (caddr b*)))
-     (unify! (cadr a*) (cadr b*) st who form src)
-     a*]
-    [(and (type-ptr? a*) (type-ptr? b*))
-     (unify! (cadr a*) (cadr b*) st who form src)
-     a*]
+    [(compatible-composite a* b* st who form src) => values]
     [(check-core-equal? (type->check-core a*) (type->check-core b*)) a*]
     [else
      (fail who
@@ -120,17 +127,7 @@
     [(ivar? a*) (unify! a* b* st 'rt-check form src)]
     [(ivar? b*) (unify! a* b* st 'rt-check form src)]
     [(check-core-equal? (type->check-core a*) (type->check-core b*)) a*]
-    [(and (type-vector? a*) (type-vector? b*)
-          (= (caddr a*) (caddr b*)))
-     (unify! (cadr a*) (cadr b*) st 'rt-check form src)
-     a*]
-    [(and (type-array? a*) (type-array? b*)
-          (= (caddr a*) (caddr b*)))
-     (unify! (cadr a*) (cadr b*) st 'rt-check form src)
-     a*]
-    [(and (type-ptr? a*) (type-ptr? b*))
-     (unify! (cadr a*) (cadr b*) st 'rt-check form src)
-     a*]
+    [(compatible-composite a* b* st 'rt-check form src) => values]
     [else
      (fail 'rt-check
            (format "if branches have incompatible types: ~a vs ~a"
@@ -182,9 +179,6 @@
 (define (env-add! c key type)
   (hash-set! (tc-env (cctx-st c)) key type))
 
-(define (place-expr? e)
-  (and (place? e) #t))
-
 ;; ---------------------------------------------------------------------------
 ;; module
 
@@ -217,7 +211,7 @@
            (env-add! c (typed-formal-key f) (typed-formal-type f)))
          (define body (check-expr c (typed-fun-body tf)))
          (unify! (typed-fun-ret tf) (expr-type body) st
-                 'rt-check (typed-fun-body tf) (expect-return-src tf))
+                 'rt-check (typed-fun-body tf) (typed-fun-src tf))
          (define body* (finalize-expr body st))
          (check-literal-ranges! body* st)
          (make-typed-fun (typed-fun-label tf) (typed-fun-name tf)
@@ -232,9 +226,6 @@
                       (rt-module-imports raw-module)
                       (rt-module-src raw-module))
       '()))))
-
-(define (expect-return-src tf) (typed-fun-src tf))
-
 
 (define (check-literal c e)
   (define src (expr-src e))
@@ -791,8 +782,6 @@
                           (finalize-expr (place-ref p 0) st)
                           (place-deref-explicit p))]
     [else p]))
-
-(define (resolve-expr e st) e)
 
 (define (check-literal-ranges! e st)
   (define (lit-fits? n t)

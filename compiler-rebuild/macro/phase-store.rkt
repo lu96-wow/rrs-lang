@@ -4,8 +4,8 @@
 ;;
 ;; A binding is data (`macro-binding`); the transformer or phase value it
 ;; denotes is opaque.  This struct is the one place where opaque values live.
-;; It is an immutable, printable key->value store, threaded through module
-;; expansion instead of being hidden in a mutable hash.
+;; It is an immutable key->value store threaded through module expansion;
+;; `phase-store->datum` prints keys and opaque values for inspection.
 
 (provide (struct-out phase-store)
          empty-phase-store

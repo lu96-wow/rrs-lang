@@ -44,12 +44,6 @@
     [(list _ v) (identifier? v)]
     [_ #f]))
 
-(define (formal-elements f)
-  (els f))
-
-(define (with-same-scopes form d)
-  (datum->syntax form d))
-
 (define (normalize-lambda-ptr-form f)
   (define e (els f))
   (if (and e (eq? (stx-e (car e)) 'lambda-ptr)
@@ -139,8 +133,8 @@
      (and e (= 3 (length e)) (identifier? (cadr e)) (identifier? (caddr e))
           (let ([target (caddr e)])
             (list 'var (cadr e)
-                  (with-same-scopes f (list 'lambda-ptr target))
-                  (with-same-scopes f (list 'lambda-ptr target)))))]
+                  (datum->syntax f (list 'lambda-ptr target))
+                  (datum->syntax f (list 'lambda-ptr target)))))]
     [else #f]))
 
 (define (type-form? f)
@@ -170,8 +164,6 @@
 
 (define (fun-label path name)
   (append (if (symbol? path) (list path) path) (list name)))
-
-(define (path-list p) (if (symbol? p) (list p) p))
 
 ;; ---------------------------------------------------------------------------
 ;; type form dependency scanning
@@ -254,7 +246,6 @@
      ;; 2) assign function identities/labels and install value bindings
      (define value-defined-table (make-hash))
      (define fun-by-key (make-hash))
-     (define fun-by-label (make-hash))
      (define fun-headers*
        (for/list ([pair (in-list fun-headers)])
          (define h (car pair))
@@ -270,12 +261,10 @@
                            hn #f (src-of form) form)
          (define rec (list key label name name-id formals ret body form))
          (hash-set! fun-by-key key rec)
-         (hash-set! fun-by-label label rec)
          rec))
 
      ;; 3) assign type names and install type placeholders
      (define type-defined-table (make-hash))
-     (define type-key-by-hname (make-hash))
      (define type-env (make-hash))       ; key -> type
      (define structs '())
      (define type-entries
@@ -291,7 +280,6 @@
          (install-binding! (stx-scopes name-id) 'type name
                            (make-rt-binding 'type-ref key #f)
                            hn #f (src-of f) f)
-         (hash-set! type-key-by-hname (hname->datum hn) key)
          (list name-id name key hn f)))
 
      ;; 4) parse type forms in dependency order
@@ -309,7 +297,7 @@
          [else #f]))
 
      (define (parse-type-expr-syntax t)
-       (parse-type-syntax t lookup-type-key type-env fun-by-key fun-by-label))
+       (parse-type-syntax t lookup-type-key type-env fun-by-key))
 
      (define (type-dep-ready? dep)
        (or (builtin-type-name? (stx-e dep))
@@ -337,8 +325,8 @@
            (define key (list-ref entry 2))
            (define f (list-ref entry 4))
            (define-values (t sd)
-             (parse-struct-form f name key path lookup-type-key type-env
-                                fun-by-key fun-by-label structs))
+             (parse-struct-form f name key lookup-type-key type-env
+                                fun-by-key structs))
            (hash-set! type-env key t)
            (set! structs (append structs (list sd))))
          (loop rest)))
@@ -364,7 +352,6 @@
          (define ret-t (parse-type-expr-syntax ret))
          (define fd (make-fun-decl key label ret-t formal-types))
          (hash-set! fun-by-key key (list key label name name-id formals ret body form fd))
-         (hash-set! fun-by-label label (make-fun-decl key label ret-t formal-types))
          fd))
 
      ;; 6) module variables (globals)
@@ -385,8 +372,7 @@
 
      ;; 7) provide projection
      (define exports
-       (resolve-provides provide-forms path forms fun-by-key global-decls
-                         type-env type-entries))
+       (resolve-provides provide-forms fun-by-key global-decls type-entries))
 
      (values
       (make-rt-declarations path fun-decls global-decls structs types exports '())
@@ -395,7 +381,7 @@
 ;; ---------------------------------------------------------------------------
 ;; type expression parser
 
-(define (parse-type-syntax form lookup-type-key type-env fun-by-key fun-by-label)
+(define (parse-type-syntax form lookup-type-key type-env fun-by-key)
   (define src (syntax-src form))
   (cond
     [(identifier? form)
@@ -406,7 +392,6 @@
         (define key (lookup-type-key form))
         (cond
           [(and key (hash-has-key? type-env key)) (hash-ref type-env key)]
-          [(and key (rt-type-placeholder? key)) key]
           [else
            (rt-fail 'rt-declare (format "unknown type: ~a" name)
                     (stx->datum form) src)])])]
@@ -421,12 +406,12 @@
            (unless (exact-nonnegative-integer? n*)
              (rt-fail 'rt-declare "array length must be a literal nonnegative integer"
                       (stx->datum n) (syntax-src n)))
-           (make-array (parse-type-syntax elem lookup-type-key type-env fun-by-key fun-by-label) n*)]
+           (make-array (parse-type-syntax elem lookup-type-key type-env fun-by-key) n*)]
           [_ (rt-fail 'rt-declare "bad array type" (stx->datum form) src)])]
        [(ptr)
         (match e
           [(list _ target)
-           (make-ptr (parse-type-syntax target lookup-type-key type-env fun-by-key fun-by-label))]
+           (make-ptr (parse-type-syntax target lookup-type-key type-env fun-by-key))]
           [_ (rt-fail 'rt-declare "bad ptr type" (stx->datum form) src)])]
        [(lambda-ptr)
         (match e
@@ -452,13 +437,11 @@
        [else (rt-fail 'rt-declare "bad type expression" (stx->datum form) src)])]
     [else (rt-fail 'rt-declare "bad type expression" (stx->datum form) src)]))
 
-(define (rt-type-placeholder? key) #f)
-
 ;; ---------------------------------------------------------------------------
 ;; struct declarations
 
-(define (parse-struct-form f name key path lookup-type-key type-env
-                           fun-by-key fun-by-label structs)
+(define (parse-struct-form f name key lookup-type-key type-env
+                           fun-by-key structs)
   (define e (els f))
   (define src (syntax-src f))
   (case (stx-e (car e))
@@ -472,7 +455,7 @@
               (rt-fail 'rt-declare "field name must be an identifier"
                        (stx->datum fname) (syntax-src fname)))
             (list (make-field-key fname)
-                  (parse-type-syntax ftype lookup-type-key type-env fun-by-key fun-by-label))]
+                  (parse-type-syntax ftype lookup-type-key type-env fun-by-key))]
            [_ (rt-fail 'rt-declare "struct field must be (name type)"
                        (stx->datum fld) (syntax-src fld) )])))
      (check-duplicate-fields! fields f src)
@@ -502,7 +485,7 @@
               (rt-fail 'rt-declare "layout field must be (name type offset)"
                        (stx->datum fld) (syntax-src fld)))
             (list (make-field-key fname)
-                  (parse-type-syntax ftype lookup-type-key type-env fun-by-key fun-by-label)
+                  (parse-type-syntax ftype lookup-type-key type-env fun-by-key)
                   (stx-e off))]
            [_ (rt-fail 'rt-declare "layout field must be (name type offset)"
                        (stx->datum fld) (syntax-src fld))])))
@@ -553,8 +536,7 @@
 ;; ---------------------------------------------------------------------------
 ;; provide resolution
 
-(define (resolve-provides provide-forms path forms fun-by-key global-decls
-                           type-env type-entries)
+(define (resolve-provides provide-forms fun-by-key global-decls type-entries)
   ;; Deterministic declaration list: functions in source order, then globals,
   ;; then types.  (fun-by-key records are in source order as a hash; keep a
   ;; sorted list by label for stable all-defined-out.)
@@ -657,6 +639,3 @@
     [(and (pair? k) (eq? (car k) 'module-ref)) (list-ref k 3)]
     [(symbol? k) k]
     [else (last k)]))
-
-(define (key-display k) (format "~a" k))
-(define (symbol->string->symbol s) (string->symbol s))

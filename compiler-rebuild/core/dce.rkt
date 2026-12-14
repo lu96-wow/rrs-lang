@@ -10,17 +10,13 @@
 ;; Pure ops live in `schema.rkt` (`op-pure?`): const/mov/binop/cmp/norm/lea.
 ;; Loads, globals, stores, copies, asm, calls and control are never removed.
 
-(provide dead-pure?
-         remove-dead-pure
+(provide remove-dead-pure
          eliminate-dead-pure)
 
 (require racket/list
          "ir.rkt"
          "cfg.rkt"
          "liveness.rkt")
-
-(define (dead-pure? fun live)
-  (pair? (live-info-dead-pure live)))
 
 (define (remove-dead-pure fun live)
   (define dead-list (live-info-dead-pure live))

@@ -58,10 +58,9 @@
  core-term-op? core-term?
  core-block-instrs+term
  core-fun-nvregs core-fun-nslots
- core-fun-vreg-by-id core-fun-slot-by-id core-fun-block-by-label
+ core-fun-vreg-by-id core-fun-slot-by-id
  core-fun-instrs
- core-fun-with-vregs core-fun-with-slots core-fun-with-blocks
- core-instr-list->datum)
+ core-fun-with-vregs core-fun-with-slots core-fun-with-blocks)
 
 (struct core-error exn:fail (message form) #:transparent)
 
@@ -213,10 +212,6 @@
 (define (core-fun-slot-by-id f id)
   (findf (lambda (s) (= id (core-slot-id s))) (core-fun-slots f)))
 
-(define (core-fun-block-by-label f label)
-  (findf (lambda (b) (equal? label (core-block-label b)))
-         (core-fun-blocks f)))
-
 (define (core-fun-instrs f)
   (append* (for/list ([b (in-list (core-fun-blocks f))])
              (core-block-instrs+term b))))
@@ -238,6 +233,3 @@
                  (core-fun-params f) (core-fun-ret f)
                  (core-fun-vregs f) (core-fun-slots f) (core-fun-entry f)
                  blocks (core-fun-src f)))
-
-(define (core-instr-list->datum xs)
-  (for/list ([i (in-list xs)]) i))
