@@ -7,7 +7,8 @@
 >    semispace copying，scheme 栈段 immobile。
 >
 > 帧/调用/段协议见 `scheme-abi.md`；对象/值表示对齐 `design/stable/02-values.md`
-> 与 `design/stable/05-objects.md` 的纯 Scheme 部分，但本文给出 GC 需要的自包含规则。
+> 与 `design/stable/05-objects.md` 的纯 Scheme 部分（旧 `design/` 文档只作术语参考，
+> 不随 rebuild 维护），本文给出 GC 需要的自包含规则。
 
 ---
 
@@ -528,7 +529,7 @@ is_heap_pointer(x):
 
 ### 6.3 槽类别
 
-沿用 `scheme-abi.md` 和 `02-values.md` 的三类：
+沿用 `scheme-abi.md` 和 `design/stable/02-values.md` 的三类：
 
 | 槽类 | 扫描规则 |
 |---|---|
@@ -541,7 +542,7 @@ is_heap_pointer(x):
 
 ### 6.4 对象扫描
 
-对象头（`05-objects`）：
+对象头（`design/stable/05-objects.md`）：
 
 ```text
 [63:40] size    24 位，字节
@@ -596,7 +597,7 @@ v1 没有 flonum/fxvector/flvector/bignum；如果以后加入，它们按 raw �
 
 ### 6.5 栈扫描
 
-`segment` 是特殊对象（`05-objects.md` M17 / `scheme-abi.md` §3）：
+`segment` 是特殊对象（`design/stable/05-objects.md` M17 / `scheme-abi.md` §3）：
 
 ```text
 seg+0   link          ; 父段（GC 指针字段）

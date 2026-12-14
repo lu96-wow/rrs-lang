@@ -7,6 +7,9 @@
 > 本文与旧 `design/stable/07-rt-lang.md` 的差异按本文为准：
 > 新增 `char/string/bytes/vector` literal 与类型；`let` 改为顺序绑定；
 > quote/quasiquote 不是 rt 语法；`#%quote` 不存在；`string` 与 `bytes` 分离。
+>
+> 实现状态：前端单模块链路和 backend 垂直片已落地；聚合 lower/多模块导入/驱动
+> 接入仍是后续工作，见 §10。
 
 ---
 
@@ -188,6 +191,9 @@ rt **没有** quote / quasiquote / unquote：
   不参与 provide/require。
 - 当前 rebuild rt 前端单模块已解析 `provide`；跨模块 value/type 导入投影仍在接入中
   （见 `rt-frontend.md`）。
+- 冲突默认报错；`(replace ...)` 是唯一覆盖方式。宏前端的宏投影已按此实现；
+  rt declare 当前会剥离 `replace` wrapper 做规范化，但 value/type/label 的
+  replace 覆盖语义尚未完整落地（见 §10）。
 
 ---
 
@@ -463,7 +469,8 @@ x                           ; 变量
 (array-bytes τ)
 ```
 
-结果类型都是 `b64`，可在 optimize 阶段参与纯常量折叠。
+结果类型都是 `b64`；当前 lower 直接把 `sizeof`/`alignof`/`offsetof`/`array-bytes`
+求值成 immediate（它们是纯编译期查询）。
 
 ### 6.8 类型转换
 
@@ -557,7 +564,9 @@ object-as-layout layout-as-object
 - test 必须 `bool`；
 - `else` 必须最后且不能 `=>`；
 - 没有 `else` 时落空结果为 `void`，只能作语句；
-- 常量 test 的消除由后续通用 `if` 常量折叠/flow 完成，不是 `cond` 宏本身特判。
+- `cond` 宏不做常量判断；常量 test 的分支消除设计为后续通用的 `if` 常量折叠 /
+  CFG 不可达裁剪，不是 `cond` 特判。当前 rebuild 尚未实现该优化，lower 仍为
+  所有 `if` 生成普通分支。
 
 ---
 
@@ -611,8 +620,12 @@ object-as-layout layout-as-object
          :csr-read :csr-write :csr)
 ```
 
-- `:memory` = read + write；`:csr` = read + write；
-- 声明必须覆盖实际指令效果，多声明允许；校验在 asm 检查层。
+- 表面语法可写：`(:memory-read :memory-write :memory :trap :csr-read :csr-write
+  :csr)`；其中 `:memory` = read + write，`:csr` = read + write（设计语义）。
+- **当前实现**：`asm-analysis.rkt` 仅识别并校验 `:memory-read` / `:memory-write`；
+  其余 token 由 parser 接受但 analyzer 尚未实现，遇到会产生 `unknown asm effect`
+  diagnostic。
+- 声明必须覆盖实际指令的内存读写效果，多声明允许；校验在 asm 检查层。
 
 ### 7.4 指令与约束
 
@@ -679,17 +692,19 @@ object-as-layout layout-as-object
 - `check`：类型收口、literal 范围、顺序 let、place、转换、asm 类型；
 - `storage`：vreg/slot 分类、address-taken、param/sret、确定性 id；
 - `lower`：标量/控制/调用/global/place/asm、顺序 let、block define-var、
-  char/string/bytes 投影与常量 global；
+  tailcall、char/string/bytes 投影与常量 global；
 - 测试：`compiler-rebuild/tests/rt/frontend-test.rkt`。
 
 尚未完成/待接入：
 
-1. 多模块 value/type `require` 导入投影；
+1. 多模块 value/type `require` 导入投影与 runtime graph；
 2. string/bytes 常量 global 的 data/rodata 发射与后端接入；
-3. vector / 聚合构造/赋值/参数/返回/sret 的 lower；
-4. `layout-bind` / `bind-rt-entry` 的 driver/link 消费；
-5. 严格读未初始化/定值检查；
-6. inline asm 之外的 module 级 `asm` profile 语法不在本文范围。
+3. vector / 聚合构造/赋值/read/参数/返回/sret 的 lower；
+4. `(replace ...)` 对 value/type/label 的完整覆盖语义（宏投影已实现）；
+5. `layout-bind` / `bind-rt-entry` 的 driver/link 消费；
+6. 严格读未初始化/定值检查；
+7. 常量 `if` 分支消除/不可达裁剪优化；
+8. inline asm 之外的 module 级 `asm` profile 语法不在本文范围。
 
 相关文档：
 

@@ -1,8 +1,9 @@
 # 宏前端边界：只做宏、卫生性与模块宏协议
 
-> 状态：重构设计稿，待评审。目标是 `compiler-rebuild/macro/`（原 `frontend/`）。
-> 本文把现有 frontend 明确定义为 **宏前端**，并给出 target 数据形状和迁移步骤。
-> 语言核心（rt）的数据形状见 `rt-overall.md`。
+> 状态：M1–M6.6 已实现（`compiler-rebuild/macro/`，原 `frontend/`），
+> M7 部分完成：rt `declare` 已消费 `macro-module` 建立 value/type/label 环境；
+> `module-graph` 的自动 value/type 投影与多模块 runtime graph 尚未接入。
+> 语言核心（rt）的数据形状见 `rt-overall.md` 与 `rt-frontend.md`。
 
 ---
 
@@ -375,13 +376,13 @@ surface require/provide
 
 ---
 
-## 4. 现有代码怎么改
+## 4. 代码落点与已落地改法
 
-### 4.1 文件映射
+### 4.1 文件映射（已落地）
 
-| 现有文件 | 改法 |
+| 目标文件 | 状态/作用 |
 |---|---|
-| `spec/legacy/spec.rkt` | 旧文件已移到 `spec/legacy/`；生产解析在 `common/module-spec.rkt` |
+| `spec/legacy/spec.rkt` | 旧文件在 `spec/legacy/`；生产解析在 `common/module-spec.rkt` |
 | `macro/model.rkt` | 宏模型：`macro-program` / `macro-module` / `macro-protocol` / `macro-graph`；不含 value/type/label |
 | `macro/binding.rkt` | `macro-def-req` / `macro-binding` / `assign-macro-identities` / `lookup-macro-binding` |
 | `macro/interface.rkt` | `macro-export` / `macro-interface`；`resolve-macro-imports` / `resolve-macro-provides` |
@@ -500,7 +501,7 @@ expand-macro-program
 | M4 | `expand.rkt` env/emit 分离；value 定义不再装 binding | 宏展开结果不变；value 定义保留 |
 | M5 | `expand-program.rkt` 只建 macro graph | runtime order 测试移走 |
 | M6 | 删除 `namespace` / `binding-entry` / `protocol-request` / `export-event.type` | grep 无残留 |
-| M7 | rt `declare` 消费 `macro-program`，建立自己的 value/type/label 环境 | rt 端到端 |
+| M7 | rt `declare` 消费 `macro-program` / `macro-module`，建立自己的 value/type/label 环境（部分完成） | rt 端到端 |
 
 M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 
@@ -523,19 +524,18 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 
 ---
 
-## 7. 待确认
+## 7. 已定决定
 
-1. **宏前端输出是否保留混合协议 form？**
-   推荐：保留 `require`/`provide`/`replace`/`#%define-values`/`layout-bind`/
-   `bind-rt-entry`，删除纯宏定义。这样 rt 能自己处理自己的 space。
-2. **显式 space selector 怎么处理？**
-   推荐：`(macro x)` 由宏前端精确校验；`(value x)` / `(type x)` / `(label x)`
-   不进入宏投影，也不由宏前端报错。裸名字只投影实际存在的宏。
-3. **`common/module-spec.rkt` 是否接受？**
-   推荐：接受。它是纯语法解析，不决定 value/type 语义。
-4. **是否把 `frontend/` 目录改名为 `macro/`？**
-   已改：生产目录是 `compiler-rebuild/macro/`；旧 binding/interface/spec 移到
-   `compiler-rebuild/spec/legacy/`。
+1. **混合协议 form 保留**：`require`/`provide`/`replace`/`#%define-values`/
+   `layout-bind`/`bind-rt-entry` 保留在 language-facing syntax，删除纯宏定义；
+   rt 自己处理 value/type/label space（已实现）。
+2. **显式 space selector**：`(macro x)` 由宏前端精确校验；`(value x)` /
+   `(type x)` / `(label x)` 不进入宏投影，也不由宏前端报错；裸名字只投影
+   实际存在的宏（已实现）。
+3. **`common/module-spec.rkt`**：采用为通用 require/provide 语法解析，不决定
+   value/type 语义（已实现）。
+4. **目录名**：生产目录是 `compiler-rebuild/macro/`；旧 binding/interface/spec
+   移到 `compiler-rebuild/spec/legacy/`（已实现）。
 
 ---
 
@@ -548,17 +548,17 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 | M3 | ✔ | `macro/binding.rkt` + `macro/interface.rkt`；scope-aware 宏身份/导入/导出 + golden |
 | M4 | ✔ | `expand.rkt` 不再安装 module-level value binding；`#%define-values` 展开 RHS 后保留；require/provide/replace/layout-bind/bind-rt-entry 保留在 language-facing syntax |
 | M5 | ✔ | `expand-program.rkt` 只建 macro graph；删除 value/type 图、runtime order、profile/layout/rt-entry 检查 |
-| M6 | ✔ | 内部改用 `macro-binding` / `macro-interface`；删除 `macro-convert` / `model.rkt`；host module 直接产 `macro-interface` |
+| M6 | ✔ | 内部改用 `macro-binding` / `macro-interface`；删除旧 `macro-convert`；保留 `model.rkt` 作为 `macro-program` 数据形状；host module 直接产 `macro-interface` |
 | M6.5 | ✔ | `common/module-graph.rkt` + `macro/module-graph-view.rkt`；`macro-program` 同时携带完整 module-graph 和 macro 子图 |
 | M6.6 | ✔ | `macro/expand.rkt` 拆为 `expand-basic` / `module-expand` / `phase-expand` + facade |
 | M6.7 | ✔ | 命名 phase；`(for-phase ...)` require/provide；`for-syntax` 糖；phase-language value 跨模块导入/导出 |
-| M7 | 下一步 | rt `declare` 消费 `macro-program` / `module-graph` |
+| M7 | 部分完成 | rt `declare` 已消费 `macro-module`，建立 value/type/label 环境；`module-graph` 自动 value/type 投影、runtime graph 仍待接入 |
 
 M1–M6 已完成：production `expand-program` 直接产出 `macro-program`；module env、
 require/provide、macro graph、host module 都使用 `macro-binding` /
-`macro-interface`。旧的 `macro-convert` / `model.rkt` 已删除。旧
-`binding.rkt` / `interface.rkt` / `spec.rkt` 只保留给 `spec/` 数据页，不再从
-`macro/api.rkt` 导出。
+`macro-interface`。旧 `macro-convert` 已删除；`model.rkt` 保留为
+`macro-program` 数据形状。旧 `binding.rkt` / `interface.rkt` / `spec.rkt` 只保留给
+`spec/` 数据页，不再从 `macro/api.rkt` 导出。
 
 
 ---

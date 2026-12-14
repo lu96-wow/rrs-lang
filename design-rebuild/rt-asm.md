@@ -2,7 +2,10 @@
 
 > 状态：A1–A6 已在 `compiler-rebuild/` 落地（`core/asm-analysis.rkt`、
 > `core/ir.rkt`、`core/verify.rkt`、`core/interference.rkt`、`core/allocate.rkt`、
-> `core/materialize.rkt`、`core/emit.rkt`、`core/image.rkt`、`lang/rt/lower.rkt`）。
+> `core/materialize.rkt`、`core/emit.rkt`、`core/image.rkt`、`lang/rt/lower.rkt`）；
+> rt 前端 `parse`/`check`/`storage`/`lower` 已接入 inline asm，
+> `tests/rt/frontend-test.rkt` 覆盖前端 asm 链路，`tests/core/asm-test.rkt`
+> 覆盖后端与 QEMU `AOK`。
 > 本文只定义 inline `(asm ...)`，不定义独立 asm module。
 > 关键结论：asm vreg 是普通 core vreg；`in/out/inout` 只是名字绑定，不产生边界复制。
 
@@ -191,7 +194,7 @@ fixed vregs -> writes
 校验：
 
 - 方向约束；
-- effects 覆盖；
+- effects 覆盖（当前 analyzer 只识别 `:memory-read` / `:memory-write`）；
 - raw instrs 中无物理寄存器（x0 除外）；
 - temp 读前已定义；
 - out/inout 被写。
@@ -422,6 +425,13 @@ rt syntax
    - `x3–x31` 可钉，包括 `s7–s11`；
    - 同块 duplicate preg 报错。
 
+5. effects：
+   - parser 接受 `:memory-read` / `:memory-write` / `:memory` / `:trap` /
+     `:csr-read` / `:csr-write` / `:csr` 这些表面 token；
+   - 当前 `asm-analysis.rkt` 只校验 `:memory-read` / `:memory-write` 覆盖；
+     其余 token 尚未实现，会产生 `unknown asm effect` diagnostic；
+   - `:memory` / `:csr` 的“读 + 写”语义是后续扩展项。
+
 ---
 
 ## 13. 测试
@@ -478,7 +488,9 @@ rt syntax
 | A5 | materialize + emit + image：preg 替换、spill scratch、raw item |
 | A6 | 测试 + QEMU `AOK` |
 
-A1–A6 已实现；parse/check/storage 尚未迁移，所以 typed AST asm 目前由手写数据
-驱动测试。`fixed-reg` 在 typed AST 中已经是独立的 `fixed` 字段（未来 parse 负责从
-raw instrs 提升）。memory effects 由 `asm-analysis.rkt` 的小型助记符表检查，因为
-upstream `instruction-effects` 只报告寄存器/CSR。
+A1–A6 已实现并接入前端：parse 从 raw instrs 提升 `fixed-reg` 到 typed AST 的
+`fixed` 字段，check 推导 asm 表达式类型，storage 不新增分类，lower 复用/创建
+vreg 并调用 asm-check，后端完成 liveness/interference/materialize/emit/image。
+memory effects 由 `asm-analysis.rkt` 的小型助记符表检查（当前仅
+`:memory-read` / `:memory-write`），因为 upstream `instruction-effects` 只报告
+寄存器/CSR。

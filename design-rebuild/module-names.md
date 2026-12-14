@@ -2,6 +2,9 @@
 
 > 状态：设计约束，贯穿 `compiler-rebuild/`。
 > 适用于 value / type / macro / label 所有空间，不只宏。
+> 当前落地：宏投影的冲突检测/`replace` 已实现；rt declare 已实现裸名字
+> require/provide 投影与冲突报错，value/type/label 的 `replace` 覆盖语义
+> 仍待补齐。
 
 ## 1. 用户只写名字，不写 space
 
@@ -14,22 +17,29 @@
 (require (rename-in lib [inc plus]))
 ```
 
-用户**不需要**写：
+用户的主要写法是裸名字，**不需要**写：
 
 ```scheme
 (provide (macro inc) (value base))
 (require (only-in lib (macro inc)))
 ```
 
+显式 space selector（`(value x)` / `(type x)` / `(macro x)` / `(label x)`）
+可以作为精确消歧的备选写法存在（`common/module-spec.rkt` 会解析它，各 consumer
+只投影自己的 space）；即使不写 selector，一个裸名字也可以同时命中多个 space，
+由各 consumer 分别投影。
+
 `value` / `type` / `macro` / `label` 是编译器内部数据：
 
-- `def-req` / `binding-event` / `export-event` 有 `space` 字段；
-- `resolve-imports` / `resolve-provides` 按 space 分表处理；
+- binding/import/export 数据都有 `space` 字段（当前宏前端用
+  `macro-binding`/`macro-import`/`macro-export`，rt 用 `rt-binding`/declarations；
+  旧 spec 页中的 `def-req`/`binding-event`/`export-event` 只是历史数据页）；
+- require/provide 解析按 space 分表处理；
 - 一个裸名字可以同时命中多个 space，各 space 分别导出/导入；
 - 下游按使用位置决定查哪个 space。
 
-显式 `(macro x)` / `(value x)` 只可能作为内部 spec 页的数据写法，不应出现在
-用户语言的 surface 上。
+显式 selector 是可选/精确投影写法，不是使用 value/type 语义的前提；裸名字仍是
+主要 surface 写法。
 
 ## 2. 同名由 rename-in / rename-out 明确区分
 
@@ -86,10 +96,12 @@ export resolution
 
 当前实现通过：
 
-- `add-binding!` 的 `replace?` 参数更新 scope 表；
-- `require-result.effective-defs` 回传被替换后的定义；
-- `expand-module` 同步删除 definitions / bindings / import-bindings 数据；
-- `resolve-provides` 只看 effective defs/imports。
+- 宏前端：`add-binding!` 的 `replace?` 参数更新 scope 表；
+- 宏前端：`macro-require-result.effective-defs` 回传被替换后的宏定义；
+- 宏前端：`module-expand` 同步删除 definitions / bindings / import-bindings 数据；
+- 宏前端：`resolve-provides` 只看 effective macro defs/imports；
+- rt declare：按 space 建立独立 binding；冲突默认报错；`replace` wrapper 目前
+  只是规范化时剥离，完整覆盖语义尚未实现（列在待办中）。
 
 ## 6. 测试要求
 

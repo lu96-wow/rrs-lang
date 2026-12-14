@@ -3,12 +3,13 @@
 > 状态：RA1 已落地（slot 分类含 val/value、ptr/raw/value 三区、动态 align、
 > param kind/width/align、`frame-layout->layout` 投影）；RA2 已落地收窄版
 > （ABI 角色语义名 `rv/sfp/seg/...`、call/return 使用 `rv`；layout 数据保留在
-> 编译器但暂不生成到镜像，`SFP[1]` 写 0 占位）。back-end 已接入栈检查、
-> 固定 4096B 段 overflow/underflow smoke、tailcall（原地重建 + 重叠 fallback）；
-> 运行时/GC/聚合 sret 尚未实现。目标位置是 `compiler-rebuild/` 的 rt consumer。
-> 前提：`scheme-abi.md` 已完成纯 Scheme ABI 重构。本文定义 rt 如何**直接复用**
-> 这套帧/栈/调用协议，同时保留 rt 作为“静态类型 + 指针/数组/值聚合 + 运行时
-> 实现语言”的差异。
+> 编译器但暂不生成到镜像，`SFP[1]` 写 0 占位）。backend 已接入栈检查、
+> 分段栈 overflow/underflow（至少 4096B 新段）、tailcall（原地重建 + 重叠
+> fallback）；inline asm 已接入。聚合参数/hidden sret、layout 发射、
+> prologue value/ptr 初始化、运行时分配器/GC 尚未实现。目标位置是
+> `compiler-rebuild/` 的 rt consumer。前提：`scheme-abi.md` 定义了纯 Scheme
+> ABI 重构；本文定义 rt 如何**直接复用**这套帧/栈/调用协议，同时保留 rt 作为
+> “静态类型 + 指针/数组/值聚合 + 运行时实现语言”的差异。
 >
 > 与 `rt-overall.md` 的关系：`rt-overall.md` 描述 rt 编译器整体流水线；
 > 本文取代其中分散的 ABI/寄存器/帧/调用条款。实现和本文冲突时，以本文为准，
@@ -80,7 +81,9 @@ v1 rt ABI 不做：
 | `x10` | `rv` | 单值返回寄存器（raw 标量或 `val`，由调用签名决定解释） |
 | `x0` | zero | 零寄存器 |
 
-- `rv` 是 Scheme/rt 共享的单值返回位置，不是 C 的 `a0/Cretval`。
+- `rv` 是 Scheme/rt 共享的单值返回位置，不是 C 的 `a0/Cretval`；它只在
+  call/return 边界承担约定，其他位置 `x10` 仍作为普通候选分配寄存器使用
+  （当前 `core/registers.rkt` 的 16 个 candidates 包含 `x10`）。
 - 其余 GPR/FPR 全部 caller-clobbered scratch；没有 callee-saved scratch。
 - `sp`/`ra` 不是 ABI 角色；v1 可以继续不分配；平台中断/未来独立 FFI adapter
   自行保存。
@@ -130,7 +133,7 @@ caller-clobbered。
 
 ### 3.1 rt 类型
 
-沿用 `design/stable/07-rt-lang.md` 的 rt 类型：
+以 `rt-syntax.md §4` 为准，rt 表面类型包括：
 
 ```text
 τ ::= b8 | b16 | b32 | b64
@@ -139,17 +142,25 @@ caller-clobbered。
     | (ptr τ)
     | val
     | bool | void | never
+    | char | string | bytes
     | (lambda-ptr f)
     | (struct <label-chain>)
     | (array τ n)
+    | (vector τ n)
 ```
 
 - `b*`/`s*`：机器整数；
 - `addr`、`(ptr τ)`：8 字节 raw 指针/地址；
+- `char`：4 字节 raw Unicode scalar；`string`/`bytes`：8 字节 raw handle；
 - `lambda-ptr f`：8 字节 raw 代码入口地址，目标函数由类型携带；
-- `struct`/`array`：值聚合，raw 存储；
+- `struct`/`array`/`vector`：值聚合，raw 存储；
 - `val`：Scheme tagged word，可能持有可移动 GC 堆指针；
-- 聚合内不允许 `val` 字段/元素（沿用 R4/R11）。
+- 聚合内不允许 `val` 字段/元素。
+
+注意：backend 的最小类型视图（`core/types.rkt`）目前只认
+`bnum/ptr/lambda-ptr/struct/array` + `bool/addr/val/void/never`；rt 前端在 lower
+时把 `char` 投影为 `b32`、`string`/`bytes` 投影为 `(ptr b8)`、`vector` 投影为
+等长 `array`。
 
 ### 3.2 槽分类
 
@@ -159,7 +170,8 @@ caller-clobbered。
 | `addr` | `raw` | 永不扫描 |
 | `(ptr τ)` | `raw` | 永不扫描（typed pointer 不是 GC 指针） |
 | `lambda-ptr f` | `raw` | 永不扫描 |
-| `struct`、`array` | `raw` 存储 | 不参与寄存器分配；整体按字节复制/清零 |
+| `char` / `string` / `bytes` | `raw` | 永不扫描；前端投影为 raw scalar |
+| `struct`、`array`、`vector` | `raw` 存储 | 不参与寄存器分配；整体按字节复制/清零 |
 | `val` | `value` | 读 low-bit tag，仅 `000` 追踪 |
 | 内部 `ptr` 槽（可选） | `ptr` | 已知 managed scheme heap 指针，无条件追踪 |
 
@@ -184,7 +196,7 @@ caller-clobbered。
 
 ```text
 raw 标量/addr/(ptr τ)/lambda-ptr  -> 可寄存器分配；跨 call spill 到 raw 区
-struct/array/取地址局部            -> raw 区 slot；不参与寄存器分配
+struct/array/vector/取地址局部      -> raw 区 slot；不参与寄存器分配
 val                                -> value 区 slot；不参与寄存器分配
 内部 ptr 槽（若有）                -> ptr 区 slot；不参与寄存器分配
 ```
@@ -270,7 +282,9 @@ SFP[2]  父帧段内偏移（0 = 本段最老帧）
 - `params` 和 `raw/val/ptr` 足以让 caller 写实参、GC 扫帧、tail call 复制参数。
 
 编译期内部还可以有更丰富的 `frame-layout`（含每个 slot id 的 offset），但
-运行时/GC 只依赖上面的 `layout` 描述符。
+运行时/GC 只依赖上面的 `layout` 描述符。当前 `core/frame.rkt` 已实现
+`frame-layout->layout` 投影，但镜像尚未发射 layout 数据；emit 暂时把 `SFP[1]`
+写成 0 占位。
 
 ### 4.4 `code-desc`
 
@@ -338,6 +352,8 @@ rt 与 scheme 同构：
 - 标量/`val` 返回值仍放在 `rv`，聚合返回不经过 `rv`；
 - 尾调用把当前函数的 sret 指针继续转发给目标函数；
 - 这是纯 Scheme/rt 的返回区约定，不是 C ABI 的寄存器/内存分类。
+- **当前状态**：前端/后端尚未实现聚合参数复制与 hidden sret（lower/emit 对
+  聚合调用/返回返回 diagnostic）；本节的调用序列是 ABI 契约。
 
 ### 5.3 返回
 
@@ -361,24 +377,27 @@ jr  r
 
 ```text
 ; 目标 layout/frame-size/entry 编译期已知
+; 快路径条件：没有非平凡参数槽重叠
 ; 栈检查：sfp + rsize <= slim
-mem[sfp + 8] = target-layout        ; 覆盖本帧 layout
+mem[sfp + 8] = layout-placeholder（当前写 0；正式 layout 待发射）
 mem[sfp + 0] / mem[sfp + 16] 不变    ; 返回地址/父帧偏移属于 caller
-参数槽 ← 从 temp 槽按升序复制
+参数槽 ← 从实参复制到当前帧的目标参数槽
 jmp target-entry                     ; sfp 不变
 ```
 
 - 参数槽偏移恒 ≥ 24，因此不会覆盖帧头；
-- 源/目标参数槽可能重叠时按升序复制（等价 memmove）；
-- 聚合参数先 stage 到安全临时槽，再复制到目标参数槽；
-- 返回聚合时把当前函数的 sret 指针转发给目标；
-- 尾调用栈空间 O(1)。
+- 当前实现检查源/目标参数槽是否非平凡重叠（同位置同宽允许）；若有重叠，
+  fallback 为普通 `call` + `return`（语义仍是尾调用但使用新帧）；
+- 栈检查失败时分配新段：复制当前 `SFP[0]`/`SFP[2]` 到新段 underflow 记录，
+  建立新段第一帧后跳目标；
+- 返回聚合时把当前函数的 sret 指针转发给目标（聚合 sret 落地时启用）；
+- 尾调用栈空间 O(1)；详见 `rt-spill-plan.md §3.1` 与 `core/emit.rkt`。
 
 ### 5.5 与 scheme 调用的边界
 
 - rt 正常由 rt 调用；`scheme → rt` 的原语/运行时库调用可以是普通调用（同一
   帧/返回 ABI），但是否允许直接跨界由 profile/module 规则决定
-  （`design/stable/07-rt-lang.md` 的 `scheme → rt` 通过原语/运行时库包装）；
+  （`scheme-abi.md` 中的 `scheme → rt` 通过原语/运行时库包装）；
 - 如果 rt 函数将来被包装成 scheme closure：
   - closure 的 `code-desc` 指向 rt 函数入口；
   - scheme 侧会做 closure 检查和 arity 检查；
@@ -498,21 +517,23 @@ runtime GC 入口（rt 函数或 asm 入口）
 
 ---
 
-## 10. 实现位置（规划）
+## 10. 实现位置与状态
 
-| 阶段 | 内容 | 验收 |
+| 阶段 | 内容 | 当前状态 |
 |---|---|---|
-| RA1 | rt ABI 类型/槽分类与 frame layout 契约 | 手写 typed AST + layout golden |
-| RA2 | 固定寄存器/返回序列/调用展开到 emit | 手写 core IR 调用/返回 |
-| RA3 | 聚合参数复制 + hidden sret + tailcall 转发 | struct/array 样例 QEMU |
-| RA4 | 分段栈 overflow/underflow helper（rt 函数） | 小段强制跨段返回 |
-| RA5 | `val`/`ptr` 槽 layout 扫描 + prologue 初始化 | GC 入口扫描 rt 帧压力测试 |
-| RA6 | rt 运行时库：分配器/GC/段管理按本 ABI 实现 | 分配 + 复制 GC + 根扫描 QEMU |
-| RA7 | 与 scheme 边界/原语包装 | scheme → rt runtime 调用互操作 |
+| RA1 | rt ABI 类型/槽分类与 frame layout 契约 | 已实现：`core/types.rkt`、`core/frame.rkt`、`frame-layout->layout` |
+| RA2 | 固定寄存器/返回序列/调用展开到 emit | 已实现：`core/registers.rkt`、`core/emit.rkt`；`layout` 尚未发射、`SFP[1]` 写 0 占位 |
+| RA3 | 聚合参数复制 + hidden sret + tailcall 转发 | tailcall 已实现（原地重建 + overlap fallback）；聚合 sret 尚未实现 |
+| RA4 | 分段栈 overflow/underflow helper | 已实现 emit 展开与 boot 初始段/堆；200 层递归 QEMU 测试通过；尚无独立 `rt.stack.overflow` 函数 |
+| RA5 | `val`/`ptr` 槽 layout 扫描 + prologue 初始化 | layout 投影已实现；镜像 layout 与 prologue value/ptr 初始化尚未实现 |
+| RA6 | rt 运行时库：分配器/GC/段管理按本 ABI 实现 | 尚未实现 |
+| RA7 | 与 scheme 边界/原语包装 | 尚未实现（scheme consumer 仍为设计稿） |
 
-当前 `compiler-rebuild/` 的 rt 实现还需要按本文回改：
-- 把 `rt-overall.md` 的 `a0` 返回改成语义名 `rv`（物理仍 `x10`）；
-- 确认 rt 帧 layout 的 `ptr/raw/value` 描述与 `scheme-gc.md` 的扫描规则一致；
-- 确认 `val`/`ptr`/聚合帧槽不进入寄存器分配，raw 标量仍按现有 vreg/RA；
-- 确认 tailcall/聚合 sret/分段栈与 `scheme-abi.md` 完全一致；
-- GC 入口、分配器、段管理由 rt 运行时按本 ABI 实现。
+当前代码与本文的落地差异（待后续阶段补齐）：
+
+- 镜像层尚未发射 `layout`/`code-desc`，`SFP[1]` 写 0；
+- 聚合参数/返回/hidden sret 尚未 lower/emit；
+- prologue 尚无 value/ptr 区初始化；
+- 运行时 GC/分配器/段管理 helper 未实现；当前栈溢出由 emit 内联序列 + boot
+  固定段/堆 smoke 承担；
+- FPR/floating/vector 寄存器类不在当前 ABI/实现范围内。

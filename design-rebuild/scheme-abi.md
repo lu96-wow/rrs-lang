@@ -3,7 +3,7 @@
 > 状态：设计稿，尚未实现。目标位置是 `compiler-rebuild/` 的 scheme consumer。
 > 本文只定义 **纯 Scheme ABI**：不继承 C ABI、FFI ABI、C 栈或 C callee-save 约定。
 > rt 与 scheme 共用同一套帧/调用/段协议；scheme 额外拥有 closure、safepoint、
-> GC、continuation 与 prompt。`rt-overall.md §6.6/§7.5` 的物理寄存器与展开序列
+> GC、continuation 与 prompt。物理寄存器与展开序列以 `rt-abi.md` 为准，
 > 在本 ABI 下仍然成立，只是语义上不再借用 C ABI 的名字。
 
 ---
@@ -134,9 +134,9 @@ layout，代价是死槽保守保活；以后需要精确回收时再增加 per-
 | `x10` | `rv` | 单值 Scheme 返回寄存器 |
 | `x0` | zero | 零寄存器 |
 
-- `x10` 在物理上沿用 `rt-overall.md` v1 的单值返回位置；名字与语义由 Scheme ABI
+- `x10` 在物理上沿用 `rt-abi.md` 的单值返回位置；名字与语义由 Scheme ABI
   定义为 `rv`，不是 C 的 `Carg1/Cretval`。它只在返回边界承担约定，其他时候可以
-  作为普通 scratch 使用。
+  作为普通候选寄存器/scratch 使用。
 - `rv` 不需要 callee-save：返回后调用者立即读取，之后可以覆盖。
 - 没有其他固定角色寄存器。
 
@@ -300,13 +300,15 @@ SFP[2]  父帧段内偏移（0 = 本段最老帧）
   (size     <bytes>)           ; 总帧大小，含 24B 头
   (align    <bytes>)           ; 帧对齐
   (ptr      (base count))
-  (raw      (base count))
+  (raw      (base size count)) ; 与 rt-abi §4.3 共用形状；按字节大小 + word 数
   (val      (base count))
   (n-param  <n>)
-  (params   ((param-index offset) ...))
+  (params   ((param-index offset kind width align) ...))
   (flags    (has-box? all-value-init? ...)))
 ```
 
+- 共享 descriptor 形状以 `rt-abi.md §4.3` 为准；v1 scheme 的 raw 区按 8 字节
+  word 布局时 `size = 8 * count`，params 的 `kind` 在 scheme v1 中恒为 value。
 - `params[i]` 给出第 i 个形参相对 `SFP` 的字节偏移，供 caller 写实参。
 - `layout` 是帧级、静态、与指令点无关的；caller、GC、capture/resume 都只读它。
 - `layout` 放在 `rodata`/只读数据中，immutable；GC 不修改它。
@@ -434,7 +436,7 @@ v1：
   - 参数按 `layout` 的槽复制，不参与寄存器分类；
   - 返回区由 caller 提供，callee 把结果复制到该区域；
   - 这仍是纯 Scheme 的返回区约定，不是 C 的 hidden sret 参数分类。
-- `rt` 的聚合参数/返回继续用 `rt-overall.md` 的值聚合 + hidden sret 指针；它和
+- `rt` 的聚合参数/返回继续用 `rt-abi.md` 的值聚合 + hidden sret 指针；它和
   Scheme 的调用序列兼容，因为 sret 只是一个普通参数槽里的指针。
 
 ---

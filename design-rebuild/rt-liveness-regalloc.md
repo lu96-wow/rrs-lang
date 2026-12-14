@@ -1,12 +1,14 @@
 # rt 后端：活跃性、干涉图与寄存器分配
 
-> 状态：B1–B9 已实现，并追加了 spill 槽复用、const remat 与 mov move-hint；
-> 代码在 `compiler-rebuild/core/`，测试在
+> 状态：B1–B9 已实现，并已追加 spill 槽复用、const remat、加权 move hint、
+> barrier 权重、dead-pure DCE、spill-plan 寄存器段、栈 overflow/underflow、
+> tailcall 与 inline asm。代码在 `compiler-rebuild/core/`，测试在
 > `compiler-rebuild/tests/core/backend-test.rkt`、
-> `compiler-rebuild/tests/core/frame-emit-test.rkt` 与
-> `compiler-rebuild/tests/core/image-qemu-test.rkt`。
-> 本文细化 `rt-overall.md §8.2–8.5` 的数据形状与算法，不改变 core IR 语义、
-> ABI、寄存器角色和流水线顺序。冲突时以本文的实现细节为准。
+> `tests/core/frame-emit-test.rkt`、`tests/core/image-qemu-test.rkt`、
+> `tests/core/spill-plan-test.rkt`、`tests/core/tailcall-test.rkt`、
+> `tests/core/asm-test.rkt`。
+> 本文与 `rt-spill-plan.md` 一起细化 `rt-overall.md §8` 的数据形状与算法；
+> 冲突时以当前实现与两文细节为准，并回写 `rt-overall.md`。
 
 ---
 
@@ -28,14 +30,16 @@ Racket 对象身份 + eq? hash + set! 累积
 
 1. vreg 用 `0..n-1` 的整数 id；block 用布局顺序的整数 id；指令位置用扁平
    `pos`。所有排序、着色、spill 选择都按 id，不再按字符串 key。
-2. `live-info` 只保存**块级** `live-in/live-out` 和 `call-live`。
-   `live-before/live-after` 不再是 pass 数据，而是对块做一次反向 fold 的派生视图。
+2. `live-info` 保存**块级** `live-in/live-out`、`call-live`、`barrier-sites`
+   与 `dead-pure`；`live-before/live-after` 不再是 pass 数据，而是对块做一次
+   反向 fold 的派生视图。
 3. 干涉图从分配器里拆出来，成为一个独立纯函数，输出显式数据 `ra-problem`。
    分配器只消费 `ra-problem`，不认识 core IR、liveness、槽、类型。
 4. `call-live` 直接进入 `forced-spill`，不参与颜色竞争；代价模型不再需要
    “跨 call 减权重”。
-5. spill 槽由独立 `spill-slots` pass 分配，`materialize` 只做纯重写；
-   v1 不做 spill-everywhere，段规划以后作为独立 `spill-plan` 数据加入。
+5. spill 槽由独立 `spill-slots` pass 分配，段规划由独立 `spill-plan` pass
+   生成；`materialize` 只做纯重写（按 plan 插 load/store，fallback 逐次
+   scratch）。
 6. 指令操作数角色写成数据表 `op-schema`；liveness、verify、materialize 共用
    同一张表，不再各自写一份 `case`。
 
@@ -54,10 +58,10 @@ Racket 对象身份 + eq? hash + set! 累积
 | 着色 | `explain-color` 在对象图上工作 | 纯函数 simplify/select 在整数 id 上工作 |
 | call | barrier save/restore + 代价减权 | `call-live -> forced-spill` |
 | ranges | liveness 产物 | v1 不需要；将来作为派生视图 |
-| spill 槽 | materialize 内部 `fresh` / 帧槽 | 独立 `spill-map` 数据 |
-| scratch | 忙集里找分配寄存器 + 分段保留 | v1 固定 `x5/x6/x7`，按操作数顺序分 |
-| 物化 | 段规划 + 常量 remat + 帧槽 + 重写 | v1 只做逐次 load/store；段/remat 以后独立 pass |
-| 确定性 | 字符串排序 + hash 遍历 | 整数 id + 排序列表 |
+| spill 槽 | materialize 内部 `fresh` / 帧槽 | 独立 `spill-map`（槽复用/参数 home/remat） |
+| scratch | 忙集里找分配寄存器 + 分段保留 | 固定 `x5/x6/x7` 逐次 fallback，段缓存用候选寄存器 |
+| 物化 | 段规划 + 常量 remat + 帧槽 + 重写 | `spill-plan` 显式段 + 常量 remat + `materialize` 纯重写 |
+| 确定性 | 字符串排序 + hash 遍历 | 整数 id + 显式排序（moves/adj/candidates） |
 
 保留的正确结论：
 
@@ -95,8 +99,9 @@ Racket 对象身份 + eq? hash + set! 累积
    不需要“入口活值团”补丁。`core verify` 检查这条。
 5. **slot/global 不进入 vreg 活跃集**。只有 `(v id)` 参与分析；
    `(s id)` 的读写由指令语义表达，不参与分配。
-6. **v1 没有 asm 表达式**。`fixed` / `forbidden` / `unspillable` 字段保留，
-   但默认为空。asm 接入时只增加节点约束，不改变数据流。
+6. **inline asm 已接入**：`fixed` / `unspillable` 由 asm 的 `fixed-reg` 产生；
+   asm 的 reads/writes 直接来自分析结果，额外用 asm all-vregs clique 表达
+   fixed 活跃整个 asm；不改变普通指令的数据流。
 7. **候选寄存器集统一**。v1 所有可着色 vreg 共用同一个 16 元候选列表。
    预着色节点是唯一例外；它们不进入 simplify。
 8. **所有集合输出为排序列表或 bitset**，不输出 hash 迭代顺序。
@@ -167,23 +172,28 @@ CFG 是 core IR 的只读派生数据。构造时一次确定 block id，后续�
   (nvregs 42)
   (live-in  (bits0 bits1 ...))     ; 索引 = block id
   (live-out (bits0 bits1 ...))     ; 索引 = block id
-  (call-live (3 7 9)))             ; 升序 vreg id
+  (call-live (3 7 9))              ; 升序 vreg id；所有 call barrier 并集
+  (barrier-sites ((pos kind (v ...)) ...)) ; kind = call | tailcall | asm
+  (dead-pure (pos ...)))           ; 纯指令且唯一结果在 live-after 不活跃
 ```
 
-只保存三个结果：
+保存的结果：
 
 - 块级不动点；
-- 每个 call 处“调用之后还要用、且不是本次 call 定义”的 vreg 并集；
+- 每个 call barrier 的 `live-after − defs` 并集；
+- barrier sites（call/tailcall/asm 逐位置记录）；
+- dead-pure 位置（供 DCE 删除）；
 - `cfg` 和 `nvregs`，让数据自包含、可 golden。
 
 不保存：
 
 - 每位置 `live-before/live-after`；
-- 每位置 `uses/defs`；
+- 每个位置全部 `uses/defs` 表（`instr-reads/writes` + 反向 fold 即得）；
 - ranges；
 - clobbers 表。
 
-这些都是纯函数，对 core IR + live-info 现算。
+`verify-live-info` 会用反向 fold 复核 barrier-sites、call-live、dead-pure 和
+每块 `live-in = use ∪ (live-out − def)`。
 
 ### 3.4 ra-problem
 
@@ -196,23 +206,26 @@ CFG 是 core IR 的只读派生数据。构造时一次确定 block id，后续�
   (candidates (x8 x9 x10 x11 x12 x13 x14 x15
                x16 x17 x18 x19 x20 x21 x22 x28))
   (adj ((1 4) (0 2) ...))          ; 索引 = vreg id，升序邻接表
-  (fixed ((5 x10) ...))            ; 预着色；v1 为空
-  (forbidden ((7 (x8 x9)) ...))    ; 额外禁用色；v1 为空
+  (fixed ((5 x10) ...))            ; 预着色（来自 asm fixed-reg）
+  (forbidden ((7 (x8 x9)) ...))    ; 额外禁用色
   (forced (3 7 9))                 ; call-live；不参与着色
   (spillable (0 1 2 4 6 ...))      ; 可 spill 的节点
-  (unspillable ())                 ; 固定/asm scratch；v1 为空
+  (unspillable ())                 ; 目前为空；fixed 单独列出
   (cost (4 8 0 12 ...))            ; 索引 = vreg id，非负整数
-  (moves ((1 0) ...)))             ; mov dst,src 的软 coalescing hint
+  (moves ((1 0 6) ...)))           ; 加权 mov hint：((v1 v2 weight) ...)
 ```
 
 规则：
 
 - `adj[v]` 升序、无重复、无自环、对称。
-- `forced` 节点已经**不在图里**：`adj[v] = '()`，也不出现在 `spillable`。
-- `fixed` 节点留在图里，参与邻居度数，但不进 simplify 栈。
+- `forced` 节点已经**不在图里**：`adj[v] = '()`，也不出现在 `spillable`；
+  分配后 `forced ⊆ spilled`。
+- `fixed` 节点留在图里，参与邻居度数，但不进 simplify；`fixed` vreg 不可
+  spill，进 `unspillable` 列表并预填 `colors`。
 - `spillable` 与 `unspillable` 不交，且 `forced` 不属于两者。
-- `k = (length candidates)`。
-- `cost` 是引用权重，不再有负数。
+- `k = (length candidates)`；候选 16 个包含 `x10`（`rv` 只在返回边界特殊）。
+- `cost` 非负；`moves` 唯一表示为加权三槽，`interference` 必须显式传入
+  `weights`，无隐式 weight=1 回退。
 
 ### 3.5 allocation
 
@@ -243,10 +256,15 @@ spill 槽在分配之后、materialize 之前确定：
   (remat ((5 (i 7)) ...)))     ; 可选：唯一 def 是纯 const 的 spilled vreg
 ```
 
-- 只为 `spilled` 里的 vreg 建槽，按 vreg id 升序分配。
-- slot id 从 core fun 的已有槽之后继续递增；类型来自 vreg 表。
-- `spill-map` 里的槽同时追加进 core fun 的 slots；frame layout 之后统一给 offset。
-- materialize 只把 `(v id)` 换成 `(s slot-id)`，不负责建槽。
+- `spilled` 中除 remat 外的 vreg 需要 home 槽；按 vreg id 升序处理。
+- 同 `(size align)` 类别的 spilled vreg 在不干涉时可复用槽；优先
+  move-related 已分配槽；标量参数槽在唯一入口 load 且无其他引用时可作为
+  home 复用。
+- 唯一 def 是纯 `const`（imm 指向 global/code 也可）且未被 asm bind 的
+  vreg 进入 `remat`，不占槽。
+- slot id 从 core fun 已有槽之后继续递增；类型来自 vreg 表。
+- `spill-map` 里的槽同时追加进 core fun slots；frame layout 之后统一给 offset。
+- `materialize` 只把 `(v id)` 换成槽/常量/物理寄存器，不负责建槽。
 
 ### 3.7 final IR
 
@@ -288,10 +306,12 @@ verify 再写一遍。三处漂移就会产生“分析认为不是 use，物化
   (jump       (args (0 label))                        (max-scratch 0)))
 ```
 
-`call` 是变长：
+`call` / `tailcall` / `asm` 是特例：
 
 ```scheme
-(call (args (0 dst-mem) (1 code) (2+ mem-value) (last ret-label)))
+(call     (args (0 dst-mem) (1 code) (2+ mem-value) (last ret-label)))
+(tailcall (args (0 code) (1+ mem-value)))
+(asm      reads/writes 来自 core asm 的显式字段)
 ```
 
 ### 4.2 角色
@@ -412,13 +432,16 @@ live-in[b]  = use[b] ∪ (live-out[b] − def[b])
 
 ### 5.4 call-live
 
-对每个 block 做同样的反向 fold；遇到 `call`：
+对每个 block 做同样的反向 fold；遇到 barrier（`call` / `tailcall` / `asm`）：
 
 ```text
-call-live-at(pos) = live-after(pos) − defs(pos)
+barrier-live(pos) = live-after(pos) − defs(pos)
 ```
 
-把所有 call 的结果并起来，输出升序 vreg id。
+- `call` 与 `tailcall` 的结果进入 `call-live` 并集（用于 forced-spill 分配）；
+- `asm` 进入 `barrier-sites`，供 `spill-plan` 禁止寄存器段跨过，
+  但 asm vreg 由局部 clique 约束，不强制整个函数 spilling；
+- `barrier-sites` 逐位置记录 `(pos kind (v ...))`，升序输出。
 
 本 ABI：
 
@@ -577,25 +600,32 @@ for v in stack（后进先出）:
 
 ### 8.1 spill-slots
 
-输入 `core fun + allocation`，输出 `spill-map`：
+输入 `core fun + live-info + allocation + moves`，输出 `spill-map`：
 
 ```text
 for v in sort(spilled):
-  slot-id = next-slot-id()
-  type    = vreg-type(v)
-  slot    = (slot slot-id type spill name)
+  if unique def is pure const (and not asm-bound):
+      remat[v] = const operand
+  else:
+      choose home slot:
+        param slot home (if safe)
+        else move-related reusable slot
+        else first-fit same (size,align) non-interfering slot
+        else new slot
 ```
 
-- v1 原始实现是一个 spilled vreg 一个槽；现在 `spill-slots` 传入 live-info 时
-  会对同类型、不干涉的 spilled vreg 做确定性贪心槽复用。
-- 唯一 def 是纯 `const` 的 spilled vreg 进入 `remat`，不占槽；被 inline asm
-  `bind` 引用的 vreg 不参与 remat。
-- slot id 顺序确定；槽追加到 core fun 的 slots。
-- frame layout 之后统一给 offset；materialize 只引用 slot id。
+- 槽复用以完整干涉图（含 forced 节点）判断不相邻；同 size/align 即可复用
+  （signed/unsigned 可共享，实际访问宽度来自 vreg 类型）；
+- 标量参数槽在入口只被一次 load 引用且没有其他 slot 操作数时作为 home；
+- remat 只用于唯一 def 是纯 const 且未被 asm bind 的 vreg；
+- slot id 顺序确定；槽追加到 core fun 的 slots；
+- frame layout 之后统一给 offset；materialize 只引用 slot id/remat 数据。
 
 ### 8.2 materialize 的 fold
 
-对每个 block 反向 fold，和 5.3 用同一个 `fold-block-live`：
+主流程 `materialize-fun` 消费显式 `spill-plan`：对每个线性 block 组用同一
+cache 状态，反向 fold（和 5.3 用同一个 `fold-block-live`）并按 segment 插入
+段首 load / 段尾 store；没有 segment 的访问退回逐次 scratch。
 
 ```text
 live = live-out[b]
@@ -603,12 +633,13 @@ for pos from end-1 downto first:
   after  = live
   before = reads ∪ (after − defs)
   busy   = colored(before ∪ after) ∪ literal-pregs(instr)
-  seg    = rewrite(instr, busy, colors, spill-map, src)
+  seg    = rewrite(instr, busy, colors, spill-map, plan, cache, src)
   live   = before
 ```
 
-`rewrite` 返回一个前向指令序列 `(pre ... instr' post ...)`。反向 fold 把
-`seg` 收集起来，最后整体反转拼接，得到前向 block。
+`rewrite` 返回前向指令序列 `(pre ... instr' post ...)`；反向 fold 收集后
+整体反转拼接得到前向 block。`materialize-fallback-fun` 保留为无 plan 的
+逐次 load/store 诊断/测试入口。
 
 ### 8.3 按角色重写
 
@@ -661,33 +692,29 @@ spill 段与分配寄存器争用。
 
 - `call`：`dst-mem` 直接写槽；args 是 `mem-value`，spilled 参数直接是槽。
   emit 的 call 展开自己用 `x29` load/存参。
-- `ret`：值是 `mem-value`，spilled 时直接是槽；emit 负责装 `a0`。
+- `ret`：值是 `mem-value`，spilled 时直接是槽；emit 负责装入 `rv`（x10）。
 - `store` / `global-set`：源是 `mem-value`，spilled 时直接是槽。
 - `mov` / `const`：`dst-mem`，spilled 时直接写槽。
 - `jump` / `label`：无值操作数。
 
-### 8.6 将来：spill-plan
+### 8.6 spill-plan（已实现）
 
-当前实现：唯一 def 是纯 `const` 的 spilled vreg 已通过 `spill-map.remat` 做
-remat；同类型、不干涉的 spilled vreg 已在 `spill-slots` 里做槽复用。
-更进一步的段规划 / 显式 loads/stores 仍留给独立的 `spill-plan`。
-
-v1 的 materialize 只做逐次 load/store。后续优化不要继续往 materialize 里塞，
-而是增加一个独立纯 pass：
+`spill-plan.rkt` 生成、`materialize-fun` 消费：
 
 ```scheme
 (spill-plan
-  (segments ((v (start end preg) ...) ...))
-  (remat    ((v imm) ...))
-  (stores   ((v (pos ...)) ...))
-  (loads    ((v (pos ...)) ...)))
+  (segments ((v ((start end preg load? store?) ...)) ...))
+  (stats ((segments n) (cached-vregs m))))
 ```
 
-- 输入：core IR + live-info + allocation + spill-map；
-- 输出：显式段/remat 决策；
-- materialize 变成“按 plan 重写”。
+- 在 barrier（call/tailcall/asm）之间切 region；允许跨“唯一执行边”的连续
+  布局 block（jump 到布局下一块且下一块单前驱）；
+- 同一位置多个 segment 不共用 preg；preg 不能是 busy 颜色/字面 preg/fixed；
+- `load?` 表示段首第一次访问是读；`store?` 表示段内有 def 且最后一次访问后仍 live；
+- 没有空闲候选寄存器则不建段，materialize 退回 `x5/x6/x7` 逐次访问；
+- 语义与逐次 load/store 等价，`verify-spill-plan` 独立校验全部不变量。
 
-这样段规划和指令重写可以分别 golden，不会回到旧实现“物化里混五种策略”的状态。
+数据细节、权重、DCE、槽复用与跨 block 规则见 `rt-spill-plan.md`。
 
 ---
 
@@ -698,12 +725,7 @@ v1 的 materialize 只做逐次 load/store。后续优化不要继续往 materia
 手写 core IR，分别对：
 
 ```text
-cfg
-live-info
-ra-problem
-allocation
-spill-map
-final IR
+cfg / live-info / weights / ra-problem / allocation / spill-map / spill-plan / final IR
 ```
 
 做 `equal?`。所有输出都是 s-exp，不需要 pretty printer。
@@ -767,12 +789,13 @@ final IR
 
 B1–B9 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再接 `lower`。
 
-之后：
+后续（已完成部分用 ✔ 标出）：
 
-- `spill-plan`：段与 remat；
-- `ranges`：诊断与槽复用；
-- `asm`：fixed/forbidden/unspillable；
-- `scheme`：同一后端，不同 frontend。
+- ✔ `spill-plan`：寄存器段 + const remat + 槽复用 + 权重；
+- ✔ `asm`：fixed precolor + asm clique + spills scratch；
+- ✔ `tailcall` / 分段栈 overflow-underflow；
+- ⏳ `ranges` 派生视图（诊断/更细槽复用）；
+- ⏳ `scheme`：同一 ABI/后端思路，不同 frontend。
 
 ---
 
@@ -783,7 +806,7 @@ B1–B9 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再�
 | LV1 | vreg id 稠密；block id 按布局稠密；pos 扁平 |
 | LV2 | `live-in(entry) = ∅`；每个 vreg 至少一个 def |
 | LV3 | 活集内部是 bitset；跨 pass 输出是 `(bits n (w ...))` |
-| LV4 | `live-info` 只含块级 in/out、call-live、cfg、nvregs |
+| LV4 | `live-info` 只含块级 in/out、call-live、barrier-sites、dead-pure、cfg、nvregs |
 | LV5 | `live-before/after` 是反向 fold 派生，不是阶段数据 |
 | LV6 | `call-live = live-after − defs`；本 ABI 直接 forced-spill |
 | LV7 | `live-before/after` 的每次 fold 都以 `live-in[b]` 断言收尾 |
@@ -801,24 +824,29 @@ B1–B9 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再�
 | M4 | v1 scratch 只用 `x5/x6/x7`，按 schema 顺序选 |
 | M5 | final IR 无 vreg；slot 有 id，offset 由 frame 填 |
 | M6 | `mem-value` 位置的 spilled vreg 直接变槽，不占 scratch |
+| M7 | `spill-plan` 的 segment 不跨 call/tailcall/asm barrier；同位置不共用 preg；不占用 busy 寄存器 |
+| M8 | `ra-problem.moves` 唯一表示是 `((v1 v2 weight) ...)`；`interference` 显式消费 `weights` |
 
 ---
 
-## 12. 待确认
+## 12. 已定与后续
 
-1. bitset 用 32 位还是 64 位 word？
-   推荐 32 位：Racket fixnum 安全，输出短，跨实现简单。
-2. `live-info` 是否需要缓存逐位置活集？
-   推荐不缓存；materialize/interference 各做一次反向 fold，代码更纯，内存更小。
-3. 是否保留 `ranges`？
-   推荐 v1 不保留；槽复用/段规划时再加派生 pass。
-4. 是否保留 const remat？
-   推荐 v1 不做；先保证 load/store 正确，再在 `spill-plan` 里加。
-5. 候选寄存器是否对所有节点统一？
-   推荐 v1 统一 16 个；asm 接入后再讨论 per-node candidates 与 select
-   失败重试。
-6. frame compaction 什么时候做？
-   推荐第一版不做；spill-map 已经让槽身份显式，后续压缩只改 offset。
+已定（当前实现采用）：
+
+1. bitset word = **32 位**，输出 canonical `(bits n (w ...))`；
+2. `live-info` **不缓存**逐位置活集；interference/materialize/spill-plan 做
+   反向 fold；
+3. 候选寄存器**统一 16 个**；asm fixed 是预着色例外；暂不做 per-node
+   candidates / select 重试；
+4. const remat、槽复用、parameter home、加权 move hint 已实现；
+5. frame compaction 暂不做；spill-map 已显式化槽身份，后续压缩只需改 offset。
+
+后续可能增加：
+
+- `ranges` 纯派生视图（诊断、更细槽复用）；
+- per-safepoint live map / 精确 GC（scheme consumer）；
+- frame compaction / 更激进指令选择；
+- 浮点/向量寄存器类扩展（需修订 ABI 与寄存器表）。
 
 
 ---
@@ -835,7 +863,7 @@ B1–B9 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再�
 | B6 spill-map | `core/spill.rkt` |
 | B7 materialize | `core/materialize.rkt` |
 | B8 frame + emit | `core/{frame,asm,emit}.rkt` |
-| B9 minimal image + boot | `core/{encode,image,boot}.rkt` |
+| B9 minimal image + boot | `core/{image,boot,riscv-api}.rkt` |
 
 手写 core IR 的端到端测试：
 
@@ -847,9 +875,18 @@ compiler-rebuild/tests/core/backend-test.rkt
 强制 spill、三角形 k=2 溢出、无 victim diagnostic、spill-map、三种 scratch
 物化、call 参数直接槽、final IR 无 vreg。
 
-`tests/core/frame-emit-test.rkt` 覆盖：raw/value/param 帧布局、spill 槽偏移、
+`tests/core/frame-emit-test.rkt` 覆盖：ptr/raw/value/param 帧布局、spill 槽偏移、
 block label 限定、`brz` 双目标、返回序列、call 头/参数/返回值展开、slot/imm
 store、global get/set、整模块 `run-module-backend`。
+
+此外：
+
+- `tests/core/dce-test.rkt`：dead-pure DCE 迭代；
+- `tests/core/spill-plan-test.rkt`：barrier sites、weights、槽复用、spill-plan 段、
+  planned materialize；
+- `tests/core/tailcall-test.rkt`：tailcall 快路径/重叠 fallback；
+- `tests/core/asm-test.rkt`：inline asm 全链路；
+- `tests/core/image-qemu-test.rkt`：QEMU `OK`/`AOK`/200 层递归跨段返回。
 
 
 ---
@@ -861,18 +898,23 @@ store、global get/set、整模块 `run-module-backend`。
 ```scheme
 (frame-layout
   (size 48)
-  (align 16)
+  (align 8)
   (header 24)
-  (params ((param-index offset) ...))
+  (params ((index offset kind width align) ...))
   (slots ((slot-id offset) ...))
+  (ptr (base count))
   (raw (base size count))
-  (val (base size count)))
+  (val (base count)))
 ```
 
-- header 固定 24B；raw 从 24 开始；value 区在 raw 之后。
-- 参数槽先按签名顺序排，其余槽再按 fun slots 顺序排。
-- `val` 类型进 value 区，每个 8B；其他类型按 `type-size/type-align` 进 raw。
-- 最终 size 16B 对齐，空帧是 32B。
+- header 固定 24B；区域从低到高：header | ptr | raw | value。
+- 参数槽先按签名顺序排，其余槽再按 fun slots 顺序排；
+  `params` 的 `kind ∈ {raw, value, ptr, sret}`。
+- `val` 类型进 value 区（8B/槽）；`ptr` kind 进 ptr 区（8B/槽）；
+  `sret` kind 进 raw 区；其余按 `type-size/type-align` 进 raw。
+- `align` 至少 8、按最大自然对齐；size 对齐到 align（不再强制 16B）。
+- `frame-layout->layout` 投影 `layout` 描述符；镜像暂未发射 layout，
+  `SFP[1]` 写 0 占位。
 - `frame-map`：`(frame-map ((fun-label layout) ...))`。
 
 ### 14.2 asm
@@ -887,13 +929,18 @@ store、global get/set、整模块 `run-module-backend`。
 - `brz/brnz` 发射“条件分支 + 到另一目标的显式 jump”，不依赖 block 布局。
 - `li` / `la` / `j` 保留为伪指令。
 
-### 14.3 call 展开
+### 14.3 call / tailcall / return 展开
+
+call：
 
 ```text
 x30 = x27 + self-size
-x31 = ret-label       ; sd x31, 0(x30)
-x31 = layout label    ; sd x31, 8(x30)
-x31 = x27 - x23       ; sd x31, 16(x30)
+x31 = callee-size
+if x30 + x31 > slim -> slow-label
+sd ret-label, 0(x30)
+sd 0, 8(x30)          ; SFP[1] layout 占位（layout 尚未发射）
+x31 = x27 - x23
+sd x31, 16(x30)
 
 for arg, callee-param:
   x29 = value(arg)    ; preg / slot-load / li / la
@@ -902,21 +949,31 @@ for arg, callee-param:
 x27 = x30
 j callee
 
+slow-label:
+  ; x26=ap 分配 >=4096B 新段；写 64B segment header + underflow record
+  ; 新段第一帧 SFP[0]=underflow_entry, SFP[2]=0；复制参数后切换 seg/slim/sfp
+  j callee
+
 (label ret-label)
 dst <- x10            ; scalar return；dst 是槽时直接 store
 ```
 
-- `self-size` 来自当前 fun 的 frame-layout。
-- `param-off` 来自 callee 的 frame-layout / param 顺序。
-- 参数宽度来自 callee 参数槽类型。
-- 返回序列固定四条：`ld x30,0(x27); ld x31,16(x27); add x27,x23,x31; jalr x0,x30,0`。
+- `self-size`/`callee-size`/`param-off` 来自对应 fun 的 frame-layout。
+- 参数按 callee 槽宽度写；参数槽偏移恒 ≥ 24。
+- tailcall：无参数槽非平凡重叠时在当前 `sfp` 原地复制参数、覆盖
+  `SFP[1]` 为占位、跳目标；重叠时 fallback 为普通 call + return；
+  慢路径分配新段并保留当前返回地址/父帧偏移到 underflow 记录。
+- emit-module 统一发 `underflow_entry` 与 `stack-fault`；underflow 从段头
+  恢复父段 `seg/slim/sfp` 并跳回。
+- 返回序列固定四条：
+  `ld x30,0(sfp); ld x31,16(sfp); add sfp,seg,x31; jalr x0,x30,0`。
 
 
 ---
 
 ## 15. B9：最小 image / boot / QEMU
 
-当前只做“能手写 IR 在 QEMU 跑起来”的最小闭环，不做完整 layout module。
+当前只做最小 QEMU 闭环（手写 IR 或前端 lower 到 core IR 后再 image），不做完整 layout module。
 
 ### 15.1 RISC-V backend 接口（refs）
 
@@ -969,7 +1026,7 @@ our asm items + data items
 - text 固定从 `0x80200000` 开始；
 - data 在 text 之后由 `layout` 求解，8 字节对齐；
 - label 绑定、段尺寸和字节全部来自 `build`；
-- `la` 到 `(layout f)` 的符号先自动补 8 字节 0 数据，正式 layout 描述符以后再做；
+- 当前镜像不自动发射 `layout`/`code-desc` 数据；需要时由 data items 显式提供；
 - `reserve` 在 v1 转成 data 段 `(fill n 0)`；hole/bss 分区以后再做。
 
 ### 15.4 boot
@@ -977,15 +1034,14 @@ our asm items + data items
 `boot.rkt` 生成固定 asm：
 
 ```text
-s7  = seg   = arena
-s11 = sfp   = arena + 64
-s8  = slim  = heap-end
-s9  = lim   = heap-end
-s10 = ap    = heap
+seg  (x23) = arena
+sfp  (x27) = arena + 64          ; 留出 64B 假调用帧（SFP[0]=halt）
+slim (x24) = arena-end           ; 初始段 4096B
+lim  (x25) = heap-end
+ap   (x26) = heap                ; overflow smoke 的 bump 区（16KB）
 
-SFP[0] = halt
-SFP[1] = 0
-SFP[2] = 0
+初始段头：link=0, limit=4096, flags=bottom(1)
+SFP[0] = halt; SFP[1] = 0; SFP[2] = 0
 j main
 
 halt:
@@ -993,7 +1049,10 @@ halt:
   a7 = 93; a0 = 0; ecall
 ```
 
+`boot-data-items` 提供 `arena`（reserve 4096）、`heap`（reserve 16384）。
 `image-qemu-test.rkt` 覆盖：
 
 - 手写 `main` 返回常量 -> QEMU 输出 `OK`；
-- 手写 `main` 调用 `callee`、写 UART `'A'`、返回 -> QEMU 输出 `AOK`。
+- 手写 `main` 调用 `callee`、写 UART `'A'`、返回 -> QEMU 输出 `AOK`；
+- 200 层递归跨 4096B 段溢出并经 underflow 返回 -> QEMU 输出 `OK`；
+- typed AST → lower → core IR → image -> QEMU。

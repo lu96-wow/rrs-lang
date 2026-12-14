@@ -1,13 +1,15 @@
 # rt core IR：形状与后端契约
 
-> 状态：上一版草案，保留作参考。
-> 新的总体设计见 `rt-overall.md`；两者冲突时以 `rt-overall.md` 为准。
+> 状态：**历史归档草案，非规范**。本文是 rebuild 早期版本，已被以下文档取代：
+> `rt-overall.md`（总入口）、`rt-syntax.md`/`rt-frontend.md`/`rt-lower.md`（前端）、
+> `rt-liveness-regalloc.md`/`rt-spill-plan.md`（后端）、`rt-abi.md`（ABI）、
+> `rt-asm.md`（inline asm）。
 >
-> 本文只定 **rt 核心表示 → 结构图/活跃性图 → 分配后端 → 发射/镜像** 的契约；
-> 先不接 asm module、不接 `asm` 表达式。
->
-> 旧 `compiler/` 保持可运行，作为行为对照。目标不是把旧实现整体搬过来，而是先把
-> “核心需要什么、分配后端需要什么”定清楚，再按契约实现。
+> 文中早期的 `a0` 返回、寄存器角色、无 inline asm、无 tailcall、单组候选/slot
+> 逐步处理等结论已经过期；不要据此实现。仅保留作设计思路背景记录。
+
+注：本文最初只定 **rt 核心表示 → 结构图/活跃性图 → 分配后端 → 发射/镜像** 的
+契约；当时尚未接入 asm 表达式/tailcall/分段栈，这些内容后来补充在上面的规范文档中。
 
 ---
 

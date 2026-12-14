@@ -394,8 +394,12 @@ lstate:
   - string/bytes：确定性 `(const <fun-label> n)` global + `(const (g label))`；
 - 所有插入/生成的指令继承源 AST 的 src。
 - 不可达 block 在输出前 prune；顺序保持源码 block 顺序。
-- 聚合构造/赋值/返回值、vector literal 的 lower 仍留到后续切面
-  （当前返回 diagnostic，不产生错误 core IR）。
+- 标量 tail 位置的直接/`lambda-ptr` 调用降成 `tailcall`；
+- inline `asm` 由 lower 转为 core asm（in/out/inout 复用变量 vreg，temp 新建
+  vreg，fixed/effects/reads/writes 校验）；
+- 聚合构造/赋值/读/传参/返回值、sret、vector literal 的 lower 仍留到后续切面
+  （当前返回 diagnostic，不产生错误 core IR）；
+- 当前前端只做单模块分析，不做 driver/后端主流程接线。
 
 ---
 
@@ -436,8 +440,12 @@ compiler-rebuild/tests/rt/frontend-test.rkt
    - `char`/`string`/`bytes` 的 core 类型投影目前是临时方案；
    - string/bytes 常量 global 的 data/rodata 发射需要 core/backend 支持
      `(bytes ...)` global init；
-   - vector/聚合 lower 尚未实现。
-3. **`layout-bind` / `bind-rt-entry`**：声明/协议形式目前被忽略，待 driver/link
+   - vector/聚合 lower 尚未实现；
+   - `layout-ref` 目前 lower 成 0 占位，待 layout 描述符接入；
+   - 前端尚未接入 driver/link/镜像主流程。
+3. **`(replace ...)` 语义**：宏投影已实现；rt declare 当前剥离 wrapper 做规范化，
+   value/type/label 的覆盖语义尚未完整落地。
+4. **`layout-bind` / `bind-rt-entry`**：声明/协议形式目前被忽略，待 driver/link
    接入时再消费。
-4. **完整定值检查**：当前保留 block define-var 的 letrec scope 与声明位置初始化；
+5. **完整定值检查**：当前保留 block define-var 的 letrec scope 与声明位置初始化；
    读未初始化标量的严格报错尚未在新前端实现。

@@ -1,146 +1,85 @@
-# rt syntax：`#%` 求值形式、literal 与 cond 常量分支
+# rt reader、`#%...` literal 与 `cond` 细节
 
-> 状态：设计记录，作为 rt consumer 的实现检查表。
-> 本文定 **reader 输出 -> s-exp 求值模型 -> rt core-expr** 的边界；
-> 不改通用 expander，也不把 language literal 变成宏。
->
-> 结论先行：
->
-> 1. reader 的目标是**消除不统一的 surface 表示**：`"..."`、`#\...`、`#x...`、
->    `#(...)`、`#u8(...)`、`'...` 都不进入核心；核心只有 symbol / integer /
->    boolean / nil / pair 组成的 s-exp。
-> 2. `#%utf8` / `#%string` / `#%bytes` / `#%vector` 是**显式的
->    编译器求值形式**，不是宏。编译器求值 `#%...` 形式，结果是原子
->    （char / string / bytevector / vector）。quote/quasiquote/unquote
->    不是 rt 语法，不进入 reader，也没有 `#%quote` 求值形式；遇到 `'()`
->    等 quote 写法就是 rt 语法错误。
-> 3. 语言相关的是“表面 token 怎样解释成 `#%...` 的 payload”；求值成原子之后，
->    下游只看到统一的核心值。
-> 4. `rt-syntax` 只放真正的语言语法糖，目前只有 `cond`；宏用 **Racket 宿主过程**
->    写，不用 rt/Scheme 宏语言。
-> 5. `cond` 常量变跳转不是 `cond` 宏的功能，而是 rt 后端的通用 `if` 常量分支消除：
->    `cond -> if`，optimize 折叠纯常量 test，flow 把 constant `if` 变成 `jump`，
->    CFG 删除不可达块。
+> 状态：reader、`#%...` 求值、literal 类型与 `rt-syntax` 的 `cond` 已实现；
+> 表面语法真源是 `rt-syntax.md`，前端数据形状是 `rt-frontend.md`。
+> 本文只记录这一层的细节和设计理由。
+> 注意：`cond` 常量分支消除目前**尚未在 rebuild 中实现**；`cond` 宏本身不做
+> 常量判断，lower 目前对所有 `if` 都生成普通分支。
 
 ---
 
-## 1. 分层与负责范围
+## 1. 分层与职责
 
 ```text
 text
-  -> language reader             surface token -> core s-exp
-  -> generic expander           source macros only; `#%...` opaque
-  -> core evaluator             `#%...` -> atom
-  -> rt parser                  atom + rt 语言形式 -> core-expr
-  -> rt typecheck               core-expr -> typed core-expr
-  -> rt optimize                纯常量折叠
-  -> rt flow                    typed core-expr -> flow blocks
-  -> rt core-cfg                reachability / prune
-  -> lower / BIR / backend
+  -> rt reader          surface token -> core s-exp + (#%... 形式)
+  -> macro frontend     只展开真正的宏（rt 目前只有 cond）；#%... opaque
+  -> literal evaluator  #%utf8 / #%string / #%bytes -> atom；#%vector -> 表达式
+  -> rt parse           atom + 语言形式 -> raw AST
+  -> rt check           raw AST -> typed AST（literal 类型收口、范围检查）
+  -> rt storage/lower   storage-plan -> core IR
 ```
 
-各层职责：
+各层负责：
 
 | 层 | 负责 | 不负责 |
 |---|---|---|
-| language reader | surface -> core s-exp；消除 `"` / `#` / `#x` 等写法；注入 `(require rt-syntax)` | 语言类型、literal 的最终表示 |
-| generic expander | 展开真正的宏（目前 rt 只有 `cond`） | 认识 `#%utf8` / `#%bytes` / `#%vector` |
-| core evaluator | 求值 `#%...` 形式，产生原子 | 宏展开、类型推断 |
-| `rt parser` | 原子 + rt 语言形式 -> core-expr | 宏展开、类型推断 |
-| `rt typecheck` | 给 literal / vector literal 定类型 | 选择 rodata 或运行时构造 |
-| `rt optimize` | 纯常量表达式折叠 | 分支裁剪 |
-| `rt flow` | 常量 `if` -> `jump` | 删除不可达块 |
-| `rt core-cfg` | 删除不可达块 | 重新排序块 |
+| rt reader | surface → core s-exp；消除 `"..."` / `#\...` / `#x...` / `#(...)` 等写法；注入 `(require rt-syntax)` | 语言类型、literal 最终表示 |
+| generic macro frontend | 展开真正的宏（`cond`）；`#%...` 原样保留 | 认识 `#%utf8`/`#%bytes`/`#%vector` |
+| literal evaluator / parse | 求值 `#%...` 成 printable atom / vector-literal | 宏展开、类型推断 |
+| rt check | 给 literal 定类型、收口整数 ivar、范围检查 | rodata 分配、代码生成 |
+| rt lower | 决定立即数/常量 global/聚合构造 | 宏展开、类型推断 |
 
 关键规则：
 
-- **核心是 s-exp 求值模型。** reader 不保留 `"..."` / `#\...` / `#x...` /
-  `#(...)` 这类不统一写法；它们都变成普通 atom 或 `#%...` 求值形式。
-- **`#%...` 是编译器求值形式，不是宏。** expander 不解释它们；
-  core evaluator 把它们求值成原子。
-- **`#%` 是保留命名空间。** binder/declare 必须拒绝用户把 `#%...` 绑定成普通变量。
-- **语言相关的是 payload 解释。** 例如 `#\wow` 为什么是 `wow`、`wow` 是否合法，
-  由语言决定；求值之后下游只看到统一原子。
-- **求值不引入隐式转换。** 不做 char -> integer、string -> array 之类的偷换。
+- **核心是 s-exp 求值模型。** reader 不保留不统一的 surface 写法；
+- **`#%...` 是编译器求值形式，不是宏。** expander 不解释它们，原样保留；
+- **`#%` 是保留前缀。** binder/declare 必须拒绝用户把 `#%...` 绑定为普通变量；
+- **求值不引入隐式转换。** 不做 char → integer、string → array 等转换；
+- **quote 不是 rt 语法。** 不定义 `#%quote`/`#%quasiquote` 求值头。
 
 ---
 
-## 2. `#%...` 编译器求值形式
+## 2. reader 输出
 
-### 2.1 形状
-
-reader 输出的是普通 core s-exp；`#%...` 只是带保留头的 list，不是特殊 atom，
-也不是宏。编译器求值这些形式后得到原子：
+### 2.1 规范化表
 
 ```scheme
-(#%utf8 spec)     ; -> char atom；spec : symbol | integer
-(#%string b ...)  ; -> string atom；b : exact-integer 0..255
-(#%bytes b ...)   ; -> bytevector atom；b : exact-integer 0..255
-(#%vector e ...)  ; -> vector atom；e 先求值
+"abc"      -> (#%string 97 98 99)
+#\A        -> (#%utf8 A)
+#\space    -> (#%utf8 space)
+#\x41      -> (#%utf8 x41)
+#(1 2)     -> (#%vector 1 2)
+#u8(1 2)   -> (#%bytes 1 2)
+#vu8(1 2)  -> (#%bytes 1 2)
+#x10       -> 16
+#t / #true -> #t
+#f / #false -> #f
 ```
-
-quote / quasiquote / unquote / unquote-splicing **不是** `#%...` 求值形式，
-也不属于 rt reader 的表面语法。`'x`、`'()`、`` `x ``、`,x` 是 rt 不支持的语法；
-reader 直接报语法错误，不会产生 `(#%quote ...)`。
 
 不进入核心的 surface 写法：
 
 ```scheme
-"abc"   -> (#%string ...) 或 (#%bytes ...)
-#\A     -> (#%utf8 A)
-#\wow   -> (#%utf8 wow)
-#(1 2)  -> (#%vector 1 2)
-#u8(1 2)-> (#%bytes 1 2)
-#x10    -> 16              ; 十六进制整数直接变成 integer atom
-#t/#f   -> #t/#f           ; boolean atom
+"abc"    -> (#%string ...)
+#\A      -> (#%utf8 A)
+#(1 2)   -> (#%vector 1 2)
+#u8(1 2) -> (#%bytes 1 2)
+#x10     -> 16             ; 十六进制整数直接变成 integer atom
 ```
 
-`'x` / `'()` 等 quote 形式不是 rt 语法，reader 直接报错。
+说明：
 
-char 的 payload 不是强制的数字码点：reader **不调用 `char->integer`**。
-它保留 tokenizer 给出的 surface 名或已编码值，例如：
+- reader 不把 `#%string` 合并成 `#%bytes`：**immutable string 与 mutable bytes
+  在核心层必须可区分**；
+- `#\...` 保留表面名，reader 不调用 `char->integer`；名字是否合法由 literal
+  层决定；
+- `'x`、`'()`、`` `x ``、`,x` 在 reader 处直接作为 rt 语法错误拒绝，
+  不会产生 `(#%quote ...)`；
+- 括号 `(...)` / `[...]` / `{...}` 等价配对；支持行注释 `;`、可嵌套块注释
+  `#|...|#`、datum 注释 `#;`、`|escaped symbol|`；
+- 读入的 module 自动注入 `(require rt-syntax)`；`rt-syntax` 是 host module。
 
-```scheme
-#\A    -> (#%utf8 A)
-#\wow  -> (#%utf8 wow)
-#\x41  -> (#%utf8 65)   ; tokenizer 自己决定先编码时
-```
-
-char 名字是否合法、`wow` 表示什么，由语言层决定；求值 `#%utf8` 之后，下游只看到
-统一的 char atom。reader 只负责把 surface 形状变成 core s-exp。
-
-rt 没有 quote 语法，也不定义“自求值 datum 的外层 quote 消去”规则；
-`'()`、`'5` 等都是不受支持的语法并直接报错。
-
-### 2.2 string 与 bytes 必须分开
-
-当前 reader 参考模型把 `"abc"` 和 `#u8(97 98 99)` 都变成 `#%bytes`。
-rt 是静态强类型语言，这会让 **immutable string** 和 **mutable bytevector**
-在核心层不可区分。建议定为：
-
-```scheme
-"abc"      -> (#%string 97 98 99)
-#u8(1 2)   -> (#%bytes 1 2)
-#\A        -> (#%utf8 A)
-#\wow      -> (#%utf8 wow)
-#(1 2)     -> (#%vector 1 2)
-```
-
-对应 reader 的 `reader-spec` 需要增加/区分 string-head 与 bytes-head：
-
-```scheme
-(reader-spec rt
-  ...
-  '#%utf8     ; char
-  '#%string   ; string
-  '#%bytes    ; bytevector
-  '#%vector)
-```
-
-如果决定让 rt 的 string 就是 bytevector，也必须明确写出这个决定，不能靠
-reader 合并来隐式表达。
-
-### 2.3 srcloc
+### 2.2 srcloc
 
 `#%...` 形式的 srcloc 来自原 surface token：
 
@@ -151,77 +90,76 @@ reader 合并来隐式表达。
 
 ---
 
-## 3. 求值后的 atom 与类型
+## 3. `#%...` 形式的求值
 
-### 3.1 原子 literal
-
-`#%...` 求值结果进入 core-expr 时是 atom/literal：
+### 3.1 形状与结果
 
 ```scheme
-(literal-expr type datum)
-;; datum = integer | boolean | char-spec | string-bytes | bytevector-bytes
+(#%utf8 spec)     ; -> (char n)
+(#%string b ...)  ; -> (string b ...)  ; 每个 b 是 0..255，且必须合法 UTF-8
+(#%bytes b ...)   ; -> (bytes b ...)   ; 每个 b 是 0..255
+(#%vector e ...)  ; -> vector-literal；元素是表达式，parse 保留 AST
 ```
 
-核心求值器 / rt parser 对应关系：
+- 这些形式由 `lang/rt/literal.rkt` 与 `parse.rkt` 求值/解析；
+- 结果都是 printable s-exp，不使用 Racket char/string/bytes 对象跨阶段；
+- `#%vector` 的元素是表达式，不是静态 datum；类型检查统一元素类型并得到
+  `(vector τ n)`。
 
-| surface | atom/AST | 类型 |
-|---|---|---|
-| integer（含 `#x10`） | `(literal-expr <fresh bnum> n)` | 类型检查收口 |
-| `#t` / `#f` | `(literal-expr bool #t/#f)` | `bool` |
-| `nil` | `(literal-expr <nil-type> 'nil)` | 核心 nil |
-| `(#%utf8 spec)` | `(literal-expr char spec)` | `char` |
-| `(#%string b ...)` | `(literal-expr string bytes)` | `string` / `utf-string` |
-| `(#%bytes b ...)` | `(literal-expr bytevector bytes)` | `bytevector` |
+### 3.2 char 的 spec
 
-quote/quasiquote 不进入核心求值器；语言核心遇到的只是普通的不受支持语法。
+`(#%utf8 spec)` 的 `spec` 解释：
 
-说明：
+- 整数：合法 Unicode scalar（`0..0x10FFFF`，排除 surrogate `D800..DFFF`）；
+- 命名：`space newline tab return nul null altmode backspace delete escape
+  alarm vtab page`；
+- `x` + 十六进制：按码点解析（如 `#\x42`）；
+- 单个字符：取该字符本身；
+- 其他名字：`unknown character name` diagnostic。
 
-- `#x10` 不产生 `#%` 形式；reader 直接给出 integer atom。
-- `char` / `string` / `bytevector` 目前不在旧 rt v1 的类型域里，需要类型层新增；
-  但求值后的节点形状可以先固定。
-- string 是 immutable；bytevector 是 mutable。literal 的 mutability 由类型/对象
-  flags 决定，不由求值器猜。
-- integer literal 仍由 typecheck 的整数属性变量收口，保持旧行为。
+`char` 是独立类型（4 字节 raw），不隐式转整数；显式转换走
+`truncate`/`zext`/`bitcast`。
 
-### 3.2 vector literal
+### 3.3 string 与 bytes 必须分开
 
-vector 元素是表达式，所以不能都当静态 datum：
+当前 reader 输出已分开：
 
 ```scheme
-(vector-literal-expr type elems)
-;; elems : (listof core-expr)
+"abc"      -> (#%string 97 98 99)
+#u8(1 2)   -> (#%bytes 1 2)
+#\A        -> (#%utf8 A)
+#(1 2)     -> (#%vector 1 2)
 ```
 
-类型为 `(vector τ n)`，`n = (length elems)`，所有元素类型必须统一到 `τ`。
-如果 v1 只支持全常量 vector，可以限制 `elems` 全为 literal，但 AST 形状仍保留
-`elems`，避免以后从 datum 改成表达式。
+对应类型/内存语义：
 
-### 3.3 lowering 边界
+- `string`：immutable UTF-8 handle，8 字节 raw 值；
+- `bytes`：mutable bytevector handle，8 字节 raw 值；`bytevector` 是表面别名；
+- string literal 在求值阶段就验证 UTF-8，非法字节序列在 literal 边界报错；
+- literal 的 mutability 由类型/对象 flags 决定，不由求值器猜。
 
-核心求值器/typecheck 只负责 atom 与类型。是否生成：
+### 3.4 进入前端的 literal 形状
 
-- rodata 常量；
-- 运行时分配 + 逐元素 store；
-- hidden sret / 聚合复制；
+在 raw/typed AST 中：
 
-由 lower 决定。invariant：
+```scheme
+(ast literal src type datum)
+;; datum = integer | boolean | (char n) | (string b...) | (bytes b...)
+;;       | (layout-ref name kind)
 
-```text
-核心求值器不决定地址、不分配标签、不做隐式转换
-typecheck 之后每个 literal / vector literal 的类型必须已收口
+(ast vector-literal src type elem-type expr-list) ; raw elem-type 可为 #f
 ```
 
-### 3.4 建议实现顺序
-
-1. `#%utf8`：char literal，类型/表示最小；
-2. `#%string`：immutable rodata string；
-3. `#%bytes`：bytevector literal（mutable 语义要明确）；
-4. `#%vector`：先做全常量，再做元素含表达式的运行时构造。
+- 整数 literal 先建 fresh integer ivar，由上下文统一；未约束默认 `s64`；
+  收口后检查是否能放进目标 bnum 范围；
+- `#t/#f` 类型 `bool`；`char`/`string`/`bytes` 类型固定；
+- `layout-ref` 由 `(layout-addr/end/size/align name)` 产生，类型 `b64`；
+- lower 时：整数/boolean/char 直接 immediate；string/bytes 生成确定性
+  const global（`(bytes (b ...))` init）；vector literal 尚未 lower。
 
 ---
 
-## 4. `rt-syntax` 的边界
+## 4. `rt-syntax` host module
 
 `lang/rt/syntax.rkt` 是 host module：
 
@@ -236,187 +174,79 @@ typecheck 之后每个 literal / vector literal 的类型必须已收口
 (hash 'cond rt-cond)
 ```
 
-`rt-cond` 是 Racket 过程，操作本编译器的 syntax 对象。它不是 rt 源模块，也不使用
-phase 的 Scheme 宏语言。
+`rt-cond` 是 Racket 过程，操作本编译器的 syntax 对象；它不是 rt 源模块，
+也不使用 phase 的 Scheme 宏语言。
 
-`cond` 的形状：
+`cond` 的形状与展开：
 
 ```scheme
-(cond)                         ; (begin)
+(cond)                         ; (begin) -> void
 (cond [test expr ...] ...)     ; (if test (begin expr ...) rest)
-(cond [test] ...)              ; test 只求值一次，返回 bool test
-(cond [test => recv] ...)      ; (lambda-ptr-call recv test)
+(cond [test] ...)              ; (let (((bool t) test)) (if t t rest))
+(cond [test => recv] ...)      ; (let (((bool t) test))
+                               ;   (if t (lambda-ptr-call recv t) rest))
 (cond [else expr ...])         ; 必须最后，body 非空
-```
-
-`test-only` 与 `=>` 展开：
-
-```scheme
-(let (((bool t) test))
-  (if t t rest))
-
-(let (((bool t) test))
-  (if t (lambda-ptr-call recv t) rest))
 ```
 
 不变量：
 
-- `cond` 宏不做常量判断；它不知道 `sizeof` / 类型 / 定值；
+- `cond` 宏不做常量判断；它不知道 `sizeof`/类型/定值信息；
 - `cond` 只生成 `if` / `let` / `begin` / `lambda-ptr-call`；
-- 所有空 branch 语义由后续 rt 形式定义，不由宏特判。
+- `else` 必须最后且不能 `=>`；`=>` clause 必须是 `(test => receiver)`；
+- test 必须是 `bool`（无隐式 truthiness）；
+- 用户不能用普通 `define-syntax` 遮蔽导入的 `cond`，除非显式
+  `except-in` / `replace`。
 
 ---
 
-## 5. cond 常量分支：固定流水线
+## 5. `cond` 常量分支消除（后续设计，未实现）
 
-`cond` 展开后，常量消除是 **所有 `if` 的通用规则**，不是 `cond` 专属逻辑。
+设计目标是：常量 test 的分支消除是**所有 `if` 的通用优化**，不是 `cond`
+专属逻辑：
 
 ```text
-cond
-  -> if / let / begin
-  -> parse
-  -> typecheck
-  -> optimize        ; 纯常量折叠
-  -> flow            ; constant if -> jump
-  -> core-cfg        ; prune unreachable
-  -> lower/BIR
+cond -> if / let / begin
+  -> parse -> check
+  -> (将来) 纯常量折叠
+  -> (将来) constant if -> jump
+  -> (将来) 不可达块裁剪
+  -> lower
 ```
 
-### 5.1 optimize：只折叠纯表达式
+可折叠候选：
 
-可折叠：
-
-- literal（integer / boolean / char / …）
-- `sizeof` / `alignof` / `offsetof` / `array-bytes`
-- 常量算术、比较、布尔、转换
-- 结果类型可表示时
+- literal（integer/boolean/char/...）与编译期查询
+  `sizeof`/`alignof`/`offsetof`/`array-bytes`（当前 lower 已直接求值成常量）；
+- 纯常量算术、比较、布尔、转换。
 
 不可折叠：
 
-- call / lambda-ptr-call
-- load / store / get-addr / field/index/deref
-- asm
-- set!
-- 未知函数、可能产生错误的非纯表达式（或按显式白名单处理）
-- 折叠会改变错误时机的情况
+- call / lambda-ptr-call、load/store/get-addr/place 读写；
+- asm、`set!`、可能产生副作用/改变错误时机的表达式。
 
-规则：
+当前状态：
 
-```text
-fold(e) 只在 e 的所有操作数都是静态值，
-         且 e 的操作是纯的，
-         且结果在 e 的 checked type 中可表示时发生。
-```
-
-折叠结果继承被折叠表达式的 srcloc。
-
-### 5.2 flow：constant if -> jump
-
-输入 `if` 的 test 已经是一个 boolean literal：
-
-```scheme
-(f-lit #t) -> (f-jump then)
-(f-lit #f) -> (f-jump else)
-```
-
-否则保持：
-
-```scheme
-(f-branch test then else)
-```
-
-invariant：
-
-- 只有 test 是 `f-lit` 且 datum 是 boolean 时才改写；
-- 改写只把一个块的 terminator 从 `branch` 换成 `jump`；
-- 不改 block 顺序，保证非 constant branch 的 then-fallthrough 不变量；
-- jump 的 srcloc 继承原 branch。
-
-### 5.3 core-cfg：只删不可达
-
-```text
-reachable = reachable(entry)
-blocks'   = blocks where id in reachable
-```
-
-- 不重新排序；
-- 不合并块；
-- 可达分支的 then 仍然是原顺序中的下一个块；
-- 删除后的 CFG 仍要通过 structure check。
-
-### 5.4 结果
-
-```text
-cond + 常量 test
-  -> optimize 后 if test = #t/#f
-  -> flow 后 jump
-  -> cfg 后分支块不可达被删
-  -> BIR 中没有条件分支
-```
-
-运行时 test 仍然保留为 `f-branch`。
+- `cond` 宏本身正确展开为 `if`/`let`/`begin`；
+- rebuild 中没有单独的 optimize/flow/BIR pass；`if` 常量分支裁剪**尚未实现**；
+- 后续实现应作为通用的 `if` 常量折叠 + CFG 不可达裁剪（core 已有 block
+  prune 基础），不要写成 `cond` 特判。
 
 ---
 
-## 6. 与旧实现的对应
+## 6. 测试清单
 
-| 规则 | 旧实现 |
-|---|---|
-| `cond` 宏 | `compiler/lang/rt/prelude.rkt` 的 `rt-cond` |
-| 纯常量折叠 | `compiler/lang/rt/optimize.rkt` |
-| constant branch -> jump | `compiler/lang/rt/flow-core.rkt` 的 `fold-constant-branch` |
-| 不可达块裁剪 | `compiler/lang/rt/flow-cfg.rkt` 的 `core-prune-unreachable` |
-| rt 表面形式解析 | `compiler/lang/rt/parse.rkt` |
-| 局部 binder | `compiler/lang/rt/binders.rkt` |
-| 模块声明 | `compiler/lang/rt/declare.rkt` |
+已覆盖（`tests/rt/frontend-test.rkt`）：
 
-旧实现中 rt reader 不产生 `#%...`，新实现把 surface 规范化提前到核心求值之前；
-这是本设计相对旧实现的主要变化。
+- reader：`#\A` / `#\space` / `#\x42` / `"hé"` / `#u8(1 2 3)` / `#(...)`；
+- quote `'()` / `'a` 在 reader 报 `quote/quasiquote` 错误；
+- `#%...` 由 expander 原样保留，由 rt parse/literal 求值；
+- literal 类型：char/string/bytes 与 UTF-8 字节序列；
+- char 名字/码点范围诊断（literal helper）；
+- `cond`：普通 clause、test-only、`=>`、`else` 规则、空 `cond`；
+- `cond` 展开结果通过 parse/check/storage/lower 到 core IR 并 verify。
 
----
+后续增加：
 
-## 7. 测试清单
-
-literal：
-
-- reader 输出：`#\A` / `"abc"` / `#u8(1 2)` / `#(1 2)` -> 对应 `#%...`；
-- expander 原样保留 `#%...`（不展开、不报宏错误）；
-- 核心求值器把 `#%...` 求值成 atom，或由等价的内建 case 直接建立 literal/vector-literal 节点；
-- typecheck 类型正确；
-- srcloc 继承 surface token。
-
-cond：
-
-- 普通 clause；
-- test-only clause；
-- `=>` clause；
-- `else` 必须最后；
-- else 缺 body 报错；
-- `cond` 空 -> `begin`；
-- 子句 body 可含块局部定义；
-- 用户不能用普通 `define-syntax` 遮蔽导入的 `cond`（需要 `except-in` 或 `replace`）。
-
-常量分支：
-
-- `(= (sizeof S) 4)` 在 optimize 后变成 boolean literal；
-- flow 后是 jump，不是 branch；
-- CFG 后死分支不可达；
-- 运行时 test 仍保留 branch；
-- 非纯表达式即使操作数常量也不折叠。
-
----
-
-## 8. 待拍板
-
-1. rt 是否真的需要独立 `char` 类型，还是 v1 只允许 `#%utf8` 作为整数操作数？
-   - 推荐：独立 `char`，避免隐式转换。
-2. string 与 bytevector 是否拆成 `#%string` / `#%bytes`？
-   - 推荐：拆。
-3. string literal 的内存表示：
-   - immutable `utf-string` / `utf-string-zero`？
-   - rodata 常量还是每次构造？
-4. vector literal 的 v1 范围：
-   - 只允许全常量？
-   - 是否先只做 `(vector ...)` 宏等价物，后做 allocation？
-5. ~~`#%quote` 是否在 v1 明确报错？~~ 已修正：quote 不是 rt 语法，reader 不产生
-   `#%quote` 形式，遇到 `'()` 等写法直接作为语法错误拒绝。
+- `#%vector` 表达式元素的 lower；
+- 常量 `if` 折叠及不可达分支裁剪；
+- string/bytes 常量 global 到 data/rodata 的发射。

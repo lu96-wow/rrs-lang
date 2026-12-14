@@ -1,9 +1,12 @@
 # rt 后端：barrier 活跃性、权重与 spill-plan
 
 > 状态：已实现。代码在 `compiler-rebuild/core/`：
-> `liveness.rkt`（barrier-sites）、`weights.rkt`、`spill.rkt`（槽复用）、
-> `spill-plan.rkt`、`materialize.rkt`（planned 物化）、`pipeline.rkt`。
-> 测试在 `compiler-rebuild/tests/core/spill-plan-test.rkt`。
+> `dce.rkt`、`liveness.rkt`（barrier-sites/dead-pure）、`weights.rkt`、
+> `spill.rkt`（槽复用/参数 home/remat）、`spill-plan.rkt`、`materialize.rkt`
+> （planned 物化）、`tailcall`/`emit.rkt`（栈检查/overflow/underflow）、
+> `pipeline.rkt`。
+> 测试在 `compiler-rebuild/tests/core/spill-plan-test.rkt`、
+> `dce-test.rkt`、`tailcall-test.rkt` 与 `image-qemu-test.rkt`。
 >
 > 参考 `refs/chez/s/cpnanopass.ss` 的 `np-allocate-registers` /
 > `np-weight-references!` / `record-call-live!` 的计算思路；数据仍全部使用
@@ -44,17 +47,20 @@
   (live-in  (bits ...))
   (live-out (bits ...))
   (call-live (v ...))                         ; call barrier 并集，供 forced-spill 分配器使用
-  (barrier-sites ((pos kind (v ...)) ...)))   ; kind = call | asm
+  (barrier-sites ((pos kind (v ...)) ...))    ; kind = call | tailcall | asm
+  (dead-pure (pos ...)))                      ; 唯一 vreg 结果不 live 的纯指令
 ```
 
 ```text
 barrier-live(pos, kind) = live-after(pos) − defs(pos)
 ```
 
-- `call` 站点进入 `call-live` → 现有 allocator 的 forced spill；
-- `asm` 站点暂不 forced spill（asm vreg 由局部 clique 约束），但 `spill-plan`
-  的寄存器段不得跨过它；
-- `verify-live-info` 用反向 fold 复核 barrier-sites。
+- `call` 与 `tailcall` 站点进入 `call-live` → allocator 的 forced spill；
+- `asm` 站点暂时不进入 `call-live`（asm vreg 由局部 clique 约束），但
+  `spill-plan` 的寄存器段不得跨过它；
+- `dead-pure` 记录 `const/mov/binop/cmp/norm/lea` 中唯一结果不活跃的位置，
+  供 DCE 删除；
+- `verify-live-info` 用反向 fold 复核 barrier-sites / call-live / dead-pure。
 
 ### 2.2 `weights`
 
@@ -104,8 +110,9 @@ Chez 的 `live-info-useless` 思路：
 - `remove-dead-pure` 按位置删除这些指令，保留 terminator；
 - `eliminate-dead-pure` 迭代到不动点，清掉 `v0 -> v1 -> v2` 这类纯死链；
 - `load/store/call/copy/asm/global-*` 与所有控制指令永不删除；
-- pipeline 在最终 liveness/weights/interference 之前调用
-  `eliminate-dead-pure`；直接调用 `liveness`/`materialize-fun` 的旧路径不变。
+- pipeline 在最终 liveness/weights/interference 之前调用 `eliminate-dead-pure`；
+  单独调用 `liveness` 会得到 `dead-pure`，`materialize-fun` 要求显式
+  `spill-plan`（`materialize-fallback-fun` 仅供测试/诊断）。
 
 ### 2.5 `spill-map` 槽复用
 
@@ -121,14 +128,16 @@ Chez 的 `live-info-useless` 思路：
 
 ```text
 core IR
-  -> liveness           ; block live-in/out + barrier-sites + call-live
-  -> weights            ; ref/save/moves
-  -> interference       ; defs × (live-after ∪ defs), call-live forced
-  -> allocate           ; simplify/select
-  -> spill-slots        ; home slots (size-class reuse + move preference + remat)
-  -> build-spill-plan   ; barrier-local register segments
-  -> materialize-fun    ; optional plan: segments + fallback per-use scratch
-  -> frame-layout -> emit
+  -> eliminate-dead-pure ; dead-pure 指令迭代删除（先于最终分析）
+  -> build-cfg
+  -> liveness            ; block live-in/out + barrier-sites + call-live + dead-pure
+  -> weights             ; ref / save / weighted moves
+  -> interference        ; defs × (live-after ∪ defs), call-live forced
+  -> allocate            ; simplify/select + weighted move hint
+  -> spill-slots         ; home slots (size-class reuse + move preference + remat)
+  -> build-spill-plan    ; barrier-local / linear-block register segments
+  -> materialize-fun     ; planned segments + fallback per-use scratch
+  -> frame-module -> emit-module
 ```
 
 `run-backend` 的 `backend-result` 新增 `weights`、`spill-plan` 两个字段；
@@ -172,8 +181,8 @@ core IR
 
 - `emit-call` 在写帧前检查 `sfp + self-size + callee-size <= slim`；
   失败跳 per-call slow path；
-- slow path 从 `ap/lim` 分配 4096 字节新段（boot 中 arena 为初始段、heap 为
-  溢出段），写 64B 段头：
+- slow path 从 `ap/lim` 分配 `max(4096, align(64+callee-size, 16))` 字节新段
+  （boot 中 arena 为初始段、heap 为溢出段），写 64B 段头：
   `link/limit/flags/ur.ret-addr/ur.parent-sfp`，第一帧
   `SFP[0]=underflow_entry, SFP[2]=0`，复制参数后切换 `seg/slim/sfp`；
 - `boot.rkt` 初始化初始段头（limit=4096, flags.bottom=1）并把 `slim` 指向
@@ -182,11 +191,12 @@ core IR
   underflow 从段头恢复父段 `seg/slim/sfp` 并跳到 `ur.ret-addr`；
 - core IR 新增 terminator `(tailcall src code rand...)`；
 - lower 在 return/tail 位置把直接/`lambda-ptr` 标量调用降成 `tailcall`；
-- `emit-tailcall` 快路径原地重建：保留 `SFP[0]/SFP[2]`，覆盖 `SFP[1]`，
-  参数复制到当前 `sfp` 的目标参数槽，检查 `sfp + callee-size <= slim`；
-  跨段慢路径分配新段，`ur` 取当前帧 `SFP[0]/SFP[2]`；
-- 若源参数槽与目标参数槽发生非平凡重叠（例如交换槽），fallback 为普通
-  `call` + `return`，语义仍是尾调用但使用新帧；
+- `emit-tailcall` 快路径原地重建：保留 `SFP[0]/SFP[2]`，覆盖 `SFP[1]` 为
+  layout 占位（当前写 0），参数复制到当前 `sfp` 的目标参数槽，检查
+  `sfp + callee-size <= slim`；跨段慢路径分配新段，`ur` 取当前帧
+  `SFP[0]/SFP[2]`；
+- 若源参数槽与目标参数槽发生非平凡重叠（例如交换槽；同位置同宽允许），
+  fallback 为普通 `call` + `return`，语义仍是尾调用但使用新帧；
 - `image-qemu-test` 增加 200 层递归测试，实际跨越一次 4096B 段 overflow 并
   经 underflow 返回，QEMU 输出 `OK`。
 

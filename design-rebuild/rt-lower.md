@@ -1,18 +1,19 @@
-# rt lower：typed AST + storage-plan -> core IR
+# rt lower：typed AST + storage-plan → core IR
 
-> 状态：v1 已实现，代码在 `compiler-rebuild/lang/rt/`，测试在
-> `compiler-rebuild/tests/rt/lower-test.rkt`。
-> declare/parse/check/storage 仍是下一步；lower 目前先用手写 typed AST +
-> storage-plan 验证。
-> inline asm 的 lower 契约见 `rt-asm.md`：asm 是分析边界，in/out 直接复用变量 vreg，
-> 不在边界复制；`lower.rkt` 已实现 asm，但 typed AST asm 仍由手写数据测试。
+> 状态：v1 已实现并测试；代码在 `compiler-rebuild/lang/rt/lower.rkt`，测试在
+> `compiler-rebuild/tests/rt/lower-test.rkt`、`tests/rt/frontend-test.rkt`
+> 与 `tests/core/image-qemu-test.rkt`。
+> `declare/parse/check/storage` 已在 `lang/rt/` 实现，`frontend.rkt` 把它们与 lower
+> 串成单模块分析；当前尚未接入 driver/后端主流程。
+> inline asm 的详细契约见 `rt-asm.md`；完整 AST / storage / declarations 字段
+> 见 `rt-frontend.md`。
 
 ---
 
 ## 1. 边界
 
 ```text
-typed AST + storage-plan + declarations
+typed AST + storage-plan + rt-declarations
   -> lower
   -> core IR
 ```
@@ -21,87 +22,82 @@ lower 不做：
 
 - reader / 宏展开 / scope；
 - 类型检查 / 类型推断；
-- storage 分类；
+- storage 分类（只消费 storage-plan）；
 - liveness / RA / spill / ABI / 编码。
 
 前提：
 
 - 名字已经解析成 key；
-- 类型已经收口；
-- vreg/slot 已经由 storage-plan 决定；
-- 每个 vreg 至少有一个 def；
+- 类型已经收口；前端类型在 lower 投影到 backend 最小类型视图
+  （`char`→b32，`string`/`bytes`→`(ptr b8)`，`vector`→array）；
+- vreg/slot 已由 storage-plan 决定；
 - 标量参数在 entry 有显式 load。
 
 ---
 
-## 2. 数据
+## 2. 输入数据
 
-### typed fun
-
-```scheme
-(typed-fun label name formals ret body src)
-(typed-formal key type name)
-```
+字段形状以 `rt-frontend.md` 为准；lower 用到的关键点：
 
 ### typed AST
 
 ```scheme
-(ast literal src type datum)
-(ast var src type key)
-(ast set src type place value)
-(ast if src type test then else)
-(ast when src type test body)
-(ast while src type test body)
-(ast return src type value)
-(ast begin src type exprs)
-(ast let src type bindings body)
-(ast call src type callee rands)
-(ast lambda-ptr src type target)
-(ast call-ptr src type target rands)
-(ast prim src type name rands)
-(ast void src type)
-
-(binding key type init src)
+(ast tag src type field ...)
 ```
+
+lower 处理的 tag：
+
+```text
+literal var define-var set if when while return begin let
+call lambda-ptr call-ptr prim void addr-of read
+asm
+```
+
+聚合相关标签 `make` / `zero` / `array-of` / `vector-literal` 已能由
+parse/check/storage 产生，但 lower 当前返回 diagnostic（见 §5）。
 
 ### place
 
 ```scheme
-(place var src type key)
+(place var   src type key)
 (place field src type base field-key)
 (place index src type base index)
-(place deref src type ptr)
+(place deref src type ptr explicit-type-or-#f)
 ```
 
 ### storage-plan
 
 ```scheme
 (storage-plan
-  (vregs ((plan-vreg id key type kind name) ...))
+  (vregs  ((plan-vreg id key type kind name) ...))
   (slots  ((plan-slot id key kind type name) ...))
   (params ((plan-param index key slot-id) ...))
   (sret   (slot-id ...)))
 ```
 
-分类规则：
+分类由 storage pass 完成：
 
 ```text
-aggregate type       -> slot(aggregate)
-被 get-addr 取地址   -> slot(local | param)
-sret                 -> slot(sret)
-scalar param         -> param slot + vreg（entry load）
-其他 scalar          -> vreg
-module global        -> global label
+aggregate / vector type     -> slot(aggregate)
+address-taken scalar        -> slot(local | param)
+val                         -> slot(local | param)（不进 vreg）
+scalar param                -> param slot + vreg（entry load）
+其他 raw scalar             -> vreg
+sret                        -> slot(sret)（当前 lower 尚未消费聚合 sret）
+module global               -> global label
 ```
 
 ### declarations
 
+lower 需要函数签名/标签与 struct 字段 offset：
+
 ```scheme
 (rt-declarations
   (path m)
-  (funs   ((fun-decl key label ret param-types) ...))
+  (funs    ((fun-decl key label ret param-types) ...))
   (globals ((global-decl key label type init) ...))
-  (structs ((struct-decl key size align fields) ...)))
+  (structs ((struct-decl key size align fields) ...))
+  ...)
 ```
 
 `struct-decl.fields` 是 `((field-key offset type) ...)`。
@@ -110,24 +106,23 @@ module global        -> global label
 
 ## 3. lower 状态
 
-内部状态是显式的：
+内部状态是显式 accumulator：
 
 ```scheme
 (lower-state
-  (next-vreg next-slot next-block next-ret)
-  (vregs slots)
-  (done current-label current-instrs)
-  (diagnostics))
+  (next-vreg next-slot next-block next-ret next-const)
+  (vregs-rev slots-rev done-rev consts-rev diags-rev)
+  (current-label current-instrs-rev))
 ```
 
-- `next-*` 单调递增；
-- plan 的 vreg/slot 先进入状态，lower 只追加 temp；
-- block label 用 `(block N)`，call ret label 用 `(ret N)`；
-- `done` 是已完成 block 的逆序；
-- 所有指令带 `src`；
+- `next-*` 单调递增；plan 的 vreg/slot 先装入状态，lower 只追加临时 vreg/槽；
+- block label 用 `(block N)`，call ret label 用 `(ret N)`，const label 用
+  `(const <fun-label> N)`；
+- `done-rev` 是已完成 block 的逆序；输出前反转；
+- 所有指令继承 AST 的 src；插入的加载/转换指令用当前表达式 src；
 - 输出前 prune 不可达 block。
 
-环境：
+环境是纯 alist：
 
 ```scheme
 ((key . (loc-vreg id)) ...)
@@ -139,34 +134,30 @@ module global        -> global label
 
 ## 4. 算法
 
-### lower-fun
+### lower-fun*
 
 ```text
 initial state = plan vregs/slots + entry block
-env = globals
-
+env = module globals
 for each formal:
   plan param slot
-  scalar + plan vreg -> entry load vreg, env=loc-vreg
-  else                -> env=loc-slot
-
-hidden sret -> env special slot
-
+  scalar + plan vreg -> entry load vreg, env = loc-vreg
+  else               -> env = loc-slot
+hidden sret (设计) -> 追加 sret 参数位置（聚合 sret 尚未实现）
 lower-tail body
-finish current block
-prune unreachable
-emit core fun
+finish current block（若无 terminator 补 ret）
+reverse blocks and prune unreachable
 ```
 
 ### tail
 
 ```text
-return   -> lower value, emit ret
-begin    -> 非末项 stmt，末项 tail
-if       -> 两支各自 tail；不需要 join
-let      -> 顺序绑定后 body tail
-when/while -> 先 lower-stmt，再隐式 ret
-其他     -> lower-expr；ret 非 void 时 emit ret value
+return        -> lower value, emit ret
+begin         -> block 内前面的表达式 lower-stmt，末尾 tail
+if            -> 两支各自 tail（不需要 join）
+when/while    -> lower-stmt 后隐式 ret
+tail call     -> 标量直接/`lambda-ptr` 调用降成 tailcall
+其他          -> lower-expr；按返回类型决定 ret value 或 void ret
 ```
 
 ### if 值上下文
@@ -179,28 +170,45 @@ join:
 ```
 
 - `dst` 是非 SSA vreg，在 then/else 各 def 一次；
-- 分支 `return` 时不跳 join；
-- 两个分支都终止时 join 不可达，由 prune 删除。
+- 分支已经 return/结束时不跳 join；
+- 两支都终止时 join 不可达，由 prune 删除。
 
-### while
+### while / when
 
 ```text
-jump head
-head: test; brz test exit body
-body: ...; jump head
-exit:
+while:
+  jump head
+  head: test; brz test exit body
+  body: ...; jump head
+  exit:
+
+when:
+  brz test join body
+  body: ...; jump join
+  join:
 ```
 
-### call
+### 顺序 let / block define-var
+
+- `let`：逐绑定 `lower init → 写绑定位置 → 扩展 env`，下一个绑定才可见；
+- `begin`/`when`/`while`/`let`/函数体是 block：先扫描 block 顶部
+  `define-var`，按 storage-plan 预绑定名字到 env，再按源码顺序 lower；
+  `define-var` 本身只写 initializer，不改变 env。
+
+### call / tailcall
 
 ```text
 rands 从左到右 lower
-dst = 标量返回时新 vreg
+直接调用：由 declarations 查 callee label
+call-ptr：target 由静态类型确定，同样是 code label
+标量返回：新 vreg dst
 ret-label = (ret N)
-emit (call dst (c callee) rands ret-label)
+emit (call src dst (c callee) rands ret-label)
 ```
 
-v1 聚合 call/return 报 diagnostic。
+- 标量 tail 位置：`(tailcall src (c callee) rands...)`；
+- void/never 调用不建 dst；
+- 聚合 call/return 当前报 diagnostic，尚未生成 hidden sret 与复制序列。
 
 ### place
 
@@ -208,40 +216,72 @@ v1 聚合 call/return 报 diagnostic。
 var:
   slot   -> lea dst slot 0
   global -> const dst (g label)
-
 field:
   base-address + field offset -> lea
-
 index:
   base + index * stride -> binop + lea
-
 deref:
-  pointer value
+  指针值本身
 ```
 
-`set!` 先 lower RHS，再 lower place address；标量 var vreg 直接 `mov`，
-slot/global/place 用 `store`。
+- `addr-of` 直接 lower place 地址；
+- `read` 归一成 place 地址 + 标量 load（聚合 read 尚未实现）；
+- `set!` 先 lower RHS，再 lower place 地址；标量 var vreg 直接 `mov`，
+  slot/global/place 用 `store`；聚合赋值尚未实现。
+
+### literal
+
+- integer / boolean / char：立即数（`char` 投影为 b32）；
+- string / bytes：每个 literal 生成确定性 const global，init 记录
+  `(bytes (b ...))`，代码里 `const dst (g label)`；
+- `layout-ref`：目前 lower 成 0 占位（layout 描述符接入时替换）；
+- 后端目前尚未把 bytes global init 发射到 data/rodata。
+
+### prim
+
+已 lower：
+
+- 编译期查询：`sizeof` / `alignof` / `offsetof` / `array-bytes`（纯常量）；
+- `load` / `store`（动态 offset 先算地址）；
+- `truncate` / `zext` / `sext` / `bitcast`（必要时插 `norm`）；
+- `object-as-layout` / `layout-as-object`；
+- 整数算术/比较/布尔：
+  `+ - * / rem band bor bxor bnot shl shr sar`、`= != < <= > >=`、
+  `land lor lnot`；
+- 指针/地址：`ptr-add ptr-sub ptr-diff ptr-null ptr-null?`。
+
+### inline asm
+
+- `in/out/inout`：从 env 找 rt 变量位置，必须是 vreg-backed scalar；
+  复用该 vreg 作为 asm bind，不做边界复制；
+- `temp`：新建 `kind = asm` 的临时 vreg；
+- `fixed`：`fixed-reg` 解析成 `(vreg-id preg)`；
+- 调用 `asm-check` 得到 reads/writes 并校验方向/effects/fixed/raw instr；
+- 生成 core `asm` 指令，返回第一个 out/inout 的 vreg（否则 `core-i 0`）。
 
 ---
 
-## 5. v1 范围
+## 5. 当前范围
 
 已实现：
 
-- scalar params / locals / globals；
-- literal / var / set!；
-- let / begin / if / when / while / return；
-- direct call / lambda-ptr / call-ptr；
-- `+ - * / rem band bor bxor shl shr sar`，比较，`land lor lnot`；
-- scalar field/index/deref place 地址。
+- 标量参数/局部/全局；
+- `literal` / `var` / `set!` / `define-var`；
+- `let` / `begin` / `if` / `when` / `while` / `return`；
+- direct call / `lambda-ptr` / `call-ptr` / 标量 tailcall；
+- `+ - * / rem band bor bxor shl shr sar`、比较、`land lor lnot`、
+  `ptr-*`、编译期查询、load/store、类型转换；
+- scalar `field-ref`/`index-ref`/`deref` place 读写；
+- char/string/bytes literal 与 const global 描述；
+- inline asm（复用 vreg/temp/fixed/effects/analysis）；
+- unreachable block prune。
 
-暂不做：
+尚未实现（lower 返回 diagnostic）：
 
-- aggregate make/zero/array-of；
-- aggregate 赋值/传参/返回/sret；
-- asm 表达式；
-- multi-module；
-- pinned/layout-bind。
+- `make` / `make-zero` / `array-of` / `vector-literal`；
+- 聚合赋值、聚合 read、聚合传参/返回、hidden sret；
+- 聚合尾返回转发 sret；
+- `layout-ref` 真正地址（当前 0 占位）。
 
 ---
 
@@ -249,26 +289,18 @@ slot/global/place 用 `store`。
 
 ```text
 compiler-rebuild/tests/rt/lower-test.rkt
-compiler-rebuild/tests/core/image-qemu-test.rkt   ; lower -> image -> QEMU
+compiler-rebuild/tests/rt/frontend-test.rkt
+compiler-rebuild/tests/core/image-qemu-test.rkt   ; typed AST -> lower -> image -> QEMU
 ```
 
-`lower-test.rkt` 覆盖：
+`lower-test.rkt` 覆盖：常量 main、标量参数 entry load、binop + norm、
+direct call、if 值上下文/尾 if/隐式 return、let/set!/while/when、
+global get/set、lambda-ptr/call-ptr、scalar field/index/deref store、
+unreachable prune、tailcall。
 
-- 常量 main；
-- 标量参数 entry load；
-- binop + norm；
-- direct call -> 现有后端；
-- if 值上下文 / tail if / 隐式 return；
-- let / set! / while / when；
-- global get/set；
-- lambda-ptr / call-ptr；
-- scalar field/index/deref store；
-- unreachable prune。
+`frontend-test.rkt` 覆盖 reader/expand/declare/parse/check/storage/lower 整条
+单模块链路，包括 sequential let、block define-var、char/string/bytes、
+struct scalar place、asm、`cond`、错误诊断。
 
-`image-qemu-test.rkt` 额外覆盖：
-
-```text
-typed AST -> lower -> core IR -> frame/emit -> image -> QEMU OK
-```
-
-其中 main 直接调用 lowered callee，验证 lower 的 call/frame/return 路径。
+`image-qemu-test.rkt` 额外覆盖：typed AST → lower → core IR → frame/emit →
+image → QEMU `OK`，以及 call/frame/return。
