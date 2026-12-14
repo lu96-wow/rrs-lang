@@ -261,30 +261,38 @@
 ;; ---------------------------------------------------------------------------
 ;; addresses in registers
 
-(define (addr->reg layout x scratch)
+(define (addr->scratch* layout x scratch)
+  ;; Compute the address into an emitter scratch register and copy it there
+  ;; even when the source operand is already a register, so loops never mutate
+  ;; a live coloured register.
   (cond
-    [(core-operand-preg? x) (core-operand-preg-name x)]
+    [(core-operand-preg? x)
+     (define r (core-operand-preg-name x))
+     (values (list (asm-insn 'addi scratch r 0)) scratch)]
     [(core-operand-slot? x)
      (define so (slot-off! layout (core-operand-slot-id x)))
-     (address+ scratch abi-sfp so)
-     scratch]
+     (values (address+ scratch abi-sfp so) scratch)]
     [else (errorf 'emit "expected address operand, got ~a" x)]))
 
 (define (emit-copy-bytes layout dst src n)
-  (define d (addr->reg layout dst 'x31))
-  (define s (addr->reg layout src 'x29))
-  (append*
-   (for/list ([_ (in-range n)])
-     (list (asm-insn 'lbu 'x30 s 0)
-           (asm-insn 'sb 'x30 d 0)
-           (asm-insn 'addi s s 1)
-           (asm-insn 'addi d d 1)))))
+  (define-values (dst-pre d) (addr->scratch* layout dst 'x31))
+  (define-values (src-pre s) (addr->scratch* layout src 'x29))
+  (append
+   dst-pre src-pre
+   (append*
+    (for/list ([_ (in-range n)])
+      (list (asm-insn 'lbu 'x30 s 0)
+            (asm-insn 'sb 'x30 d 0)
+            (asm-insn 'addi s s 1)
+            (asm-insn 'addi d d 1))))))
 
 (define (emit-zero-bytes layout dst n)
-  (define d (addr->reg layout dst 'x31))
-  (append* (for/list ([_ (in-range n)])
-             (list (asm-insn 'sb 'x0 d 0)
-                   (asm-insn 'addi d d 1)))))
+  (define-values (pre d) (addr->scratch* layout dst 'x31))
+  (append
+   pre
+   (append* (for/list ([_ (in-range n)])
+              (list (asm-insn 'sb 'x0 d 0)
+                    (asm-insn 'addi d d 1))))))
 
 ;; ---------------------------------------------------------------------------
 ;; const / mov / globals
@@ -366,6 +374,24 @@
 (define (overflow-segment-size callee-size)
   (max 4096 (align-up (+ 64 callee-size) 16)))
 
+(define (emit-aggregate-arg-copy layout rand base off size who)
+  ;; `rand` is an address value pointing at the caller aggregate storage.
+  ;; Copy bytes into the callee param slot without mutating live arg registers.
+  (define-values (pre r0) (operand->reg layout 'addr rand 'x29))
+  (define pre*
+    (if (eq? r0 'x29)
+        pre
+        (append pre (list (asm-insn 'addi 'x29 r0 0)))))
+  (define dest-setup (address+ 'x31 base off))
+  (append
+   pre* dest-setup
+   (append*
+    (for/list ([_ (in-range size)])
+      (list (asm-insn 'lbu 'x5 'x29 0)
+            (asm-insn 'sb 'x5 'x31 0)
+            (asm-insn 'addi 'x29 'x29 1)
+            (asm-insn 'addi 'x31 'x31 1))))))
+
 (define (emit-arg-copies layout callee callee-layout rands base who)
   (define params (core-fun-params callee))
   (unless (= (length rands) (length params))
@@ -382,14 +408,18 @@
      (define off (or (frame-layout-param-offset callee-layout i)
                      (errorf who "callee ~a has no param offset ~a"
                              (core-fun-label callee) i)))
-     (define-values (pre r)
-       (operand->reg layout ptype rand 'x29))
-     (define m (store-mnemonic ptype))
-     (append pre
-             (if (fits12? off)
-                 (list (asm-insn m r base off))
-                 (append (address+ 'x31 base off)
-                         (list (asm-insn m r 'x31 0))))))))
+     (cond
+       [(type-aggregate? ptype)
+        (emit-aggregate-arg-copy layout rand base off (type-size ptype) who)]
+       [else
+        (define-values (pre r)
+          (operand->reg layout ptype rand 'x29))
+        (define m (store-mnemonic ptype))
+        (append pre
+                (if (fits12? off)
+                    (list (asm-insn m r base off))
+                    (append (address+ 'x31 base off)
+                            (list (asm-insn m r 'x31 0)))))]))))
 
 ;; Allocate a fresh segment from the runtime stack-segment arena (seg-ap/lim),
 ;; write the 64-byte segment header and the first frame header
@@ -543,8 +573,13 @@
   (define tid (current-tail-id))
   (current-tail-id (add1 tid))
   (define slow-label (list (core-fun-label fun) 'tail-overflow tid))
+  (define aggregate-param?
+    (for/or ([p (in-list (core-fun-params callee))])
+      (define sl (core-fun-slot-by-id callee (core-param-slot p)))
+      (and sl (type-aggregate? (core-slot-type sl)))))
   (cond
-    [(tailcall-overlap-safe? fun layout callee callee-layout rands)
+    [(and (not aggregate-param?)
+          (tailcall-overlap-safe? fun layout callee callee-layout rands))
      (define callee-size (frame-layout-size callee-layout))
      (define stack-check
        (list (asm-insn 'li 'x31 callee-size)
@@ -591,7 +626,9 @@
   (cond
     [(not value) (return-seq)]
     [(and t (or (type-struct? t) (type-array? t)))
-     (errorf 'emit "aggregate return is not implemented yet")]
+     (if value
+         (errorf 'emit "aggregate return must copy to sret before ret")
+         (return-seq))]
     [else
      (define pre
        (cond

@@ -220,4 +220,110 @@
 (check-equal? (verify-core asm-core-module) '())
 (check-regexp-match #rx"AOK" (run-qemu (module-image asm-core-module)))
 
+
+;; ---------------------------------------------------------------------------
+;; aggregate struct: by-value arg copy, hidden sret return, field read
+
+(define aggr-b32 b32)
+(define aggr-point '(struct Point))
+(define aggr-ptr-point (list 'ptr aggr-point))
+(define aggr-decls
+  (make-rt-declarations
+   'm
+   (list (make-fun-decl 'mk 'mk aggr-point '())
+         (make-fun-decl 'modify 'modify aggr-point (list aggr-point)))
+   '()
+   (list (make-struct-decl 'Point 8 4
+                           (list (list 'x 0 aggr-b32)
+                                 (list 'y 4 aggr-b32))))))
+(define aggr-mk-plan
+  (make-storage-plan
+   '()
+   (list (make-plan-slot 0 'sret 'sret aggr-ptr-point "sret"))
+   '() (list 0)))
+(define aggr-mk-tf
+  (make-typed-fun 'mk "mk" '() aggr-point
+                  (ast-return #f aggr-point
+                              (ast-make #f aggr-point aggr-point
+                                        (list (cons 'x (ast-literal #f aggr-b32 1))
+                                              (cons 'y (ast-literal #f aggr-b32 2)))))
+                  #f))
+(define aggr-mod-plan
+  (make-storage-plan
+   '()
+   (list (make-plan-slot 0 'p 'param aggr-point "p")
+         (make-plan-slot 1 'sret 'sret aggr-ptr-point "sret"))
+   (list (make-plan-param 0 'p 0))
+   (list 1)))
+(define aggr-mod-tf
+  (make-typed-fun 'modify "modify"
+                  (list (make-typed-formal 'p aggr-point "p"))
+                  aggr-point
+                  (ast-begin #f aggr-point
+                             (list
+                              (ast-set #f aggr-b32
+                                       (place-field #f aggr-b32
+                                                    (place-var #f aggr-point 'p) 'y)
+                                       (ast-literal #f aggr-b32 7))
+                              (ast-return #f aggr-point
+                                          (ast-var #f aggr-point 'p))))
+                  #f))
+(define aggr-main-plan
+  (make-storage-plan
+   (list (make-plan-vreg 0 'x aggr-b32 'local "x")
+         (make-plan-vreg 1 'y aggr-b32 'local "y")
+         (make-plan-vreg 2 'sum aggr-b32 'local "sum"))
+   (list (make-plan-slot 0 'p 'local aggr-point "p")
+         (make-plan-slot 1 'q 'local aggr-point "q"))
+   '() '()))
+(define aggr-main-bindings
+  (list
+   (make-let-binding 'p aggr-point (ast-call #f aggr-point 'mk '()))
+   (make-let-binding 'q aggr-point
+                     (ast-call #f aggr-point 'modify
+                               (list (ast-var #f aggr-point 'p))))
+   (make-let-binding 'x aggr-b32
+                     (ast-read #f aggr-b32
+                               (place-field #f aggr-b32
+                                            (place-var #f aggr-point 'p) 'y)))
+   (make-let-binding 'y aggr-b32
+                     (ast-read #f aggr-b32
+                               (place-field #f aggr-b32
+                                            (place-var #f aggr-point 'q) 'y)))
+   (make-let-binding 'sum aggr-b32
+                     (ast-prim #f aggr-b32 '+
+                               (list (ast-var #f aggr-b32 'x)
+                                     (ast-var #f aggr-b32 'y))))))
+(define aggr-asm-bind '((uart temp #f (ptr (bnum 8 #f)))
+                        (ch temp #f (bnum 8 #f))
+                        (sum in sum (bnum 32 #t))))
+(define aggr-asm
+  (ast-asm #f 'void
+           aggr-asm-bind
+           '()
+           '(:memory-write)
+           (list (list '(li uart #x10000000) #f)
+                 (list '(addi ch sum 65) #f)
+                 (list '(sb 0 uart ch) #f))))
+(define aggr-main-tf
+  (make-typed-fun 'main "main" '() 'void
+                  (ast-let #f 'void aggr-main-bindings
+                           (ast-begin #f 'void
+                                      (list aggr-asm
+                                            (ast-return #f 'void #f))))
+                  #f))
+(define-values (aggr-mk-core aggr-mk-diags)
+  (lower-fun aggr-mk-tf aggr-mk-plan aggr-decls))
+(define-values (aggr-mod-core aggr-mod-diags)
+  (lower-fun aggr-mod-tf aggr-mod-plan aggr-decls))
+(define-values (aggr-main-core aggr-main-diags)
+  (lower-fun aggr-main-tf aggr-main-plan aggr-decls))
+(check-equal? aggr-mk-diags '())
+(check-equal? aggr-mod-diags '())
+(check-equal? aggr-main-diags '())
+(define aggr-core-module
+  (make-core-module 'm '() (list aggr-main-core aggr-mk-core aggr-mod-core)))
+(check-equal? (verify-core aggr-core-module) '())
+(check-regexp-match #rx"JOK" (run-qemu (module-image aggr-core-module)))
+
 (printf "tests/core/image-qemu: ok\n")

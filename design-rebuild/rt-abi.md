@@ -3,8 +3,9 @@
 > 状态：RA1/RA2 已按“rt 无 GC”收敛：frame layout 只保留统一 raw 槽区，
 > `layout`/`code-desc`/value+ptr 扫描/prologue 初始化不属于 rt trunk。
 > backend 已接入调用/返回、栈检查、分段栈 overflow/underflow、tailcall、
-> inline asm。聚合参数/hidden sret 尚未 lower/emit；完整 scheme↔rt 边界包装
-> 尚未实现。实现位置：`compiler-rebuild/core/`。
+> inline asm。聚合参数/返回（hidden sret、按值字节复制）已 lower/emit；
+> 聚合 tailcall 暂保守 fallback 普通 call+return（仍转发 sret）；完整 scheme↔rt
+> 边界包装尚未实现。实现位置：`compiler-rebuild/core/`。
 >
 > 与 `rt-overall.md` 的关系：`rt-overall.md` 描述 rt 编译器整体流水线；
 > 本文定义 rt 后端的机器层 ABI。冲突时以本文为准，再回写 `rt-overall.md`。
@@ -269,8 +270,8 @@ boundary adapter 生成，不属于普通 rt 函数产物：
 - 被调把结果按字节复制到 `sret` 指向的位置；
 - 标量/`val` 返回值仍放在 `rv`，聚合返回不经过 `rv`；
 - 尾调用把当前函数的 sret 指针继续转发给目标函数；
-- **当前状态**：前端/后端尚未实现聚合参数复制与 hidden sret（lower/emit 对
-  聚合调用/返回返回 diagnostic）；本节是 ABI 契约。
+- **当前状态**：已实现聚合参数按字节复制、hidden sret 参数/返回复制和
+  aggregate tailcall 的 sret 转发（含聚合参数时保守 fallback 普通 call+return）。
 
 ### 5.3 返回
 
@@ -302,11 +303,12 @@ jmp target-entry                     ; sfp 不变
 ```
 
 - 参数槽偏移恒 ≥ 24，因此不会覆盖帧头；
-- 当前实现检查源/目标参数槽是否非平凡重叠（同位置同宽允许）；若有重叠，
-  fallback 为普通 `call` + `return`；
+- 当前实现检查源/目标参数槽是否非平凡重叠（同位置同宽允许）；若有重叠，或
+  目标含聚合参数（源聚合地址与目标槽重叠无法静态证明），fallback 为普通
+  `call` + `return`；
 - 栈检查失败时分配新段：复制当前 `SFP[0]`/`SFP[2]` 到新段 underflow 记录，
   建立新段第一帧后跳目标；
-- 返回聚合时把当前函数的 sret 指针转发给目标（聚合 sret 落地时启用）；
+- 返回聚合时把当前函数的 sret 指针作为隐藏参数转发给目标；
 - 尾调用栈空间 O(1)。
 
 ### 5.5 与 scheme 的边界
@@ -412,7 +414,7 @@ jmp target-entry                     ; sfp 不变
 |---|---|---|
 | RA1 | rt ABI 类型/槽分类与 frame layout | 已实现：`core/types.rkt`、`core/frame.rkt`（统一 raw 槽区，无 GC region） |
 | RA2 | 固定寄存器/返回序列/调用展开到 emit | 已实现：`core/registers.rkt`、`core/emit.rkt`；`SFP[1]` 写 0 作为 no-scan 标记 |
-| RA3 | 聚合参数复制 + hidden sret + tailcall 转发 | tailcall 已实现（原地重建 + overlap fallback）；聚合 sret 尚未实现 |
+| RA3 | 聚合参数复制 + hidden sret + tailcall 转发 | 已实现聚合参数按字节复制、hidden sret 返回；聚合 tailcall 转发 sret，聚合参数/重叠时 fallback call+return |
 | RA4 | 分段栈 overflow/underflow helper | 已实现 emit 展开与 boot 初始段/arena；200 层递归 QEMU 测试通过；arena 由 `seg-ap/seg-lim` 提供 |
 | RA5 | GC layout / prologue value-ptr 初始化 | 已按设计从 rt trunk 移除；rt 帧统一 raw + no-scan 标记 |
 | RA6 | rt 运行时库/栈段 arena 服务 | 最小 boot/arena smoke 已实现；完整运行时库待实现 |
@@ -420,7 +422,8 @@ jmp target-entry                     ; sfp 不变
 
 当前代码与本文的落地差异（待后续阶段补齐）：
 
-- 聚合参数/返回/hidden sret 尚未 lower/emit；
+- 聚合全局初始化/聚合常量 data 发射尚未实现；
+- 聚合 tailcall 原地快路径在目标含聚合参数时保守 fallback；
 - FPR/floating/vector 寄存器类不在当前 ABI/实现范围内；
 - scheme↔rt boundary adapter/root table 尚未实现；
 - 完整运行时栈段分配服务（替代 boot smoke 的固定 arena）尚未实现。

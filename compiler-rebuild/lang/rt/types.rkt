@@ -120,13 +120,20 @@
 ;;   char          -> b32 (unsigned codepoint)
 ;;   string/bytes  -> (ptr b8) (raw 8-byte handle/address)
 ;;   vector        -> array layout (elements in declaration order)
-(define (type->lower-type t)
+(define (type->lower-type t [structs '()])
   (cond
     [(type-char? t) (make-bnum 32 #f)]
     [(or (type-string? t) (type-bytes? t)) (make-ptr (make-bnum 8 #f))]
-    [(type-vector? t) (make-array (type->lower-type (cadr t)) (caddr t))]
-    [(type-array? t) (make-array (type->lower-type (cadr t)) (caddr t))]
-    [(type-ptr? t) (make-ptr (type->lower-type (cadr t)))]
+    [(type-vector? t)
+     (make-array (type->lower-type (cadr t) structs) (caddr t))]
+    [(type-array? t)
+     (make-array (type->lower-type (cadr t) structs) (caddr t))]
+    [(type-ptr? t) (make-ptr (type->lower-type (cadr t) structs))]
+    [(type-struct? t)
+     (define sd (struct-decl-for (cadr t) structs))
+     (if sd
+         (list 'struct (cadr t) (list-ref sd 2) (list-ref sd 3))
+         t)]
     [else t]))
 
 ;; ---------------------------------------------------------------------------

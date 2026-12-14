@@ -208,7 +208,8 @@ emit (call src dst (c callee) rands ret-label)
 
 - 标量 tail 位置：`(tailcall src (c callee) rands...)`；
 - void/never 调用不建 dst；
-- 聚合 call/return 当前报 diagnostic，尚未生成 hidden sret 与复制序列。
+- 聚合 call/return 使用 hidden sret：caller 传结果槽地址，callee 复制到 sret 指针；
+  聚合参数按字节复制；聚合 tailcall 转发 sret。
 
 ### place
 
@@ -278,9 +279,9 @@ deref:
 
 尚未实现（lower 返回 diagnostic）：
 
-- `make` / `make-zero` / `array-of` / `vector-literal`；
-- 聚合赋值、聚合 read、聚合传参/返回、hidden sret；
-- 聚合尾返回转发 sret；
+- `make` / `make-zero` / `array-of` / `vector-literal`（已实现，使用临时 aggregate slot）；
+- 聚合赋值、聚合 read、聚合传参/返回、hidden sret（已实现）；
+- 聚合尾返回转发 sret（已实现；聚合参数尾部调用保守 fallback）；
 - `layout-ref` 真正地址（当前 0 占位；需要时由可选 boundary adapter 提供）。
 
 ---

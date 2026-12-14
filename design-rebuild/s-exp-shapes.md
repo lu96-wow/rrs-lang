@@ -130,7 +130,10 @@ pass 本身仍拆开接收三部分，输出 `core-module`。
 
 - `param` 只保存 slot-id；槽类型/名字从 `fun.slots` 查；
 - `core-vreg` / `core-slot` 保存自己的身份/类型/名字；
-- final IR 与 core IR 同形，但 `vregs` 为空；materialize 不引入新形状。
+- final IR 与 core IR 同形，但 `vregs` 为空；materialize 不引入新形状；
+- 前端 `(struct label)` 在 core 投影为 `(struct label size align)`，使 frame/emit
+  在不知 declarations 时也能算 size/align；聚合表达式结果是指向存储的 `(ptr τ)` vreg，
+  聚合复制/清零用 `copy-bytes` / `zero-bytes`。
 
 ---
 

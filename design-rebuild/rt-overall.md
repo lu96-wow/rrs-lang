@@ -369,7 +369,7 @@ typed AST + storage-plan + rt-declarations -> core IR
   next-const`、vregs/slots、done/current block、diagnostics；
 - 控制流直接构造 block + terminator：`if`/`while`/`when`/`return` 不递归改写同一棵
   语法树；`return` 后继续在无前驱新块接收后续语句，最后 prune 不可达块；
-- tail 位置把直接/`lambda-ptr` 标量调用降成 `tailcall`；聚合尾调用暂不下降；
+- tail 位置把直接/`lambda-ptr` 调用降成 `tailcall`；聚合返回转发当前 sret 指针；
 - block 顶部 `define-var` 先按 plan 预绑定整个 block，再按源码顺序执行
   initializer；顺序 `let` 逐项 lower init → 写位置 → 扩 env；
 - literal：整数/boolean/char 为立即数；string/bytes 生成确定性 const global；
@@ -569,7 +569,7 @@ compiler-rebuild/core/
 | 后端 B1–B9 | 已完成：core IR/verify/cfg/liveness/interference/allocate/spill/materialize/frame/emit/image/boot |
 | 表达式级 asm A1–A6 | 已完成并接入前端 lower |
 | spill-plan / 权重 / DCE / tailcall / 栈 overflow-underflow | 已完成 |
-| R7 聚合数据切面（lower/sret） | 未完成：parse/check/storage 已支持，lower 仍报 diagnostic |
+| R7 聚合数据切面（lower/sret） | 已实现：聚合构造/read/赋值/if/let、按值参数复制、hidden sret 返回；聚合 tailcall 转发 sret（保守 fallback） |
 | 多模块 value/type 投影、runtime graph、layout-bind/bind-rt-entry | 未完成 |
 | code-map、长跳转松弛、hole/bss 正式段 | 未完成 |
 | 可选 scheme boundary adapter / root table | 未完成（不属于 rt trunk） |

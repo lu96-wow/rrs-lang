@@ -29,6 +29,9 @@
          make-ptr
          make-lambda-ptr
          make-struct
+         type-struct-label
+         type-struct-size
+         type-struct-align
          make-array
          bool-type
          void-type
@@ -54,7 +57,11 @@
 
 (define (make-ptr pointee) (list 'ptr pointee))
 (define (make-lambda-ptr target) (list 'lambda-ptr target))
-(define (make-struct label) (list 'struct label))
+(define (make-struct label [size #f] [align #f])
+  (if size (list 'struct label size align) (list 'struct label)))
+(define (type-struct-label t) (cadr t))
+(define (type-struct-size t) (and (>= (length t) 4) (caddr t)))
+(define (type-struct-align t) (and (>= (length t) 4) (cadddr t)))
 (define (make-array elem n) (list 'array elem n))
 
 (define (type? t)
@@ -113,7 +120,8 @@
     [(type-scalar? t) (min 8 (type-width t))]
     [(type-array? t) (type-align (cadr t))]
     [(type-struct? t)
-     (type-error t "struct alignment needs a layout table")]
+     (or (type-struct-align t)
+         (type-error t "struct alignment needs a concrete layout"))]
     [else (type-error t (format "no alignment for ~s" t))]))
 
 (define (type-size t)
@@ -125,5 +133,6 @@
      (define stride (align-up (type-size elem) (type-align elem)))
      (* stride n)]
     [(type-struct? t)
-     (type-error t "struct size needs a layout table")]
+     (or (type-struct-size t)
+         (type-error t "struct size needs a concrete layout"))]
     [else (type-error t (format "no size for ~s" t))]))
