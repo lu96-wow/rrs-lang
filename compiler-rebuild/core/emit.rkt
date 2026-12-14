@@ -344,7 +344,11 @@
 ;; ---------------------------------------------------------------------------
 ;; call
 
-(define overflow-segment-size 4096)
+(define (align-up n a)
+  (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
+
+(define (overflow-segment-size callee-size)
+  (max 4096 (align-up (+ 64 callee-size) 16)))
 
 (define (emit-arg-copies layout callee callee-layout rands base who)
   (define params (core-fun-params callee))
@@ -376,15 +380,15 @@
 ;; SFP[1]=layout placeholder, SFP[2]=0).  On entry, x30 is not yet defined;
 ;; on return x30 = new frame base and x23/x24 still describe the old segment.
 ;; `ur-insns` fills the underflow record at -24(x30) / -16(x30).
-(define (emit-overflow-prologue ur-insns)
+(define (emit-overflow-prologue ur-insns segment-size)
   (append
-   (list (asm-insn 'li 'x31 overflow-segment-size)
+   (list (asm-insn 'li 'x31 segment-size)
          (asm-insn 'add 'x29 'x26 'x31)
          (asm-insn 'bltu abi-lim 'x29 (asm-sym 'stack-fault))
          (asm-insn 'addi 'x30 'x26 64)
          (asm-insn 'addi 'x26 'x29 0)
          (asm-insn 'sd abi-seg 'x30 -64)      ; link = parent seg
-         (asm-insn 'li 'x31 overflow-segment-size)
+         (asm-insn 'li 'x31 segment-size)
          (asm-insn 'sd 'x31 'x30 -48)         ; limit
          (asm-insn 'sd abi-zero 'x30 -32))    ; flags
    ur-insns
@@ -393,9 +397,9 @@
          (asm-insn 'sd abi-zero 'x30 8)
          (asm-insn 'sd abi-zero 'x30 16))))
 
-(define (emit-overflow-finish callee-label)
+(define (emit-overflow-finish callee-label segment-size)
   (list (asm-insn 'addi abi-seg 'x30 -64)
-        (asm-insn 'li 'x31 (- overflow-segment-size 64))
+        (asm-insn 'li 'x31 (- segment-size 64))
         (asm-insn 'add abi-slim 'x30 'x31)
         (asm-insn 'addi abi-sfp 'x30 0)
         (asm-insn 'j (asm-sym callee-label))))
@@ -439,10 +443,11 @@
           (asm-insn 'sd 'x31 'x30 -24)
           (asm-insn 'sub 'x31 abi-sfp abi-seg)
           (asm-insn 'sd 'x31 'x30 -16)))
+  (define segment-size (overflow-segment-size callee-size))
   (define slow-seq
-    (append (emit-overflow-prologue slow-ur)
+    (append (emit-overflow-prologue slow-ur segment-size)
             arg-insns
-            (emit-overflow-finish code-label)))
+            (emit-overflow-finish code-label segment-size)))
 
   (define ret-insns
     (cond
@@ -538,10 +543,11 @@
              (asm-insn 'sd 'x31 'x30 -24)
              (asm-insn 'ld 'x31 abi-sfp 16)
              (asm-insn 'sd 'x31 'x30 -16)))
+     (define segment-size (overflow-segment-size callee-size))
      (define slow
-       (append (emit-overflow-prologue slow-ur)
+       (append (emit-overflow-prologue slow-ur segment-size)
                (emit-arg-copies layout callee callee-layout rands 'x30 code-label)
-               (emit-overflow-finish code-label)))
+               (emit-overflow-finish code-label segment-size)))
      (append stack-check fast (list (asm-label slow-label)) slow)]
     [else
      ;; Overlapping argument slots: use a normal call + return.

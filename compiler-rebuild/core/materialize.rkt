@@ -278,22 +278,6 @@
 ;; ---------------------------------------------------------------------------
 ;; planned materialization (spill-plan register segments)
 
-(define (liveness-vectors fun live)
-  (define cfg (live-info-cfg live))
-  (define npos
-    (for/fold ([m 0]) ([b (in-range (cfg-nblocks cfg))])
-      (max m (cfg-block-end cfg b))))
-  (define before-v (make-vector npos #f))
-  (define after-v (make-vector npos #f))
-  (for ([b (in-range (cfg-nblocks cfg))])
-    (fold-block-live
-     fun live b (void)
-     (lambda (pos instr before after acc)
-       (vector-set! before-v pos before)
-       (vector-set! after-v pos after)
-       acc)))
-  (values before-v after-v))
-
 (define (plan-start-end-maps plan)
   (define starts (make-hash))
   (define ends (make-hash))
@@ -304,6 +288,10 @@
       (define entry (list v first last preg load? store?))
       (hash-set! starts first (cons entry (hash-ref starts first '())))
       (hash-set! ends last (cons entry (hash-ref ends last '())))))
+  (for ([(k v) (in-hash starts)])
+    (hash-set! starts k (sort v < #:key car)))
+  (for ([(k v) (in-hash ends)])
+    (hash-set! ends k (sort v < #:key car)))
   (values starts ends))
 
 (define (rewrite-block-planned fun live b colors types spilled spill-slot remat n
@@ -316,10 +304,8 @@
         [pos (in-naturals first)])
     (define src (core-instr-src instr))
     (define term? (= pos (sub1 block-end)))
-    (define starts-here
-      (sort (hash-ref starts pos '()) < #:key car))
-    (define ends-here
-      (sort (hash-ref ends pos '()) < #:key car))
+    (define starts-here (hash-ref starts pos '()))
+    (define ends-here (hash-ref ends pos '()))
     ;; activate segments starting here, emitting initial loads before instr
     (define load-insns
       (append*
@@ -387,7 +373,7 @@
 (define (materialize-fun fun live allocation spill-map plan)
   (define-values (n colors types spilled spill-slot remat)
     (prepare-materialize fun allocation spill-map))
-  (define-values (before-v after-v) (liveness-vectors fun live))
+  (define-values (before-v after-v _npos) (live-before-after-vectors fun live))
   (define-values (starts ends) (plan-start-end-maps plan))
   (define cfg (live-info-cfg live))
   (define-values (blocks _cache)

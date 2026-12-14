@@ -10,19 +10,21 @@
 ;;
 ;; Non-uniform surface forms do not survive:
 ;;
-;;   "abc"   -> (#%bytes 97 98 99)
+;;   "abc"   -> (#%string 97 98 99)
 ;;   #\A     -> (#%utf8 A)
 ;;   #\wow   -> (#%utf8 wow)
 ;;   #(1 2)  -> (#%vector 1 2)
 ;;   #u8(1 2)-> (#%bytes 1 2)
 ;;   #x10    -> 16                 ; integer atom
-;;   'x      -> (#%quote x)
-;;   '()     -> nil
 ;;
 ;; `#%...` forms are explicit compiler-evaluation forms, not macros.  The
 ;; generic expander leaves them opaque; the core evaluator turns them into
 ;; atoms.  Character payloads keep the surface name; the language layer decides
 ;; what a name such as `wow` means.
+;;
+;; Quote / quasiquote / unquote are NOT rt forms and do not have `#%...`
+;; normalization heads.  The reader rejects them as rt syntax errors (`'x`,
+;; `'()`, `\`x`, `,x`).  There is no `#%quote` evaluation form.
 ;;
 ;; A module form is rewritten before it reaches the expander: the reader
 ;; injects `(require rt-syntax)` as an ordinary require form.
@@ -37,14 +39,12 @@
 
 ;; The language difference is data.  The front end never consults this table.
 (struct reader-spec
-  (lang quote-head quasiquote-head unquote-head unquote-splicing-head
-        char-head string-head bytes-head vector-head inject-requires)
+  (lang char-head string-head bytes-head vector-head inject-requires)
   #:transparent)
 
 (define rt-reader-spec
   (reader-spec 'rt
-               '#%quote '#%quasiquote '#%unquote '#%unquote-splicing
-               '#%utf8 '#%bytes '#%bytes '#%vector
+               '#%utf8 '#%string '#%bytes '#%vector
                '(rt-syntax)))
 
 (struct reader-error exn:fail (srcloc) #:transparent)
@@ -90,8 +90,6 @@
 (define (form-stx head args loc)
   (chain-stx (cons (atom-stx head loc) args) (nil-stx loc) loc))
 
-(define (self-evaluating-core? d)
-  (or (exact-integer? d) (boolean? d) (eq? d 'nil)))
 
 ;; ---------------------------------------------------------------------------
 ;; whitespace and comments
@@ -154,26 +152,13 @@
      (read-list-datum st start)]
     [(or (eqv? c #\)) (eqv? c #\]) (eqv? c #\}))
      (reader-fail st start "unexpected closing bracket")]
-    [(eqv? c #\') (r-next! st) (read-quote-sugar st start (reader-spec-quote-head rt-reader-spec))]
-    [(eqv? c #\`) (r-next! st) (read-quote-sugar st start (reader-spec-quasiquote-head rt-reader-spec))]
-    [(eqv? c #\,)
-     (r-next! st)
-     (if (eqv? (r-peek st) #\@)
-         (begin (r-next! st)
-                (read-quote-sugar st start (reader-spec-unquote-splicing-head rt-reader-spec)))
-         (read-quote-sugar st start (reader-spec-unquote-head rt-reader-spec)))]
+    [(memv c '(#\' #\` #\,))
+     (reader-fail st start
+                  "rt does not support quote/quasiquote syntax: ~a" c)]
     [(eqv? c #\") (read-string-datum st start)]
     [(eqv? c #\|) (read-escaped-symbol st start)]
     [(eqv? c #\#) (read-dispatch st start)]
     [else (read-token-datum st start)]))
-
-(define (read-quote-sugar st start head)
-  (define d (read-datum st))
-  (define loc (r-loc st start))
-  (if (and (eq? head (reader-spec-quote-head rt-reader-spec))
-           (self-evaluating-core? (stx-e d)))
-      d
-      (form-stx head (list d) loc)))
 
 (define (read-list-datum st start)
   (define open-ch (r-next! st))

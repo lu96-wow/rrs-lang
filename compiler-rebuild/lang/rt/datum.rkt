@@ -18,17 +18,20 @@
  ast? ast-tag ast-src ast-type ast-fields ast-ref
  ast-literal ast-var ast-set ast-if ast-when ast-while ast-return
  ast-begin ast-let ast-call ast-lambda-ptr ast-call-ptr ast-prim
- ast-void ast-asm
+ ast-void ast-asm ast-define-var ast-vector-literal ast-make ast-zero
+ ast-array-of ast-addr-of ast-read
  ast-asm-bind ast-asm-fixed ast-asm-effects ast-asm-instrs
- binding? make-binding binding-key binding-type binding-init binding-src
+ let-binding? make-let-binding binding-key binding-type binding-init binding-src
 
  ;; place
  place? place-tag place-src place-type place-fields place-ref
  place-var place-field place-index place-deref
+ place-deref-explicit
 
  ;; storage plan
  storage-plan? make-storage-plan
  storage-plan-vregs storage-plan-slots storage-plan-params storage-plan-sret
+ storage-plan-module? make-storage-plan-module storage-plan-module-entries
  plan-vreg? make-plan-vreg
  plan-vreg-id plan-vreg-key plan-vreg-type plan-vreg-kind plan-vreg-name
  plan-slot? make-plan-slot
@@ -37,9 +40,17 @@
  plan-param-index plan-param-key plan-param-slot
 
  ;; declarations
+ rt-module? make-rt-module
+ rt-module-path rt-module-types rt-module-structs rt-module-globals
+ rt-module-funs rt-module-exports rt-module-imports rt-module-src
+
  rt-declarations? make-rt-declarations
- rt-declarations-path rt-declarations-funs rt-declarations-globals
- rt-declarations-structs
+ rt-declarations-path rt-declarations-types rt-declarations-funs
+ rt-declarations-globals rt-declarations-structs
+ rt-declarations-exports rt-declarations-imports
+ type-decl? make-type-decl type-decl-key type-decl-name type-decl-type
+ export-decl? make-export-decl export-decl-name export-decl-space export-decl-key
+ import-decl? make-import-decl import-decl-name import-decl-space import-decl-key
  fun-decl? make-fun-decl
  fun-decl-key fun-decl-label fun-decl-ret fun-decl-param-types
  global-decl? make-global-decl
@@ -96,6 +107,20 @@
 (define (ast-call-ptr src type target rands) (list 'ast 'call-ptr src type target rands))
 (define (ast-prim src type name rands) (list 'ast 'prim src type name rands))
 (define (ast-void src type) (list 'ast 'void src type))
+(define (ast-define-var src type key init)
+  (list 'ast 'define-var src type key init))
+(define (ast-vector-literal src type elem-type elems)
+  (list 'ast 'vector-literal src type elem-type elems))
+(define (ast-make src type struct-type fields)
+  (list 'ast 'make src type struct-type fields))
+(define (ast-zero src type target-type)
+  (list 'ast 'zero src type target-type))
+(define (ast-array-of src type elem-type elems)
+  (list 'ast 'array-of src type elem-type elems))
+(define (ast-addr-of src type place)
+  (list 'ast 'addr-of src type place))
+(define (ast-read src type place)
+  (list 'ast 'read src type place))
 
 ;; (ast asm src type
 ;;      (bind ((asm-name mode source-key source-type) ...))
@@ -113,8 +138,8 @@
 (define (ast-asm-effects e) (cadr (list-ref e 6)))
 (define (ast-asm-instrs e) (cadr (list-ref e 7)))
 
-(define (binding? x) (tagged? x 'binding))
-(define (make-binding key type init [src #f]) (list 'binding key type init src))
+(define (let-binding? x) (tagged? x 'binding))
+(define (make-let-binding key type init [src #f]) (list 'binding key type init src))
 (define (binding-key b) (list-ref b 1))
 (define (binding-type b) (list-ref b 2))
 (define (binding-init b) (list-ref b 3))
@@ -135,7 +160,9 @@
   (list 'place 'field src type base field-key))
 (define (place-index src type base index)
   (list 'place 'index src type base index))
-(define (place-deref src type ptr) (list 'place 'deref src type ptr))
+(define (place-deref src type ptr [explicit #f])
+  (list 'place 'deref src type ptr explicit))
+(define (place-deref-explicit p) (list-ref p 5))
 
 ;; ---------------------------------------------------------------------------
 ;; storage plan
@@ -151,6 +178,11 @@
 (define (storage-plan-slots p) (field p 'slots))
 (define (storage-plan-params p) (field p 'params))
 (define (storage-plan-sret p) (field p 'sret))
+
+(define (storage-plan-module? x) (tagged? x 'storage-plan-module))
+(define (make-storage-plan-module entries)
+  (list 'storage-plan-module (list 'entries entries)))
+(define (storage-plan-module-entries m) (field m 'entries))
 
 (define (plan-vreg? x) (tagged? x 'plan-vreg))
 (define (make-plan-vreg id key type kind name)
@@ -179,17 +211,63 @@
 ;; ---------------------------------------------------------------------------
 ;; declarations
 
+(define (rt-module? x) (tagged? x 'rt-module))
+(define (make-rt-module path types structs globals funs exports imports src)
+  (list 'rt-module
+        (list 'path path)
+        (list 'types types)
+        (list 'structs structs)
+        (list 'globals globals)
+        (list 'funs funs)
+        (list 'exports exports)
+        (list 'imports imports)
+        (list 'src src)))
+(define (rt-module-path m) (field m 'path))
+(define (rt-module-types m) (field m 'types))
+(define (rt-module-structs m) (field m 'structs))
+(define (rt-module-globals m) (field m 'globals))
+(define (rt-module-funs m) (field m 'funs))
+(define (rt-module-exports m) (field m 'exports))
+(define (rt-module-imports m) (field m 'imports))
+(define (rt-module-src m) (field m 'src))
+
 (define (rt-declarations? x) (tagged? x 'rt-declarations))
-(define (make-rt-declarations path funs globals [structs '()])
+(define (make-rt-declarations path funs globals
+                              [structs '()] [types '()]
+                              [exports '()] [imports '()])
   (list 'rt-declarations
         (list 'path path)
+        (list 'types types)
         (list 'funs funs)
         (list 'globals globals)
-        (list 'structs structs)))
+        (list 'structs structs)
+        (list 'exports exports)
+        (list 'imports imports)))
 (define (rt-declarations-path d) (field d 'path))
+(define (rt-declarations-types d) (field d 'types))
 (define (rt-declarations-funs d) (field d 'funs))
 (define (rt-declarations-globals d) (field d 'globals))
 (define (rt-declarations-structs d) (field d 'structs))
+(define (rt-declarations-exports d) (field d 'exports))
+(define (rt-declarations-imports d) (field d 'imports))
+
+(define (type-decl? x) (tagged? x 'type-decl))
+(define (make-type-decl key name type) (list 'type-decl key name type))
+(define (type-decl-key d) (list-ref d 1))
+(define (type-decl-name d) (list-ref d 2))
+(define (type-decl-type d) (list-ref d 3))
+
+(define (export-decl? x) (tagged? x 'export))
+(define (make-export-decl name space key) (list 'export name space key))
+(define (export-decl-name e) (list-ref e 1))
+(define (export-decl-space e) (list-ref e 2))
+(define (export-decl-key e) (list-ref e 3))
+
+(define (import-decl? x) (tagged? x 'import))
+(define (make-import-decl name space key) (list 'import name space key))
+(define (import-decl-name i) (list-ref i 1))
+(define (import-decl-space i) (list-ref i 2))
+(define (import-decl-key i) (list-ref i 3))
 
 (define (fun-decl? x) (tagged? x 'fun-decl))
 (define (make-fun-decl key label ret param-types)

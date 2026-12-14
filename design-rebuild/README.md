@@ -5,6 +5,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| `rt-syntax.md` | **rt 表面语法唯一真源**：reader/literal、类型、模块协议、声明、表达式、place、顺序 `let`、asm、`cond`、类型检查/语义摘要 |
 | `rt-overall.md` | **rt 重建总设计（入口）**：s-exp 数据契约、typed AST→core IR→final IR→asm、控制/函数、数据/存储、liveness/RA/emit |
 | `macro-frontend.md` | **宏前端边界与重构**：宏只做宏；`macro-program` 数据形状；混合 require/provide 的 space 视图机制 |
 | `rt-asm.md` | **inline asm 定稿**：asm 是分析边界；in/out 复用变量 vreg；temp 新 vreg；fixed 只钉 temp；asm clique；reads/writes 由后端分析 |

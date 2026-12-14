@@ -152,12 +152,12 @@
   (begin-e void (list loop-while (ret void #f))))
 (define loop-sum-let
   (ast-let #f void
-           (list (make-binding 'sum b32 (lit b32 0)))
+           (list (make-let-binding 'sum b32 (lit b32 0)))
            loop-inner))
 (define loop-tf
   (make-typed-fun 'loop "loop" '() void
                   (ast-let #f void
-                           (list (make-binding 'i b32 (lit b32 0)))
+                           (list (make-let-binding 'i b32 (lit b32 0)))
                            loop-sum-let)
                   #f))
 
@@ -207,7 +207,7 @@
                    (list
                     (ast-set #f b32 (place-var #f b32 'g) (lit b32 7))
                     (ast-let #f void
-                             (list (make-binding 'x b32 (varref b32 'g)))
+                             (list (make-let-binding 'x b32 (varref b32 'g)))
                              (ast-set #f b32 (place-var #f b32 'g) (varref b32 'x)))
                     (ret void #f)))
                   #f))
@@ -237,7 +237,7 @@
                    b32
                    (list
                     (ast-let #f void
-                             (list (make-binding 'f '(lambda-ptr callee)
+                             (list (make-let-binding 'f '(lambda-ptr callee)
                                                  (ast-lambda-ptr #f '(lambda-ptr callee) 'callee)))
                              (ast-void #f void))
                     (ret b32 (ast-call-ptr #f b32 'callee (list (lit b32 5))))))
@@ -361,7 +361,7 @@
 (define when-tf
   (make-typed-fun 'w "w" '() void
                   (ast-let #f void
-                           (list (make-binding 'i b32 (lit b32 0)))
+                           (list (make-let-binding 'i b32 (lit b32 0)))
                            when-body)
                   #f))
 

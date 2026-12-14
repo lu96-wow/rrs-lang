@@ -1201,21 +1201,25 @@
       (define-var (s64 a) #\\A)
       (define-var (s64 b) \"abc\")
       (define-var (s64 c) #(1 2))
-      (define-var (s64 d) 'x)
       (define-var (s64 e) #x10)
       (define-var (s64 f) #\\wow)
-      (provide a b c d e f))"))
+      (provide a b c e f))"))
 
 (check-equal? (map stx->datum rt-reader-forms)
               '((module m rt
                   (require rt-syntax)
                   (define-var (s64 a) (#%utf8 A))
-                  (define-var (s64 b) (#%bytes 97 98 99))
+                  (define-var (s64 b) (#%string 97 98 99))
                   (define-var (s64 c) (#%vector 1 2))
-                  (define-var (s64 d) (#%quote x))
                   (define-var (s64 e) 16)
                   (define-var (s64 f) (#%utf8 wow))
-                  (provide a b c d e f))))
+                  (provide a b c e f))))
+
+;; Quote/quasiquote are not rt forms and have no `#%...` normalization head.
+(check-exn #rx"quote/quasiquote"
+           (lambda () (read-program-string "'()")))
+(check-exn #rx"quote/quasiquote"
+           (lambda () (read-program-string "'x")))
 
 (define rt-host-modules (hash 'rt-syntax rt-syntax-host-module))
 
@@ -1225,9 +1229,8 @@
   (expand-program rt-reader-forms #:host-modules rt-host-modules))
 (check-equal? (map stx->datum (module-syntax (program-module rt-literal-pe 'm)))
               '((define-var (s64 a) (#%utf8 A))
-                (define-var (s64 b) (#%bytes 97 98 99))
+                (define-var (s64 b) (#%string 97 98 99))
                 (define-var (s64 c) (#%vector 1 2))
-                (define-var (s64 d) (#%quote x))
                 (define-var (s64 e) 16)
                 (define-var (s64 f) (#%utf8 wow))))
 

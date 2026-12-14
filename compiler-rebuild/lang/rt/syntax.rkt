@@ -114,10 +114,12 @@
 ;; ---------------------------------------------------------------------------
 ;; Reader-introduced heads
 ;;
-;; `#%utf8`, `#%bytes`, `#%vector`, `#%quote`, ... are explicit COMPILER
+;; `#%utf8`, `#%string`, `#%bytes`, `#%vector` are explicit COMPILER
 ;; EVALUATION forms, not macros.  The generic expander leaves them opaque; the
-;; core evaluator turns them into atoms (char / string / bytevector / vector /
-;; quoted datum).  Do not wrap them in a second macro layer here.
+;; core evaluator turns them into atoms (char / string / bytevector / vector).
+;; Quote is not an rt form: the rt reader rejects quote syntax instead of
+;; producing a `#%quote` form.  Do not wrap these forms in a second macro layer
+;; here.
 
 (define rt-syntax-transformers
   (hash 'cond rt-cond))

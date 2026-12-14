@@ -73,5 +73,5 @@
    (asm-label 'arena-end)
    (list 'align 8)
    (asm-label 'heap)
-   (list 'reserve 4096)
+   (list 'reserve 16384)
    (asm-label 'heap-end)))

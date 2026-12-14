@@ -41,7 +41,7 @@
 (define (field x key) (cadr (assq key (cdr x))))
 
 (define (spill-map? x) (tagged? x 'spill-map))
-(define (make-spill-map slots [remat '()])
+(define (make-spill-map slots remat)
   (list 'spill-map (list 'slots slots) (list 'remat remat)))
 (define (spill-map-slots m) (field m 'slots))
 (define (spill-map-remat m)
@@ -116,13 +116,16 @@
        (equal? (list (type-size st) (type-align st))
                (list (type-size ty) (type-align ty)))))
 
-(define (move-related-vregs moves v)
-  (for/fold ([acc '()]) ([m (in-list moves)])
+(define (build-move-neighbor-map n moves)
+  (define h (make-hash))
+  (define (add! a b)
+    (when (< a n)
+      (hash-set! h a (cons b (hash-ref h a '())))))
+  (for ([m (in-list moves)])
     (define a (car m)) (define b (cadr m))
-    (cond
-      [(= a v) (cons b acc)]
-      [(= b v) (cons a acc)]
-      [else acc])))
+    (add! a b)
+    (add! b a))
+  h)
 
 ;; ---------------------------------------------------------------------------
 ;; parameter-slot home reuse
@@ -176,7 +179,8 @@
       (hash-set! homes sv sl)))
   homes)
 
-(define (spill-slots fun allocation [live #f] [moves '()])
+(define (spill-slots fun allocation live moves)
+  (define n (core-fun-nvregs fun))
   (define existing (core-fun-slots fun))
   (define next-id0
     (if (null? existing)
@@ -211,6 +215,7 @@
 
   (define assigned (make-hash))
   (define param-homes (entry-param-homes fun))
+  (define move-map (build-move-neighbor-map n moves))
   (define created-rev '())
   (define next-id next-id0)
   (for ([v (in-list slot-vregs)])
@@ -220,7 +225,7 @@
       (if adj-vec (vector-ref adj-vec v) '()))
     (define used-ids (neighbor-slot-ids assigned neighbors))
     (define move-slots
-      (for/list ([other (in-list (move-related-vregs moves v))]
+      (for/list ([other (in-list (hash-ref move-map v '()))]
                  #:when (hash-has-key? assigned other))
         (hash-ref assigned other)))
     (define allowed?

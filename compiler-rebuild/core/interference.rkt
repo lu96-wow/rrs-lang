@@ -72,17 +72,12 @@
 ;; ---------------------------------------------------------------------------
 ;; graph construction
 
-(define (insert-sorted x xs)
-  (cond
-    [(null? xs) (list x)]
-    [(= x (car xs)) xs]
-    [(< x (car xs)) (cons x xs)]
-    [else (cons (car xs) (insert-sorted x (cdr xs)))]))
-
+;; Internally adjacency rows are bitsets; the printable `ra-problem.adj`
+;; projection is produced once at the end as sorted id lists.
 (define (add-edge! adj a b)
   (unless (= a b)
-    (vector-set! adj a (insert-sorted b (vector-ref adj a)))
-    (vector-set! adj b (insert-sorted a (vector-ref adj b)))))
+    (vector-set! adj a (bits-add (vector-ref adj a) b))
+    (vector-set! adj b (bits-add (vector-ref adj b) a))))
 
 (define (add-clique! adj ids)
   (for* ([a (in-list ids)] [b (in-list ids)])
@@ -97,11 +92,13 @@
   (define n (live-info-nvregs live))
   (define cost (make-vector n 0))
   (for ([b (in-range (cfg-nblocks cfg))])
-    (define w (expt 4 (min (cfg-block-depth cfg b) 5)))
+    (define w (block-weight (cfg-block-depth cfg b)))
     (define blk (list-ref (core-fun-blocks fun) b))
     (for ([instr (in-list (core-block-instrs+term blk))])
-      (define ids (remove-duplicates
-                   (append (instr-reads instr) (instr-writes instr))))
+      (define ids
+        (bits->ids
+         (bits-union (instr-reads-bits n instr)
+                     (instr-writes-bits n instr))))
       (for ([v (in-list ids)])
         (vector-set! cost v (+ (vector-ref cost v) w)))))
   (for/list ([c (in-vector cost)]) c))
@@ -125,7 +122,7 @@
 (define (build-interference-adj fun live [exclude-bits #f])
   (define n (live-info-nvregs live))
   (define cfg (live-info-cfg live))
-  (define adj (make-vector n '()))
+  (define adj (make-vector n (bits-empty n)))
   (define (included? v)
     (or (not exclude-bits) (not (bits-member? exclude-bits v))))
   (for ([b (in-range (cfg-nblocks cfg))])
@@ -155,7 +152,7 @@
           (add-clique! adj ds)
           (add-bipartite! adj ds (bits->ids live-after))
           acc]))))
-  (for/list ([xs (in-vector adj)]) xs))
+  (for/list ([row (in-vector adj)]) (bits->ids row)))
 
 (define (interference fun live weights)
   (define n (live-info-nvregs live))

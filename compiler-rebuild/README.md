@@ -6,9 +6,11 @@ data between stages.
 
 设计记录在 `../design-rebuild/`；原 `compiler/` 的文档继续留在 `design/`。
 
-当前工作范围是**宏前端 + rt 后端垂直片 + rt lower 最小切片**。
-declare/parse/check/storage 尚未迁移进来；lower 目前消费手写 typed AST + storage-plan，
-已经能产出 core IR 并接现有后端。
+当前工作范围是**宏前端 + rt 后端垂直片 + rt 前端 v1**。
+rt 前端 `declare / parse / check / storage / lower` 已实现为纯 s-exp pass
+（`lang/rt/frontend.rkt`），支持 `char/string/bytes` literal、顺序 `let`、
+block `define-var`、struct/place、asm；当前只跑到 core IR，**尚未接入
+driver/后端主流程**，详见 `../design-rebuild/rt-frontend.md`。
 
 ## Current slice
 
@@ -278,9 +280,9 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 
 ## 尚未实现
 
-- rt 前端剩余部分：declare / parse / check / storage（asm 的 typed AST 已定稿，
-  parse/check 尚未迁移；目前 asm 由手写 typed AST 测试）
-- lower 的聚合、sret、多模块路径
+- rt 前端与后端的最终接入、多模块 value/type import 投影
+- lower 的聚合构造/赋值/返回、sret、vector literal、多模块路径
+- string/bytes 常量 global 的 data/rodata 发射
 - 长跳转/分支松弛、hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
 - value/type/label 的 module-graph 投影与运行时顺序

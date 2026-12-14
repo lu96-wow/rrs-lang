@@ -95,28 +95,29 @@
 ;; simplify
 
 (define (simplify remaining degree adj cost spillable k stack spilled diags)
-  (cond
-    [(bits-empty? remaining) (values stack spilled diags)]
-    [else
-     (define v (min-degree-node remaining degree))
-     (cond
-       [(< (vector-ref degree v) k)
-        (define-values (rem* deg*) (remove-node remaining degree adj v))
-        (simplify rem* deg* adj cost spillable k (cons v stack) spilled diags)]
-       [else
-        (define victim (choose-victim remaining degree cost spillable))
-        (cond
-          [victim
-           (define-values (rem* deg*) (remove-node remaining degree adj victim))
-           (simplify rem* deg* adj cost spillable k stack
-                     (cons victim spilled) diags)]
-          [else
-           (values stack spilled
-                   (cons (make-diagnostic
-                          'allocate
-                          "unspillable vregs remain and no colour is available"
-                          (list 'vregs (bits->ids remaining)))
-                         diags))])])]))
+  (let loop ([remaining remaining] [degree degree]
+             [stack stack] [spilled spilled] [diags diags])
+    (cond
+      [(bits-empty? remaining) (values stack spilled diags)]
+      [else
+       (define v (min-degree-node remaining degree))
+       (cond
+         [(< (vector-ref degree v) k)
+          (define-values (rem* deg*) (remove-node remaining degree adj v))
+          (loop rem* deg* (cons v stack) spilled diags)]
+         [else
+          (define victim (choose-victim remaining degree cost spillable))
+          (cond
+            [victim
+             (define-values (rem* deg*) (remove-node remaining degree adj victim))
+             (loop rem* deg* stack (cons victim spilled) diags)]
+            [else
+             (values stack spilled
+                     (cons (make-diagnostic
+                            'allocate
+                            "unspillable vregs remain and no colour is available"
+                            (list 'vregs (bits->ids remaining)))
+                           diags))])])])))
 
 ;; ---------------------------------------------------------------------------
 ;; select
@@ -130,47 +131,54 @@
     (set! bad (cons c bad)))
   bad)
 
-(define (hint-colours moves colors v)
-  ;; moves : ((v1 v2 weight) ...), sorted/preferred by descending weight.
-  (define out
-    (for/list ([m (in-list moves)])
-      (define a (car m))
-      (define b (cadr m))
-      (define w (caddr m))
-      (define other (cond
-                      [(= v a) b]
-                      [(= v b) a]
-                      [else #f]))
-      (and other (< other (vector-length colors))
-           (let ([c (vector-ref colors other)]) (and c (cons c w))))))
-  (define weighted (filter values out))
-  (map car
-       (sort weighted
-             (lambda (x y)
-               (cond
-                 [(> (cdr x) (cdr y)) #t]
-                 [(< (cdr x) (cdr y)) #f]
-                 [else #f])))))
+(define (build-move-hints n moves)
+  ;; moves : ((v1 v2 weight) ...).  Group per endpoint and order by descending
+  ;; weight, then deterministic id.
+  (define hints (make-vector n '()))
+  (define (add! v other w)
+    (when (< v n)
+      (vector-set! hints v (cons (cons other w) (vector-ref hints v)))))
+  (for ([m (in-list moves)])
+    (define a (car m))
+    (define b (cadr m))
+    (define w (caddr m))
+    (when (and (< a n) (< b n))
+      (add! a b w)
+      (add! b a w)))
+  (for/vector ([h (in-vector hints)])
+    (sort h
+          (lambda (x y)
+            (cond
+              [(> (cdr x) (cdr y)) #t]
+              [(< (cdr x) (cdr y)) #f]
+              [(< (car x) (car y)) #t]
+              [else #f])))))
 
-(define (select stack adj colors candidates forbidden moves)
-  (for/fold ([colors colors] [diags '()]) ([v (in-list stack)])
+(define (hint-colours hints colors v)
+  (for/list ([h (in-list (vector-ref hints v))]
+             #:when (< (car h) (vector-length colors))
+             #:do [(define c (vector-ref colors (car h)))]
+             #:when c)
+    c))
+
+(define (select stack adj colors candidates forbidden move-hints)
+  ;; `colors` is mutable here: select only adds colours and never rolls back.
+  (for/fold ([diags '()]) ([v (in-list stack)])
     (define bad (bad-colours adj colors forbidden v))
     (define hint
       (findf (lambda (c) (and (memq c candidates) (not (memq c bad))))
-             (hint-colours moves colors v)))
+             (hint-colours move-hints colors v)))
     (define pick (or hint (findf (lambda (c) (not (memq c bad))) candidates)))
     (cond
       [pick
-       (define c* (vector-copy colors))
-       (vector-set! c* v pick)
-       (values c* diags)]
+       (vector-set! colors v pick)
+       diags]
       [else
-       (values colors
-               (cons (make-diagnostic
-                      'allocate
-                      "vreg has no free candidate register"
-                      (list 'vreg v 'bad bad))
-                     diags))])))
+       (cons (make-diagnostic
+              'allocate
+              "vreg has no free candidate register"
+              (list 'vreg v 'bad bad))
+             diags)])))
 
 ;; ---------------------------------------------------------------------------
 ;; entry
@@ -231,8 +239,10 @@
     (simplify remaining degree adj
               (list->vector cost-list)
               spillable k '() '() diags))
-  (define-values (colors* select-diags)
-    (select stack adj colors candidates forbidden moves))
+  (define move-hints (build-move-hints n moves))
+  (define select-diags
+    (select stack adj colors candidates forbidden move-hints))
+  (define colors* colors)
   (define spilled* (sort (remove-duplicates (append forced-list (reverse spilled))) <))
   (define colors-alist
     (for/list ([v (in-range n)] #:when (vector-ref colors* v))

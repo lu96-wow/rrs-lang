@@ -7,12 +7,16 @@
 ;; Aggregates and asm are diagnosed as unsupported for now.
 
 (provide lower-fun
+         lower-fun*
          lower-module
+         lower-typed-module
          lower-place-address)
 
 (require racket/list
+         racket/match
          "../../common/diagnostic.rkt"
          "../../core/api.rkt"
+         (prefix-in rt: "types.rkt")
          "datum.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -20,12 +24,13 @@
 
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
-(struct lctx (plan decls) #:transparent)
+(struct lctx (plan decls fun-label) #:transparent)
 
 (struct lstate
   (next-vreg next-slot next-block next-ret
    vregs-rev slots-rev done-rev
-   current-label current-instrs-rev diags-rev)
+   current-label current-instrs-rev diags-rev
+   consts-rev next-const)
   #:transparent)
 
 (define (loc-vreg id) (list 'loc-vreg id))
@@ -81,18 +86,20 @@
   (for/fold ([m -1]) ([x (in-list xs)])
     (max m (id x))))
 
+(define (project-type t) (rt:type->lower-type t))
+
 (define (plan-core-vreg v)
-  (make-core-vreg (plan-vreg-id v) (plan-vreg-type v)
+  (make-core-vreg (plan-vreg-id v) (project-type (plan-vreg-type v))
                   (plan-vreg-kind v) (plan-vreg-name v)
                   (plan-vreg-key v)))
 
 (define (plan-core-slot s)
-  (make-core-slot (plan-slot-id s) (plan-slot-type s)
+  (make-core-slot (plan-slot-id s) (project-type (plan-slot-type s))
                   (plan-slot-kind s) (plan-slot-name s)))
 
 (define (check-plan-vregs plan st)
   (for/fold ([st st]) ([pv (in-list (storage-plan-vregs plan))])
-    (if (type-register-allocatable? (plan-vreg-type pv))
+    (if (rt:type-register-allocatable? (plan-vreg-type pv))
         st
         (add-diag st "storage-plan vreg type is not register-allocatable" pv))))
 
@@ -107,11 +114,13 @@
           '()
           (list 'block 0)
           '()
-          '()))
+          '()
+          '()
+          0))
 
 (define (new-vreg st type kind name)
   (define id (lstate-next-vreg st))
-  (define v (make-core-vreg id type kind name #f))
+  (define v (make-core-vreg id (project-type type) kind name #f))
   (values id
           (struct-copy lstate st
                        [next-vreg (add1 id)]
@@ -119,7 +128,7 @@
 
 (define (new-slot st type kind name)
   (define id (lstate-next-slot st))
-  (define s (make-core-slot id type kind name))
+  (define s (make-core-slot id (project-type type) kind name))
   (values id
           (struct-copy lstate st
                        [next-slot (add1 id)]
@@ -234,7 +243,7 @@
           (cond
             [pv
              (define id (plan-vreg-id pv))
-             (define st* (emit-instr st (core-instr 'load src type
+             (define st* (emit-instr st (core-instr 'load src (project-type type)
                                                     (core-v id) (core-s slot)
                                                     (core-i 0))))
              (loop (cdr fs) (env-extend env key (loc-vreg id)) st*)]
@@ -249,12 +258,12 @@
       (define f (findf (lambda (x) (equal? (plan-param-key p) (typed-formal-key x)))
                        (typed-fun-formals tf)))
       (make-core-param (plan-param-slot p)
-                       (if f (typed-formal-type f) 'addr)
+                       (project-type (if f (typed-formal-type f) 'addr))
                        (if f (typed-formal-name f) 'param))))
   (define sret
     (for/list ([id (in-list (storage-plan-sret plan))])
       (define s (plan-slot-by-id plan id))
-      (make-core-param id (if s (plan-slot-type s) (make-ptr (typed-fun-ret tf))) "sret")))
+      (make-core-param id (project-type (if s (plan-slot-type s) (make-ptr (typed-fun-ret tf)))) "sret")))
   (append source sret))
 
 ;; ---------------------------------------------------------------------------
@@ -311,18 +320,18 @@
 ;; type helpers
 
 (define (void-or-never? t)
-  (or (type-void? t) (type-never? t)))
+  (or (rt:type-void? t) (rt:type-never? t)))
 
-(define (aggregate? t) (type-aggregate? t))
+(define (aggregate? t) (rt:type-aggregate? t))
 
 (define (bnum-narrow? t)
-  (and (type-bnum? t) (< (cadr t) 64)))
+  (and (rt:type-bnum? t) (< (cadr t) 64)))
 
 (define (align-up n a)
   (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
 
-(define (array-stride elem)
-  (align-up (type-size elem) (max 1 (type-align elem))))
+(define (array-stride elem decls)
+  (rt:type-size elem (rt-declarations-structs decls)))
 
 ;; ---------------------------------------------------------------------------
 ;; expression lowering
@@ -338,9 +347,12 @@
 (define (lower-expr ctx env st e)
   (define tag (ast-tag e))
   (case tag
-    [(literal) (lower-literal st e)]
+    [(literal) (lower-literal ctx st e)]
     [(void) (values (core-i 0) st)]
     [(var) (lower-var ctx env st e)]
+    [(define-var)
+     (define st* (lower-define-var ctx env st e))
+     (values (core-i 0) st*)]
     [(set) (lower-set ctx env st e)]
     [(if) (lower-if-value ctx env st e)]
     [(begin) (lower-begin-value ctx env st e)]
@@ -353,6 +365,13 @@
      (define-values (id st*) (new-vreg st type 'temp "lptr"))
      (values (core-v id) (emit-const st* (ast-src e) (core-v id) (core-c target)))]
     [(prim) (lower-prim ctx env st e)]
+    [(addr-of)
+     (lower-place-address ctx env st (ast-ref e 0))]
+    [(read) (lower-read ctx env st e)]
+    [(make) (values (core-i 0) (add-diag st "aggregate make is not lowered yet" e))]
+    [(zero) (values (core-i 0) (add-diag st "aggregate make-zero is not lowered yet" e))]
+    [(array-of) (values (core-i 0) (add-diag st "array-of is not lowered yet" e))]
+    [(vector-literal) (values (core-i 0) (add-diag st "vector literal is not lowered yet" e))]
     [(asm) (lower-asm ctx env st e)]
     [(return)
      (define st* (lower-return ctx env st e))
@@ -366,14 +385,65 @@
     [else
      (values (core-i 0) (add-diag st (format "unsupported expression ~a" tag) e))]))
 
-(define (lower-literal st e)
+(define (lower-literal ctx st e)
   (define datum (ast-ref e 0))
-  (define value
-    (cond
-      [(boolean? datum) (if datum 1 0)]
-      [(integer? datum) datum]
-      [else 0]))
-  (values (core-i value) st))
+  (define src (ast-src e))
+  (define type (ast-type e))
+  (cond
+    [(boolean? datum) (values (core-i (if datum 1 0)) st)]
+    [(integer? datum) (values (core-i datum) st)]
+    [(and (pair? datum) (eq? (car datum) 'char))
+     (values (core-i (cadr datum)) st)]
+    [(and (pair? datum) (or (eq? (car datum) 'string) (eq? (car datum) 'bytes)))
+     ;; Literal data gets a deterministic module-visible global label.  Lowering
+     ;; records the bytes in the global init; emitting rodata is a backend
+     ;; integration step.
+     (define kind (car datum))
+     (define bs (cdr datum))
+     (define n (lstate-next-const st))
+     (define label (list 'const (lctx-fun-label ctx) n))
+     (define gtype (project-type type))
+     (define init (list 'bytes bs))
+     (define gdecl (make-core-global label gtype init))
+     (define st1 (struct-copy lstate st
+                  [next-const (add1 n)]
+                  [consts-rev (cons gdecl (lstate-consts-rev st))]))
+     (define-values (id st2) (new-vreg st1 type 'temp (symbol->string kind)))
+     (values (core-v id)
+             (emit-const st2 src (core-v id) (core-g label)))]
+    [(and (pair? datum) (eq? (car datum) 'layout-ref))
+     (values (core-i 0) st)]
+    [else (values (core-i 0) (add-diag st "unsupported literal datum" datum))]))
+
+(define (lower-define-var ctx env st e)
+  (define key (ast-ref e 0))
+  (define init (ast-ref e 1))
+  (define type (ast-type e))
+  (define src (ast-src e))
+  (define loc (env-lookup env key))
+  (cond
+    [(not init) st] ; declaration without initializer only allocates storage
+    [(not loc) (add-diag st "define-var has no storage" key)]
+    [else
+     (define-values (v st1) (lower-expr ctx env st init))
+     (cond
+       [(loc-vreg? loc) (emit-mov st1 src (core-v (loc-id loc)) v)]
+       [(loc-slot? loc)
+        (emit-store st1 src (project-type type) (core-s (loc-id loc)) (core-i 0) v)]
+       [else (add-diag st1 "define-var bound to bad location" loc)])]))
+
+(define (lower-read ctx env st e)
+  (define place (ast-ref e 0))
+  (define type (ast-type e))
+  (define src (ast-src e))
+  (cond
+    [(aggregate? type)
+     (values (core-i 0) (add-diag st "aggregate read is not lowered yet" e))]
+    [else
+     (define-values (addr st1) (lower-place-address ctx env st place))
+     (define-values (id st2) (new-vreg st1 type 'temp "load"))
+     (values (core-v id)
+             (emit-load st2 src (project-type type) (core-v id) addr (core-i 0)))]))
 
 (define (lower-var ctx env st e)
   (define key (ast-ref e 0))
@@ -394,7 +464,7 @@
        [else
         (define-values (id st*) (new-vreg st type 'temp "load"))
         (values (core-v id)
-                (emit-load st* src type (core-v id) (core-s (loc-id loc)) (core-i 0)))])]
+                (emit-load st* src (project-type type) (core-v id) (core-s (loc-id loc)) (core-i 0)))])]
     [(loc-global? loc)
      (cond
        [(aggregate? type)
@@ -426,10 +496,10 @@
      (define-values (addr st2) (lower-place-address ctx env st1 place))
      (cond
        [(aggregate? (place-type place))
-        (add-diag st2 "aggregate assignment is not lowered yet" e)]
+        (values (core-i 0) (add-diag st2 "aggregate assignment is not lowered yet" e))]
        [else
         (values (core-i 0)
-                (emit-store st2 src (place-type place) addr (core-i 0) value))])]))
+                (emit-store st2 src (project-type (place-type place)) addr (core-i 0) value))])]))
 
 (define (lower-place-address ctx env st p)
   (define src (place-src p))
@@ -471,14 +541,14 @@
      (define base (place-ref p 0))
      (define idx-e (place-ref p 1))
      (define base-type (place-type base))
-     (define elem (and (pair? base-type) (eq? (car base-type) 'array) (cadr base-type)))
+     (define elem (and (pair? base-type) (memq (car base-type) '(array vector)) (cadr base-type)))
      (cond
        [(not elem)
         (values (core-i 0) (add-diag st "index base is not an array" base-type))]
        [else
         (define-values (base-addr st1) (lower-place-address ctx env st base))
         (define-values (idx st2) (lower-expr ctx env st1 idx-e))
-        (define stride (array-stride elem))
+        (define stride (array-stride elem (lctx-decls ctx)))
         (define-values (off st3) (new-vreg st2 '(bnum 64 #t) 'temp "idx"))
         (define st4 (emit-binop st3 src 'mul (core-v off) idx (core-i stride)))
         (define-values (id st5) (new-vreg st4 (make-ptr type) 'temp "iaddr"))
@@ -574,17 +644,40 @@
   (define st7 (if (lstate-current-label st6) (emit-jump st6 src head-l) st6))
   (start-block st7 exit-l))
 
+(define (plan-loc-for-key plan key)
+  (define pv (plan-vreg-by-key plan key))
+  (cond
+    [pv (loc-vreg (plan-vreg-id pv))]
+    [else
+     (define ps (plan-slot-by-key plan key))
+     (and ps (loc-slot (plan-slot-id ps)))]))
+
+(define (prebind-block env plan exprs)
+  (for/fold ([env env]) ([e (in-list exprs)]
+                         #:when (eq? (ast-tag e) 'define-var))
+    (define key (ast-ref e 0))
+    (define loc (plan-loc-for-key plan key))
+    (if loc (env-extend env key loc) env)))
+
+(define (lower-block-stmts ctx env st exprs)
+  (define env* (prebind-block env (lctx-plan ctx) exprs))
+  (values env*
+          (for/fold ([st st]) ([e (in-list exprs)])
+            (lower-stmt ctx env* st e))))
+
 (define (lower-begin-value ctx env st e)
   (define exprs (ast-ref e 0))
   (cond
     [(null? exprs) (values (core-i 0) st)]
     [else
-     (define st1 (lower-stmts ctx env st (drop-right exprs 1)))
-     (lower-expr ctx env st1 (last exprs))]))
+     (define env* (prebind-block env (lctx-plan ctx) exprs))
+     (define-values (_env st1)
+       (lower-block-stmts ctx env* st (drop-right exprs 1)))
+     (lower-expr ctx env* st1 (last exprs))]))
 
 (define (lower-stmts ctx env st exprs)
-  (for/fold ([st st]) ([e (in-list exprs)])
-    (lower-stmt ctx env st e)))
+  (define-values (_env st*) (lower-block-stmts ctx env st exprs))
+  st*)
 
 (define (lower-let-bindings ctx env st bindings)
   (define plan (lctx-plan ctx))
@@ -606,7 +699,7 @@
           (loop (cdr bs) (env-extend env key (loc-vreg id)) st2)]
          [ps
           (define id (plan-slot-id ps))
-          (define st2 (emit-store st1 (binding-src b) type (core-s id) (core-i 0) v))
+          (define st2 (emit-store st1 (binding-src b) (project-type type) (core-s id) (core-i 0) v))
           (loop (cdr bs) (env-extend env key (loc-slot id)) st2)]
          [else
           (loop (cdr bs) env (add-diag st1 "let binding has no storage" key))])])))
@@ -633,6 +726,7 @@
     [(when) (lower-when ctx env st e)]
     [(while) (lower-while ctx env st e)]
     [(begin) (lower-stmts ctx env st (ast-ref e 0))]
+    [(define-var) (lower-define-var ctx env st e)]
     [(let) (lower-let-stmt ctx env st e)]
     [else
      (define-values (_v st*) (lower-expr ctx env st e))
@@ -672,8 +766,10 @@
        [(null? exprs)
         (emit-ret (add-diag st "empty function body" e) (ast-src e) #f)]
        [else
-        (define st1 (lower-stmts ctx env st (drop-right exprs 1)))
-        (lower-tail ctx env st1 (last exprs) ret-type)])]
+        (define env* (prebind-block env (lctx-plan ctx) exprs))
+        (define-values (_env st1)
+          (lower-block-stmts ctx env* st (drop-right exprs 1)))
+        (lower-tail ctx env* st1 (last exprs) ret-type)])]
     [(if) (lower-if-tail ctx env st e ret-type)]
     [(let)
      (define-values (env* st1)
@@ -780,59 +876,149 @@
   (define type (ast-type e))
   (define name (ast-ref e 0))
   (define rands (ast-ref e 1))
-  (define-values (ops st1) (lower-rands ctx env st rands))
+  (define decl-structs (rt-declarations-structs (lctx-decls ctx)))
+  (define (lower-rands* rs) (lower-exprs ctx env st rs))
   (define (arity n)
-    (and (= (length ops) n) #t))
-  (define (binop op)
-    (if (arity 2)
-        (let-values ([(dst st2) (new-vreg st1 type 'temp (symbol->string name))])
-          (define st3 (emit-binop st2 src op (core-v dst) (car ops) (cadr ops)))
-          (define st4 (if (bnum-narrow? type)
-                          (emit-norm st3 src (core-v dst) (core-v dst) type)
-                          st3))
-          (values (core-v dst) st4))
-        (values (core-i 0) (add-diag st1 "bad primitive arity" e))))
-  (define (cmp cc)
-    (if (arity 2)
-        (let-values ([(dst st2) (new-vreg st1 'bool 'temp "cmp")])
-          (values (core-v dst)
-                  (emit-cmp st2 src cc (core-v dst) (car ops) (cadr ops))))
-        (values (core-i 0) (add-diag st1 "bad comparison arity" e))))
-  (case name
-    [(+) (binop 'add)]
-    [(-) (binop 'sub)]
-    [(*) (binop 'mul)]
-    [(/) (binop (if (and (type-bnum? type) (not (caddr type))) 'divu 'div))]
-    [(rem) (binop (if (and (type-bnum? type) (not (caddr type))) 'remu 'rem))]
-    [(band) (binop 'and)]
-    [(bor) (binop 'or)]
-    [(bxor) (binop 'xor)]
-    [(shl) (binop 'shl)]
-    [(shr) (binop 'shr)]
-    [(sar) (binop 'sar)]
-    [(=) (cmp 'eq)] [(!=) (cmp 'ne)]
-    [(<) (cmp 'lt)] [(<=) (cmp 'le)]
-    [(>) (cmp 'gt)] [(>=) (cmp 'ge)]
-    [(land) (binop 'and)]
-    [(lor) (binop 'or)]
-    [(lnot)
-     (if (arity 1)
-         (let-values ([(dst st2) (new-vreg st1 'bool 'temp "lnot")])
-           (values (core-v dst)
-                   (emit-binop st2 src 'xor (core-v dst) (car ops) (core-i 1))))
-         (values (core-i 0) (add-diag st1 "bad lnot arity" e)))]
-    [(ptr-null)
-     (let-values ([(dst st2) (new-vreg st1 type 'temp "null")])
-       (values (core-v dst) (emit-const st2 src (core-v dst) (core-i 0))))]
-    [(ptr-null?)
-     (if (arity 1)
-         (let-values ([(dst st2) (new-vreg st1 'bool 'temp "null?")])
-           (values (core-v dst)
-                   (emit-cmp st2 src 'eq (core-v dst) (car ops) (core-i 0))))
-         (values (core-i 0) (add-diag st1 "bad ptr-null? arity" e)))]
-    [else
-     (values (core-i 0)
-             (add-diag st1 (format "primitive ~a is not lowered yet" name) e))]))
+    (and (= (length rands) n) #t))
+
+  (define (lower-typed-prim)
+    (case name
+      [(sizeof array-bytes)
+       (unless (arity 1) (error 'rt-lower "bad sizeof arity"))
+       (define t (car rands))
+       (list (core-i (rt:type-size t decl-structs)) st)]
+      [(alignof)
+       (unless (arity 1) (error 'rt-lower "bad alignof arity"))
+       (define t (car rands))
+       (list (core-i (rt:type-align t decl-structs)) st)]
+      [(offsetof)
+       (unless (arity 2) (error 'rt-lower "bad offsetof arity"))
+       (define t (car rands))
+       (define fk (cadr rands))
+       (define off (rt:type-field-offset t fk decl-structs))
+       (if off
+           (list (core-i off) st)
+           (list (core-i 0) (add-diag st "unknown offsetof field" fk)))]
+      [(load)
+       (unless (arity 3) (error 'rt-lower "bad load arity"))
+       (match-define (list target p-e off-e) rands)
+       (define-values (base st1) (lower-expr ctx env st p-e))
+       (define-values (off st2) (lower-expr ctx env st1 off-e))
+       (define-values (addr st3)
+         (cond
+           [(core-operand-imm? off) (list base st2)]
+           [else
+            (define-values (a st*) (new-vreg st2 (rt:make-ptr (rt:make-bnum 8 #f)) 'temp "laddr"))
+            (list (core-v a)
+                    (emit-binop st* src 'add (core-v a) base off))]))
+       (define-values (dst st4) (new-vreg st3 target 'temp "load"))
+       (define off0 (if (core-operand-imm? off) off (core-i 0)))
+       (list (core-v dst)
+               (emit-load st4 src (project-type target) (core-v dst) addr off0))]
+      [(store)
+       (unless (arity 4) (error 'rt-lower "bad store arity"))
+       (match-define (list target p-e off-e v-e) rands)
+       (define-values (base st1) (lower-expr ctx env st p-e))
+       (define-values (off st2) (lower-expr ctx env st1 off-e))
+       (define-values (val st3) (lower-expr ctx env st2 v-e))
+       (define-values (addr st4)
+         (cond
+           [(core-operand-imm? off) (list base st3)]
+           [else
+            (define-values (a st*) (new-vreg st3 (rt:make-ptr (rt:make-bnum 8 #f)) 'temp "saddr"))
+            (list (core-v a)
+                    (emit-binop st* src 'add (core-v a) base off))]))
+       (define off0 (if (core-operand-imm? off) off (core-i 0)))
+       (list (core-i 0)
+               (emit-store st4 src (project-type target) addr off0 val))]
+      [(truncate zext sext bitcast)
+       (unless (arity 2) (error 'rt-lower "bad conversion arity"))
+       (match-define (list target x-e) rands)
+       (define target-type target)
+       (define-values (v st1) (lower-expr ctx env st x-e))
+       (define-values (dst st2) (new-vreg st1 target-type 'temp (symbol->string name)))
+       (define st3 (emit-mov st2 src (core-v dst) v))
+       (define st4
+         (if (rt:type-bnum? target-type)
+             (emit-norm st3 src (core-v dst) (core-v dst)
+                        (project-type target-type))
+             st3))
+       (list (core-v dst) st4)]
+      [(object-as-layout layout-as-object)
+       (unless (arity 2) (error 'rt-lower "bad object/layout conversion arity"))
+       (match-define (list x-e target) rands)
+       (define-values (v st1) (lower-expr ctx env st x-e))
+       (define-values (dst st2) (new-vreg st1 type 'temp "cast"))
+       (list (core-v dst) (emit-mov st2 src (core-v dst) v))]
+      [else #f]))
+  (define typed-result (lower-typed-prim))
+  (if typed-result
+      (values (car typed-result) (cadr typed-result))
+      (let ()
+        (define-values (ops st1) (lower-rands* rands))
+        (define (binop op)
+          (if (arity 2)
+              (let-values ([(dst st2) (new-vreg st1 type 'temp (symbol->string name))])
+                (define st3 (emit-binop st2 src op (core-v dst) (car ops) (cadr ops)))
+                (define st4 (if (and (rt:type-bnum? type) (not (void-or-never? type))
+                                     (< (cadr type) 64))
+                                (emit-norm st3 src (core-v dst) (core-v dst)
+                                           (project-type type))
+                                st3))
+                (values (core-v dst) st4))
+              (values (core-i 0) (add-diag st1 "bad primitive arity" e))))
+        (define (unop op rhs)
+          (if (arity 1)
+              (let-values ([(dst st2) (new-vreg st1 type 'temp (symbol->string name))])
+                (values (core-v dst)
+                        (emit-binop st2 src op (core-v dst) (car ops) rhs)))
+              (values (core-i 0) (add-diag st1 "bad primitive arity" e))))
+        (define (cmp cc)
+          (if (arity 2)
+              (let-values ([(dst st2) (new-vreg st1 'bool 'temp "cmp")])
+                (values (core-v dst)
+                        (emit-cmp st2 src cc (core-v dst) (car ops) (cadr ops))))
+              (values (core-i 0) (add-diag st1 "bad comparison arity" e))))
+        (case name
+          [(+) (binop 'add)]
+          [(-) (binop 'sub)]
+          [(*) (binop 'mul)]
+          [(/) (binop (if (and (rt:type-bnum? type) (not (caddr type))) 'divu 'div))]
+          [(rem) (binop (if (and (rt:type-bnum? type) (not (caddr type))) 'remu 'rem))]
+          [(band) (binop 'and)]
+          [(bor) (binop 'or)]
+          [(bxor) (binop 'xor)]
+          [(shl) (binop 'shl)]
+          [(shr) (binop 'shr)]
+          [(sar) (binop 'sar)]
+          [(neg) (unop 'sub (core-i 0))]
+          [(bnot) (unop 'xor (core-i -1))]
+          [(=) (cmp 'eq)] [(!=) (cmp 'ne)]
+          [(<) (cmp 'lt)] [(<=) (cmp 'le)]
+          [(>) (cmp 'gt)] [(>=) (cmp 'ge)]
+          [(land) (binop 'and)]
+          [(lor) (binop 'or)]
+          [(lnot)
+           (if (arity 1)
+               (let-values ([(dst st2) (new-vreg st1 'bool 'temp "lnot")])
+                 (values (core-v dst)
+                         (emit-binop st2 src 'xor (core-v dst) (car ops) (core-i 1))))
+               (values (core-i 0) (add-diag st1 "bad lnot arity" e)))]
+          [(ptr-add) (binop 'add)]
+          [(ptr-sub) (binop 'sub)]
+          [(ptr-diff) (binop 'sub)]
+          [(ptr-null)
+           (let-values ([(dst st2) (new-vreg st1 type 'temp "null")])
+             (values (core-v dst) (emit-const st2 src (core-v dst) (core-i 0))))]
+          [(ptr-null?)
+           (if (arity 1)
+               (let-values ([(dst st2) (new-vreg st1 'bool 'temp "null?")])
+                 (values (core-v dst)
+                         (emit-cmp st2 src 'eq (core-v dst) (car ops) (core-i 0))))
+               (values (core-i 0) (add-diag st1 "bad ptr-null? arity" e)))]
+          [else
+           (values (core-i 0)
+                   (add-diag st1 (format "primitive ~a is not lowered yet" name) e))]))))
 
 ;; ---------------------------------------------------------------------------
 ;; inline asm
@@ -937,8 +1123,8 @@
 ;; ---------------------------------------------------------------------------
 ;; entry
 
-(define (lower-fun tf plan decls)
-  (define ctx (lctx plan decls))
+(define (lower-fun* tf plan decls)
+  (define ctx (lctx plan decls (typed-fun-label tf)))
   (define st0 (check-plan-vregs plan (initial-state plan)))
   (define env0 (global-env decls))
   (define-values (env1 st1) (lower-params ctx tf st0 env0))
@@ -951,20 +1137,85 @@
     (make-core-fun (typed-fun-label tf)
                    (typed-fun-name tf)
                    (core-params tf plan)
-                   ret
+                   (project-type ret)
                    (reverse (lstate-vregs-rev st3))
                    (reverse (lstate-slots-rev st3))
                    (list 'block 0)
                    blocks
                    (typed-fun-src tf)))
-  (values fun (reverse (lstate-diags-rev st3))))
+  (values fun
+          (reverse (lstate-consts-rev st3))
+          (reverse (lstate-diags-rev st3))))
+
+(define (lower-fun tf plan decls)
+  (define-values (fun _consts diags) (lower-fun* tf plan decls))
+  (values fun diags))
+
+(define (translate-global-init init)
+  (cond
+    [(not init) #f]
+    [(and (pair? init) (memq (car init) '(i g c))) init]
+    [(and (ast? init) (eq? (ast-tag init) 'literal))
+     (define d (ast-ref init 0))
+     (cond
+       [(boolean? d) (core-i (if d 1 0))]
+       [(integer? d) (core-i d)]
+       [(and (pair? d) (eq? (car d) 'char)) (core-i (cadr d))]
+       [(and (pair? d) (or (eq? (car d) 'string) (eq? (car d) 'bytes)))
+        (list 'bytes (cdr d))]
+       [(and (pair? d) (eq? (car d) 'layout-ref)) (core-i 0)]
+       [else #f])]
+    [(and (pair? init) (eq? (car init) 'bytes)) init]
+    [else #f]))
+
+(define (core-globals-from decls)
+  (for/list ([g (in-list decls)])
+    (define init (translate-global-init (global-decl-init g)))
+    (make-core-global (global-decl-label g)
+                      (project-type (global-decl-type g))
+                      init)))
+
+(define (append-global-diags decls diags)
+  (append
+   diags
+   (for/list ([g (in-list decls)]
+              #:when (and (global-decl-init g)
+                          (not (translate-global-init (global-decl-init g)))
+                          (not (ast? (global-decl-init g)))))
+     (make-diagnostic 'rt-lower "global initializer is not a constant"
+                      (global-decl-init g)))))
 
 ;; Convenience for a single-module slice.
 (define (lower-module path tf plan decls)
-  (define-values (fun diags) (lower-fun tf plan decls))
+  (define-values (fun consts diags) (lower-fun* tf plan decls))
   (define globals
-    (for/list ([g (in-list (rt-declarations-globals decls))])
-      (make-core-global (global-decl-label g)
-                        (global-decl-type g)
-                        (global-decl-init g))))
-  (values (make-core-module path globals (list fun)) diags))
+    (append consts (core-globals-from (rt-declarations-globals decls))))
+  (values (make-core-module path globals (list fun))
+          (append-global-diags (rt-declarations-globals decls) diags)))
+
+;; Full typed-module lowering used by the rebuilt rt frontend.
+(define (lower-typed-module typed-module decls plan-module)
+  (define entries (storage-plan-module-entries plan-module))
+  (define plan-by-label (make-hash))
+  (for ([e (in-list entries)])
+    (hash-set! plan-by-label (car e) (cadr e)))
+  (define-values (funs consts diags)
+    (for/fold ([fs '()] [cs '()] [ds '()])
+              ([tf (in-list (rt-module-funs typed-module))])
+      (define p (hash-ref plan-by-label (typed-fun-label tf) #f))
+      (cond
+        [(not p)
+         (values fs cs
+                 (append ds (list (make-diagnostic
+                                   'rt-lower
+                                   "missing storage-plan for function"
+                                   (typed-fun-label tf)))))]
+        [else
+         (define-values (cf cg cd) (lower-fun* tf p decls))
+         (values (append fs (list cf))
+                 (append cs cg)
+                 (append ds cd))])))
+  (define gls (rt-module-globals typed-module))
+  (define globals (append consts (core-globals-from gls)))
+  (values (make-core-module (rt-module-path typed-module) globals funs)
+          (append-global-diags gls diags)))

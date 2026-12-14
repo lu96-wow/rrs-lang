@@ -1,0 +1,281 @@
+#lang racket/base
+
+;; rt frontend tests: reader/expand -> declare -> parse -> check -> storage
+;; -> lower (core IR).  Backend integration is intentionally not wired yet.
+
+(current-check-handler (lambda (ci) (raise ci)))
+
+(require rackunit
+         racket/list
+         "../../common/api.rkt"
+         "../../macro/api.rkt"
+         "../../lang/rt/api.rkt"
+         "../../core/api.rkt")
+
+(define host (hash 'rt-syntax rt-syntax-host-module))
+
+(define (expand-source src [path 'm])
+  (define forms (read-program-string src))
+  (define pe (expand-program forms #:host-modules host))
+  (program-module pe path))
+
+(define (analyze-src src [path 'm])
+  (analyze-rt-module (expand-source src path)))
+
+(define (diag-msgs diags)
+  (map diagnostic-msg diags))
+
+(define (find-field d key)
+  (cadr (assq key (cdr d))))
+
+(define (typed-all-types-filled? e)
+  (define ok #t)
+  (define (walk x)
+    (cond
+      [(ast? x)
+       (unless (ast-type x) (set! ok #f))
+       (case (ast-tag x)
+         [(define-var) (when (ast-ref x 1) (walk (ast-ref x 1)))]
+         [(set) (walk (ast-ref x 0)) (walk (ast-ref x 1))]
+         [(if) (walk (ast-ref x 0)) (walk (ast-ref x 1)) (walk (ast-ref x 2))]
+         [(when while) (walk (ast-ref x 0)) (for-each walk (ast-ref x 1))]
+         [(return) (when (ast-ref x 0) (walk (ast-ref x 0)))]
+         [(begin) (for-each walk (ast-ref x 0))]
+         [(let) (for-each (lambda (b)
+                           (unless (binding-type b) (set! ok #f))
+                           (walk (binding-init b))) (ast-ref x 0))
+          (walk (ast-ref x 1))]
+         [(call call-ptr) (for-each walk (ast-ref x 1))]
+         [(prim) (for-each (lambda (r) (when (ast? r) (walk r))) (ast-ref x 1))]
+         [(addr-of read) (walk (ast-ref x 0))]
+         [(make) (for-each (lambda (p) (walk (cdr p))) (ast-ref x 1))]
+         [(array-of vector-literal) (for-each walk (ast-ref x 1))]
+         [else (void)])]
+      [(place? x)
+       (unless (place-type x) (set! ok #f))
+       (case (place-tag x)
+         [(field) (walk (place-ref x 0))]
+         [(index) (walk (place-ref x 0)) (walk (place-ref x 1))]
+         [(deref) (walk (place-ref x 0))]
+         [else (void)])]
+      [else (void)]))
+  (walk e)
+  ok)
+
+;; ---------------------------------------------------------------------------
+;; base pipeline
+
+(define base-src
+  "
+(module m rt
+  (define-var (s64 g) 7)
+  (define-fun add ((s64 x) (s64 y)) s64
+    (return (+ x y)))
+  (define-fun main () s64
+    (let (((s64 a) 1)
+          ((s64 b) (+ a 2)))
+      (set! g (add a b))
+      (if (< a b) (return g) (return 0))))
+  (provide g add main))")
+
+(define-values (a1 d1) (analyze-src base-src))
+(check-equal? (diag-msgs d1) '())
+(check-true (rt-declarations? (find-field a1 'declarations)))
+(check-true (rt-module? (find-field a1 'raw-module)))
+(check-true (rt-module? (find-field a1 'typed-module)))
+(check-true (storage-plan-module? (find-field a1 'storage-plan)))
+(define core1 (find-field a1 'core-module))
+(check-equal? (verify-core core1) '())
+(check-equal? (map fun-decl-label
+                   (rt-declarations-funs (find-field a1 'declarations)))
+              '((m add) (m main)))
+;; exports preserve module order
+(check-equal? (map export-decl-name
+                   (rt-declarations-exports (find-field a1 'declarations)))
+              '(g add main))
+
+;; typed module: every AST node and place has a concrete type
+(for ([tf (in-list (rt-module-funs (find-field a1 'typed-module)))])
+  (check-true (typed-all-types-filled? (typed-fun-body tf))))
+(check-equal? (map typed-formal-name
+                   (typed-fun-formals
+                    (car (rt-module-funs (find-field a1 'typed-module)))))
+              '(x y))
+
+;; ---------------------------------------------------------------------------
+;; sequential let
+
+(define-values (a-forward d-forward)
+  (analyze-src
+   "(module m rt
+      (define-fun main () s64
+        (let (((s64 a) b) ((s64 b) 1)) (return a)))
+      (provide main))"))
+(check-false a-forward)
+(check-true (ormap (lambda (s) (regexp-match? #rx"unbound variable: b" s))
+                   (diag-msgs d-forward)))
+
+(define-values (a-back d-back)
+  (analyze-src
+   "(module m rt
+      (define-fun main () s64
+        (let (((s64 a) 1) ((s64 b) a)) (return b)))
+      (provide main))"))
+(check-equal? (diag-msgs d-back) '())
+(check-equal? (verify-core (find-field a-back 'core-module)) '())
+
+;; sequential let allows shadowing with distinct keys
+(define-values (a-shadow d-shadow)
+  (analyze-src
+   "(module m rt
+      (define-fun main () s64
+        (let (((s64 x) 1) ((s64 x) (+ x 1))) (return x)))
+      (provide main))"))
+(check-equal? (diag-msgs d-shadow) '())
+(define shadow-plan (find-field a-shadow 'storage-plan))
+(check-equal? (length (storage-plan-vregs
+                       (cadr (car (storage-plan-module-entries shadow-plan)))))
+              2)
+
+;; ---------------------------------------------------------------------------
+;; block-level define-var: hoisted scope, declaration-position initializer
+
+(define-values (a-block d-block)
+  (analyze-src
+   "(module m rt
+      (define-fun main () void
+        (begin
+          (set! x 65)
+          (define-var (s64 x) 66)
+          (return)))
+      (provide main))"))
+(check-equal? (diag-msgs d-block) '())
+(check-equal? (verify-core (find-field a-block 'core-module)) '())
+
+;; ---------------------------------------------------------------------------
+;; literals: utf char, string, bytes
+
+(define lit-src
+  "
+(module m rt
+  (define-fun use ((char c) (string s) (bytes b)) void
+    (return))
+  (define-fun main () void
+    (let (((char c) #\\A)
+          ((char sp) #\\space)
+          ((char hx) #\\x42)
+          ((string s) \"hé\")
+          ((bytes b) #u8(1 2 3)))
+      (use c s b)
+      (return)))
+  (provide main))")
+
+(define-values (a-lit d-lit) (analyze-src lit-src))
+(check-equal? (diag-msgs d-lit) '())
+(check-equal? (verify-core (find-field a-lit 'core-module)) '())
+
+(define lit-typed (find-field a-lit 'typed-module))
+(define main-tf (cadr (rt-module-funs lit-typed)))
+(define let-node (car (ast-ref (typed-fun-body main-tf) 0)))
+(define lit-bindings (ast-ref let-node 0))
+(check-equal? (map (lambda (b) (binding-type b)) lit-bindings)
+              (list 'char 'char 'char 'string 'bytes))
+(check-equal? (binding-init (car lit-bindings))
+              (ast-literal (ast-src (binding-init (car lit-bindings)))
+                           'char '(char 65)))
+(check-equal? (binding-init (caddr lit-bindings))
+              (ast-literal (ast-src (binding-init (caddr lit-bindings)))
+                           'char '(char #x42)))
+(define string-lit (binding-init (list-ref lit-bindings 3)))
+(check-equal? (ast-ref string-lit 0) '(string 104 195 169)) ; UTF-8 "hé"
+
+;; lowered core: char projects to b32, string/bytes project to (ptr b8)
+(define core-lit (find-field a-lit 'core-module))
+(define globals (core-module-globals core-lit))
+(check-equal? (length globals) 2) ; one deterministic const global per literal
+(check-true (ormap (lambda (g)
+                     (and (eq? (car (core-global-init g)) 'bytes)
+                          (equal? (cadr (core-global-init g)) '(104 195 169))))
+                   globals))
+(check-true (ormap (lambda (g)
+                     (and (eq? (car (core-global-init g)) 'bytes)
+                          (equal? (cadr (core-global-init g)) '(1 2 3))))
+                   globals))
+(define use-fun (car (core-module-funs core-lit)))
+(check-equal? (map core-param-type (core-fun-params use-fun))
+              (list '(bnum 32 #f) '(ptr (bnum 8 #f)) '(ptr (bnum 8 #f))))
+
+;; quote syntax is not an rt form and is rejected by the reader; there is no
+;; `#%quote` compiler-evaluation form.
+(check-exn #rx"quote/quasiquote"
+           (lambda () (read-program-string "'()")))
+(check-exn #rx"quote/quasiquote"
+           (lambda () (read-program-string "'a")))
+
+;; vector literal is typed/storage-planned, lowering not wired yet
+(define vec-forms (read-program-string
+                   "(module m rt
+                      (define-fun main () void
+                        (let (((s64 x) 1)) #(x 2) (return)))
+                      (provide main))"))
+(define vec-pe (expand-program vec-forms #:host-modules host))
+(define vec-mm (program-module vec-pe 'm))
+(define-values (vec-decls vec-d1) (declare-rt-module vec-mm))
+(check-equal? (diag-msgs vec-d1) '())
+(define-values (vec-raw vec-d2) (parse-rt-module vec-mm vec-decls))
+(check-equal? (diag-msgs vec-d2) '())
+(define-values (vec-typed vec-d3) (check-rt-module vec-raw vec-decls))
+(check-equal? (diag-msgs vec-d3) '())
+(define-values (vec-plan vec-d4) (plan-rt-module vec-typed))
+(check-equal? (diag-msgs vec-d4) '())
+(check-true (storage-plan-module? vec-plan))
+
+;; ---------------------------------------------------------------------------
+;; structs and scalar places
+
+(define struct-src
+  "
+(module m rt
+  (struct Point ((x s64) (y s64)))
+  (define-fun setp ((Point p)) void
+    (set! (field-ref p x) 1)
+    (set! (field-ref p y) 2)
+    (return))
+  (provide setp))")
+
+(define-values (a-struct d-struct) (analyze-src struct-src))
+(check-equal? (diag-msgs d-struct) '())
+(check-equal? (verify-core (find-field a-struct 'core-module)) '())
+
+;; ---------------------------------------------------------------------------
+;; inline asm through the frontend
+
+(define asm-src
+  "
+(module m rt
+  (define-fun main () void
+    (let (((s64 x) 0))
+      (asm (bind ((out x t)))
+           (effects)
+           (li t 65))
+      (return)))
+  (provide main))")
+
+(define-values (a-asm d-asm) (analyze-src asm-src))
+(check-equal? (diag-msgs d-asm) '())
+(check-equal? (verify-core (find-field a-asm 'core-module)) '())
+
+;; ---------------------------------------------------------------------------
+;; cond prelude macro expands before rt parse
+
+(define-values (a-cond d-cond)
+  (analyze-src
+   "(module m rt
+      (define-fun main () s64
+        (let (((bool b) #t))
+          (return (cond [b 1] [else 2]))))
+      (provide main))"))
+(check-equal? (diag-msgs d-cond) '())
+(check-equal? (verify-core (find-field a-cond 'core-module)) '())
+
+(printf "tests/rt/frontend: ok\n")

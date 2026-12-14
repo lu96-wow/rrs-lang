@@ -36,6 +36,7 @@
          fold-block-live
          live-before-at
          live-after-at
+         live-before-after-vectors
          verify-live-info)
 
 (require racket/list
@@ -189,6 +190,22 @@
    (lambda (p instr before after acc)
      (if (= p pos) after acc))))
 
+(define (live-before-after-vectors fun live)
+  (define cfg (live-info-cfg live))
+  (define npos
+    (for/fold ([m 0]) ([b (in-range (cfg-nblocks cfg))])
+      (max m (cfg-block-end cfg b))))
+  (define before-v (make-vector npos #f))
+  (define after-v (make-vector npos #f))
+  (for ([b (in-range (cfg-nblocks cfg))])
+    (fold-block-live
+     fun live b (void)
+     (lambda (pos instr before after acc)
+       (vector-set! before-v pos before)
+       (vector-set! after-v pos after)
+       acc)))
+  (values before-v after-v npos))
+
 ;; ---------------------------------------------------------------------------
 ;; barrier sites / call-live
 ;;
@@ -207,50 +224,56 @@
     [(eq? op 'asm) 'asm]
     [else #f]))
 
-(define (barrier-sites fun info0)
+;; Collect barrier sites, dead-pure positions, and the call-live union in one
+;; backward pass over all blocks.
+(define (collect-annotations fun info0)
   (define n (live-info-nvregs info0))
   (define cfg (live-info-cfg info0))
-  (define sites
-    (for/fold ([acc '()]) ([b (in-range (cfg-nblocks cfg))])
+  (define-values (sites dead call-live)
+    (let ([state
+           (for/fold ([state (list '() '() (bits-empty n))])
+                     ([b (in-range (cfg-nblocks cfg))])
       (fold-block-live
-       fun info0 b acc
+       fun info0 b state
        (lambda (pos instr before after acc)
-         (define kind (barrier-kind (core-instr-op instr)))
-         (cond
-           [kind
-            (define live (bits->ids
-                          (bits-diff after (instr-writes-bits n instr))))
-            (cons (list pos kind live) acc)]
-           [else acc])))))
-  (sort sites < #:key car))
+         (match-define (list sites dead call-bits) acc)
+         (define op (core-instr-op instr))
+         (define kind (barrier-kind op))
+         (define after-defs (bits-diff after (instr-writes-bits n instr)))
+         (define sites*
+           (if kind
+               (cons (list pos kind (bits->ids after-defs)) sites)
+               sites))
+         (define call*
+           (if (eq? kind 'call)
+               (bits-union call-bits after-defs)
+               call-bits))
+         (define dead*
+           (cond
+             [(op-pure? op)
+              (define writes (instr-writes instr))
+              (if (and (= (length writes) 1)
+                       (not (bits-member? after (car writes))))
+                  (cons pos dead)
+                  dead)]
+             [else dead]))
+         (list sites* dead* call*))))])
+      (values (car state) (cadr state) (caddr state))))
+  (values (sort sites < #:key car)
+          (sort (remove-duplicates dead) <)
+          call-live))
+
+(define (barrier-sites fun info0)
+  (define-values (sites _dead _call) (collect-annotations fun info0))
+  sites)
 
 (define (dead-pure-sites fun info0)
-  (define n (live-info-nvregs info0))
-  (define cfg (live-info-cfg info0))
-  (define dead
-    (for/fold ([acc '()]) ([b (in-range (cfg-nblocks cfg))])
-      (fold-block-live
-       fun info0 b acc
-       (lambda (pos instr before after acc)
-         (define op (core-instr-op instr))
-         (cond
-           [(op-pure? op)
-            (define writes (instr-writes instr))
-            (cond
-              [(and (= (length writes) 1)
-                    (not (bits-member? after (car writes))))
-               (cons pos acc)]
-              [else acc])]
-           [else acc])))))
-  (sort (remove-duplicates dead) <))
+  (define-values (_sites dead _call) (collect-annotations fun info0))
+  dead)
 
 (define (compute-call-live fun info0)
-  (define n (live-info-nvregs info0))
-  (for/fold ([acc (bits-empty n)]) ([site (in-list (barrier-sites fun info0))])
-    (match-define (list _pos kind live) site)
-    (if (eq? kind 'call)
-        (bits-union acc (ids->bits n live))
-        acc)))
+  (define-values (_sites _dead call) (collect-annotations fun info0))
+  call)
 
 (define (liveness fun cfg)
   (define n (core-fun-nvregs fun))
@@ -259,19 +282,14 @@
                                 (for/list ([b (in-vector in-vec)]) b)
                                 (for/list ([b (in-vector out-vec)]) b)
                                 '() '() '()))
-  (define sites (barrier-sites fun info0))
-  (define call-live-bits
-    (for/fold ([acc (bits-empty n)]) ([site (in-list sites)])
-      (match-define (list _pos kind live) site)
-      (if (eq? kind 'call)
-          (bits-union acc (ids->bits n live))
-          acc)))
+  (define-values (sites dead call-live)
+    (collect-annotations fun info0))
   (make-live-info cfg n
                   (live-info-live-in info0)
                   (live-info-live-out info0)
-                  (bits->ids call-live-bits)
+                  (bits->ids call-live)
                   sites
-                  (dead-pure-sites fun info0)))
+                  dead))
 
 (define (verify-live-info fun info)
   (define ds '())
@@ -294,8 +312,9 @@
                       "live-in does not match block use/def"
                       (list 'block (cfg-block-label cfg b)))
                      ds))))
-  (define expected-call-live
-    (bits->ids (compute-call-live fun info)))
+  (define-values (expected-sites expected-dead expected-call-bits)
+    (collect-annotations fun info))
+  (define expected-call-live (bits->ids expected-call-bits))
   (unless (equal? expected-call-live (live-info-call-live info))
     (set! ds (cons (make-diagnostic
                     'liveness
@@ -303,7 +322,6 @@
                     (list 'expected expected-call-live
                           'got (live-info-call-live info)))
                    ds)))
-  (define expected-sites (barrier-sites fun info))
   (unless (equal? expected-sites (live-info-barrier-sites info))
     (set! ds (cons (make-diagnostic
                     'liveness
@@ -311,7 +329,6 @@
                     (list 'expected expected-sites
                           'got (live-info-barrier-sites info)))
                    ds)))
-  (define expected-dead (dead-pure-sites fun info))
   (unless (equal? expected-dead (live-info-dead-pure info))
     (set! ds (cons (make-diagnostic
                     'liveness

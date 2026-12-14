@@ -166,6 +166,15 @@
             (not (memq p (vector-ref reserved pos))))))
    candidates))
 
+(define (busy-pregs-at n colors instr before after)
+  (remove-duplicates
+   (append
+    (instr-literal-pregs instr)
+    (bits->pregs n before colors)
+    (bits->pregs n after colors)
+    (bits->pregs n (instr-reads-bits n instr) colors)
+    (bits->pregs n (instr-writes-bits n instr) colors))))
+
 ;; ---------------------------------------------------------------------------
 ;; construction
 
@@ -181,16 +190,7 @@
                          (and (bits-member? spilled-bits v)
                               (not (bits-member? remat-bits v)))))
 
-  ;; per-position live before/after bitsets
-  (define before-v (make-vector npos #f))
-  (define after-v (make-vector npos #f))
-  (for ([b (in-range (cfg-nblocks cfg))])
-    (fold-block-live
-     fun live b (void)
-     (lambda (pos instr before after acc)
-       (vector-set! before-v pos before)
-       (vector-set! after-v pos after)
-       acc)))
+  (define-values (before-v after-v _npos) (live-before-after-vectors fun live))
 
   ;; barrier positions: call or asm
   (define barrier-v (make-vector npos #f))
@@ -202,22 +202,11 @@
   ;; busy pregs at each position (coloured live vregs + instruction operands +
   ;; literal pregs).  Candidate pregs are disjoint from spill/emitter scratch,
   ;; so only allocation-register occupancies matter here.
-  (define busy-v (make-vector npos '()))
-  (for ([pos (in-range npos)])
-    (define instr (vector-ref instr-v pos))
-    (define before (vector-ref before-v pos))
-    (define after (vector-ref after-v pos))
-    (define reads (instr-reads-bits n instr))
-    (define writes (instr-writes-bits n instr))
-    (define busy
-      (remove-duplicates
-       (append
-        (instr-literal-pregs instr)
-        (bits->pregs n before colors)
-        (bits->pregs n after colors)
-        (bits->pregs n reads colors)
-        (bits->pregs n writes colors))))
-    (vector-set! busy-v pos busy))
+  (define busy-v
+    (for/vector ([pos (in-range npos)])
+      (busy-pregs-at n colors (vector-ref instr-v pos)
+                     (vector-ref before-v pos)
+                     (vector-ref after-v pos))))
 
   ;; collect candidate segments per linear chain of blocks, split at barriers
   (define candidates '())
@@ -287,6 +276,7 @@
   (define n (core-fun-nvregs fun))
   (define cfg (live-info-cfg live))
   (define-values (instr-v npos) (position-instrs fun cfg))
+  (define-values (before-v after-v _npos) (live-before-after-vectors fun live))
   (define barrier-v (make-vector npos #f))
   (for ([site (in-list (live-info-barrier-sites live))])
     (when (< (car site) npos)
@@ -352,12 +342,9 @@
                      (cons preg (vector-ref seen-preg-pos pos)))
         (define instr (vector-ref instr-v pos))
         (define busy
-          (remove-duplicates
-           (append (instr-literal-pregs instr)
-                   (bits->pregs n (live-before-at fun live pos) colors)
-                   (bits->pregs n (live-after-at fun live pos) colors)
-                   (bits->pregs n (instr-reads-bits n instr) colors)
-                   (bits->pregs n (instr-writes-bits n instr) colors))))
+          (busy-pregs-at n colors instr
+                         (vector-ref before-v pos)
+                         (vector-ref after-v pos)))
         (when (memq preg busy)
           (set! ds (cons (make-diagnostic
                           'spill-plan "segment register is busy at position"
@@ -370,7 +357,7 @@
                           (list 'vreg v 'seg seg))
                          ds))))
       (when store?
-        (unless (bits-member? (live-after-at fun live last) v)
+        (unless (bits-member? (vector-ref after-v last) v)
           (set! ds (cons (make-diagnostic
                           'spill-plan "store? segment is not live after its end"
                           (list 'vreg v 'seg seg))

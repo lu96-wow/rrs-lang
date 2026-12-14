@@ -72,7 +72,7 @@
 (define reuse-tf
   (make-typed-fun 'inc "inc" '() b32
                   (ast-let #f b32
-                           (list (make-binding 'x b32 (lit b32 5)))
+                           (list (make-let-binding 'x b32 (lit b32 5)))
                            (ret b32
                                 (asm-e b32
                                        (list (list 'a 'inout 'x b32))
@@ -261,7 +261,7 @@
 (define (diag-fun bind fixed effects instrs)
   (make-typed-fun 'd "d" '() void
                   (ast-let #f void
-                           (list (make-binding 'x b32 (lit b32 0)))
+                           (list (make-let-binding 'x b32 (lit b32 0)))
                            (begin-e void
                                     (list (asm-e void bind fixed effects instrs)
                                           (ret void #f))))

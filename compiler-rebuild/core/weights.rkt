@@ -20,11 +20,13 @@
          weights-moves
          weights-ref-of
          weights-save-of
+         block-weight
          compute-weights)
 
 (require racket/list
          racket/match
          "ir.rkt"
+         "bitset.rkt"
          "schema.rkt"
          "cfg.rkt"
          "liveness.rkt")
@@ -72,8 +74,9 @@
           [pos (in-naturals first)])
       (vector-set! pos-weight pos w)
       (define touched
-        (remove-duplicates
-         (append (instr-reads instr) (instr-writes instr))))
+        (bits->ids
+         (bits-union (instr-reads-bits n instr)
+                     (instr-writes-bits n instr))))
       (for ([v (in-list touched)])
         (vector-set! ref v (+ (vector-ref ref v) w)))
       (when (eq? (core-instr-op instr) 'mov)

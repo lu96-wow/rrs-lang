@@ -9,9 +9,11 @@
 > 1. reader 的目标是**消除不统一的 surface 表示**：`"..."`、`#\...`、`#x...`、
 >    `#(...)`、`#u8(...)`、`'...` 都不进入核心；核心只有 symbol / integer /
 >    boolean / nil / pair 组成的 s-exp。
-> 2. `#%utf8` / `#%string` / `#%bytes` / `#%vector` / `#%quote` 等是**显式的
+> 2. `#%utf8` / `#%string` / `#%bytes` / `#%vector` 是**显式的
 >    编译器求值形式**，不是宏。编译器求值 `#%...` 形式，结果是原子
->    （char / string / bytevector / vector / quoted datum）。
+>    （char / string / bytevector / vector）。quote/quasiquote/unquote
+>    不是 rt 语法，不进入 reader，也没有 `#%quote` 求值形式；遇到 `'()`
+>    等 quote 写法就是 rt 语法错误。
 > 3. 语言相关的是“表面 token 怎样解释成 `#%...` 的 payload”；求值成原子之后，
 >    下游只看到统一的核心值。
 > 4. `rt-syntax` 只放真正的语言语法糖，目前只有 `cond`；宏用 **Racket 宿主过程**
@@ -75,11 +77,11 @@ reader 输出的是普通 core s-exp；`#%...` 只是带保留头的 list，不�
 (#%string b ...)  ; -> string atom；b : exact-integer 0..255
 (#%bytes b ...)   ; -> bytevector atom；b : exact-integer 0..255
 (#%vector e ...)  ; -> vector atom；e 先求值
-(#%quote d)       ; -> quoted datum atom（rt v1 不支持，报错）
-(#%quasiquote d)  ; v1：报错
-(#%unquote d)     ; v1：报错
-(#%unquote-splicing d) ; v1：报错
 ```
+
+quote / quasiquote / unquote / unquote-splicing **不是** `#%...` 求值形式，
+也不属于 rt reader 的表面语法。`'x`、`'()`、`` `x ``、`,x` 是 rt 不支持的语法；
+reader 直接报语法错误，不会产生 `(#%quote ...)`。
 
 不进入核心的 surface 写法：
 
@@ -91,9 +93,9 @@ reader 输出的是普通 core s-exp；`#%...` 只是带保留头的 list，不�
 #u8(1 2)-> (#%bytes 1 2)
 #x10    -> 16              ; 十六进制整数直接变成 integer atom
 #t/#f   -> #t/#f           ; boolean atom
-'x      -> (#%quote x)
-'()     -> nil             ; nil atom
 ```
+
+`'x` / `'()` 等 quote 形式不是 rt 语法，reader 直接报错。
 
 char 的 payload 不是强制的数字码点：reader **不调用 `char->integer`**。
 它保留 tokenizer 给出的 surface 名或已编码值，例如：
@@ -107,8 +109,8 @@ char 的 payload 不是强制的数字码点：reader **不调用 `char->integer
 char 名字是否合法、`wow` 表示什么，由语言层决定；求值 `#%utf8` 之后，下游只看到
 统一的 char atom。reader 只负责把 surface 形状变成 core s-exp。
 
-`'()` 已经在 reader 中变成 `nil`，不会产生 `(#%quote nil)`。
-`'5` / `'#t` / `'nil` 这类自求值 datum 也已经在 reader 中直接消掉外层 quote。
+rt 没有 quote 语法，也不定义“自求值 datum 的外层 quote 消去”规则；
+`'()`、`'5` 等都是不受支持的语法并直接报错。
 
 ### 2.2 string 与 bytes 必须分开
 
@@ -170,6 +172,8 @@ reader 合并来隐式表达。
 | `(#%utf8 spec)` | `(literal-expr char spec)` | `char` |
 | `(#%string b ...)` | `(literal-expr string bytes)` | `string` / `utf-string` |
 | `(#%bytes b ...)` | `(literal-expr bytevector bytes)` | `bytevector` |
+
+quote/quasiquote 不进入核心求值器；语言核心遇到的只是普通的不受支持语法。
 
 说明：
 
@@ -414,5 +418,5 @@ cond：
 4. vector literal 的 v1 范围：
    - 只允许全常量？
    - 是否先只做 `(vector ...)` 宏等价物，后做 allocation？
-5. `#%quote` 是否在 v1 明确报错，还是以后作为常量 datum 支持？
-   - 当前建议：v1 核心求值器明确报错。
+5. ~~`#%quote` 是否在 v1 明确报错？~~ 已修正：quote 不是 rt 语法，reader 不产生
+   `#%quote` 形式，遇到 `'()` 等写法直接作为语法错误拒绝。
