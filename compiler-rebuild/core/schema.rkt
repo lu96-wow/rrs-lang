@@ -1,0 +1,138 @@
+#lang racket/base
+
+;; Instruction operand schema.
+;;
+;; One table drives liveness, verification, and materialization.  An
+;; instruction is:
+;;
+;;   (op src arg ...)
+;;
+;; `arg` positions below are 0-based indices into `(arg ...)`, excluding the
+;; leading `src`.  For ops with a mnemonic, position 0 is the mnemonic and the
+;; value operands start at 1.
+;;
+;; Roles:
+;;   dst       destination that must end in a register
+;;   dst-mem   destination that may be written directly to memory
+;;   value     ordinary read operand; register or immediate
+;;   mem-value read operand that may stay in a slot
+;;   addr      address operand; register or frame slot
+;;   const / imm / code / global / label / type / op / cc
+;;             non-vreg operand positions
+
+(provide op-schema
+         op-schema-ref
+         instr-role
+         instr-reads
+         instr-writes
+         instr-reads-bits
+         instr-writes-bits
+         instr-literal-pregs
+         instr-args-length
+         instr-arg
+         instr-operand-vreg-ids
+         role-writes?
+         role-reads?)
+
+(require racket/list
+         "bitset.rkt"
+         "ir.rkt")
+
+(define op-schema
+  '((const      (0 dst-mem) (1 const))
+    (mov        (0 dst-mem) (1 value))
+    (binop      (0 op) (1 dst) (2 value) (3 value))
+    (cmp        (0 cc) (1 dst) (2 value) (3 value))
+    (norm       (0 dst) (1 value) (2 type))
+    (lea        (0 dst) (1 addr) (2 value))
+    (load       (0 type) (1 dst) (2 addr) (3 imm))
+    (store      (0 type) (1 addr) (2 imm) (3 mem-value))
+    (copy-bytes (0 addr) (1 addr) (2 imm))
+    (zero-bytes (0 addr) (1 imm))
+    (global-get (0 dst) (1 global))
+    (global-set (0 global) (1 mem-value))
+    (brz        (0 value) (1 label) (2 label))
+    (brnz       (0 value) (1 label) (2 label))
+    (ret        (0 mem-value))
+    (jump       (0 label))))
+
+(define (op-schema-ref op)
+  (assq op op-schema))
+
+(define (instr-args-length instr)
+  (length (core-instr-args instr)))
+
+(define (instr-arg instr pos)
+  (list-ref (core-instr-args instr) pos))
+
+(define (instr-role op pos nargs)
+  (case op
+    [(call)
+     (cond
+       [(= pos 0) 'dst-mem]
+       [(= pos 1) 'code]
+       [(= pos (sub1 nargs)) 'label]
+       [else 'mem-value])]
+    [(asm)
+     ;; v1 does not lower asm, but keeping every operand a value lets the
+     ;; generic verifier report a meaningful shape instead of crashing.
+     'value]
+    [else
+     (define entry (op-schema-ref op))
+     (and entry
+          (let ([pair (assv pos (cdr entry))])
+            (and pair (cadr pair))))]))
+
+(define (role-reads? role)
+  (memq role '(value mem-value addr)))
+
+(define (role-writes? role)
+  (memq role '(dst dst-mem)))
+
+(define (operand-vreg-id x)
+  (and (pair? x) (eq? (car x) 'v) (cadr x)))
+
+(define (instr-operand-vreg-ids instr)
+  (filter exact-nonnegative-integer?
+          (for/list ([a (in-list (core-instr-args instr))])
+            (operand-vreg-id a))))
+
+(define (instr-reads instr)
+  (define op (core-instr-op instr))
+  (define args (core-instr-args instr))
+  (define n (length args))
+  (append*
+   (for/list ([a (in-list args)] [pos (in-naturals)])
+     (define role (instr-role op pos n))
+     (if (and (role-reads? role) (operand-vreg-id a))
+         (list (operand-vreg-id a))
+         '()))))
+
+(define (instr-writes instr)
+  (define op (core-instr-op instr))
+  (define args (core-instr-args instr))
+  (define n (length args))
+  (append*
+   (for/list ([a (in-list args)] [pos (in-naturals)])
+     (define role (instr-role op pos n))
+     (if (and (role-writes? role) (operand-vreg-id a))
+         (list (operand-vreg-id a))
+         '()))))
+
+(define (instr-reads-bits n instr)
+  (ids->bits n (instr-reads instr)))
+
+(define (instr-writes-bits n instr)
+  (ids->bits n (instr-writes instr)))
+
+;; Physical registers literally present in operands.  Used by materialize to
+;; avoid choosing one of them as a spill scratch.
+(define (datum-pregs x)
+  (cond
+    [(and (pair? x) (eq? (car x) 'p) (pair? (cdr x))) (list (cadr x))]
+    [(pair? x) (append* (map datum-pregs x))]
+    [(vector? x) (append* (for/list ([y (in-vector x)]) (datum-pregs y)))]
+    [else '()]))
+
+(define (instr-literal-pregs instr)
+  (datum-pregs (core-instr-args instr)))

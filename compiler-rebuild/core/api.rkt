@@ -1,0 +1,38 @@
+#lang racket/base
+
+;; Backend facade.  Everything exported here is printable data or a pure
+;; function over that data.
+
+(provide (all-from-out "bitset.rkt")
+         (all-from-out "types.rkt")
+         (all-from-out "ir.rkt")
+         (all-from-out "schema.rkt")
+         (all-from-out "cfg.rkt")
+         (all-from-out "liveness.rkt")
+         (all-from-out "interference.rkt")
+         (all-from-out "allocate.rkt")
+         (all-from-out "spill.rkt")
+         (all-from-out "materialize.rkt")
+         (all-from-out "registers.rkt")
+         (all-from-out "verify.rkt")
+         (all-from-out "asm.rkt")
+         (all-from-out "frame.rkt")
+         (all-from-out "emit.rkt")
+         (all-from-out "pipeline.rkt"))
+
+(require "bitset.rkt"
+         "types.rkt"
+         "ir.rkt"
+         "schema.rkt"
+         "cfg.rkt"
+         "liveness.rkt"
+         "interference.rkt"
+         "allocate.rkt"
+         "spill.rkt"
+         "materialize.rkt"
+         "registers.rkt"
+         "verify.rkt"
+         "asm.rkt"
+         "frame.rkt"
+         "emit.rkt"
+         "pipeline.rkt")

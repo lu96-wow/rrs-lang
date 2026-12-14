@@ -6,7 +6,8 @@ data between stages.
 
 设计记录在 `../design-rebuild/`；原 `compiler/` 的文档继续留在 `design/`。
 
-当前工作范围是**宏前端**。rt 语言核心与后端尚未迁移进来。
+当前工作范围是**宏前端 + rt 后端垂直片**。rt 语言核心（declare/parse/check/storage/lower）
+尚未迁移进来；后端目前消费手写 core IR，已覆盖到 `final core IR`。
 
 ## Current slice
 
@@ -22,6 +23,20 @@ text
        module-graph              full syntax-level require/provide graph
        macro-graph               macro-relevance projection
        phase-store              opaque transformer / phase-language values
+```
+
+后端垂直片（当前消费手写 core IR）：
+
+```text
+core IR
+  -> cfg
+  -> liveness                 block live-in/out + call-live
+  -> interference             ra-problem（显式邻接表 + 代价）
+  -> allocate                 colors + spilled（forced call-live 不参与着色）
+  -> spill-slots              spill-map（一个 spilled vreg 一个槽）
+  -> materialize              final core IR（无 vreg）
+  -> frame                    frame-layout（param/raw/value/spill offsets）
+  -> emit                     asm s-exp（call 展开、返回序列、load/store）
 ```
 
 模块协议是共享图 + 投影：
@@ -83,6 +98,25 @@ compiler-rebuild/
     syntax-case.rkt          syntax-case / with-syntax
     quasiquote.rkt           quasiquote
 
+  core/
+    api.rkt              后端门面
+    bitset.rkt           s-exp bitset（活集/邻接）
+    types.rkt            rt 类型 s-exp + size/align
+    ir.rkt               core IR / operand 构造器与访问器
+    schema.rkt           指令操作数角色表（liveness/verify/materialize 共用）
+    cfg.rkt              dense block id / succ / pred / rpo / depth / positions
+    liveness.rkt         块 use/def + worklist + call-live + 反向 fold
+    interference.rkt     defs × (live-after ∪ defs) -> ra-problem
+    allocate.rkt         simplify/select -> allocation
+    spill.rkt            spill-map
+    materialize.rkt      按操作数角色重写，插入 load/store，输出 final IR
+    frame.rkt            frame-layout / frame-map
+    asm.rkt              asm s-exp：label / insn / sym
+    emit.rkt             final IR -> asm；call 展开、返回序列
+    pipeline.rkt         纯组合：core fun -> 所有中间数据 -> final fun
+    registers.rkt        候选寄存器 / spill scratch / emitter scratch
+    verify.rkt           core/final IR 校验，返回 diagnostic
+
   lang/rt/
     reader.rkt           rt 独立 reader
     syntax.rkt           rt-syntax host module（cond）
@@ -95,6 +129,7 @@ compiler-rebuild/
     run.rkt              并行 runner（自动发现、最大线程、30s timeout）
     macro/               宏展开 / 宏投影测试
     graph/               module-graph 投影测试
+    core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit
     legacy/              旧参考页 golden
 ```
 
@@ -210,6 +245,7 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 ## 尚未实现
 
 - rt 语言核心：declare / parse / check / storage / lower
-- rt backend：core IR / liveness / regalloc / emit
+- rt backend 剩余部分：image / code-map / boot / sections
+- spill-plan（段常驻 / remat）、ranges、frame compaction
 - value/type/label 的 module-graph 投影与运行时顺序
 - scheme consumer、asm module、layout module

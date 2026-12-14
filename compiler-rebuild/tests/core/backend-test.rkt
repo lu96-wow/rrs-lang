@@ -1,0 +1,252 @@
+#lang racket/base
+
+;; Backend vertical slice tests: bitset -> cfg -> liveness -> interference ->
+;; allocation -> spill -> materialize.
+
+(current-check-handler (lambda (ci) (raise ci)))
+
+(require rackunit
+         racket/list
+         "../../core/api.rkt")
+
+(define b32 '(bnum 32 #t))
+(define bool 'bool)
+
+(define (v i) (core-v i))
+(define (s i) (core-s i))
+(define (im n) (core-i n))
+(define (c l) (core-c l))
+(define (g l) (core-g l))
+(define (ins op src . args) (apply core-instr op src args))
+
+(define (make-test-fun vreg-types blocks [entry 'entry] [slots '()] [params '()])
+  (define vregs
+    (for/list ([t (in-list vreg-types)] [i (in-naturals)])
+      (make-core-vreg i t 'local (string->symbol (format "v~a" i)) #f)))
+  (make-core-fun 'f 'f params (if (null? vreg-types) 'void (car vreg-types))
+                 vregs slots entry blocks #f))
+
+(define (blk label instrs term)
+  (make-core-block label instrs term #f))
+
+;; ---------------------------------------------------------------------------
+;; bitset
+
+(check-equal? (bits->ids (ids->bits 70 (list 0 3 31 32 69))) '(0 3 31 32 69))
+(check-true (bits-member? (ids->bits 4 (list 2)) 2))
+(check-false (bits-member? (ids->bits 4 (list 2)) 1))
+(check-equal? (bits->ids (bits-diff (ids->bits 5 (list 0 1 2))
+                                    (ids->bits 5 (list 1))))
+              '(0 2))
+(check-true (bits-empty? (bits-empty 17)))
+(check-equal? (bits-count (bits-full 70)) 70)
+
+;; ---------------------------------------------------------------------------
+;; loop function: cfg / liveness / interference
+
+(define loop-fun
+  (make-test-fun
+   (list b32 bool)
+   (list
+    (blk 'entry
+         (list (ins 'const #f (v 0) (im 0)))
+         (ins 'jump #f 'head))
+    (blk 'head
+         (list (ins 'cmp #f 'lt (v 1) (v 0) (im 10)))
+         (ins 'brz #f (v 1) 'body 'exit))
+    (blk 'body
+         (list (ins 'binop #f 'add (v 0) (v 0) (im 1)))
+         (ins 'jump #f 'head))
+    (blk 'exit
+         '()
+         (ins 'ret #f (v 0))))))
+
+(check-equal? (verify-core (make-core-module 'm '() (list loop-fun))) '())
+
+;; Unknown ops are diagnostics, not exceptions.
+(define bad-fun
+  (make-test-fun
+   (list b32)
+   (list (blk 'entry
+              (list (ins 'bogus #f (v 0)))
+              (ins 'ret #f (v 0))))))
+(check-true (pair? (verify-core (make-core-module 'm '() (list bad-fun)))))
+
+(define loop-cfg (build-cfg loop-fun))
+(check-equal? (cfg-label->id loop-cfg 'entry) 0)
+(check-equal? (cfg-label->id loop-cfg 'head) 1)
+(check-equal? (cfg-block-depth loop-cfg 0) 0)
+(check-equal? (cfg-block-depth loop-cfg 1) 1)
+(check-equal? (cfg-block-depth loop-cfg 2) 1)
+(check-equal? (cfg-block-depth loop-cfg 3) 0)
+(check-equal? (cfg-block-first loop-cfg 0) 0)
+(check-equal? (cfg-block-end loop-cfg 0) 2)
+(check-equal? (cfg-block-first loop-cfg 1) 2)
+(check-equal? (cfg-block-end loop-cfg 1) 4)
+(check-true (pair? (cfg-rpo loop-cfg)))
+
+(define loop-live (liveness loop-fun loop-cfg))
+(check-equal? (verify-live-info loop-fun loop-live) '())
+(check-equal? (bits->ids (live-in-bits loop-live 0)) '())
+(check-equal? (bits->ids (live-out-bits loop-live 0)) '(0))
+(check-equal? (bits->ids (live-in-bits loop-live 1)) '(0))
+(check-equal? (bits->ids (live-out-bits loop-live 1)) '(0))
+(check-equal? (bits->ids (live-in-bits loop-live 2)) '(0))
+(check-equal? (bits->ids (live-out-bits loop-live 2)) '(0))
+(check-equal? (bits->ids (live-in-bits loop-live 3)) '(0))
+(check-equal? (bits->ids (live-out-bits loop-live 3)) '())
+(check-equal? (live-info-call-live loop-live) '())
+
+;; At the compare, v1 is defined while v0 is live.
+(define loop-problem (interference loop-fun loop-live))
+(check-equal? (ra-problem-forced loop-problem) '())
+(check-equal? (ra-problem-adj loop-problem)
+              '((1) (0)))
+(check-true (> (list-ref (ra-problem-cost loop-problem) 0) 0))
+
+;; Multi-block materialization preserves block order and keeps terminators last.
+(define-values (loop-alloc loop-diags) (allocate loop-problem))
+(check-equal? loop-diags '())
+(define loop-spill-map (spill-slots loop-fun loop-alloc))
+(define loop-final (materialize-fun loop-fun loop-live loop-alloc loop-spill-map))
+(check-true (final-fun-no-vregs? loop-final))
+(check-equal? (verify-final loop-final) '())
+(check-equal? (map core-block-label (core-fun-blocks loop-final))
+              '(entry head body exit))
+
+;; `mov` can share its source colour: const v0; mov v1,v0; ret v1.
+(define mov-fun
+  (make-test-fun
+   (list b32 b32)
+   (list
+    (blk 'entry
+         (list (ins 'const #f (v 0) (im 1))
+               (ins 'mov #f (v 1) (v 0)))
+         (ins 'ret #f (v 1))))))
+(check-equal? (verify-core (make-core-module 'm '() (list mov-fun))) '())
+(define mov-live (liveness mov-fun (build-cfg mov-fun)))
+(define mov-problem (interference mov-fun mov-live))
+(check-equal? (ra-problem-adj mov-problem) '(() ()))
+
+;; ---------------------------------------------------------------------------
+;; call-live -> forced spill
+
+(define call-fun
+  (make-test-fun
+   (list b32 b32 b32)
+   (list
+    (blk 'entry
+         (list (ins 'const #f (v 0) (im 1))
+               (ins 'const #f (v 1) (im 2))
+               (ins 'call #f (v 2) (c 'callee) (v 0) 'ret0)
+               (ins 'binop #f 'add (v 1) (v 1) (v 2)))
+         (ins 'ret #f (v 1))))))
+(check-equal? (verify-core (make-core-module 'm '() (list call-fun))) '())
+
+(define call-live (liveness call-fun (build-cfg call-fun)))
+(check-equal? (live-info-call-live call-live) '(1))
+
+(define call-problem (interference call-fun call-live))
+(check-equal? (ra-problem-forced call-problem) '(1))
+(check-equal? (list-ref (ra-problem-adj call-problem) 1) '())
+(check-equal? (ra-problem-spillable call-problem) '(0 2))
+
+(define-values (call-alloc call-diags) (allocate call-problem))
+(check-equal? call-diags '())
+(check-equal? (allocation-spilled call-alloc) '(1))
+(check-equal? (map car (allocation-colors call-alloc)) '(0 2))
+
+;; ---------------------------------------------------------------------------
+;; allocation: triangle with k=2 spills exactly one node
+
+(define triangle
+  (make-ra-problem 3 2 '(x8 x9)
+                   '((1 2) (0 2) (0 1))
+                   '() '() '() '(0 1 2) '() '(0 0 0)))
+(define-values (triangle-alloc triangle-diags) (allocate triangle))
+(check-equal? triangle-diags '())
+(check-equal? (allocation-spilled triangle-alloc) '(0))
+(check-equal? (length (allocation-colors triangle-alloc)) 2)
+(check-equal? (length (remove-duplicates
+                       (map cadr (allocation-colors triangle-alloc))))
+              2)
+
+;; forced nodes are already out of the graph.
+(define forced-problem
+  (make-ra-problem 2 2 '(x8 x9) '(() ()) '() '() '(0) '(1) '() '(0 0)))
+(define-values (forced-alloc forced-diags) (allocate forced-problem))
+(check-equal? forced-diags '())
+(check-equal? (allocation-spilled forced-alloc) '(0))
+(check-equal? (allocation-colors forced-alloc) '((1 x8)))
+
+;; no spillable victim and no colour -> diagnostic, not an exception.
+(define stuck-problem
+  (make-ra-problem 2 1 '(x8) '((1) (0)) '() '() '() '() '(0 1) '(0 0)))
+(define-values (_stuck-alloc stuck-diags) (allocate stuck-problem))
+(check-true (pair? stuck-diags))
+
+;; ---------------------------------------------------------------------------
+;; spill map + materialize: all of v1/v2/v3 spilled
+
+(define spill-fun
+  (make-test-fun
+   (list b32 b32 b32 b32)
+   (list
+    (blk 'entry
+         (list (ins 'const #f (v 0) (im 1))
+               (ins 'const #f (v 1) (im 2))
+               (ins 'const #f (v 2) (im 3))
+               (ins 'binop #f 'add (v 3) (v 1) (v 2)))
+         (ins 'ret #f (v 3))))))
+(check-equal? (verify-core (make-core-module 'm '() (list spill-fun))) '())
+
+(define spill-live (liveness spill-fun (build-cfg spill-fun)))
+(define spill-alloc
+  (make-allocation '((0 x8)) '(1 2 3) '()
+                   '((k 16) (nodes 4) (colored 1) (spilled 3))))
+(define spill-map (spill-slots spill-fun spill-alloc))
+(check-equal? (map (lambda (p) (core-slot-id (cadr p))) (spill-map-slots spill-map))
+              '(0 1 2))
+
+(define spill-final (materialize-fun spill-fun spill-live spill-alloc spill-map))
+(check-true (final-fun-no-vregs? spill-final))
+(check-equal? (verify-final spill-final) '())
+(check-equal? (core-fun-vregs spill-final) '())
+(check-not-false (member (ins 'const #f (core-p 'x8) (im 1))
+                    (core-fun-instrs spill-final)))
+(check-not-false (member (ins 'const #f (s 0) (im 2))
+                    (core-fun-instrs spill-final)))
+(check-not-false (member (ins 'load #f b32 (core-p 'x6) (s 0) (im 0))
+                    (core-fun-instrs spill-final)))
+(check-not-false (member (ins 'load #f b32 (core-p 'x7) (s 1) (im 0))
+                    (core-fun-instrs spill-final)))
+(check-not-false (member (ins 'binop #f 'add (core-p 'x5) (core-p 'x6) (core-p 'x7))
+                    (core-fun-instrs spill-final)))
+(check-not-false (member (ins 'store #f b32 (s 2) (im 0) (core-p 'x5))
+                    (core-fun-instrs spill-final)))
+(check-not-false (member (ins 'ret #f (s 2))
+                    (core-fun-instrs spill-final)))
+
+;; call operands use direct slots, not scratch.
+(define call-spill-alloc
+  (make-allocation '() '(0 1 2) '()
+                   '((k 16) (nodes 3) (colored 0) (spilled 3))))
+(define call-map (spill-slots call-fun call-spill-alloc))
+(define call-live-info (liveness call-fun (build-cfg call-fun)))
+(define call-final (materialize-fun call-fun call-live-info call-spill-alloc call-map))
+(check-true (final-fun-no-vregs? call-final))
+(check-equal? (verify-final call-final) '())
+(check-not-false (member (ins 'call #f (s 2) (c 'callee) (s 0) 'ret0)
+                    (core-fun-instrs call-final)))
+
+;; Full pure pipeline keeps every intermediate stage in one printable datum.
+(define backend (run-backend loop-fun))
+(define backend-final (cadr (assq 'final (cdr backend))))
+(check-true (final-fun-no-vregs? backend-final))
+(check-equal? (cadr (assq 'diagnostics (cdr backend))) '())
+
+(define bad-backend (run-backend bad-fun))
+(check-false (cadr (assq 'final (cdr bad-backend))))
+(check-true (pair? (cadr (assq 'diagnostics (cdr bad-backend)))))
+
+(printf "tests/core/backend: ok\n")

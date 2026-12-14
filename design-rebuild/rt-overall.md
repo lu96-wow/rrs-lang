@@ -772,10 +772,10 @@ final size 16B aligned
 ```scheme
 (frame-layout
   (size align header)
-  (params ((param-index . offset) ...))
-  (slots ((slot-id . offset) ...))
-  (raw (base size n))
-  (val (base size n)))
+  (params ((param-index offset) ...))
+  (slots ((slot-id offset) ...))
+  (raw (base size count))
+  (val (base size count)))
 ```
 
 - 参数槽偏移稳定；caller 用 callee layout 写实参。
@@ -794,6 +794,10 @@ final size 16B aligned
 ---
 
 ## 8. 后端
+
+> 实现细化以 `rt-liveness-regalloc.md` 为准。本文只保留流程与语义；
+> 该文把活集、干涉图、分配、spill 槽、materialize 的数据形状改成 dense id +
+> bitset + 显式 s-exp，并把逐位置 `live-before/after` 降为派生视图。
 
 ### 8.1 CFG
 
@@ -847,15 +851,14 @@ live-in[b]  = use-before-def[b] ∪ (live-out[b] − defs[b])
 ```scheme
 (live-info
   (cfg cfg)
+  (nvregs n)
   (live-in ((block . bitset) ...))
   (live-out ...)
-  (live-before ((pos . bitset) ...))
-  (live-after ...)
-  (uses ((pos . (vreg-id ...)) ...))
-  (defs ...)
-  (call-live ((pos . (vreg-id ...)) ...))
-  (ranges ((vreg-id . ((start . end) ...)) ...)))
+  (call-live (vreg-id ...)))
 ```
+
+`live-before/after`、`uses/defs`、`ranges` 不再进 `live-info`；它们是对 core IR
+做一次反向 fold 的派生视图。具体形状与算法见 `rt-liveness-regalloc.md §3.3、§5`。
 
 `call-live`：
 
@@ -903,27 +906,30 @@ x28 t3
 
 ### 8.4 allocate
 
-输入：
+输入是独立的 `ra-problem` 数据（`rt-liveness-regalloc.md §3.4`）：
 
 ```scheme
-(alloc-input
-  (fun)
-  (liveness)
-  (vregs)              ; 确定性顺序
-  (candidates)         ; 固定列表
-  (call-live)
-  (costs))
+(ra-problem
+  (nvregs n)
+  (candidates (x8 ... x28))
+  (adj ((neighbor-id ...) ...))
+  (fixed ((v preg) ...))
+  (forbidden ((v (preg ...)) ...))
+  (forced (v ...))              ; call-live，已经离图
+  (spillable (v ...))
+  (unspillable (v ...))
+  (cost (weight ...)))
 ```
 
 步骤：
 
-1. 建干涉图：对每个 block/指令位置，把 `defs` 与 `live-out` 两两连边；
-   再加上 vreg 之间的 move 冲突（v1 不做 coalescing）。
-2. 预着色节点：`fixed`（asm `fixed-reg`）不 spill；其颜色固定。
+1. 干涉图由独立 `interference` pass 构造：每个位置连
+   `defs × (live-after ∪ defs)`，不连 `live-before`；`forced` 节点不进图。
+2. 预着色节点：`fixed`（asm `fixed-reg`）留在图里参与度数，但不进 simplify 栈。
 3. simplify/select：
    - 反复选择 `degree < k` 的节点压栈；
    - 没有低度节点时，选可 spill 的 victim，加入 `spilled`，从图中删除；
-   - 剩下不可 spill 的节点无法着色 → 编译错误，报指令/标签。
+   - 没有可 spill 节点 → 返回 diagnostic，不空转。
 4. select 逆序弹栈，取第一个不与邻居/固定色冲突的候选色。
 
 性质：
@@ -931,7 +937,7 @@ x28 t3
 - 单图、线性更新度数、无重建；
 - 不重算 liveness；
 - spill 只是“节点离开图”；
-- victim tie-break：`(cost, depth, id)`；
+- victim tie-break：`(cost, -degree, id)`；
 - 每个 vreg 要么有颜色，要么在 spilled。
 
 代价：
@@ -947,23 +953,27 @@ cost(v) = Σ_{use/def} 4^min(block-depth, 5)
 输入：
 
 ```scheme
-(core IR, live-info, allocation)
+(core IR, live-info, allocation, spill-map)
 ```
 
 输出 final core IR：
 
 - 已着色 vreg → `(p preg)`；
-- spilled vreg 的 use → 在该指令前 `load` 到 scratch；
-- spilled vreg 的 def → 在该指令后用 scratch 计算并 `store` 到 spill 槽；
-- `mov` / `const` / `call` 的 dst 是 spill 槽时直接写槽；
-- `call` 参数是 spill 槽时，emit 的 call 展开可直接从槽 load 到 `x29`；
+- spilled vreg 的 `value` / `addr` use → 在该指令前 `load` 到 scratch；
+- spilled vreg 的 `dst` def → 在该指令后用 scratch 计算并 `store` 到 spill 槽；
+- `dst-mem`（`mov` / `const` / `call`）和 `mem-value`（`call` 参数、`ret`、
+  `store` 源、`global-set` 源）直接换成 spill 槽；
 - 插入的 load/store 只用 preg，不产生新 vreg。
+
+操作数角色表见 `rt-liveness-regalloc.md §4`；`spill-map` 见 §3.6。
 
 spill scratch：
 
-- `x5/x6/x7` 固定保留，不参与分配；
-- 一条指令最多 3 个值操作数，因此三个 scratch 足够；
-- emitter scratch `x29/x30/x31` 不与 spill scratch 混用。
+- v1 只用固定保留的 `x5/x6/x7`，不参与分配；
+- 按 `op-schema` 的操作数顺序选择，不用空闲分配寄存器；
+- 一条指令最多 3 个需要 scratch 的值位置，因此三个 scratch 足够；
+- emitter scratch `x29/x30/x31` 不与 spill scratch 混用；
+- spill-everywhere / 段常驻是后续独立 `spill-plan` pass，不塞进 v1 materialize。
 
 不变量：
 
@@ -1069,16 +1079,27 @@ compiler-rebuild/lang/rt/
   prelude?         ; cond 已在 lang/rt/syntax.rkt host module
 
 compiler-rebuild/core/
+  api.rkt          ; 后端门面
+  bitset.rkt       ; s-exp bitset
+  types.rkt        ; 类型 s-exp + size/align
   ir.rkt           ; core IR 形状/构造/查询
+  schema.rkt       ; 指令操作数角色表
   cfg.rkt
   liveness.rkt
-  allocate.rkt
+  interference.rkt ; live-info -> ra-problem
+  allocate.rkt     ; simplify/select
+  spill.rkt        ; spill-map
   materialize.rkt
-  frame.rkt
+  pipeline.rkt     ; 纯组合，保留所有中间数据
+  registers.rkt
+  verify.rkt
+  frame.rkt        ; 下一步
   emit.rkt
   asm.rkt
-  verify.rkt
 ```
+
+`core/` 的 B1–B8（core IR、cfg、liveness、interference、allocate、spill、
+materialize、frame、emit）已经以手写 IR 测试跑通；下一层是 image/code-map。
 
 实施顺序：
 
@@ -1093,6 +1114,9 @@ compiler-rebuild/core/
 | R7 | 数据切面：ptr/addr、全局、struct/array、place、literal | value-struct 样例 |
 | R8 | 表达式级 asm | fixed-reg/ecall 样例 |
 | R9 | 与 runtime 固定源文件、多模块、layout-bind | app.rt 端到端 |
+
+当前 `compiler-rebuild/core/` 已完成 R1–R4 以及 R5 的 frame/emit 部分；固定 boot、
+measure/link/encode 和 QEMU 端到端仍在下一步。
 
 R1–R5 不依赖 rt 语法；R6 才接前端。这样后端可以先独立稳定。
 
