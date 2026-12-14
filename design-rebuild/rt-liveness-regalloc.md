@@ -1,8 +1,9 @@
 # rt 后端：活跃性、干涉图与寄存器分配
 
-> 状态：B1–B8 已实现，代码在 `compiler-rebuild/core/`，测试在
-> `compiler-rebuild/tests/core/backend-test.rkt` 与
-> `compiler-rebuild/tests/core/frame-emit-test.rkt`。
+> 状态：B1–B9 已实现，代码在 `compiler-rebuild/core/`，测试在
+> `compiler-rebuild/tests/core/backend-test.rkt`、
+> `compiler-rebuild/tests/core/frame-emit-test.rkt` 与
+> `compiler-rebuild/tests/core/image-qemu-test.rkt`。
 > 本文细化 `rt-overall.md §8.2–8.5` 的数据形状与算法，不改变 core IR 语义、
 > ABI、寄存器角色和流水线顺序。冲突时以本文的实现细节为准。
 
@@ -754,7 +755,7 @@ final IR
 | B7 | `core/materialize.rkt`：角色重写、scratch | final IR golden |
 | B8 | `core/frame.rkt` / `emit.rkt` | 手写 IR 跑 QEMU |
 
-B1–B8 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再接 `lower`。
+B1–B9 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再接 `lower`。
 
 之后：
 
@@ -824,6 +825,7 @@ B1–B8 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再�
 | B6 spill-map | `core/spill.rkt` |
 | B7 materialize | `core/materialize.rkt` |
 | B8 frame + emit | `core/{frame,asm,emit}.rkt` |
+| B9 minimal image + boot | `core/{encode,image,boot}.rkt` |
 
 手写 core IR 的端到端测试：
 
@@ -898,3 +900,90 @@ dst <- x10            ; scalar return；dst 是槽时直接 store
 - `param-off` 来自 callee 的 frame-layout / param 顺序。
 - 参数宽度来自 callee 参数槽类型。
 - 返回序列固定四条：`ld x30,0(x27); ld x31,16(x27); add x27,x23,x31; jalr x0,x30,0`。
+
+
+---
+
+## 15. B9：最小 image / boot / QEMU
+
+当前只做“能手写 IR 在 QEMU 跑起来”的最小闭环，不做完整 layout module。
+
+### 15.1 RISC-V backend 接口（refs）
+
+- 不复制 RISC-V 后端；直接从 `refs/racket-s-compiler/riscv/` 调用；
+- 唯一导入点：`compiler-rebuild/core/riscv-api.rkt`；
+- 它接回三类接口：
+  - 编译：`compile` / `run-flow` / `core-flow` / `flow-value`；
+  - 指令读写分析：`instruction-effect` / `instruction-read-registers` /
+    `instruction-write-registers`；
+  - 指令长度：`instruction-size` / `instructions-size` / `li-size` /
+    `load-pcrel-size`；
+- 本地包装：
+  `riscv-compile` / `riscv-instruction-effect` / `riscv-instruction-reads` /
+  `riscv-instruction-writes` / `riscv-instruction-size`。
+
+### 15.2 编译流
+
+`image.rkt` 不再手写编码，而是：
+
+```text
+our asm items + data items
+  -> upstream program-items
+       li / la-pcrel / jal / beq / bne / native
+  -> blockify -> code
+  -> data-items + layout-spec
+  -> riscv-compile（core-flow）
+       validate -> layout -> check -> bind-labels -> encode
+  -> build
+  -> flat image
+```
+
+形式选择仍在我们这里：
+
+- `j` -> `jal x0 target`（短跳转）；
+- 条件分支保持 B-type；
+- `la` -> `la-pcrel`（近形式）；
+- 长跳转 / 分支松弛 / 远 `la` 是后续工作。
+
+### 15.3 image
+
+```scheme
+(image
+  (base #x80200000)
+  (entry #x80200000)
+  (segments ((name kind start size bytes) ...))
+  (symbols ((chain addr) ...))
+  (bytes <flat>))
+```
+
+- text 固定从 `0x80200000` 开始；
+- data 在 text 之后由 `layout` 求解，8 字节对齐；
+- label 绑定、段尺寸和字节全部来自 `build`；
+- `la` 到 `(layout f)` 的符号先自动补 8 字节 0 数据，正式 layout 描述符以后再做；
+- `reserve` 在 v1 转成 data 段 `(fill n 0)`；hole/bss 分区以后再做。
+
+### 15.4 boot
+
+`boot.rkt` 生成固定 asm：
+
+```text
+s7  = seg   = arena
+s11 = sfp   = arena + 64
+s8  = slim  = heap-end
+s9  = lim   = heap-end
+s10 = ap    = heap
+
+SFP[0] = halt
+SFP[1] = 0
+SFP[2] = 0
+j main
+
+halt:
+  UART0 输出 "OK\n"
+  a7 = 93; a0 = 0; ecall
+```
+
+`image-qemu-test.rkt` 覆盖：
+
+- 手写 `main` 返回常量 -> QEMU 输出 `OK`；
+- 手写 `main` 调用 `callee`、写 UART `'A'`、返回 -> QEMU 输出 `AOK`。

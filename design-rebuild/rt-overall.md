@@ -1096,10 +1096,22 @@ compiler-rebuild/core/
   frame.rkt        ; 下一步
   emit.rkt
   asm.rkt
+  riscv-api.rkt    ; refs 下 RISC-V 后端的唯一导入点
+  image.rkt        ; asm/data -> core-flow -> build -> flat image
+  boot.rkt         ; QEMU boot / UART OK
 ```
 
-`core/` 的 B1–B8（core IR、cfg、liveness、interference、allocate、spill、
-materialize、frame、emit）已经以手写 IR 测试跑通；下一层是 image/code-map。
+RISC-V 后端不复制进本树：
+
+```text
+refs/racket-s-compiler/riscv/riscv-compiler/api.rkt
+refs/racket-s-compiler/riscv/riscv-compiler/tools/instruction-effects/
+```
+
+`core/` 的 B1–B9（core IR、cfg、liveness、interference、allocate、spill、
+materialize、frame、emit、image/boot）已经以手写 IR + QEMU 测试跑通；
+其中 image 已切到 refs 下 RISC-V 后端的 `core-flow`。
+下一层是长跳转/分支松弛、hole/bss、section/layout 描述符和 code-map。
 
 实施顺序：
 
@@ -1115,8 +1127,9 @@ materialize、frame、emit）已经以手写 IR 测试跑通；下一层是 imag
 | R8 | 表达式级 asm | fixed-reg/ecall 样例 |
 | R9 | 与 runtime 固定源文件、多模块、layout-bind | app.rt 端到端 |
 
-当前 `compiler-rebuild/core/` 已完成 R1–R4 以及 R5 的 frame/emit 部分；固定 boot、
-measure/link/encode 和 QEMU 端到端仍在下一步。
+当前 `compiler-rebuild/core/` 已完成 R1–R4，以及 R5 的最小 QEMU 闭环
+（frame/emit + 固定 boot + core-flow layout/check/bind/encode + flat image）。
+长跳转/分支松弛、hole/bss、code-map 仍在下一步。
 
 R1–R5 不依赖 rt 语法；R6 才接前端。这样后端可以先独立稳定。
 

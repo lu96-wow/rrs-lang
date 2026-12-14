@@ -18,6 +18,8 @@
          (all-from-out "asm.rkt")
          (all-from-out "frame.rkt")
          (all-from-out "emit.rkt")
+         (all-from-out "image.rkt")
+         (all-from-out "boot.rkt")
          (all-from-out "pipeline.rkt"))
 
 (require "bitset.rkt"
@@ -35,4 +37,6 @@
          "asm.rkt"
          "frame.rkt"
          "emit.rkt"
+         "image.rkt"
+         "boot.rkt"
          "pipeline.rkt")

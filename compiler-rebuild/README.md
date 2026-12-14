@@ -37,6 +37,8 @@ core IR
   -> materialize              final core IR（无 vreg）
   -> frame                    frame-layout（param/raw/value/spill offsets）
   -> emit                     asm s-exp（call 展开、返回序列、load/store）
+  -> image                    asm/data -> riscv-api/core-flow -> build -> flat image
+  -> QEMU（boot 打印 OK）
 ```
 
 模块协议是共享图 + 投影：
@@ -113,9 +115,17 @@ compiler-rebuild/
     frame.rkt            frame-layout / frame-map
     asm.rkt              asm s-exp：label / insn / sym
     emit.rkt             final IR -> asm；call 展开、返回序列
+    riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
+    image.rkt            asm/data -> core-flow -> build -> flat image
+    boot.rkt             固定 boot：初始化 s7-s11、假调用帧、UART OK
     pipeline.rkt         纯组合：core fun -> 所有中间数据 -> final fun
     registers.rkt        候选寄存器 / spill scratch / emitter scratch
     verify.rkt           core/final IR 校验，返回 diagnostic
+
+  RISC-V 后端不复制进本树；接口经 `refs/racket-s-compiler/riscv/`：
+
+    riscv-compiler/api.rkt                      编译 / layout / encode
+    riscv-compiler/tools/instruction-effects/   指令读写分析
 
   lang/rt/
     reader.rkt           rt 独立 reader
@@ -129,7 +139,7 @@ compiler-rebuild/
     run.rkt              并行 runner（自动发现、最大线程、30s timeout）
     macro/               宏展开 / 宏投影测试
     graph/               module-graph 投影测试
-    core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit
+    core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit/encode/image
     legacy/              旧参考页 golden
 ```
 
@@ -245,7 +255,7 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 ## 尚未实现
 
 - rt 语言核心：declare / parse / check / storage / lower
-- rt backend 剩余部分：image / code-map / boot / sections
+- 长跳转/分支松弛、hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / remat）、ranges、frame compaction
 - value/type/label 的 module-graph 投影与运行时顺序
 - scheme consumer、asm module、layout module
