@@ -52,6 +52,9 @@
  core-operand-imm? core-operand-imm-value
  core-operand-preg? core-operand-preg-name
  core-label?
+ core-asm? core-asm-field
+ core-asm-bind core-asm-fixed core-asm-effects
+ core-asm-reads core-asm-writes core-asm-instrs core-asm-raw-instrs
  core-term-op? core-term?
  core-block-instrs+term
  core-fun-nvregs core-fun-nslots
@@ -165,6 +168,31 @@
 (define (core-label? x)
   (or (symbol? x) (exact-integer? x) (string? x)
       (and (list? x) (andmap core-label? x))))
+
+;; ---------------------------------------------------------------------------
+;; inline asm
+;;
+;; pre-RA: (asm src (bind ((name id mode) ...)) (fixed ((id preg) ...))
+;;              (effects (effect ...)) (reads (id ...)) (writes (id ...))
+;;              (instrs ((datum src) ...)))
+;; final:  (asm src (effects (effect ...)) (instrs ((datum src) ...)))
+
+(define (core-asm? x)
+  (and (core-instr? x) (eq? (core-instr-op x) 'asm)))
+
+(define (core-asm-field x key)
+  (define p (assq key (cddr x)))
+  (and p (cadr p)))
+
+(define (core-asm-bind x) (or (core-asm-field x 'bind) '()))
+(define (core-asm-fixed x) (or (core-asm-field x 'fixed) '()))
+(define (core-asm-effects x) (or (core-asm-field x 'effects) '()))
+(define (core-asm-reads x) (or (core-asm-field x 'reads) '()))
+(define (core-asm-writes x) (or (core-asm-field x 'writes) '()))
+(define (core-asm-instrs x) (or (core-asm-field x 'instrs) '()))
+(define (core-asm-raw-instrs x)
+  (for/list ([pair (in-list (core-asm-instrs x))])
+    (if (pair? pair) (car pair) pair)))
 
 (define term-ops '(jump brz brnz ret))
 

@@ -153,4 +153,31 @@
 (define lower-image (module-image lower-core-module))
 (check-regexp-match #rx"OK" (run-qemu lower-image))
 
+
+;; ---------------------------------------------------------------------------
+;; inline asm -> lower -> backend -> image -> QEMU
+
+(define asm-b8 '(bnum 8 #f))
+(define asm-uart-type (list 'ptr asm-b8))
+(define asm-main-tf
+  (make-typed-fun
+   'main "main" '() 'void
+   (ast-asm #f 'void
+            (list (list 'uart 'temp #f asm-uart-type)
+                  (list 'ch 'temp #f asm-b8))
+            (list (list 'uart 'x31))
+            '(:memory-write)
+            (list (list '(li uart #x10000000) #f)
+                  (list '(li ch 65) #f)
+                  (list '(sb 0 uart ch) #f)))
+   #f))
+(define-values (asm-main-core asm-main-diags)
+  (lower-fun asm-main-tf
+             (make-storage-plan '() '() '() '())
+             (make-rt-declarations 'm '() '())))
+(check-equal? asm-main-diags '())
+(define asm-core-module (make-core-module 'm '() (list asm-main-core)))
+(check-equal? (verify-core asm-core-module) '())
+(check-regexp-match #rx"AOK" (run-qemu (module-image asm-core-module)))
+
 (printf "tests/core/image-qemu: ok\n")

@@ -44,7 +44,7 @@
      (define live (liveness fun cfg))
      (define problem (interference fun live))
      (define-values (alloc diags) (allocate problem))
-     (define spill (spill-slots fun alloc))
+     (define spill (spill-slots fun alloc live))
      (define final
        (and (null? diags)
             (materialize-fun fun live alloc spill)))

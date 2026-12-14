@@ -130,10 +130,27 @@
     (set! bad (cons c bad)))
   bad)
 
-(define (select stack adj colors candidates forbidden)
+(define (hint-colours moves colors v)
+  (define out '())
+  (for ([m (in-list moves)])
+    (define a (car m))
+    (define b (cadr m))
+    (define other (cond
+                    [(= v a) b]
+                    [(= v b) a]
+                    [else #f]))
+    (when (and other (< other (vector-length colors)))
+      (define c (vector-ref colors other))
+      (when c (set! out (cons c out)))))
+  (reverse out))
+
+(define (select stack adj colors candidates forbidden moves)
   (for/fold ([colors colors] [diags '()]) ([v (in-list stack)])
     (define bad (bad-colours adj colors forbidden v))
-    (define pick (findf (lambda (c) (not (memq c bad))) candidates))
+    (define hint
+      (findf (lambda (c) (and (memq c candidates) (not (memq c bad))))
+             (hint-colours moves colors v)))
+    (define pick (or hint (findf (lambda (c) (not (memq c bad))) candidates)))
     (cond
       [pick
        (define c* (vector-copy colors))
@@ -157,6 +174,7 @@
   (define adj (list->vector (ra-problem-adj p)))
   (define fixed (ra-problem-fixed p))
   (define forbidden-list (ra-problem-forbidden p))
+  (define moves (ra-problem-moves p))
   (define forced-list (ra-problem-forced p))
   (define spillable-list (ra-problem-spillable p))
   (define cost-list (ra-problem-cost p))
@@ -172,11 +190,6 @@
     (define c (cadr fv))
     (vector-set! colors v c)
     (set! fixed-bits (bits-add fixed-bits v))
-    (unless (memq c candidates)
-      (set! diags (cons (make-diagnostic 'allocate
-                                         "fixed colour is not a candidate"
-                                         (list 'vreg v 'colour c))
-                        diags)))
     (when (bits-member? forced-bits v)
       (set! diags (cons (make-diagnostic 'allocate
                                          "forced-spill vreg is precoloured"
@@ -211,7 +224,7 @@
               (list->vector cost-list)
               spillable k '() '() diags))
   (define-values (colors* select-diags)
-    (select stack adj colors candidates forbidden))
+    (select stack adj colors candidates forbidden moves))
   (define spilled* (sort (remove-duplicates (append forced-list (reverse spilled))) <))
   (define colors-alist
     (for/list ([v (in-range n)] #:when (vector-ref colors* v))

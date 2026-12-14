@@ -18,6 +18,8 @@
          ra-problem-spillable
          ra-problem-unspillable
          ra-problem-cost
+         ra-problem-moves
+         build-interference-adj
          interference
          interference-cost)
 
@@ -34,7 +36,7 @@
 
 (define (ra-problem? x) (tagged? x 'ra-problem))
 (define (make-ra-problem nvregs k candidates adj fixed forbidden
-                         forced spillable unspillable cost)
+                         forced spillable unspillable cost [moves '()])
   (list 'ra-problem
         (list 'nvregs nvregs)
         (list 'k k)
@@ -45,7 +47,8 @@
         (list 'forced forced)
         (list 'spillable spillable)
         (list 'unspillable unspillable)
-        (list 'cost cost)))
+        (list 'cost cost)
+        (list 'moves moves)))
 (define (ra-problem-nvregs p) (field p 'nvregs))
 (define (ra-problem-k p) (field p 'k))
 (define (ra-problem-candidates p) (field p 'candidates))
@@ -56,6 +59,9 @@
 (define (ra-problem-spillable p) (field p 'spillable))
 (define (ra-problem-unspillable p) (field p 'unspillable))
 (define (ra-problem-cost p) (field p 'cost))
+(define (ra-problem-moves p)
+  (define row (assq 'moves (cdr p)))
+  (if row (cadr row) '()))
 
 ;; ---------------------------------------------------------------------------
 ;; graph construction
@@ -94,32 +100,99 @@
         (vector-set! cost v (+ (vector-ref cost v) w)))))
   (for/list ([c (in-vector cost)]) c))
 
-(define (interference fun live)
+;; all fixed-reg declarations in the function, deduplicated by vreg id
+(define (function-fixed fun)
+  (define entries
+    (append*
+     (for/list ([instr (in-list (core-fun-instrs fun))])
+       (if (eq? (core-instr-op instr) 'asm)
+           (core-asm-fixed instr)
+           '()))))
+  (reverse
+   (for/fold ([acc '()]) ([f (in-list entries)])
+     (if (assq (car f) acc) acc (cons f acc)))))
+
+;; Build the interference adjacency list.  When `exclude-bits` is supplied
+;; those vregs are left out of the graph (used by `interference` for forced
+;; call-live nodes).  Spill-slot reuse calls this with no exclusions so that
+;; forced nodes keep their real conflicts.
+(define (build-interference-adj fun live [exclude-bits #f])
   (define n (live-info-nvregs live))
   (define cfg (live-info-cfg live))
-  (define forced-list (live-info-call-live live))
-  (define forced (ids->bits n forced-list))
   (define adj (make-vector n '()))
+  (define (included? v)
+    (or (not exclude-bits) (not (bits-member? exclude-bits v))))
   (for ([b (in-range (cfg-nblocks cfg))])
     (fold-block-live
      fun live b (void)
      (lambda (pos instr before after acc)
-       (define d (bits-diff (instr-writes-bits n instr) forced))
-       (define l (bits-diff after forced))
-       (define ds (bits->ids d))
-       (add-clique! adj ds)
-       (add-bipartite! adj ds (bits->ids l))
-       acc)))
-  (define adj-list (for/list ([xs (in-vector adj)]) xs))
+       (define writes0 (instr-writes-bits n instr))
+       (define writes (if exclude-bits (bits-diff writes0 exclude-bits) writes0))
+       (define live-after (if exclude-bits (bits-diff after exclude-bits) after))
+       (cond
+         [(eq? (core-instr-op instr) 'asm)
+          ;; fixed lives for the whole asm, and all asm vregs mutually
+          ;; interfere.  The asm-local clique expresses both facts without
+          ;; extending normal live ranges.
+          (define this-fixed (map car (core-asm-fixed instr)))
+          (define all
+            (remove-duplicates
+             (filter included?
+                     (append (map cadr (core-asm-bind instr)) this-fixed))))
+          (define live*
+            (filter (lambda (v) (not (member v all))) (bits->ids live-after)))
+          (add-clique! adj all)
+          (add-bipartite! adj all live*)
+          acc]
+         [else
+          (define ds (bits->ids writes))
+          (add-clique! adj ds)
+          (add-bipartite! adj ds (bits->ids live-after))
+          acc]))))
+  (for/list ([xs (in-vector adj)]) xs))
+
+;; mov dst, src pairs are soft coalescing hints, never constraints.
+(define (collect-move-hints fun)
+  (define out
+    (for/fold ([acc '()]) ([instr (in-list (core-fun-instrs fun))])
+      (cond
+        [(eq? (core-instr-op instr) 'mov)
+         (define args (core-instr-args instr))
+         (define dst (car args))
+         (define src (cadr args))
+         (cond
+           [(and (core-operand-vreg? dst)
+                 (core-operand-vreg? src)
+                 (not (= (core-operand-vreg-id dst)
+                         (core-operand-vreg-id src))))
+            (cons (list (core-operand-vreg-id dst)
+                        (core-operand-vreg-id src))
+                  acc)]
+           [else acc])]
+        [else acc])))
+  (remove-duplicates (reverse out)))
+
+(define (interference fun live)
+  (define n (live-info-nvregs live))
+  (define forced-list (live-info-call-live live))
+  (define forced (ids->bits n forced-list))
+  (define fixed (function-fixed fun))
+  (define fixed-ids (map car fixed))
+  (define fixed-bits (ids->bits n fixed-ids))
+  (define adj-list (build-interference-adj fun live forced))
   (define spillable
-    (for/list ([v (in-range n)] #:unless (bits-member? forced v)) v))
+    (for/list ([v (in-range n)]
+               #:unless (or (bits-member? forced v)
+                            (bits-member? fixed-bits v)))
+      v))
   (make-ra-problem n
                    (length allocation-registers)
                    allocation-registers
                    adj-list
-                   '()
+                   fixed
                    '()
                    forced-list
                    spillable
-                   '()
-                   (interference-cost fun live)))
+                   fixed-ids
+                   (interference-cost fun live)
+                   (collect-move-hints fun)))

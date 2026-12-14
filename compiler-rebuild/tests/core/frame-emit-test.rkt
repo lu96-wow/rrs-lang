@@ -243,7 +243,7 @@
 (define call-frame-map (frame-module call-module))
 (define call-layout (frame-map-layout call-frame-map 'f))
 (define callee-layout (frame-map-layout call-frame-map 'callee))
-(check-equal? (frame-layout-size call-layout) 48)
+(check-equal? (frame-layout-size call-layout) 32)
 (check-equal? (frame-layout-param-offset callee-layout 0) 24)
 
 (define call-asm (emit-module call-module call-frame-map))
@@ -253,7 +253,7 @@
 (check-not-false (member (asm-label '(f ret0)) call-items))
 
 ;; frame setup: x30 = sfp + self-size; header fields; parent seg
-(check-not-false (member (asm-insn 'addi 'x30 'x27 48) call-items))
+(check-not-false (member (asm-insn 'addi 'x30 'x27 32) call-items))
 (check-not-false (member (asm-insn 'sd 'x31 'x30 0) call-items))
 (check-not-false (member (asm-insn 'sd 'x31 'x30 8) call-items))
 (check-not-false (member (asm-insn 'sd 'x31 'x30 16) call-items))
@@ -261,14 +261,14 @@
 (check-not-false
  (member (asm-insn 'la 'x31 (asm-sym (list 'layout 'callee))) call-items))
 
-;; argument: slot 0 -> x29 -> callee param slot at x30+24
-(check-not-false (member (asm-insn 'lw 'x29 'x27 24) call-items))
+;; argument: rematerialized const 1 -> x29 -> callee param slot at x30+24
+(check-not-false (member (asm-insn 'li 'x29 1) call-items))
 (check-not-false (member (asm-insn 'sw 'x29 'x30 24) call-items))
 
 ;; switch sfp, jump to callee, then return label and dst slot
 (check-not-false (member (asm-insn 'addi 'x27 'x30 0) call-items))
 (check-not-false (member (asm-insn 'j (asm-sym 'callee)) call-items))
-(check-not-false (member (asm-insn 'sw 'x10 'x27 32) call-items))
+(check-not-false (member (asm-insn 'sw 'x10 'x27 28) call-items))
 
 ;; callee itself loads its parameter and returns it.
 (check-not-false (member (asm-insn 'lw 'x8 'x27 24) call-items))

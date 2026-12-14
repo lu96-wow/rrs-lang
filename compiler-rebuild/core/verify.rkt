@@ -14,6 +14,7 @@
          "../common/diagnostic.rkt"
          "ir.rkt"
          "schema.rkt"
+         "asm-analysis.rkt"
          "types.rkt")
 
 (define (diag msg form)
@@ -78,40 +79,146 @@
     [(asm) #t]
     [else #t]))
 
+;; ---------------------------------------------------------------------------
+;; asm shape
+
+(define (asm-field-present? instr key)
+  (and (assq key (cddr instr)) #t))
+
+(define valid-asm-modes '(in out inout temp))
+
+(define (check-asm-instrs instr final?)
+  (define ds '())
+  (for ([pair (in-list (core-asm-instrs instr))])
+    (cond
+      [(not (and (list? pair)
+                 (= 2 (length pair))
+                 (list? (car pair))
+                 (pair? (car pair))
+                 (symbol? (caar pair))))
+       (set! ds (cons (diag "asm instruction must be (datum src)" pair) ds))]
+      [(asm-datum-has-vreg? (car pair))
+       (set! ds (cons (diag "asm raw instruction contains a vreg operand"
+                            (car pair))
+                      ds))]
+      [else (void)]))
+  ds)
+
+(define (check-asm-bind instr n)
+  (define ds '())
+  (for ([b (in-list (core-asm-bind instr))])
+    (unless (and (list? b)
+                 (= 3 (length b))
+                 (symbol? (car b))
+                 (exact-nonnegative-integer? (cadr b))
+                 (< (cadr b) n)
+                 (memq (caddr b) valid-asm-modes))
+      (set! ds (cons (diag "malformed asm bind entry" b) ds))))
+  ds)
+
+(define (check-asm-fixed instr n)
+  (define ds '())
+  (for ([f (in-list (core-asm-fixed instr))])
+    (unless (and (list? f)
+                 (= 2 (length f))
+                 (exact-nonnegative-integer? (car f))
+                 (< (car f) n)
+                 (symbol? (cadr f)))
+      (set! ds (cons (diag "malformed asm fixed-reg entry" f) ds))))
+  ds)
+
+(define (check-asm-id-list who ids n ds)
+  (for/fold ([ds ds]) ([id (in-list ids)])
+    (if (and (exact-nonnegative-integer? id) (< id n))
+        ds
+        (cons (diag (format "~a: vreg id out of range" who) id) ds))))
+
+(define (check-asm-shape instr n final?)
+  (define ds '())
+  (cond
+    [final?
+     (for ([key (in-list '(bind fixed reads writes))])
+       (when (asm-field-present? instr key)
+         (set! ds (cons (diag (format "final asm still has ~a" key) instr) ds))))
+     (unless (asm-field-present? instr 'effects)
+       (set! ds (cons (diag "final asm has no effects field" instr) ds)))
+     (unless (asm-field-present? instr 'instrs)
+       (set! ds (cons (diag "final asm has no instrs field" instr) ds)))
+     (set! ds (append (check-asm-instrs instr #t) ds))]
+    [else
+     (for ([key (in-list '(bind fixed effects reads writes instrs))])
+       (unless (asm-field-present? instr key)
+         (set! ds (cons (diag (format "asm has no ~a field" key) instr) ds))))
+     (set! ds (append (check-asm-bind instr n) ds))
+     (set! ds (append (check-asm-fixed instr n) ds))
+     (set! ds (check-asm-id-list 'asm-reads (core-asm-reads instr) n ds))
+     (set! ds (check-asm-id-list 'asm-writes (core-asm-writes instr) n ds))
+     (for ([e (in-list (core-asm-effects instr))])
+       (unless (symbol? e)
+         (set! ds (cons (diag "asm effect must be a symbol" e) ds))))
+     (set! ds (append (check-asm-instrs instr #f) ds))
+     ;; Recompute reads/writes from the raw instructions and compare.
+     (with-handlers ([exn:fail?
+                      (lambda (e)
+                        (set! ds (cons (diag "asm analysis failed"
+                                            (exn-message e))
+                                       ds)))])
+       (define bind (core-asm-bind instr))
+       (define fixed (core-asm-fixed instr))
+       (define name->id (asm-bind-name->id bind))
+       (define name->mode (asm-bind-name->mode bind))
+       (define fixed-names
+         (filter values (asm-fixed-id->name fixed bind)))
+       (define-values (reads writes diags)
+         (asm-check name->id fixed-names name->mode
+                    (core-asm-effects instr) (core-asm-instrs instr)))
+       (set! ds (append diags ds))
+       (unless (equal? reads (core-asm-reads instr))
+         (set! ds (cons (diag "asm reads do not match raw instructions"
+                              (list 'expected reads 'got (core-asm-reads instr)))
+                        ds)))
+       (unless (equal? writes (core-asm-writes instr))
+         (set! ds (cons (diag "asm writes do not match raw instructions"
+                              (list 'expected writes 'got (core-asm-writes instr)))
+                        ds))))])
+  (reverse ds))
+
 (define (check-instr-shape instr n nslots labels final?)
   (define op (core-instr-op instr))
-  (define args (core-instr-args instr))
-  (define nargs (length args))
-  (define ds '())
-  (unless (known-op? op)
-    (set! ds (cons (diag (format "unknown op ~a" op) instr) ds)))
   (cond
-    [(eq? op 'call)
-     (when (< nargs 3)
-       (set! ds (cons (diag "call needs dst, code, and ret label" instr) ds)))]
-    [(eq? op 'asm) (void)]
+    [(eq? op 'asm) (check-asm-shape instr n final?)]
     [else
-     (define entry (op-schema-ref op))
-     (when entry
-       (define max-pos
-         (for/fold ([m -1]) ([p (in-list (cdr entry))])
-           (max m (car p))))
-       (unless (= nargs (add1 max-pos))
-         (set! ds (cons (diag (format "~a expects ~a operands, got ~a"
-                                      op (add1 max-pos) nargs)
-                              instr)
-                        ds))))])
-  (when (known-op? op)
-    (for ([arg (in-list args)] [pos (in-naturals)])
-      (define role (instr-role op pos nargs))
-      (unless (operand-shape-ok? role arg final?)
-        (set! ds (cons (diag (format "~a: operand ~a has wrong shape for role ~a"
-                                     op pos role)
-                             arg)
-                       ds)))
-      (set! ds (check-vreg-id n arg (format "~a" op) ds))
-      (set! ds (check-slot-id nslots arg (format "~a" op) ds))))
-  ds)
+     (define args (core-instr-args instr))
+     (define nargs (length args))
+     (define ds '())
+     (unless (known-op? op)
+       (set! ds (cons (diag (format "unknown op ~a" op) instr) ds)))
+     (cond
+       [(eq? op 'call)
+        (when (< nargs 3)
+          (set! ds (cons (diag "call needs dst, code, and ret label" instr) ds)))]
+       [else
+        (define entry (op-schema-ref op))
+        (when entry
+          (define max-pos
+            (for/fold ([m -1]) ([p (in-list (cdr entry))])
+              (max m (car p))))
+          (unless (= nargs (add1 max-pos))
+            (set! ds (cons (diag (format "~a expects ~a operands, got ~a"
+                                         op (add1 max-pos) nargs)
+                                 instr)
+                           ds))))])
+     (when (known-op? op)
+       (for ([arg (in-list args)] [pos (in-naturals)])
+         (define role (instr-role op pos nargs))
+         (unless (operand-shape-ok? role arg final?)
+           (set! ds (cons (diag (format "~a: operand ~a has wrong shape for role ~a"
+                                        op pos role)
+                                arg)
+                          ds)))
+         (set! ds (check-vreg-id n arg (format "~a" op) ds))
+         (set! ds (check-slot-id nslots arg (format "~a" op) ds))))
+     ds]))
 
 (define (vreg-id-list-dense? ids)
   (equal? ids (range (length ids))))

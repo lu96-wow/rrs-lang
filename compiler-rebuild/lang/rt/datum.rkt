@@ -18,7 +18,8 @@
  ast? ast-tag ast-src ast-type ast-fields ast-ref
  ast-literal ast-var ast-set ast-if ast-when ast-while ast-return
  ast-begin ast-let ast-call ast-lambda-ptr ast-call-ptr ast-prim
- ast-void
+ ast-void ast-asm
+ ast-asm-bind ast-asm-fixed ast-asm-effects ast-asm-instrs
  binding? make-binding binding-key binding-type binding-init binding-src
 
  ;; place
@@ -95,6 +96,22 @@
 (define (ast-call-ptr src type target rands) (list 'ast 'call-ptr src type target rands))
 (define (ast-prim src type name rands) (list 'ast 'prim src type name rands))
 (define (ast-void src type) (list 'ast 'void src type))
+
+;; (ast asm src type
+;;      (bind ((asm-name mode source-key source-type) ...))
+;;      (fixed ((asm-name preg) ...))
+;;      (effects (effect ...))
+;;      (instrs ((datum src) ...)))
+(define (ast-asm src type bind fixed effects instrs)
+  (list 'ast 'asm src type
+        (list 'bind bind)
+        (list 'fixed fixed)
+        (list 'effects effects)
+        (list 'instrs instrs)))
+(define (ast-asm-bind e) (cadr (list-ref e 4)))
+(define (ast-asm-fixed e) (cadr (list-ref e 5)))
+(define (ast-asm-effects e) (cadr (list-ref e 6)))
+(define (ast-asm-instrs e) (cadr (list-ref e 7)))
 
 (define (binding? x) (tagged? x 'binding))
 (define (make-binding key type init [src #f]) (list 'binding key type init src))

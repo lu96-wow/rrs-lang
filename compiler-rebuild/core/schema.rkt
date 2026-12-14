@@ -99,25 +99,31 @@
 
 (define (instr-reads instr)
   (define op (core-instr-op instr))
-  (define args (core-instr-args instr))
-  (define n (length args))
-  (append*
-   (for/list ([a (in-list args)] [pos (in-naturals)])
-     (define role (instr-role op pos n))
-     (if (and (role-reads? role) (operand-vreg-id a))
-         (list (operand-vreg-id a))
-         '()))))
+  (cond
+    [(eq? op 'asm) (core-asm-reads instr)]
+    [else
+     (define args (core-instr-args instr))
+     (define n (length args))
+     (append*
+      (for/list ([a (in-list args)] [pos (in-naturals)])
+        (define role (instr-role op pos n))
+        (if (and (role-reads? role) (operand-vreg-id a))
+            (list (operand-vreg-id a))
+            '())))]))
 
 (define (instr-writes instr)
   (define op (core-instr-op instr))
-  (define args (core-instr-args instr))
-  (define n (length args))
-  (append*
-   (for/list ([a (in-list args)] [pos (in-naturals)])
-     (define role (instr-role op pos n))
-     (if (and (role-writes? role) (operand-vreg-id a))
-         (list (operand-vreg-id a))
-         '()))))
+  (cond
+    [(eq? op 'asm) (core-asm-writes instr)]
+    [else
+     (define args (core-instr-args instr))
+     (define n (length args))
+     (append*
+      (for/list ([a (in-list args)] [pos (in-naturals)])
+        (define role (instr-role op pos n))
+        (if (and (role-writes? role) (operand-vreg-id a))
+            (list (operand-vreg-id a))
+            '())))]))
 
 (define (instr-reads-bits n instr)
   (ids->bits n (instr-reads instr)))
@@ -135,4 +141,8 @@
     [else '()]))
 
 (define (instr-literal-pregs instr)
-  (datum-pregs (core-instr-args instr)))
+  (cond
+    [(eq? (core-instr-op instr) 'asm)
+     (append (map cadr (core-asm-fixed instr))
+             (datum-pregs (core-asm-instrs instr)))]
+    [else (datum-pregs (core-instr-args instr))]))

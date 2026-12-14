@@ -1,6 +1,7 @@
 # rt 后端：活跃性、干涉图与寄存器分配
 
-> 状态：B1–B9 已实现，代码在 `compiler-rebuild/core/`，测试在
+> 状态：B1–B9 已实现，并追加了 spill 槽复用、const remat 与 mov move-hint；
+> 代码在 `compiler-rebuild/core/`，测试在
 > `compiler-rebuild/tests/core/backend-test.rkt`、
 > `compiler-rebuild/tests/core/frame-emit-test.rkt` 与
 > `compiler-rebuild/tests/core/image-qemu-test.rkt`。
@@ -200,7 +201,8 @@ CFG 是 core IR 的只读派生数据。构造时一次确定 block id，后续�
   (forced (3 7 9))                 ; call-live；不参与着色
   (spillable (0 1 2 4 6 ...))      ; 可 spill 的节点
   (unspillable ())                 ; 固定/asm scratch；v1 为空
-  (cost (4 8 0 12 ...)))           ; 索引 = vreg id，非负整数
+  (cost (4 8 0 12 ...))            ; 索引 = vreg id，非负整数
+  (moves ((1 0) ...)))             ; mov dst,src 的软 coalescing hint
 ```
 
 规则：
@@ -237,7 +239,8 @@ spill 槽在分配之后、materialize 之前确定：
 (spill-map
   (slots ((1 (slot 13 b32 spill "x"))
           (3 (slot 14 (ptr 8) spill "p"))
-          ...)))
+          ...))
+  (remat ((5 (i 7)) ...)))     ; 可选：唯一 def 是纯 const 的 spilled vreg
 ```
 
 - 只为 `spilled` 里的 vreg 建槽，按 vreg id 升序分配。
@@ -583,7 +586,10 @@ for v in sort(spilled):
   slot    = (slot slot-id type spill name)
 ```
 
-- 一个 spilled vreg 一个槽；v1 不做区间复用。
+- v1 原始实现是一个 spilled vreg 一个槽；现在 `spill-slots` 传入 live-info 时
+  会对同类型、不干涉的 spilled vreg 做确定性贪心槽复用。
+- 唯一 def 是纯 `const` 的 spilled vreg 进入 `remat`，不占槽；被 inline asm
+  `bind` 引用的 vreg 不参与 remat。
 - slot id 顺序确定；槽追加到 core fun 的 slots。
 - frame layout 之后统一给 offset；materialize 只引用 slot id。
 
@@ -661,6 +667,10 @@ spill 段与分配寄存器争用。
 - `jump` / `label`：无值操作数。
 
 ### 8.6 将来：spill-plan
+
+当前实现：唯一 def 是纯 `const` 的 spilled vreg 已通过 `spill-map.remat` 做
+remat；同类型、不干涉的 spilled vreg 已在 `spill-slots` 里做槽复用。
+更进一步的段规划 / 显式 loads/stores 仍留给独立的 `spill-plan`。
 
 v1 的 materialize 只做逐次 load/store。后续优化不要继续往 materialize 里塞，
 而是增加一个独立纯 pass：

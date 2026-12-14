@@ -4,6 +4,8 @@
 > `compiler-rebuild/tests/rt/lower-test.rkt`。
 > declare/parse/check/storage 仍是下一步；lower 目前先用手写 typed AST +
 > storage-plan 验证。
+> inline asm 的 lower 契约见 `rt-asm.md`：asm 是分析边界，in/out 直接复用变量 vreg，
+> 不在边界复制；`lower.rkt` 已实现 asm，但 typed AST asm 仍由手写数据测试。
 
 ---
 

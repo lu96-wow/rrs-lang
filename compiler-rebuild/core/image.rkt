@@ -97,6 +97,8 @@
     (cond
       [(asm-label? it) (asm-label->upstream it)]
       [(asm-insn? it) (asm-insn->upstream it)]
+      ;; inline asm keeps native order and is handed upstream unchanged
+      [(asm-raw? it) (asm-raw-datum it)]
       [else (raise-arguments-error 'image "bad asm item" "item" it)])))
 
 (define (code-items-size program-items)

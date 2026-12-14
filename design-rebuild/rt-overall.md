@@ -922,7 +922,8 @@ x28 t3
   (forced (v ...))              ; call-live，已经离图
   (spillable (v ...))
   (unspillable (v ...))
-  (cost (weight ...)))
+  (cost (weight ...))
+  (moves ((dst src) ...)))      ; mov 的软 coalescing hint
 ```
 
 步骤：
@@ -1013,6 +1014,10 @@ emit 不分配寄存器、不改变活跃性、不产生 core IR 指令。
 
 ### 8.8 表达式级 asm
 
+> 实现契约以 `rt-asm.md` 为准。关键点：asm 是分析边界，不是分配边界；
+> `in/out/inout` 直接复用变量 vreg，不做边界复制；`temp` 才新建 vreg；
+> `fixed-reg` 只钉 `temp`；fixed 的活跃范围是整个 asm，用 asm 局部干涉团表达。
+
 表达式级 `asm` 作为独立切面：
 
 - `(asm bind effects instrs)` 是一条 core 指令；
@@ -1024,7 +1029,9 @@ emit 不分配寄存器、不改变活跃性、不产生 core IR 指令。
 - RA 把 asm vreg 纳入同一张图；
 - emit 原样发出 asm 指令，不再做 ABI/分配。
 
-v1 先不做 asm，但 core IR/数据契约保留这个位置。
+A1–A6 已按 `rt-asm.md` 落地：core asm 指令、verify、asm clique/fixed 预着色、
+spill scratch、materialize 的 preg 替换、emit 的 `raw` item、image 透传；QEMU `AOK`
+已跑通。parse/check/storage 尚未迁移，typed AST asm 目前仍由手写数据测试。
 
 ---
 
@@ -1131,8 +1138,9 @@ materialize、frame、emit、image/boot）已经以手写 IR + QEMU 测试跑通
 | R8 | 表达式级 asm | fixed-reg/ecall 样例 |
 | R9 | 与 runtime 固定源文件、多模块、layout-bind | app.rt 端到端 |
 
-当前 `compiler-rebuild/core/` 已完成 R1–R4，以及 R5 的最小 QEMU 闭环
-（frame/emit + 固定 boot + core-flow layout/check/bind/encode + flat image）。
+当前 `compiler-rebuild/core/` 已完成 R1–R4、R5 的最小 QEMU 闭环
+（frame/emit + 固定 boot + core-flow layout/check/bind/encode + flat image），
+以及 R8 的表达式级 asm（A1–A6）。
 长跳转/分支松弛、hole/bss、code-map 仍在下一步。
 
 R1–R5 不依赖 rt 语法；R6 才接前端。这样后端可以先独立稳定。

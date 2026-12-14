@@ -32,14 +32,28 @@ text
 core IR
   -> cfg
   -> liveness                 block live-in/out + call-live
-  -> interference             ra-problem（显式邻接表 + 代价）
+  -> interference             ra-problem（显式邻接表 + 代价 + mov hint）
   -> allocate                 colors + spilled（forced call-live 不参与着色）
-  -> spill-slots              spill-map（一个 spilled vreg 一个槽）
+  -> spill-slots              spill-map（同类型非干涉槽复用 + const remat）
   -> materialize              final core IR（无 vreg）
   -> frame                    frame-layout（param/raw/value/spill offsets）
-  -> emit                     asm s-exp（call 展开、返回序列、load/store）
+  -> emit                     asm s-exp（call 展开、返回序列、load/store、raw asm）
   -> image                    asm/data -> riscv-api/core-flow -> build -> flat image
   -> QEMU（boot 打印 OK）
+
+inline asm 切面：
+
+```text
+(asm bind fixed effects instrs)
+  -> lower        in/out/inout 复用变量 vreg；temp 新 vreg；asm-check -> reads/writes
+  -> verify       bind/fixed/effects/方向/raw 校验；重算 reads/writes 对比
+  -> liveness     instr-reads/writes 直接来自 asm 字段
+  -> interference asm all-vregs clique + fixed precoloring
+  -> allocate     通用 simplify/select；fixed 不参与 spill
+  -> materialize  asm-name -> preg；spilled asm vreg -> scratch load/store
+  -> emit         final asm -> raw native item
+  -> image        raw 透传 upstream
+```
 ```
 
 模块协议是共享图 + 投影：
@@ -110,12 +124,13 @@ compiler-rebuild/
     cfg.rkt              dense block id / succ / pred / rpo / depth / positions
     liveness.rkt         块 use/def + worklist + call-live + 反向 fold
     interference.rkt     defs × (live-after ∪ defs) -> ra-problem
-    allocate.rkt         simplify/select -> allocation
-    spill.rkt            spill-map
+    allocate.rkt         simplify/select + move-hint -> allocation
+    spill.rkt            spill-map / 槽复用 / const remat
     materialize.rkt      按操作数角色重写，插入 load/store，输出 final IR
     frame.rkt            frame-layout / frame-map
-    asm.rkt              asm s-exp：label / insn / sym
-    emit.rkt             final IR -> asm；call 展开、返回序列
+    asm.rkt              asm s-exp：label / insn / sym / raw
+    asm-analysis.rkt     inline asm：instruction-effects、方向/effects/fixed 校验
+    emit.rkt             final IR -> asm；call 展开、返回序列、asm -> raw
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
     image.rkt            asm/data -> core-flow -> build -> flat image
     boot.rkt             固定 boot：初始化 s7-s11、假调用帧、UART OK
@@ -143,7 +158,7 @@ compiler-rebuild/
     run.rkt              并行 runner（自动发现、最大线程、30s timeout）
     macro/               宏展开 / 宏投影测试
     graph/               module-graph 投影测试
-    core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit/image
+    core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit/image/asm
     rt/                  typed AST + storage-plan -> core IR lower 测试
     legacy/              旧参考页 golden
 ```
@@ -259,9 +274,10 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 
 ## 尚未实现
 
-- rt 前端剩余部分：declare / parse / check / storage
-- lower 的聚合、asm、sret、多模块路径
+- rt 前端剩余部分：declare / parse / check / storage（asm 的 typed AST 已定稿，
+  parse/check 尚未迁移；目前 asm 由手写 typed AST 测试）
+- lower 的聚合、sret、多模块路径
 - 长跳转/分支松弛、hole/bss 段、code-map、正式 boot
-- spill-plan（段常驻 / remat）、ranges、frame compaction
+- spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
 - value/type/label 的 module-graph 投影与运行时顺序
 - scheme consumer、asm module、layout module

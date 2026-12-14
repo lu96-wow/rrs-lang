@@ -7,6 +7,8 @@
 ;;   (asm (item ...))
 ;;   (label name)
 ;;   (insn mnemonic operand ...)
+;;   (raw datum src)          ; inline asm native instruction, already in
+;;                            ; native operand order with pregs substituted
 ;;
 ;; Operands are:
 ;;   preg symbol        x8, x27, ...
@@ -29,6 +31,10 @@
          asm-sym
          asm-sym?
          asm-sym-label
+         asm-raw
+         asm-raw?
+         asm-raw-datum
+         asm-raw-src
          asm->datum)
 
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
@@ -52,5 +58,10 @@
 (define (asm-sym label) (list 'sym label))
 (define (asm-sym? x) (tagged? x 'sym))
 (define (asm-sym-label x) (cadr x))
+
+(define (asm-raw datum src) (list 'raw datum src))
+(define (asm-raw? x) (tagged? x 'raw))
+(define (asm-raw-datum x) (cadr x))
+(define (asm-raw-src x) (caddr x))
 
 (define (asm->datum a) a)

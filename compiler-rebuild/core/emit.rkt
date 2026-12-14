@@ -446,6 +446,15 @@
      (append pre (return-seq))]))
 
 ;; ---------------------------------------------------------------------------
+;; inline asm
+
+;; The materialized asm already contains pregs, so emit only wraps each raw
+;; native datum; image passes it upstream unchanged.
+(define (emit-asm instr)
+  (for/list ([pair (in-list (core-asm-instrs instr))])
+    (asm-raw (car pair) (cadr pair))))
+
+;; ---------------------------------------------------------------------------
 ;; dispatch
 
 (define (emit-instr fun layout globals code-info instr)
@@ -485,7 +494,7 @@
                (list (asm-insn 'bne r 'x0 (target (list-ref args 1)))
                      (asm-insn 'j (target (list-ref args 2)))))]
       [(ret) (emit-ret fun layout (list-ref args 0))]
-      [(asm) (errorf 'emit "expression-level asm is not implemented yet")]
+      [(asm) (emit-asm instr)]
       [else (errorf 'emit "unknown op ~a" op)])))
 
 ;; ---------------------------------------------------------------------------

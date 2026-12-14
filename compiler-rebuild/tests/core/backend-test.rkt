@@ -127,6 +127,7 @@
 (define mov-live (liveness mov-fun (build-cfg mov-fun)))
 (define mov-problem (interference mov-fun mov-live))
 (check-equal? (ra-problem-adj mov-problem) '(() ()))
+(check-equal? (ra-problem-moves mov-problem) '((1 0)))
 
 ;; ---------------------------------------------------------------------------
 ;; call-live -> forced spill
@@ -186,7 +187,7 @@
 (check-true (pair? stuck-diags))
 
 ;; ---------------------------------------------------------------------------
-;; spill map + materialize: all of v1/v2/v3 spilled
+;; spill map + materialize: const vregs rematerialize, v3 gets a slot
 
 (define spill-fun
   (make-test-fun
@@ -206,7 +207,10 @@
                    '((k 16) (nodes 4) (colored 1) (spilled 3))))
 (define spill-map (spill-slots spill-fun spill-alloc))
 (check-equal? (map (lambda (p) (core-slot-id (cadr p))) (spill-map-slots spill-map))
-              '(0 1 2))
+              '(0))
+(check-equal? (spill-map-remat spill-map) '((1 (i 2)) (2 (i 3))))
+(check-false (spill-map-slot-of spill-map 1))
+(check-false (spill-map-slot-of spill-map 2))
 
 (define spill-final (materialize-fun spill-fun spill-live spill-alloc spill-map))
 (check-true (final-fun-no-vregs? spill-final))
@@ -214,18 +218,87 @@
 (check-equal? (core-fun-vregs spill-final) '())
 (check-not-false (member (ins 'const #f (core-p 'x8) (im 1))
                     (core-fun-instrs spill-final)))
-(check-not-false (member (ins 'const #f (s 0) (im 2))
+(check-false (member (ins 'const #f (s 0) (im 2))
+               (core-fun-instrs spill-final)))
+(check-not-false (member (ins 'const #f (core-p 'x6) (im 2))
                     (core-fun-instrs spill-final)))
-(check-not-false (member (ins 'load #f b32 (core-p 'x6) (s 0) (im 0))
-                    (core-fun-instrs spill-final)))
-(check-not-false (member (ins 'load #f b32 (core-p 'x7) (s 1) (im 0))
+(check-not-false (member (ins 'const #f (core-p 'x7) (im 3))
                     (core-fun-instrs spill-final)))
 (check-not-false (member (ins 'binop #f 'add (core-p 'x5) (core-p 'x6) (core-p 'x7))
                     (core-fun-instrs spill-final)))
-(check-not-false (member (ins 'store #f b32 (s 2) (im 0) (core-p 'x5))
+(check-not-false (member (ins 'store #f b32 (s 0) (im 0) (core-p 'x5))
                     (core-fun-instrs spill-final)))
-(check-not-false (member (ins 'ret #f (s 2))
+(check-not-false (member (ins 'ret #f (s 0))
                     (core-fun-instrs spill-final)))
+
+;; ---------------------------------------------------------------------------
+;; spill-slot reuse: non-interfering same-type spilled vregs share a slot
+
+(define reuse-fun
+  (make-test-fun
+   (list b32 b32)
+   (list
+    (blk 'entry
+         (list (ins 'load #f b32 (v 0) (s 0) (im 0))
+               (ins 'binop #f 'add (v 1) (v 0) (v 0)))
+         (ins 'ret #f (v 1))))
+   'entry
+   (list (make-core-slot 0 b32 'local "x"))))
+(check-equal? (verify-core (make-core-module 'm '() (list reuse-fun))) '())
+(define reuse-live (liveness reuse-fun (build-cfg reuse-fun)))
+(define reuse-alloc
+  (make-allocation '() '(0 1) '()
+                   '((k 16) (nodes 2) (colored 0) (spilled 2))))
+(define reuse-map (spill-slots reuse-fun reuse-alloc reuse-live))
+(check-equal? (map (lambda (p) (core-slot-id (cadr p))) (spill-map-slots reuse-map))
+              '(1 1))
+(check-equal? (map core-slot-id (spill-map-new-slots reuse-map)) '(1))
+(check-equal? (spill-map-remat reuse-map) '())
+(define reuse-final (materialize-fun reuse-fun reuse-live reuse-alloc reuse-map))
+(check-equal? (verify-final reuse-final) '())
+(check-equal? (map core-slot-id (core-fun-slots reuse-final)) '(0 1))
+
+;; different types never share a spill slot even if the lifetimes are disjoint
+(define typed-spill-fun
+  (make-test-fun
+   (list b32 '(ptr b32))
+   (list
+    (blk 'entry
+         (list (ins 'load #f b32 (v 0) (s 0) (im 0))
+               (ins 'lea #f (v 1) (s 0) (im 0)))
+         (ins 'ret #f (v 1))))
+   'entry
+   (list (make-core-slot 0 b32 'local "x"))))
+(define typed-spill-live (liveness typed-spill-fun (build-cfg typed-spill-fun)))
+(define typed-spill-alloc
+  (make-allocation '() '(0 1) '()
+                   '((k 16) (nodes 2) (colored 0) (spilled 2))))
+(define typed-spill-map
+  (spill-slots typed-spill-fun typed-spill-alloc typed-spill-live))
+(check-equal? (map (lambda (p) (core-slot-id (cadr p)))
+                   (spill-map-slots typed-spill-map))
+              '(1 2))
+
+;; ---------------------------------------------------------------------------
+;; move hints: prefer the source's colour when it is legal
+
+(define hint-problem
+  (make-ra-problem 3 2 '(x8 x9)
+                   '(() (2) (1))
+                   '() '() '() '(0 1 2) '() '(0 0 0)
+                   '((0 1))))
+(define-values (hint-alloc hint-diags) (allocate hint-problem))
+(check-equal? hint-diags '())
+(check-equal? (allocation-colors hint-alloc)
+              '((0 x9) (1 x9) (2 x8)))
+(define no-hint-problem
+  (make-ra-problem 3 2 '(x8 x9)
+                   '(() (2) (1))
+                   '() '() '() '(0 1 2) '() '(0 0 0)))
+(define-values (no-hint-alloc no-hint-diags) (allocate no-hint-problem))
+(check-equal? no-hint-diags '())
+(check-equal? (allocation-colors no-hint-alloc)
+              '((0 x8) (1 x9) (2 x8)))
 
 ;; call operands use direct slots, not scratch.
 (define call-spill-alloc
@@ -236,7 +309,8 @@
 (define call-final (materialize-fun call-fun call-live-info call-spill-alloc call-map))
 (check-true (final-fun-no-vregs? call-final))
 (check-equal? (verify-final call-final) '())
-(check-not-false (member (ins 'call #f (s 2) (c 'callee) (s 0) 'ret0)
+(check-equal? (spill-map-remat call-map) '((0 (i 1))))
+(check-not-false (member (ins 'call #f (s 1) (c 'callee) (im 1) 'ret0)
                     (core-fun-instrs call-final)))
 
 ;; Full pure pipeline keeps every intermediate stage in one printable datum.
