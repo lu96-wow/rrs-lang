@@ -22,11 +22,11 @@
 
 (provide
  ;; scope / scope-set
- (struct-out scope)
+ scope? scope scope-id scope-key scope-kind scope-interned? scope-table
  new-scope
  new-interned-scope
  make-scope-key
- (struct-out scope-set)
+ scope-set? scope-set scope-set-scopes scope-set-ids scope-set-count scope-set-code
  empty-scope-set
  scope-set-empty?
  scope-set-member?
@@ -41,16 +41,16 @@
  scope-set-key-subset?
  scope-key-subset?
  ;; bindings
- (struct-out binding)
- make-binding
+ binding? binding raw-binding make-binding
+ binding-kind binding-payload binding-hname
  binding-identity=?
- (struct-out hname)
+ hname? hname hname-space hname-id hname-spelling
  hname=?
  hname-display
  hname->datum
- (struct-out key)
+ key? key key-name key-id
  make-key
- (struct-out module-id)
+ module-id? module-id module-id-path module-id-phase module-id-defined-sym
  make-module-id
  make-module-hname
  choose-defined-sym
@@ -84,34 +84,42 @@
    (bitwise-xor (+ (* x #x9e3779b1) (arithmetic-shift id -11)) #x5bd1e995)
    #x3fffffff))
 
-(struct scope (id key kind interned? [table #:mutable])
-  #:transparent
-  #:property prop:custom-write
-  (lambda (s port mode)
-    (if (scope? s)
-        (fprintf port "#<scope:~a:~a~a>"
-                 (scope-id s) (scope-kind s) (if (scope-interned? s) ":interned" ""))
-        (display s port))))
+(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
+
+;; Scope objects are printable data; the mutable binding tables are runtime
+;; expander state kept in a side table keyed by the stable scope id.
+(define scope-tables (make-hash))
+
+(define (scope? x) (tagged? x 'scope))
+(define (scope id key kind interned?) (list 'scope id key kind interned?))
+(define (scope-id s) (list-ref s 1))
+(define (scope-key s) (list-ref s 2))
+(define (scope-kind s) (list-ref s 3))
+(define (scope-interned? s) (list-ref s 4))
+(define (scope-table s)
+  (hash-ref! scope-tables (scope-id s) (lambda () (make-hash))))
 
 ;; table : phase -> space -> symbol -> hash[scope-ids -> binding]
 (define (new-scope kind)
   (define id (next-scope-id))
-  (scope id (make-scope-key id) kind #f (make-hash)))
+  (hash-set! scope-tables id (make-hash))
+  (scope id (make-scope-key id) kind #f))
 
 (define (new-interned-scope kind)
   (define id (next-scope-id))
-  (scope id (make-scope-key id) kind #t (make-hash)))
+  (hash-set! scope-tables id (make-hash))
+  (scope id (make-scope-key id) kind #t))
 
 ;; ---------------------------------------------------------------------------
 ;; immutable scope sets
 
-(struct scope-set (scopes ids count code)
-  #:transparent
-  #:property prop:custom-write
-  (lambda (s port mode)
-    (if (scope-set? s)
-        (fprintf port "#<scope-set:~a>" (scope-set-ids s))
-        (display s port))))
+(define (scope-set? x) (tagged? x 'scope-set))
+(define (scope-set scopes ids count code)
+  (list 'scope-set scopes ids count code))
+(define (scope-set-scopes s) (list-ref s 1))
+(define (scope-set-ids s) (list-ref s 2))
+(define (scope-set-count s) (list-ref s 3))
+(define (scope-set-code s) (list-ref s 4))
 
 (define empty-scope-set (scope-set '() '() 0 0))
 
@@ -196,7 +204,10 @@
 
 ;; A fresh local binding key.  Two local binders always allocate different
 ;; keys, even when their source spelling is the same.
-(struct key (name id) #:transparent)
+(define (key? x) (tagged? x 'key))
+(define (key name id) (list 'key name id))
+(define (key-name k) (list-ref k 1))
+(define (key-id k) (list-ref k 2))
 
 (define key-counter 0)
 
@@ -209,7 +220,11 @@
 ;; otherwise a generated symbol such as `x.1`.  `phase` is normally a named
 ;; phase symbol; exact integers are accepted only for the legacy reference
 ;; pages.
-(struct module-id (path phase defined-sym) #:transparent)
+(define (module-id? x) (tagged? x 'module-id))
+(define (module-id path phase defined-sym) (list 'module-id path phase defined-sym))
+(define (module-id-path x) (list-ref x 1))
+(define (module-id-phase x) (list-ref x 2))
+(define (module-id-defined-sym x) (list-ref x 3))
 
 (define (make-module-id path phase defined-sym)
   (unless (or (symbol? path) (list? path))
@@ -263,7 +278,11 @@
   chosen)
 
 ;; The universal binding identity.
-(struct hname (space id spelling) #:transparent)
+(define (hname? x) (tagged? x 'hname))
+(define (hname space id spelling) (list 'hname space id spelling))
+(define (hname-space h) (list-ref h 1))
+(define (hname-id h) (list-ref h 2))
+(define (hname-spelling h) (list-ref h 3))
 
 (define (hname=? a b)
   (and (hname? a)
@@ -288,14 +307,12 @@
 ;; ---------------------------------------------------------------------------
 ;; bindings
 
-(struct binding (kind payload hname)
-  #:transparent
-  #:constructor-name raw-binding
-  #:property prop:custom-write
-  (lambda (b port mode)
-    (if (binding? b)
-        (fprintf port "#<binding:~a:~a>" (binding-kind b) (hname-display (binding-hname b)))
-        (display b port))))
+(define (binding? x) (tagged? x 'binding))
+(define (binding kind payload hname) (list 'binding kind payload hname))
+(define raw-binding binding)
+(define (binding-kind b) (list-ref b 1))
+(define (binding-payload b) (list-ref b 2))
+(define (binding-hname b) (list-ref b 3))
 
 (define (default-hname kind payload)
   (case kind
@@ -314,7 +331,7 @@
     [else (hname 'value payload #f)]))
 
 (define (make-binding kind payload [hname #f])
-  (raw-binding kind payload (or hname (default-hname kind payload))))
+  (binding kind payload (or hname (default-hname kind payload))))
 
 (define (binding-identity=? a b)
   (and (binding? a)

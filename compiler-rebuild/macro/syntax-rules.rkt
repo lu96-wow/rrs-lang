@@ -71,10 +71,16 @@
     [else
      (match-pattern pats forms lits lit-syms cmp)]))
 
+;; Repeated pattern bindings are tagged so a syntax object (which is now a
+;; tagged list) is never confused with a list of repeated matches.
+(define repeat-tag 'macro:repeat)
+(define (repeat-value? v) (and (pair? v) (eq? (car v) repeat-tag)))
+(define (repeat-items v) (cdr v))
+
 (define (match-repeated p forms lits lit-syms cmp)
   (define vars (pattern-vars-syms p lits (current-ellipsis)))
   (let loop ([fs forms]
-             [acc (for/hash ([v (in-list vars)]) (values v '()))])
+             [acc (for/hash ([v (in-list vars)]) (values v (list repeat-tag)))])
     (if (null? fs)
         (hash->list acc)
         (let ([b (match-pattern p (car fs) lits lit-syms cmp)])
@@ -83,7 +89,7 @@
                      (for/fold ([acc acc]) ([pr (in-list b)])
                        (hash-update acc (car pr)
                                     (lambda (old) (append old (list (cdr pr))))
-                                    '()))))))))
+                                    (list repeat-tag)))))))))
 
 (define (match-pattern pat form lits lit-syms cmp)
   (cond
@@ -131,8 +137,8 @@
   (define vars (template-vars tmpl bindings))
   (define lens
     (for/list ([v (in-list vars)]
-               #:when (list? (cdr (assq v bindings))))
-      (length (cdr (assq v bindings)))))
+               #:when (repeat-value? (cdr (assq v bindings))))
+      (length (repeat-items (cdr (assq v bindings))))))
   (cond
     [(null? lens)
      (raise-syntax-error 'syntax-rules
@@ -148,8 +154,8 @@
   (define vars (template-vars tmpl bindings))
   (for/list ([b (in-list bindings)])
     (cond
-      [(and (memq (car b) vars) (list? (cdr b)))
-       (cons (car b) (list-ref (cdr b) i))]
+      [(and (memq (car b) vars) (repeat-value? (cdr b)))
+       (cons (car b) (list-ref (repeat-items (cdr b)) i))]
       [else b])))
 
 (define (expand-elements elems bindings defctx)
@@ -181,7 +187,7 @@
      (cond
        [b
         (define v (cdr b))
-        (if (list? v)
+        (if (repeat-value? v)
             (raise-syntax-error 'syntax-rules
                                 "pattern variable used outside ellipsis"
                                 tmpl)

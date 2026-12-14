@@ -202,7 +202,10 @@
                           (equal? (cadr (core-global-init g)) '(1 2 3))))
                    globals))
 (define use-fun (car (core-module-funs core-lit)))
-(check-equal? (map core-param-type (core-fun-params use-fun))
+(check-equal? (map (lambda (p)
+                     (core-slot-type
+                      (core-fun-slot-by-id use-fun (core-param-slot p))))
+                   (core-fun-params use-fun))
               (list '(bnum 32 #f) '(ptr (bnum 8 #f)) '(ptr (bnum 8 #f))))
 
 ;; quote syntax is not an rt form and is rejected by the reader; there is no

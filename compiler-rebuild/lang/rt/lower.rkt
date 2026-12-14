@@ -250,13 +250,13 @@
     (for/list ([p (in-list ps)])
       (define f (findf (lambda (x) (equal? (plan-param-key p) (typed-formal-key x)))
                        (typed-fun-formals tf)))
-      (make-core-param (plan-param-slot p)
-                       (project-type (if f (typed-formal-type f) 'addr))
-                       (if f (typed-formal-name f) 'param))))
+      (make-core-param (plan-param-slot p))))
   (define sret
     (for/list ([id (in-list (storage-plan-sret plan))])
       (define s (plan-slot-by-id plan id))
-      (make-core-param id (project-type (if s (plan-slot-type s) (make-ptr (typed-fun-ret tf)))) "sret")))
+      (unless s
+        (error 'rt-lower "storage-plan sret slot is missing" id))
+      (make-core-param id)))
   (append source sret))
 
 ;; ---------------------------------------------------------------------------
@@ -1147,30 +1147,35 @@
     [(and (pair? init) (eq? (car init) 'bytes)) init]
     [else #f]))
 
-(define (core-globals-from decls)
-  (for/list ([g (in-list decls)])
-    (define init (translate-global-init (global-decl-init g)))
+(define (core-globals-from-decls decls)
+  (for/list ([g (in-list (rt-declarations-globals decls))])
     (make-core-global (global-decl-label g)
                       (project-type (global-decl-type g))
-                      init)))
+                      #f)))
 
-(define (append-global-diags decls diags)
+(define (core-globals-from-defs globals)
+  (for/list ([g (in-list globals)])
+    (make-core-global (rt-global-label g)
+                      (project-type (rt-global-type g))
+                      (translate-global-init (rt-global-init g)))))
+
+(define (append-global-diags globals diags)
   (append
    diags
-   (for/list ([g (in-list decls)]
-              #:when (and (global-decl-init g)
-                          (not (translate-global-init (global-decl-init g)))
-                          (not (ast? (global-decl-init g)))))
+   (for/list ([g (in-list globals)]
+              #:when (and (rt-global-init g)
+                          (not (translate-global-init (rt-global-init g)))
+                          (not (ast? (rt-global-init g)))))
      (make-diagnostic 'rt-lower "global initializer is not a constant"
-                      (global-decl-init g)))))
+                      (rt-global-init g)))))
 
 ;; Convenience for a single-module slice.
 (define (lower-module path tf plan decls)
   (define-values (fun consts diags) (lower-fun* tf plan decls))
   (define globals
-    (append consts (core-globals-from (rt-declarations-globals decls))))
+    (append consts (core-globals-from-decls decls)))
   (values (make-core-module path globals (list fun))
-          (append-global-diags (rt-declarations-globals decls) diags)))
+          (append-global-diags '() diags)))
 
 ;; Full typed-module lowering used by the rebuilt rt frontend.
 (define (lower-typed-module typed-module decls plan-module)
@@ -1195,6 +1200,6 @@
                  (append cs cg)
                  (append ds cd))])))
   (define gls (rt-module-globals typed-module))
-  (define globals (append consts (core-globals-from gls)))
+  (define globals (append consts (core-globals-from-defs gls)))
   (values (make-core-module (rt-module-path typed-module) globals funs)
           (append-global-diags gls diags)))

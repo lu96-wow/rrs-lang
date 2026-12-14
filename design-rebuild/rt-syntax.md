@@ -225,10 +225,11 @@ rt **没有** quote / quasiquote / unquote：
 - `addr` 与 `b64`：检查层可比较，但前端类型身份不同；`addr` 用于裸地址。
 - `(ptr τ)` 是 raw typed pointer，保留 pointee；`(ptr S)` ≠ `(ptr T)`。
 - `(lambda-ptr f)` 是 8 字节代码入口地址，目标函数 f 在类型中确定；
-  GC 不扫描，rt 无闭包环境。
-- `val` 是 8 字节 tagged Scheme 值；编译器不解释其指针语义；
+  rt 无 GC、无闭包环境；聚合只是 raw 字节存储。
+- `val` 是 8 字节 opaque word；编译器不解释其指针语义；
   `val` 只允许赋值/传参/返回/tag检查/无分配区借用，禁止算术、比较、字段访问；
-  `val` 不能作为 struct 字段或 array/vector 元素；`val` 不进入 vreg。
+  `val` 不能作为 struct 字段或 array/vector 元素；`val` 可像其他 raw scalar
+  一样进入 vreg。
 - `char`：4 字节 raw Unicode scalar；不隐式转整数。
 - `string`：immutable UTF-8 string handle，8 字节 raw 值。
 - `bytes`：mutable bytevector handle，8 字节 raw 值。
@@ -674,9 +675,9 @@ object-as-layout layout-as-object
   - 整体构造/赋值/传参/返回是字节复制（v1 前向复制，不提供 memmove；
     部分重叠由用户避免）。
 - `val`：
-  - 编译器不扫描/不生成 safepoint；
-  - 必须放 value 区槽（不进 vreg）；
-  - GC 由 rt 运行时库按 frame layout 扫描。
+  - rt 无 GC；`val` 是 8 字节 opaque word；
+  - 编译器不扫描/不生成 safepoint，也不要求固定 value 区槽；
+  - 可像其他 raw scalar 一样进 vreg。
 - 没有语言级 trap、异常、continuation、闭包、`apply`、`case-lambda`。
 - `never` 可用 `while #t` 或 runtime 函数实现；`while #t 0` 是常见永不返回写法。
 

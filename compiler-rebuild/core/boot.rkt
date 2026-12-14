@@ -4,8 +4,8 @@
 ;;
 ;; It initializes the ABI fixed registers, creates a fake caller frame for
 ;; `main`, jumps to main, and prints "OK\n" on the virt UART after main returns.
-;; Layout/data are still fixed for this smoke test; a real boot/layout comes
-;; later.
+;; The arena/heap labels are the minimal segmented-stack arena for this smoke
+;; test; rt has no GC and no per-frame layout data.
 
 (provide boot-items
          boot-data-items)
@@ -24,11 +24,11 @@
    (i 'la abi-seg (asm-sym 'arena))
    ;; s11 = sfp = arena + 64 (leaves room for the fake caller frame)
    (i 'addi abi-sfp abi-seg 64)
-   ;; s8 = slim = current segment limit (arena-end), s9 = lim = heap-end,
-   ;; s10 = ap = heap (simple bump allocator for overflow smoke tests)
+   ;; s8 = slim = current segment limit (arena-end)
+   ;; s9 = seg-lim = arena-end, s10 = seg-ap = arena (overflow smoke bump area)
    (i 'la abi-slim (asm-sym 'arena-end))
-   (i 'la abi-lim (asm-sym 'heap-end))
-   (i 'la abi-ap (asm-sym 'heap))
+   (i 'la abi-seg-lim (asm-sym 'heap-end))
+   (i 'la abi-seg-ap (asm-sym 'heap))
 
    ;; initial segment header: link=0, limit=4096, flags=bottom(1)
    (i 'sd 'x0 abi-seg 0)
@@ -38,7 +38,7 @@
    (i 'sd 'x31 abi-seg 32)
 
    ;; fake caller frame for main:
-   ;;   SFP[0] = halt, SFP[1] = 0, SFP[2] = 0
+   ;;   SFP[0] = halt, SFP[1] = 0 (no-scan marker), SFP[2] = 0
    (i 'la 'x31 (asm-sym halt))
    (i 'sd 'x31 abi-sfp 0)
    (i 'li 'x31 0)

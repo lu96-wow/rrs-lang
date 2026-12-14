@@ -118,16 +118,16 @@
 (define fixed-asm (asm-instr fixed-core))
 (check-equal? (core-asm-fixed fixed-asm) '((0 x31)))
 (define fixed-live (liveness fixed-core (build-cfg fixed-core)))
-(check-equal? (verify-live-info fixed-core fixed-live) '())
-(define fixed-problem (interference fixed-core fixed-live (compute-weights fixed-core fixed-live)))
+(check-equal? (verify-live-info fixed-core (build-cfg fixed-core) fixed-live) '())
+(define fixed-problem (interference fixed-core (build-cfg fixed-core) fixed-live (compute-weights fixed-core (build-cfg fixed-core) fixed-live)))
 (check-equal? (ra-problem-fixed fixed-problem) '((0 x31)))
 (check-equal? (ra-problem-unspillable fixed-problem) '(0))
 (check-equal? (ra-problem-spillable fixed-problem) '())
 (define-values (fixed-alloc fixed-alloc-diags) (allocate fixed-problem))
 (check-equal? fixed-alloc-diags '())
 (check-not-false (member '(0 x31) (allocation-colors fixed-alloc)))
-(define fixed-spill (spill-slots fixed-core fixed-alloc fixed-live '()))
-(define fixed-final (materialize-fallback-fun fixed-core fixed-live fixed-alloc fixed-spill))
+(define fixed-spill (spill-slots fixed-core (build-cfg fixed-core) fixed-alloc fixed-live '()))
+(define fixed-final (materialize-fallback-fun fixed-core (build-cfg fixed-core) fixed-live fixed-alloc fixed-spill))
 (check-true (final-fun-no-vregs? fixed-final))
 (check-equal? (verify-final fixed-final) '())
 (define fixed-final-asm (asm-instr fixed-final))
@@ -154,7 +154,7 @@
 (define-values (clique-core clique-diags) (lower clique-tf))
 (check-clean clique-core clique-diags)
 (define clique-live (liveness clique-core (build-cfg clique-core)))
-(define clique-problem (interference clique-core clique-live (compute-weights clique-core clique-live)))
+(define clique-problem (interference clique-core (build-cfg clique-core) clique-live (compute-weights clique-core (build-cfg clique-core) clique-live)))
 (check-equal? (ra-problem-adj clique-problem) '((1) (0)))
 (check-equal? (ra-problem-spillable clique-problem) '(0 1))
 
@@ -185,8 +185,8 @@
 (define spill-alloc
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
-(define spill-map (spill-slots spill-fun spill-alloc spill-live '()))
-(define spill-final (materialize-fallback-fun spill-fun spill-live spill-alloc spill-map))
+(define spill-map (spill-slots spill-fun (build-cfg spill-fun) spill-alloc spill-live '()))
+(define spill-final (materialize-fallback-fun spill-fun (build-cfg spill-fun) spill-live spill-alloc spill-map))
 (check-true (final-fun-no-vregs? spill-final))
 (check-equal? (verify-final spill-final) '())
 (define spill-final-asm (asm-instr spill-final))
@@ -234,11 +234,11 @@
 (define asm-in-alloc
   (make-allocation '((1 x8)) '(0) '()
                    '((k 16) (nodes 2) (colored 1) (spilled 1))))
-(define asm-in-map (spill-slots asm-in-fun asm-in-alloc asm-in-live '()))
+(define asm-in-map (spill-slots asm-in-fun (build-cfg asm-in-fun) asm-in-alloc asm-in-live '()))
 (check-equal? (spill-map-remat asm-in-map) '())
 (check-not-false (spill-map-slot-of asm-in-map 0))
 (define asm-in-final
-  (materialize-fallback-fun asm-in-fun asm-in-live asm-in-alloc asm-in-map))
+  (materialize-fallback-fun asm-in-fun (build-cfg asm-in-fun) asm-in-live asm-in-alloc asm-in-map))
 (check-equal? (verify-final asm-in-final) '())
 (check-not-false
  (member (core-instr 'load #f b32 (core-p 'x5) (core-s 0) (core-i 0))
@@ -247,12 +247,46 @@
 (check-equal? (core-asm-raw-instrs asm-in-final-asm) '((addi x8 x5 0)))
 
 ;; ---------------------------------------------------------------------------
+;; forced call-live nodes stay out of the asm interference branch
+
+(define forced-asm
+  (list 'asm #f
+        (list 'bind (list (list 'a 1 'temp)))
+        (list 'fixed '())
+        (list 'effects '())
+        (list 'reads '())
+        (list 'writes '(1))
+        (list 'instrs (list (list '(li a 2) #f)))))
+(define forced-fun
+  (make-core-fun 'forced 'forced '() b32
+                 (list (make-core-vreg 0 b32 'local "live" #f)
+                       (make-core-vreg 1 b32 'asm "a" #f)
+                       (make-core-vreg 2 b32 'local "ret" #f))
+                 '() 'entry
+                 (list
+                  (make-core-block
+                   'entry
+                   (list (core-instr 'const #f (core-v 0) (core-i 1))
+                         (core-instr 'call #f (core-v 2) (core-c 'callee) 'ret0)
+                         forced-asm)
+                   (core-instr 'ret #f (core-v 0))
+                   #f))
+                 #f))
+(check-equal? (verify-core (make-core-module 'm '() (list forced-fun))) '())
+(define forced-live (liveness forced-fun (build-cfg forced-fun)))
+(define forced-problem
+  (interference forced-fun (build-cfg forced-fun) forced-live
+                (compute-weights forced-fun (build-cfg forced-fun) forced-live)))
+(check-equal? (ra-problem-forced forced-problem) '(0))
+(check-equal? (ra-problem-adj forced-problem) '(() () ()))
+
+;; ---------------------------------------------------------------------------
 ;; diagnostics
 
 (define diag-decls
   (make-rt-declarations
    'm '()
-   (list (make-global-decl 'x 'x b32 (core-i 0)))))
+   (list (make-global-decl 'x 'x b32))))
 (define diag-plan
   (make-storage-plan
    (list (make-plan-vreg 0 'x b32 'local "x"))
@@ -332,5 +366,12 @@
                           (list (list '(li a 1) #f)
                                 (list '(j done) #f)))
            #rx"control flow"))
+
+(for ([preg (in-list '(x23 x24 x25 x26 x27))])
+  (check-true
+   (has-msg? (diag-messages (list (list 'a 'temp #f b32))
+                            (list (list 'a preg))
+                            '() (list (list '(li a 1) #f)))
+             #rx"non-ABI")))
 
 (printf "tests/core/asm: ok\n")

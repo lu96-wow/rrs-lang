@@ -178,9 +178,8 @@
 ;; ---------------------------------------------------------------------------
 ;; construction
 
-(define (build-spill-plan fun live allocation spill-map weights)
+(define (build-spill-plan fun cfg live allocation spill-map weights)
   (define n (core-fun-nvregs fun))
-  (define cfg (live-info-cfg live))
   (define-values (instr-v npos) (position-instrs fun cfg))
 
   (define colors (make-lookup n (allocation-colors allocation) cadr))
@@ -190,7 +189,7 @@
                          (and (bits-member? spilled-bits v)
                               (not (bits-member? remat-bits v)))))
 
-  (define-values (before-v after-v _npos) (live-before-after-vectors fun live))
+  (define-values (before-v after-v _npos) (live-before-after-vectors fun cfg live))
 
   ;; barrier positions: call or asm
   (define barrier-v (make-vector npos #f))
@@ -271,12 +270,11 @@
 ;; ---------------------------------------------------------------------------
 ;; verification
 
-(define (verify-spill-plan fun live allocation spill-map plan)
+(define (verify-spill-plan fun cfg live allocation spill-map plan)
   (define ds '())
   (define n (core-fun-nvregs fun))
-  (define cfg (live-info-cfg live))
   (define-values (instr-v npos) (position-instrs fun cfg))
-  (define-values (before-v after-v _npos) (live-before-after-vectors fun live))
+  (define-values (before-v after-v _npos) (live-before-after-vectors fun cfg live))
   (define barrier-v (make-vector npos #f))
   (for ([site (in-list (live-info-barrier-sites live))])
     (when (< (car site) npos)

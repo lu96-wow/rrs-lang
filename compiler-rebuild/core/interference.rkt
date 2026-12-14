@@ -87,8 +87,7 @@
   (for* ([a (in-list as)] [b (in-list bs)])
     (add-edge! adj a b)))
 
-(define (interference-cost fun live)
-  (define cfg (live-info-cfg live))
+(define (interference-cost fun cfg live)
   (define n (live-info-nvregs live))
   (define cost (make-vector n 0))
   (for ([b (in-range (cfg-nblocks cfg))])
@@ -119,15 +118,14 @@
 ;; those vregs are left out of the graph (used by `interference` for forced
 ;; call-live nodes).  Spill-slot reuse calls this with no exclusions so that
 ;; forced nodes keep their real conflicts.
-(define (build-interference-adj fun live [exclude-bits #f])
+(define (build-interference-adj fun cfg live [exclude-bits #f])
   (define n (live-info-nvregs live))
-  (define cfg (live-info-cfg live))
   (define adj (make-vector n (bits-empty n)))
   (define (included? v)
     (or (not exclude-bits) (not (bits-member? exclude-bits v))))
   (for ([b (in-range (cfg-nblocks cfg))])
     (fold-block-live
-     fun live b (void)
+     fun cfg live b (void)
      (lambda (pos instr before after acc)
        (define writes0 (instr-writes-bits n instr))
        (define writes (if exclude-bits (bits-diff writes0 exclude-bits) writes0))
@@ -143,7 +141,10 @@
              (filter included?
                      (append (map cadr (core-asm-bind instr)) this-fixed))))
           (define live*
-            (filter (lambda (v) (not (member v all))) (bits->ids live-after)))
+            (filter (lambda (v)
+                      (and (included? v)
+                           (not (member v all))))
+                    (bits->ids live-after)))
           (add-clique! adj all)
           (add-bipartite! adj all live*)
           acc]
@@ -154,14 +155,14 @@
           acc]))))
   (for/list ([row (in-vector adj)]) (bits->ids row)))
 
-(define (interference fun live weights)
+(define (interference fun cfg live weights)
   (define n (live-info-nvregs live))
   (define forced-list (live-info-call-live live))
   (define forced (ids->bits n forced-list))
   (define fixed (function-fixed fun))
   (define fixed-ids (map car fixed))
   (define fixed-bits (ids->bits n fixed-ids))
-  (define adj-list (build-interference-adj fun live forced))
+  (define adj-list (build-interference-adj fun cfg live forced))
   (define spillable
     (for/list ([v (in-range n)]
                #:unless (or (bits-member? forced v)
@@ -182,5 +183,5 @@
                    forced-list
                    spillable
                    fixed-ids
-                   (interference-cost fun live)
+                   (interference-cost fun cfg live)
                    moves))

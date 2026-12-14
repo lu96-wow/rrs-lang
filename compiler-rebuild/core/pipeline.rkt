@@ -65,17 +65,17 @@
      ;; Stage 2: CFG + liveness + weights (all read-only analysis data).
      (define cfg (build-cfg reduced))
      (define live (liveness reduced cfg))
-     (define weights (compute-weights reduced live))
+     (define weights (compute-weights reduced cfg live))
      ;; Stage 3: interference graph and graph-colouring allocation.
-     (define problem (interference reduced live weights))
+     (define problem (interference reduced cfg live weights))
      (define-values (alloc alloc-diags) (allocate problem))
      ;; Stage 4: home-slot assignment, register-segment plan, materialization.
-     (define spill (spill-slots reduced alloc live (ra-problem-moves problem)))
+     (define spill (spill-slots reduced cfg alloc live (ra-problem-moves problem)))
      (define plan (and (null? alloc-diags)
-                       (build-spill-plan reduced live alloc spill weights)))
+                       (build-spill-plan reduced cfg live alloc spill weights)))
      (define final
        (and (null? alloc-diags)
-            (materialize-fun reduced live alloc spill plan)))
+            (materialize-fun reduced cfg live alloc spill plan)))
      (backend-result final cfg live weights problem alloc spill plan alloc-diags)]))
 
 ;; Whole-module composition: every function goes through the full pipeline,

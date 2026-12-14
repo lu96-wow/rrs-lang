@@ -7,7 +7,7 @@
 ;;   (module path globals funs)
 ;;   (global label type init)
 ;;   (fun label name params ret vregs slots entry blocks src)
-;;   (param slot-id type name)
+;;   (param slot-id)
 ;;   (vreg id type kind name key)
 ;;   (slot id type kind name)
 ;;   (block label instrs term src)
@@ -34,7 +34,7 @@
  core-fun-label core-fun-name core-fun-params core-fun-ret
  core-fun-vregs core-fun-slots core-fun-entry core-fun-blocks core-fun-src
  core-param? make-core-param
- core-param-slot core-param-type core-param-name
+ core-param-slot
  core-vreg? make-core-vreg
  core-vreg-id core-vreg-type core-vreg-kind core-vreg-name core-vreg-key
  core-slot? make-core-slot
@@ -98,10 +98,8 @@
 (define (core-fun-src f) (list-ref f 9))
 
 (define (core-param? x) (tagged? x 'param))
-(define (make-core-param slot-id type name) (list 'param slot-id type name))
+(define (make-core-param slot-id) (list 'param slot-id))
 (define (core-param-slot p) (list-ref p 1))
-(define (core-param-type p) (list-ref p 2))
-(define (core-param-name p) (list-ref p 3))
 
 (define (core-vreg? x) (tagged? x 'vreg))
 (define (make-core-vreg id type kind name key)

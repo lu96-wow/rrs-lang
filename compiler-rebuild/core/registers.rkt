@@ -4,25 +4,37 @@
 ;;
 ;; The candidate list is a fixed-order s-exp, not a hash iteration order.
 ;; Spill scratch and emitter scratch are disjoint from candidates.
+;;
+;; The fixed roles are the shared frame/segmented-stack skeleton plus the
+;; single-value return register.  x25/x26 are the stack-segment arena bump
+;; allocator interface supplied by the runtime; they are not a language GC
+;; allocator.  rt has no GC.
 
 (provide abi-zero abi-rv
-         abi-seg abi-slim abi-lim abi-ap abi-sfp
+         abi-seg abi-slim abi-seg-lim abi-seg-ap abi-sfp
+         abi-fixed-role-registers
+         abi-fixed-role-register?
          allocation-registers
          spill-scratch-registers
          emitter-scratch-registers
          candidate-registers?
          register-sets-disjoint?)
 
-;; rt-abi / scheme-abi fixed roles.  `rv` (x10) is the single-value return
-;; register at call/return boundaries; otherwise it is an ordinary scratch
-;; candidate.  sp/ra are not ABI roles.
 (define abi-zero 'x0)
 (define abi-rv   'x10)
 (define abi-seg  'x23)
 (define abi-slim 'x24)
-(define abi-lim  'x25)
-(define abi-ap   'x26)
+(define abi-seg-lim 'x25)
+(define abi-seg-ap  'x26)
 (define abi-sfp  'x27)
+
+;; Registers that must survive arbitrary rt code and therefore cannot be
+;; clobbered by inline asm fixed-reg bindings.
+(define abi-fixed-role-registers
+  (list abi-seg abi-slim abi-seg-lim abi-seg-ap abi-sfp))
+
+(define (abi-fixed-role-register? p)
+  (and (memq p abi-fixed-role-registers) #t))
 
 (define allocation-registers
   '(x8 x9

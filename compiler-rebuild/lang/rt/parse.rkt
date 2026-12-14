@@ -205,13 +205,8 @@
                    (stx->datum f) src)]))
      (values
       (make-rt-module path
-                      (rt-declarations-types decls)
-                      (rt-declarations-structs decls)
                       (reverse globals-rev)
-                      (reverse funs-rev)
-                      (rt-declarations-exports decls)
-                      (rt-declarations-imports decls)
-                      #f)
+                      (reverse funs-rev))
       '()))))
 
 (define (parse-module-variable c form v)
@@ -223,7 +218,7 @@
              (stx->datum name-id) (src-of form)))
   (define init
     (and init-syn (parse-expr c init-syn (src-of form))))
-  (make-global-decl key (global-decl-label gd) type init))
+  (make-rt-global key (global-decl-label gd) type init))
 
 (define (parse-function-form c form h)
   (match-define (list 'header name-id formals ret body-syn) h)

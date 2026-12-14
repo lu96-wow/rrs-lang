@@ -47,7 +47,7 @@ asm 后端只负责 raw 指令的 reads/writes/effects
 | ASM8 | asm 的 reads/writes 由 asm 后端从 raw instrs 计算，再映射成 core vreg id |
 | ASM9 | `in/out/inout` 模式只做方向校验，不决定 liveness |
 | ASM10 | 普通指令操作数只能是 asm-name；物理寄存器只能出现在 `fixed-reg`，`x0` 例外 |
-| ASM11 | inline asm 不提供 `la`；取地址用 rt 的 `get-addr` / layout |
+| ASM11 | inline asm 不提供 `la`；取地址用 rt 的 `get-addr` / 显式地址计算 |
 | ASM12 | final IR 的 asm raw 操作数只有 preg / imm / CSR / symbol |
 
 ---

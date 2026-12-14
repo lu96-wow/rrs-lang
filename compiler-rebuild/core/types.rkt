@@ -68,25 +68,24 @@
 (define (type-struct? t) (and (pair? t) (eq? (car t) 'struct)))
 (define (type-array? t) (and (pair? t) (eq? (car t) 'array)))
 
-;; Every type with a fixed scalar size/alignment.  `val` is included here
-;; because frame layout still sizes value slots; it is not register-allocatable.
-;; rt itself has no GC; `val` is only an opaque word/slot type.
+;; Every type with a fixed scalar size/alignment.  `val` is an opaque 8-byte
+;; word in rt (there is no GC); it participates in the raw scalar model.
 (define (type-scalar? t)
   (or (type-bnum? t)
       (type-ptr? t)
       (type-lambda-ptr? t)
       (memq t '(bool addr val))))
 
+;; Language-level predicate kept for frontend/type identity; it has no GC or
+;; frame-slot classification meaning in the backend.
 (define (type-value? t) (eq? t 'val))
 
-;; Raw machine scalars (rt-abi §3.2/§3.4).  `(ptr τ)` is a raw typed pointer.
+;; Raw machine scalars (rt-abi §3.2).  `(ptr τ)` is a raw typed pointer and
+;; `val` is an opaque 8-byte word.
 (define (type-raw-scalar? t)
-  (or (type-bnum? t)
-      (type-ptr? t)
-      (type-lambda-ptr? t)
-      (memq t '(bool addr))))
+  (type-scalar? t))
 
-;; Only raw scalars may live in a vreg.  `val`, aggregates, void and never are
+;; Raw scalars may live in a vreg.  Aggregates, void and never are
 ;; frame-slot-only / non-values.
 (define (type-register-allocatable? t)
   (type-raw-scalar? t))

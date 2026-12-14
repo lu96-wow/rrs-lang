@@ -150,7 +150,11 @@
          (define new-name (provide-id-name (cadr pr)))
          (values (append exports
                          (for/list ([e (in-list es)])
-                           (struct-copy macro-export e [name new-name])))
+                           (macro-export new-name
+                                         (macro-export-kind e)
+                                         (macro-export-hname e)
+                                         (macro-export-phase e)
+                                         (macro-export-origin e))))
                  (append diags ds)))]
 
       [(provide-prefix? spec)
@@ -159,11 +163,15 @@
          (define-values (es ds) (materialize sub phase*))
          (values (append exports
                          (for/list ([e (in-list es)])
-                           (struct-copy macro-export e
-                                        [name (string->symbol
-                                               (format "~a~a"
-                                                       (provide-prefix-prefix spec)
-                                                       (macro-export-name e)))])))
+                           (macro-export
+                            (string->symbol
+                             (format "~a~a"
+                                     (provide-prefix-prefix spec)
+                                     (macro-export-name e)))
+                            (macro-export-kind e)
+                            (macro-export-hname e)
+                            (macro-export-phase e)
+                            (macro-export-origin e))))
                  (append diags ds)))]
 
       [(provide-except? spec)

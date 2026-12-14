@@ -32,7 +32,7 @@
 
 (define (callee-fun)
   (make-core-fun 'callee 'callee
-                 (list (make-core-param 0 b32 'x))
+                 (list (make-core-param 0))
                  b32
                  (list (make-core-vreg 0 b32 'param "x" #f)
                        (make-core-vreg 1 b32 'local "r" #f))
@@ -117,7 +117,7 @@
 
 (define (rec-fun)
   (make-core-fun 'rec 'rec
-                 (list (make-core-param 0 b32 'n))
+                 (list (make-core-param 0))
                  b32
                  (list (make-core-vreg 0 b32 'param "n" #f)
                        (make-core-vreg 1 b32 'local "n-1" #f)

@@ -38,7 +38,7 @@ core IR
   -> allocate                 colors + spilled（forced call-live 不参与着色）
   -> spill-slots              spill-map（同类型非干涉槽复用 + const remat）
   -> materialize              final core IR（无 vreg）
-  -> frame                    frame-layout（param/raw/value/spill offsets）
+  -> frame                    frame-layout（统一 raw 槽 / param / spill offsets）
   -> emit                     asm s-exp（call 展开、返回序列、load/store、raw asm）
   -> image                    asm/data -> riscv-api/core-flow -> build -> flat image
   -> QEMU（boot 打印 OK）
@@ -133,13 +133,13 @@ compiler-rebuild/
     spill.rkt            spill-map / 参数槽 home / size-class+move 槽复用 / remat
     spill-plan.rkt       跨 barrier、跨线性 block 的寄存器段计划
     materialize.rkt      按操作数角色重写，按 spill-plan 插 load/store，输出 final IR
-    frame.rkt            frame-layout / frame-map / runtime layout 投影
+    frame.rkt            frame-layout / frame-map（统一 raw 槽，无 GC layout）
     asm.rkt              asm s-exp：label / insn / sym / raw
     asm-analysis.rkt     inline asm：instruction-effects、方向/effects/fixed 校验
     emit.rkt             final IR -> asm；call/tailcall 展开、栈检查/溢出、返回、asm
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
     image.rkt            asm/data -> core-flow -> build -> flat image
-    boot.rkt             固定 boot：初始化 s7-s11、假调用帧、UART OK
+    boot.rkt             固定 boot：初始化 seg/slim/sfp/seg-arena、假调用帧、UART OK
     pipeline.rkt         纯组合：core fun -> 所有中间数据 -> final fun
     registers.rkt        ABI 角色名 / 候选寄存器 / spill scratch / emitter scratch
     verify.rkt           core/final IR 校验，返回 diagnostic
@@ -286,4 +286,4 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 - 长跳转/分支松弛、hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
 - value/type/label 的 module-graph 投影与运行时顺序
-- scheme consumer、asm module、layout module
+- scheme consumer（可选 boundary adapter/root table）、asm module

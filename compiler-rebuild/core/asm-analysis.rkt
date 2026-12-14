@@ -24,6 +24,7 @@
          racket/string
          "../common/diagnostic.rkt"
          "ir.rkt"
+         "registers.rkt"
          "riscv-api.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -104,7 +105,7 @@
 (define known-effects '(:memory-read :memory-write))
 
 ;; ASM1/ASM11: inline asm is a single basic block with no labels or control
-;; flow, and it does not provide `la` (use rt get-addr/layout instead).
+;; flow, and it does not provide `la` (use rt get-addr/explicit address math).
 (define forbidden-mnemonics
   '(label
     j jal jalr jr ret mret sret call
@@ -185,7 +186,8 @@
 
 (define (valid-fixed-preg? p)
   (and (symbol? p)
-       (regexp-match? #rx"^x([3-9]|[12][0-9]|3[01])$" (symbol->string p))))
+       (regexp-match? #rx"^x([3-9]|[12][0-9]|3[01])$" (symbol->string p))
+       (not (abi-fixed-role-register? p))))
 
 ;; bind-id    : ((name . id) ...)
 ;; fixed      : ((name preg) ...)
@@ -260,7 +262,7 @@
        (unless (eq? mode 'temp)
          (diag! "asm fixed-reg is only allowed on temp" f))
        (unless (valid-fixed-preg? preg)
-         (diag! "asm fixed-reg needs a GPR x3..x31" f))
+         (diag! "asm fixed-reg needs a non-ABI GPR x3..x31" f))
        (when (member preg seen-pregs)
          (diag! "asm fixed-reg duplicates a physical register" f))
        (when (member name seen-names)

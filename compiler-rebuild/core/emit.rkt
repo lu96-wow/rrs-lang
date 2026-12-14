@@ -65,13 +65,23 @@
 ;; ---------------------------------------------------------------------------
 ;; addresses and memory
 
-;; dst <- base + off.  Uses x31 only for the large-offset case.
+;; Pick an emitter scratch that does not clobber a value or base register that
+;; must survive the large-offset address calculation.
+(define (address-scratch-not-in avoid)
+  (or (findf (lambda (r) (not (memq r avoid))) '(x31 x30 x29))
+      (errorf 'emit "no address scratch register available")))
+
 (define (address+ dst base off)
   (cond
     [(zero? off) (list (asm-insn 'addi dst base 0))]
     [(fits12? off) (list (asm-insn 'addi dst base off))]
-    [else (list (asm-insn 'li 'x31 off)
-                (asm-insn 'add dst base 'x31))]))
+    [(not (eq? dst base))
+     (list (asm-insn 'li dst off)
+           (asm-insn 'add dst base dst))]
+    [else
+     (define tmp (address-scratch-not-in (list dst base)))
+     (list (asm-insn 'li tmp off)
+           (asm-insn 'add dst base tmp))]))
 
 ;; ---------------------------------------------------------------------------
 ;; The real memory emitters receive the layout explicitly.
@@ -88,8 +98,9 @@
           (define total (+ so (core-operand-imm-value off)))
           (if (fits12? total)
               (list (asm-insn m d abi-sfp total))
-              (append (address+ 'x31 abi-sfp total)
-                      (list (asm-insn m d 'x31 0))))]
+              (let ([sc (address-scratch-not-in (list d))])
+                (append (address+ sc abi-sfp total)
+                        (list (asm-insn m d sc 0)))))]
          [else (errorf 'emit "load offset must be immediate: ~a" off)])]
       [(core-operand-preg? base)
        (define b (core-operand-preg-name base))
@@ -99,8 +110,10 @@
           (cond
             [(zero? n) (list (asm-insn m d b 0))]
             [(fits12? n) (list (asm-insn m d b n))]
-            [else (append (address+ 'x31 b n)
-                          (list (asm-insn m d 'x31 0)))])]
+            [else
+             (define sc (address-scratch-not-in (list d b)))
+             (append (address+ sc b n)
+                     (list (asm-insn m d sc 0)))])]
          [else (errorf 'emit "load offset must be immediate: ~a" off)])]
       [else (errorf 'emit "bad load base: ~a" base)]))
   (if (eq? t 'bool)
@@ -126,8 +139,9 @@
           (define total (+ so (core-operand-imm-value off)))
           (if (fits12? total)
               (list (asm-insn m s abi-sfp total))
-              (append (address+ 'x31 abi-sfp total)
-                      (list (asm-insn m s 'x31 0))))]
+              (let ([sc (address-scratch-not-in (list s))])
+                (append (address+ sc abi-sfp total)
+                        (list (asm-insn m s sc 0)))))]
          [else (errorf 'emit "store offset must be immediate: ~a" off)])]
       [(core-operand-preg? base)
        (define b (core-operand-preg-name base))
@@ -137,8 +151,10 @@
           (cond
             [(zero? n) (list (asm-insn m s b 0))]
             [(fits12? n) (list (asm-insn m s b n))]
-            [else (append (address+ 'x31 b n)
-                          (list (asm-insn m s 'x31 0)))])]
+            [else
+             (define sc (address-scratch-not-in (list s b)))
+             (append (address+ sc b n)
+                     (list (asm-insn m s sc 0)))])]
          [else (errorf 'emit "store offset must be immediate: ~a" off)])]
       [else (errorf 'emit "bad store base: ~a" base)]))
   (append pre body))
@@ -375,18 +391,19 @@
                  (append (address+ 'x31 base off)
                          (list (asm-insn m r 'x31 0))))))))
 
-;; Allocate a fresh segment from the bump region (ap/lim), write the 64-byte
-;; segment header and the first frame header (SFP[0]=underflow_entry,
-;; SFP[1]=layout placeholder, SFP[2]=0).  On entry, x30 is not yet defined;
+;; Allocate a fresh segment from the runtime stack-segment arena (seg-ap/lim),
+;; write the 64-byte segment header and the first frame header
+;; (SFP[0]=underflow_entry, SFP[1]=0 no-scan marker, SFP[2]=0).  On entry,
+;; x30 is not yet defined;
 ;; on return x30 = new frame base and x23/x24 still describe the old segment.
 ;; `ur-insns` fills the underflow record at -24(x30) / -16(x30).
 (define (emit-overflow-prologue ur-insns segment-size)
   (append
    (list (asm-insn 'li 'x31 segment-size)
-         (asm-insn 'add 'x29 'x26 'x31)
-         (asm-insn 'bltu abi-lim 'x29 (asm-sym 'stack-fault))
-         (asm-insn 'addi 'x30 'x26 64)
-         (asm-insn 'addi 'x26 'x29 0)
+         (asm-insn 'add 'x29 abi-seg-ap 'x31)
+         (asm-insn 'bltu abi-seg-lim 'x29 (asm-sym 'stack-fault))
+         (asm-insn 'addi 'x30 abi-seg-ap 64)
+         (asm-insn 'addi abi-seg-ap 'x29 0)
          (asm-insn 'sd abi-seg 'x30 -64)      ; link = parent seg
          (asm-insn 'li 'x31 segment-size)
          (asm-insn 'sd 'x31 'x30 -48)         ; limit
@@ -430,8 +447,8 @@
   (define fast-header
     (list (asm-insn 'la 'x31 (asm-sym ret-address))
           (asm-insn 'sd 'x31 'x30 0)
-          ;; SFP[1] layout pointer: layout data is not emitted into the image
-          ;; yet, so write a null placeholder (ABI slot is still reserved).
+          ;; SFP[1]: rt frame no-scan/reserved marker.  rt has no GC and does
+          ;; not emit per-frame layout data.
           (asm-insn 'sd abi-zero 'x30 8)
           (asm-insn 'sub 'x31 abi-sfp abi-seg)
           (asm-insn 'sd 'x31 'x30 16)))
@@ -475,8 +492,8 @@
 ;; tailcall
 ;;
 ;; Tailcall reuses the current frame in place: SFP[0] (return address) and
-;; SFP[2] (parent offset) stay unchanged, SFP[1] is overwritten with the target
-;; layout placeholder, and arguments are copied into the target parameter slots
+;; SFP[2] (parent offset) stay unchanged, SFP[1] is the rt no-scan marker, and
+;; arguments are copied into the target parameter slots
 ;; relative to the current sfp.  If a source argument slot overlaps a target
 ;; parameter slot in a non-trivial way, emit falls back to an ordinary call
 ;; followed by return; that path is still semantically a tail call but uses a
@@ -535,7 +552,7 @@
              (asm-insn 'bltu abi-slim 'x31 (asm-sym slow-label))))
      (define fast
        (append
-        (list (asm-insn 'sd abi-zero abi-sfp 8)) ; layout placeholder
+        (list (asm-insn 'sd abi-zero abi-sfp 8)) ; no-scan marker
         (emit-arg-copies layout callee callee-layout rands abi-sfp code-label)
         (list (asm-insn 'j (asm-sym code-label)))))
      (define slow-ur

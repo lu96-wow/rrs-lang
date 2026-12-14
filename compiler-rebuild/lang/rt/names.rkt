@@ -55,7 +55,7 @@
         [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
         [(vector? e) (for/vector ([y (in-vector e)]) (walk y))]
         [else e]))
-    (struct-copy stx x [e e*] [scopes (scope-set-add (stx-scopes x) sc)]))
+    (stx e* (scope-set-add (stx-scopes x) sc) (stx-srcloc x) (stx-props x)))
   (walk s))
 
 

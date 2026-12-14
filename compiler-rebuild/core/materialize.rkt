@@ -259,11 +259,11 @@
                                   "vreg operand in non-value role"
                                   "op" op "role" role "arg" arg)])])]))
 
-(define (rewrite-block fun live colors types spilled spill-slot remat n b)
+(define (rewrite-block fun cfg live colors types spilled spill-slot remat n b)
   (define blk (list-ref (core-fun-blocks fun) b))
   (define chunks
     (fold-block-live
-     fun live b '()
+     fun cfg live b '()
      (lambda (pos instr before after acc)
        (cons (rewrite-instr instr colors types spilled spill-slot remat n
                             before after)
@@ -294,9 +294,8 @@
     (hash-set! ends k (sort v < #:key car)))
   (values starts ends))
 
-(define (rewrite-block-planned fun live b colors types spilled spill-slot remat n
+(define (rewrite-block-planned fun cfg live b colors types spilled spill-slot remat n
                                before-v after-v starts ends block-end cache)
-  (define cfg (live-info-cfg live))
   (define blk (list-ref (core-fun-blocks fun) b))
   (define first (cfg-block-first cfg b))
   (define chunks '())
@@ -359,8 +358,8 @@
   (define spilled (spilled-bits allocation n))
   (define spill-slot
     (let ([v (make-vector n #f)])
-      (for ([entry (in-list (spill-map-slots spill-map))])
-        (vector-set! v (car entry) (core-slot-id (cadr entry))))
+      (for ([entry (in-list (spill-map-homes spill-map))])
+        (vector-set! v (car entry) (cadr entry)))
       v))
   (define remat
     (let ([v (make-vector n #f)])
@@ -370,17 +369,16 @@
   (values n colors types spilled spill-slot remat))
 
 ;; Main flow: materialize uses an explicit spill-plan.
-(define (materialize-fun fun live allocation spill-map plan)
+(define (materialize-fun fun cfg live allocation spill-map plan)
   (define-values (n colors types spilled spill-slot remat)
     (prepare-materialize fun allocation spill-map))
-  (define-values (before-v after-v _npos) (live-before-after-vectors fun live))
+  (define-values (before-v after-v _npos) (live-before-after-vectors fun cfg live))
   (define-values (starts ends) (plan-start-end-maps plan))
-  (define cfg (live-info-cfg live))
   (define-values (blocks _cache)
     (for/fold ([acc '()] [cache (make-vector n #f)])
               ([b (in-range (length (core-fun-blocks fun)))])
       (define-values (blk cache*)
-        (rewrite-block-planned fun live b colors types spilled spill-slot
+        (rewrite-block-planned fun cfg live b colors types spilled spill-slot
                                remat n before-v after-v starts ends
                                (cfg-block-end cfg b) cache))
       (values (cons blk acc) cache*)))
@@ -391,12 +389,12 @@
 ;; Explicit no-spill-plan path: per-use load/store using spill scratch only.
 ;; Kept as a separate stage entry for unit tests / diagnostic fallback; the
 ;; main pipeline always calls `materialize-fun`.
-(define (materialize-fallback-fun fun live allocation spill-map)
+(define (materialize-fallback-fun fun cfg live allocation spill-map)
   (define-values (n colors types spilled spill-slot remat)
     (prepare-materialize fun allocation spill-map))
   (define blocks
     (for/list ([b (in-range (length (core-fun-blocks fun)))])
-      (rewrite-block fun live colors types spilled spill-slot remat n b)))
+      (rewrite-block fun cfg live colors types spilled spill-slot remat n b)))
   (define with-slots (append-spill-slots fun spill-map))
   (core-fun-with-blocks (core-fun-with-vregs with-slots '()) blocks))
 

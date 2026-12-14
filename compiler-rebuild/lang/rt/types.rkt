@@ -101,8 +101,10 @@
 (define (type-value? t) (eq? t 'val))
 
 (define (type-register-allocatable? t)
+  ;; rt has no GC; `val` is an opaque word and is register-allocatable like
+  ;; any other raw scalar.
   (or (type-bnum? t) (type-ptr? t) (type-lambda-ptr? t)
-      (memq t '(bool addr char string bytes))))
+      (memq t '(bool addr char string bytes val))))
 
 ;; ---------------------------------------------------------------------------
 ;; checking core

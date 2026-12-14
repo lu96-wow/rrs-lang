@@ -108,8 +108,9 @@ text
 
 - Scheme 风格 S-expression 语法 + C 风格显式内存模型；静态强类型；
   **无闭包、无捕获、无 apply、无 case-lambda**。
-- 保留纯 Scheme 帧设计（`sfp/seg/slim/ap/lim/rv`、3 字帧头、caller 建帧、
-  栈传参、分段栈、返回序列），并区分 rt 的静态直接调用、raw 类型和值聚合。
+- 保留纯栈/分段栈调用骨架（`sfp/seg/slim/seg-ap/seg-lim/rv`、24B 帧头、
+  caller 建帧、栈传参、返回序列），并区分 rt 的静态直接调用、raw 类型和值聚合。
+  rt 帧统一为 raw/no-scan 帧；`layout`/GC 扫描不属于 rt trunk。
 - 每个 pass 可以单测：手写 typed AST、手写 core IR、手写 cfg/live sets。
 - 宏前端、rt 前端、后端可以并行实现，只要遵守数据契约。
 
@@ -120,7 +121,8 @@ text
 - 浮点、向量寄存器类、多寄存器类；
 - 完整 layout module / 动态链接；当前使用固定段布局；
 - 完整 asm module；只做表达式级 inline `asm`；
-- GC 的编译器插入：rt 编译器不生成 alloc/safepoint；运行时库可按帧 layout 扫描。
+- 语言级 GC/allocator/safepoint/root map：rt 编译器不生成，也不生成 per-frame
+  `layout`；scheme↔rt 边界需要保活时走显式边界层/root table。
 
 ---
 
@@ -201,13 +203,24 @@ lower / check / storage / allocate / spill 都用显式 accumulator 或局部纯
   (path m)
   (types   ((type-decl key name type) ...))
   (funs    ((fun-decl key label ret param-types) ...))
-  (globals ((global-decl key label type init) ...))
+  (globals ((global-decl key label type) ...))
   (structs ((struct-decl key size align fields) ...))
   (exports ((export name space key) ...))
   (imports ((import name space key) ...)))
 ```
 
-`raw/typed rt-module`（`parse` / `check` 输出）统一 AST：
+模块实现由 `rt-module` 表示：
+
+```scheme
+(rt-module
+  (path m)
+  (globals ((rt-global key label type init) ...))
+  (funs    ((typed-fun ...) ...)))
+```
+
+parse/check/lower 显式消费 `rt-declarations`，不把声明内容复制进 `rt-module`。
+
+`raw/typed rt-module` 的 body 统一 AST：
 
 ```scheme
 (ast tag src type field ...)
@@ -218,8 +231,8 @@ lower / check / storage / allocate / spill 都用显式 accumulator 或局部纯
 
 - `raw` 的类型字段允许 `#f`；`typed` 的每个 AST/place 类型非 `#f`；
 - `let` 是严格顺序绑定；block 顶部 `define-var` 是 block letrec scope；
-- `storage-plan` 分类：聚合/`val`/取地址变量/聚合参数/sret 走 slot；
-  标量参数 = param slot + 入口 load 成 vreg；其他 raw scalar 走 vreg；
+- `storage-plan` 分类：聚合/取地址变量/聚合参数/sret 走 slot；
+  标量参数 = param slot + 入口 load 成 vreg；其他 raw scalar（含 `val`）走 vreg；
 - 前端类型 `char` / `string` / `bytes` / `vector` 在 lower 时投影到当前
   backend 最小类型视图（`char`→b32，`string`/`bytes`→`(ptr b8)`，
   `vector`→array）。
@@ -230,7 +243,7 @@ lower / check / storage / allocate / spill 都用显式 accumulator 或局部纯
 (module path globals funs)
 (global label type init)
 (fun label name params ret vregs slots entry blocks src)
-(param slot-id type name)
+(param slot-id)
 (vreg id type kind name key)
 (slot id type kind name)
 (block label instrs term src)
@@ -263,7 +276,7 @@ global-get global-set call asm
 
 ```scheme
 (live-info
-  (cfg cfg) (nvregs n)
+  (nvregs n)
   (live-in (bits ...)) (live-out (bits ...))
   (call-live (v ...))
   (barrier-sites ((pos kind (v ...)) ...))   ; kind = call | tailcall | asm
@@ -285,8 +298,9 @@ global-get global-set call asm
   (colors ((v preg) ...)) (spilled (...)) (forced (...)) (stats ...))
 
 (spill-map
-  (slots ((v (slot id type kind name)) ...))
-  (remat ((v const-operand) ...)))
+  (slots ((slot id type kind name) ...))
+  (homes ((vreg slot-id) ...))
+  (remat ((vreg const-operand) ...)))
 
 (spill-plan
   (segments ((v ((start end preg load? store?) ...)) ...))
@@ -294,13 +308,12 @@ global-get global-set call asm
 
 (frame-layout
   (size n) (align n) (header 24)
-  (params ((i offset kind width align) ...))
-  (slots ((slot-id offset) ...))
-  (ptr (base count))
-  (raw (base size count))
-  (val (base count)))
+  (params ((i offset kind width align) ...))   ; kind = raw | sret
+  (slots ((slot-id offset) ...)))
 ```
 
+- 分析 leaf 互相不内嵌：`cfg` 独立，`live-info` 不保存 `cfg`；需要 cfg 的
+  consumer 显式接收 `fun + cfg + live-info`；`spill-map` 分离槽定义与 home 映射；
 - `interference` 消费 `weights`，`ra-problem.moves` 唯一表示为加权三槽；
 - `call-live` 直接进入 `forced-spill`；不参与颜色竞争；
 - `spill-slots` 做参数槽 home 复用、同 size/align 槽复用、const remat；
@@ -386,26 +399,26 @@ char/string/bytes/asm/tailcall；聚合构造/赋值/读/传参/返回/sret、ve
 ```text
 aggregate / vector          -> slot(aggregate)
 address-taken scalar       -> slot(local | param)
-val                        -> slot(local | param)，固定 value 区
 scalar param               -> param slot + entry load 成 vreg
-其他 raw scalar            -> vreg
+其他 raw scalar（含 val）  -> vreg
 hidden sret                -> slot(sret)，使用 hidden sret 指针参数
 module global              -> global label
 ```
 
 - spill 槽在分配后追加，不影响源级分类；
-- 聚合槽与 `val` 不进寄存器分配。
+- 聚合槽/取地址槽不进寄存器分配；`val` 是 opaque 8 字节 raw word，可进 vreg。
 
-### 7.3 帧区域与 GC 接缝
+### 7.3 帧区域与 no-GC 约定
 
-- 帧头 24B：`SFP[0]` 返回地址、`SFP[1]` layout 指针、`SFP[2]` 父帧段内偏移；
-- 区域从低地址到高地址：header | ptr | raw | value；
-- raw 区：标量/`addr`/`(ptr τ)`/`lambda-ptr`/聚合/内部 `ptr`（若有）；
-  value 区：`val`；GC 按 `val` tag 检查，`ptr` 区无条件扫描，raw 跳过；
-- rt 编译器不生成 alloc/safepoint/trap；运行时库进入 GC 时按 layout 扫描
-  rt/scheme 帧；
-- 当前镜像尚未发射 layout 描述符，`SFP[1]` 写 0 占位；完整 `rt-abi.md` 的
-  GC/prologue 初始化等仍待实现。
+- 帧头 24B：`SFP[0]` 返回地址、`SFP[1]` no-scan/reserved 标记（rt 写 0）、
+  `SFP[2]` 父帧段内偏移；
+- 帧内是单一 raw 槽区：参数/局部/聚合/sret/spill 槽都按自然对齐排列；
+  没有 `ptr/raw/value` 分区；
+- `val` 只是 opaque 8 字节 word；rt 编译器不生成 alloc/safepoint/trap，也不生成
+  per-frame `layout`/`code-desc` 或 value 区初始化；
+- scheme GC 不扫描 rt 帧；若未来 rt 作为 scheme runtime 被调用，跨 GC 边界的
+  scheme 对象由 boundary adapter/root table/handle 显式保活；
+- 可选 boundary metadata（layout/code-desc）由边界适配层生成，不是 rt 函数产物。
 
 ---
 
@@ -427,7 +440,7 @@ core IR
   -> spill-slots               spill-map（槽复用、parameter home、const remat）
   -> build-spill-plan          barrier-local / 线性 block 寄存器段
   -> materialize               按 plan 物化最终 IR（无 vreg）
-  -> frame-module              frame-layout / frame-map / layout 投影
+  -> frame-module              frame-layout / frame-map（统一 raw 槽）
   -> emit-module               asm（含 call/tailcall/栈检查/overflow/underflow）
 ```
 
@@ -437,7 +450,8 @@ core IR
 ### 8.2 liveness 与寄存器分配
 
 - vreg id `0..n-1` 稠密；block id 按布局稠密；指令位置扁平 `pos`；
-- `live-info` 只存块级 `live-in/out`、`call-live`、`barrier-sites`、`dead-pure`；
+- `live-info` 只存块级 `live-in/out`、`call-live`、`barrier-sites`、`dead-pure`，
+  不内嵌 `cfg`；
   逐位置 live-before/after 由反向 fold 派生；
 - `call-live(v) ⇒ forced-spill(v)`；本 ABI 无 callee-saved scratch，跨调用 live
   值在 home 槽写回/读出；
@@ -478,15 +492,15 @@ core IR
 
 ### 9.1 rt ABI（`rt-abi.md`）
 
-- 与 scheme 共享：固定角色寄存器、3 字帧头、`ptr/raw/value` 区、caller 建帧、
-  纯栈传参、`SFP[0]/SFP[2]/seg` 返回、分段栈 overflow/underflow、tailcall
-  原地重建；
-- rt 差异：静态直接调用、`(ptr τ)`/聚合/raw 类型全在 raw 区、`val` 进 value 区、
-  聚合参数按字节复制、聚合返回 hidden sret、编译器不插入 safepoint；
-- rt 帧仍有正确 layout，运行时 GC 可按 layout 扫描同一分段栈上的 rt 帧；
-- 当前落地：RA1/RA2 frame layout + call/tailcall/栈检查/4096B 段 overflow/
-  underflow smoke、固定返回序列、inline asm；聚合 sret、layout 发射、
-  runtime GC/分配器待实现。
+- 与 scheme 共享机器骨架：固定角色寄存器、24B 帧头、caller 建帧、纯栈传参、
+  `SFP[0]/SFP[2]/seg` 返回、分段栈 overflow/underflow、tailcall 原地重建；
+- rt 差异：rt 无 GC/闭包/高阶控制流；帧槽统一 raw；`val` 是 opaque 8 字节 word，
+  可寄存器分配；编译器不生成 safepoint 或 per-frame `layout`/`code-desc`；
+- rt 帧 `SFP[1]=0` 表示 raw/no-scan；scheme GC 不扫描 rt 帧，边界对象由显式
+  root table/handle/adapter 管理；
+- 当前落地：统一 raw frame layout、call/tailcall/栈检查/4096B 段 overflow/
+  underflow smoke、固定返回序列、inline asm；聚合 sret、完整 scheme 边界与
+  运行时栈段服务待实现。
 
 ### 9.2 Scheme ABI / GC（设计稿）
 
@@ -557,7 +571,8 @@ compiler-rebuild/core/
 | spill-plan / 权重 / DCE / tailcall / 栈 overflow-underflow | 已完成 |
 | R7 聚合数据切面（lower/sret） | 未完成：parse/check/storage 已支持，lower 仍报 diagnostic |
 | 多模块 value/type 投影、runtime graph、layout-bind/bind-rt-entry | 未完成 |
-| layout 描述符发射、code-map、长跳转松弛、hole/bss 正式段 | 未完成 |
+| code-map、长跳转松弛、hole/bss 正式段 | 未完成 |
+| 可选 scheme boundary adapter / root table | 未完成（不属于 rt trunk） |
 | scheme consumer / scheme GC | 设计稿，无代码 |
 
 ---
@@ -569,8 +584,8 @@ compiler-rebuild/core/
 | RT1 | 宏前端只产出宏/phase 数据；不安装 value/type/label binding |
 | RT2 | rt declare 建立 value/type/label 环境；parse 之后没有 scope；core IR 只含 hname/key |
 | RT3 | lower 之后没有语言形式；控制流全部是 block + terminator |
-| RT4 | 标量/`addr`/`(ptr τ)`/`lambda-ptr` 可进 vreg；`val`、聚合、取地址槽固定 slot |
-| RT5 | 聚合和 `val` 不参与寄存器分配；聚合只按完全相同类型赋值/传参/返回 |
+| RT4 | 标量/`addr`/`(ptr τ)`/`lambda-ptr`/`val` 可进 vreg；聚合、取地址槽固定 slot |
+| RT5 | 聚合不参与寄存器分配，只按完全相同类型赋值/传参/返回；`val` 是 opaque raw word |
 | RT6 | load/store offset 在 core IR 中只允许立即数；动态地址先 lea/binop |
 | RT7 | call/tailcall 是普通指令；clobber 通过 liveness/barrier-sites/forced spill 表达；ABI 只在 emit 展开 |
 | RT8 | liveness 只算一次；allocate 不重算 liveness；spill 只让节点离图 |
@@ -580,7 +595,7 @@ compiler-rebuild/core/
 | RT12 | 每条指令有显式 src；插入指令继承原指令 src |
 | RT13 | 所有 id、颜色、spill、scratch、section、候选寄存器顺序确定 |
 | RT14 | 阶段只交换可打印 s-exp；诊断是数据；只有 driver 边界抛异常 |
-| RT15 | frame 区域/槽分类与 `rt-abi.md` 一致；GC 扫描按 layout 的 ptr/raw/value 区 |
+| RT15 | frame 区域/槽分类与 `rt-abi.md` 一致：统一 raw 槽区、24B 帧头、no-scan 标记；无 GC layout |
 | RT16 | inline asm 是分析边界：in/out/inout 复用变量 vreg，fixed 只钉 temp，reads/writes 来自 raw instr 分析 |
 | RT17 | core verify 要求 `live-in(entry)=∅`、vreg id 稠密、每个 vreg 有 def、block label 唯一 |
 | RT18 | 每个产物可 `equal?` golden；任何阶段不依赖 hash 迭代顺序 |

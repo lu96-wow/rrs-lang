@@ -43,7 +43,7 @@
   (make-key 'local))
 
 (define (map-syntax-scopes f s)
-  (stx-map (lambda (x) (struct-copy stx x [scopes (f (stx-scopes x))])) s))
+  (stx-map (lambda (x) (stx (stx-e x) (f (stx-scopes x)) (stx-srcloc x) (stx-props x))) s))
 
 (define (flip-syntax-scope s sc)
   (map-syntax-scopes (lambda (ss) (scope-set-flip ss sc)) s))

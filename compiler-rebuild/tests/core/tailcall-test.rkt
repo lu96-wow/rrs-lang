@@ -22,7 +22,7 @@
 ;; In-place tailcall: immediate arg, target param slot does not overlap source.
 (define callee0
   (param-fun 'callee
-             (list (make-core-param 0 b32 "x"))
+             (list (make-core-param 0))
              (list (make-core-slot 0 b32 'param "x"))
              (ins 'ret #f (im 0))))
 (define main0
@@ -46,15 +46,15 @@
 ;; Swapped parameter slots overlap in-place copies: fall back to call + return.
 (define callee2
   (param-fun 'callee
-             (list (make-core-param 0 b32 "a")
-                   (make-core-param 1 b32 "b"))
+             (list (make-core-param 0)
+                   (make-core-param 1))
              (list (make-core-slot 0 b32 'param "a")
                    (make-core-slot 1 b32 'param "b"))
              (ins 'ret #f (im 0))))
 (define main2
   (param-fun 'main
-             (list (make-core-param 0 b32 "a")
-                   (make-core-param 1 b32 "b"))
+             (list (make-core-param 0)
+                   (make-core-param 1))
              (list (make-core-slot 0 b32 'param "a")
                    (make-core-slot 1 b32 'param "b"))
              (ins 'tailcall #f (core-c 'callee) (s 1) (s 0))))

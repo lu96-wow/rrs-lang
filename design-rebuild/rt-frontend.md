@@ -66,14 +66,15 @@ pass : input [x options] -> (values output (listof diagnostic))
   (path m)
   (types   ((type-decl key name type) ...))
   (funs    ((fun-decl key label ret param-types) ...))
-  (globals ((global-decl key label type init) ...))
+  (globals ((global-decl key label type) ...))
   (structs ((struct-decl key size align fields) ...))
   (exports ((export name space key) ...))
   (imports ((import name space key) ...)))
 
 (struct-decl key size align ((field-key offset type) ...))
 (fun-decl key label ret (type ...))
-(global-decl key label type init)
+(global-decl key label type)
+(rt-global key label type init-or-#f)
 ```
 
 约束：
@@ -84,8 +85,8 @@ pass : input [x options] -> (values output (listof diagnostic))
 - function label 固定为 `(path name)` 链；确定性、可 diff。
 - `types` 覆盖所有用户声明的 struct/layout-struct；字段 offset 已算好。
 - `funs` 顺序=源码顺序；`param-types` 是 source signature 顺序。
-- `globals` 顺序=源码顺序；`init` 在 declare 阶段为 `#f`，
-  parse/check 后由 typed module 的 global 携带 checked init AST。
+- `globals` 顺序=源码顺序；declarations 只描述签名，不携带 init；
+  模块实现中的 global 由 `rt-global` 携带 raw/checked init AST。
 - `exports` 顺序=provide spec 源码顺序；`imports` 当前单模块为空。
 - 函数、变量、类型在模块内是 letrec：所有模块级绑定在 parse body 前已建立；
   名字冲突默认错误，`replace` 才允许替换。
@@ -95,14 +96,12 @@ pass : input [x options] -> (values output (listof diagnostic))
 ```scheme
 (rt-module
   (path m)
-  (types <declared types>)
-  (structs <struct decls>)
-  (globals ((global-decl key label type raw-init-or-#f) ...))
-  (funs    ((typed-fun label name formals ret raw-body src) ...))
-  (exports ...)
-  (imports ...)
-  (src #f))
+  (globals ((rt-global key label type raw-init-or-#f) ...))
+  (funs    ((typed-fun label name formals ret raw-body src) ...)))
 ```
+
+parse/check 显式接收 `rt-declarations` 作为模块环境；`rt-module` 不再复制
+`types/structs/exports/imports` 等声明信息。
 
 `raw-body` 与 typed body 使用同一套 AST 标签，但每个节点的 `type` 字段为 `#f`
 （变量节点可保留已解析声明类型以便定位；check 会重新收口并覆盖）。
@@ -157,7 +156,7 @@ place：
   - 统一约束后仍未约束的 ivar 默认 `s64`；
   - 收口后检查整数字面量是否落在目标 `bnum` 范围内；
 - `call-ptr.target` 是静态确定的 code label；
-- global init 是 checked AST；
+- module globals 是 `rt-global` record，init 是 checked AST（或 `#f`）；
 - `make` 的 field key 已按 struct 声明解析（支持 hygienic scope 子集匹配）。
 
 ### 1.4 `storage-plan-module`（storage 输出）
@@ -178,19 +177,31 @@ place：
 ```text
 aggregate / vector type       -> slot(aggregate)
 address-taken scalar          -> slot(local | param)
-val                           -> slot(local | param)（GC 可见，不进 vreg）
 scalar param                  -> param slot + vreg（entry load）
-其他 scalar（char/string/bytes 等 raw scalar） -> vreg(local)
+其他 scalar（char/string/bytes/val 等 raw scalar） -> vreg(local)
 sret（聚合返回值）             -> slot(sret), type = (ptr ret)，追加在源参数之后
 ```
 
 - vreg/slot id 各自从 0 稠密递增；
 - 顺序：参数按签名顺序；局部按 AST 源码遍历顺序（let 绑定 / block define-var）；
 - `address-taken` 通过纯扫描 `addr-of` place 根变量得到；
-- 聚合槽不进入寄存器分配；`val` 不进 vreg；
+- 聚合槽不进入寄存器分配；`val` 是 opaque raw word，可进 vreg；
 - 同名 key 只出现一次（local key 已按 scope 区分）。
 
-### 1.5 core IR（lower 输出，当前后端边界）
+### 1.5 lower 输入组合
+
+driver 层把三份 leaf 组合传给 lower：
+
+```scheme
+(rt-lowering
+  (module typed-module)
+  (declarations rt-declarations)
+  (storage-plan storage-plan-module))
+```
+
+pass 本身拆开接收三部分；产出 `core-module`。
+
+### 1.6 core IR（lower 输出，当前后端边界）
 
 输出仍是现有 `core-module` / `core-fun` / `core-block` 形状：
 
@@ -441,7 +452,7 @@ compiler-rebuild/tests/rt/frontend-test.rkt
    - string/bytes 常量 global 的 data/rodata 发射需要 core/backend 支持
      `(bytes ...)` global init；
    - vector/聚合 lower 尚未实现；
-   - `layout-ref` 目前 lower 成 0 占位，待 layout 描述符接入；
+   - `layout-ref` 目前 lower 成 0 占位（可选 boundary metadata，不属于 rt trunk）；
    - 前端尚未接入 driver/link/镜像主流程。
 3. **`(replace ...)` 语义**：宏投影已实现；rt declare 当前剥离 wrapper 做规范化，
    value/type/label 的覆盖语义尚未完整落地。

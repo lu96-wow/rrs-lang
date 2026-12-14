@@ -18,7 +18,8 @@
          "model.rkt")
 
 (define (program-module p path)
-  (hash-ref (macro-program-modules p) path #f))
+  (define entry (assoc path (macro-program-modules p)))
+  (and entry (cadr entry)))
 
 (define (program-module-graph p) (macro-program-module-graph p))
 

@@ -5,7 +5,6 @@
 ;; Public result is explicit s-exp data:
 ;;
 ;;   (live-info
-;;     (cfg cfg)
 ;;     (nvregs n)
 ;;     (live-in  (bits ... ...))          ; index = block id
 ;;     (live-out (bits ... ...))
@@ -19,7 +18,6 @@
 
 (provide live-info?
          make-live-info
-         live-info-cfg
          live-info-nvregs
          live-info-live-in
          live-info-live-out
@@ -50,9 +48,8 @@
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
 (define (live-info? x) (tagged? x 'live-info))
-(define (make-live-info cfg n live-in live-out call-live barrier-sites dead-pure)
+(define (make-live-info n live-in live-out call-live barrier-sites dead-pure)
   (list 'live-info
-        (list 'cfg cfg)
         (list 'nvregs n)
         (list 'live-in live-in)
         (list 'live-out live-out)
@@ -60,7 +57,6 @@
         (list 'barrier-sites barrier-sites)
         (list 'dead-pure dead-pure)))
 (define (field x key) (cadr (assq key (cdr x))))
-(define (live-info-cfg i) (field i 'cfg))
 (define (live-info-nvregs i) (field i 'nvregs))
 (define (live-info-live-in i) (field i 'live-in))
 (define (live-info-live-out i) (field i 'live-out))
@@ -130,8 +126,7 @@
 
 ;; proc : pos instr before after acc -> acc
 ;; The fold visits instructions from the end of the block to the beginning.
-(define (fold-block-live fun info b seed proc)
-  (define cfg (live-info-cfg info))
+(define (fold-block-live fun cfg info b seed proc)
   (define n (live-info-nvregs info))
   (define blk (list-ref (core-fun-blocks fun) b))
   (define instrs (core-block-instrs+term blk))
@@ -166,32 +161,29 @@
 
 ;; Convenience views for tests/diagnostics.  They are O(block size); the hot
 ;; paths use `fold-block-live` directly.
-(define (live-before-at fun info pos)
-  (define cfg (live-info-cfg info))
+(define (live-before-at fun cfg info pos)
   (define b (for/first ([id (in-range (cfg-nblocks cfg))]
                         #:when (and (>= pos (cfg-block-first cfg id))
                                     (< pos (cfg-block-end cfg id))))
             id))
   (unless b (raise-arguments-error 'live-before-at "position out of range" "pos" pos))
   (fold-block-live
-   fun info b #f
+   fun cfg info b #f
    (lambda (p instr before after acc)
      (if (= p pos) before acc))))
 
-(define (live-after-at fun info pos)
-  (define cfg (live-info-cfg info))
+(define (live-after-at fun cfg info pos)
   (define b (for/first ([id (in-range (cfg-nblocks cfg))]
                         #:when (and (>= pos (cfg-block-first cfg id))
                                     (< pos (cfg-block-end cfg id))))
             id))
   (unless b (raise-arguments-error 'live-after-at "position out of range" "pos" pos))
   (fold-block-live
-   fun info b #f
+   fun cfg info b #f
    (lambda (p instr before after acc)
      (if (= p pos) after acc))))
 
-(define (live-before-after-vectors fun live)
-  (define cfg (live-info-cfg live))
+(define (live-before-after-vectors fun cfg live)
   (define npos
     (for/fold ([m 0]) ([b (in-range (cfg-nblocks cfg))])
       (max m (cfg-block-end cfg b))))
@@ -199,7 +191,7 @@
   (define after-v (make-vector npos #f))
   (for ([b (in-range (cfg-nblocks cfg))])
     (fold-block-live
-     fun live b (void)
+     fun cfg live b (void)
      (lambda (pos instr before after acc)
        (vector-set! before-v pos before)
        (vector-set! after-v pos after)
@@ -226,15 +218,14 @@
 
 ;; Collect barrier sites, dead-pure positions, and the call-live union in one
 ;; backward pass over all blocks.
-(define (collect-annotations fun info0)
+(define (collect-annotations fun cfg info0)
   (define n (live-info-nvregs info0))
-  (define cfg (live-info-cfg info0))
   (define-values (sites dead call-live)
     (let ([state
            (for/fold ([state (list '() '() (bits-empty n))])
                      ([b (in-range (cfg-nblocks cfg))])
       (fold-block-live
-       fun info0 b state
+       fun cfg info0 b state
        (lambda (pos instr before after acc)
          (match-define (list sites dead call-bits) acc)
          (define op (core-instr-op instr))
@@ -263,37 +254,36 @@
           (sort (remove-duplicates dead) <)
           call-live))
 
-(define (barrier-sites fun info0)
-  (define-values (sites _dead _call) (collect-annotations fun info0))
+(define (barrier-sites fun cfg info0)
+  (define-values (sites _dead _call) (collect-annotations fun cfg info0))
   sites)
 
-(define (dead-pure-sites fun info0)
-  (define-values (_sites dead _call) (collect-annotations fun info0))
+(define (dead-pure-sites fun cfg info0)
+  (define-values (_sites dead _call) (collect-annotations fun cfg info0))
   dead)
 
-(define (compute-call-live fun info0)
-  (define-values (_sites _dead call) (collect-annotations fun info0))
+(define (compute-call-live fun cfg info0)
+  (define-values (_sites _dead call) (collect-annotations fun cfg info0))
   call)
 
 (define (liveness fun cfg)
   (define n (core-fun-nvregs fun))
   (define-values (in-vec out-vec use-vec def-vec) (dataflow fun cfg n))
-  (define info0 (make-live-info cfg n
+  (define info0 (make-live-info n
                                 (for/list ([b (in-vector in-vec)]) b)
                                 (for/list ([b (in-vector out-vec)]) b)
                                 '() '() '()))
   (define-values (sites dead call-live)
-    (collect-annotations fun info0))
-  (make-live-info cfg n
+    (collect-annotations fun cfg info0))
+  (make-live-info n
                   (live-info-live-in info0)
                   (live-info-live-out info0)
                   (bits->ids call-live)
                   sites
                   dead))
 
-(define (verify-live-info fun info)
+(define (verify-live-info fun cfg info)
   (define ds '())
-  (define cfg (live-info-cfg info))
   (define entry (cfg-entry cfg))
   (unless (bits-empty? (live-in-bits info entry))
     (set! ds (cons (make-diagnostic
@@ -313,7 +303,7 @@
                       (list 'block (cfg-block-label cfg b)))
                      ds))))
   (define-values (expected-sites expected-dead expected-call-bits)
-    (collect-annotations fun info))
+    (collect-annotations fun cfg info))
   (define expected-call-live (bits->ids expected-call-bits))
   (unless (equal? expected-call-live (live-info-call-live info))
     (set! ds (cons (make-diagnostic

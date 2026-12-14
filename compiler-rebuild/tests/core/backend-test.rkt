@@ -86,7 +86,7 @@
 (check-true (pair? (cfg-rpo loop-cfg)))
 
 (define loop-live (liveness loop-fun loop-cfg))
-(check-equal? (verify-live-info loop-fun loop-live) '())
+(check-equal? (verify-live-info loop-fun loop-cfg loop-live) '())
 (check-equal? (bits->ids (live-in-bits loop-live 0)) '())
 (check-equal? (bits->ids (live-out-bits loop-live 0)) '(0))
 (check-equal? (bits->ids (live-in-bits loop-live 1)) '(0))
@@ -98,7 +98,7 @@
 (check-equal? (live-info-call-live loop-live) '())
 
 ;; At the compare, v1 is defined while v0 is live.
-(define loop-problem (interference loop-fun loop-live (compute-weights loop-fun loop-live)))
+(define loop-problem (interference loop-fun loop-cfg loop-live (compute-weights loop-fun loop-cfg loop-live)))
 (check-equal? (ra-problem-forced loop-problem) '())
 (check-equal? (ra-problem-adj loop-problem)
               '((1) (0)))
@@ -107,8 +107,8 @@
 ;; Multi-block materialization preserves block order and keeps terminators last.
 (define-values (loop-alloc loop-diags) (allocate loop-problem))
 (check-equal? loop-diags '())
-(define loop-spill-map (spill-slots loop-fun loop-alloc loop-live '()))
-(define loop-final (materialize-fallback-fun loop-fun loop-live loop-alloc loop-spill-map))
+(define loop-spill-map (spill-slots loop-fun loop-cfg loop-alloc loop-live '()))
+(define loop-final (materialize-fallback-fun loop-fun loop-cfg loop-live loop-alloc loop-spill-map))
 (check-true (final-fun-no-vregs? loop-final))
 (check-equal? (verify-final loop-final) '())
 (check-equal? (map core-block-label (core-fun-blocks loop-final))
@@ -125,7 +125,7 @@
          (ins 'ret #f (v 1))))))
 (check-equal? (verify-core (make-core-module 'm '() (list mov-fun))) '())
 (define mov-live (liveness mov-fun (build-cfg mov-fun)))
-(define mov-problem (interference mov-fun mov-live (compute-weights mov-fun mov-live)))
+(define mov-problem (interference mov-fun (build-cfg mov-fun) mov-live (compute-weights mov-fun (build-cfg mov-fun) mov-live)))
 (check-equal? (ra-problem-adj mov-problem) '(() ()))
 (check-equal? (ra-problem-moves mov-problem) '((0 1 2)))
 
@@ -147,7 +147,7 @@
 (define call-live (liveness call-fun (build-cfg call-fun)))
 (check-equal? (live-info-call-live call-live) '(1))
 
-(define call-problem (interference call-fun call-live (compute-weights call-fun call-live)))
+(define call-problem (interference call-fun (build-cfg call-fun) call-live (compute-weights call-fun (build-cfg call-fun) call-live)))
 (check-equal? (ra-problem-forced call-problem) '(1))
 (check-equal? (list-ref (ra-problem-adj call-problem) 1) '())
 (check-equal? (ra-problem-spillable call-problem) '(0 2))
@@ -205,14 +205,14 @@
 (define spill-alloc
   (make-allocation '((0 x8)) '(1 2 3) '()
                    '((k 16) (nodes 4) (colored 1) (spilled 3))))
-(define spill-map (spill-slots spill-fun spill-alloc spill-live '()))
-(check-equal? (map (lambda (p) (core-slot-id (cadr p))) (spill-map-slots spill-map))
-              '(0))
+(define spill-map (spill-slots spill-fun (build-cfg spill-fun) spill-alloc spill-live '()))
+(check-equal? (map core-slot-id (spill-map-slots spill-map)) '(0))
+(check-equal? (spill-map-homes spill-map) '((3 0)))
 (check-equal? (spill-map-remat spill-map) '((1 (i 2)) (2 (i 3))))
 (check-false (spill-map-slot-of spill-map 1))
 (check-false (spill-map-slot-of spill-map 2))
 
-(define spill-final (materialize-fallback-fun spill-fun spill-live spill-alloc spill-map))
+(define spill-final (materialize-fallback-fun spill-fun (build-cfg spill-fun) spill-live spill-alloc spill-map))
 (check-true (final-fun-no-vregs? spill-final))
 (check-equal? (verify-final spill-final) '())
 (check-equal? (core-fun-vregs spill-final) '())
@@ -249,12 +249,12 @@
 (define reuse-alloc
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
-(define reuse-map (spill-slots reuse-fun reuse-alloc reuse-live '()))
-(check-equal? (map (lambda (p) (core-slot-id (cadr p))) (spill-map-slots reuse-map))
-              '(1 1))
+(define reuse-map (spill-slots reuse-fun (build-cfg reuse-fun) reuse-alloc reuse-live '()))
+(check-equal? (map core-slot-id (spill-map-slots reuse-map)) '(1))
+(check-equal? (spill-map-homes reuse-map) '((0 1) (1 1)))
 (check-equal? (map core-slot-id (spill-map-new-slots reuse-map)) '(1))
 (check-equal? (spill-map-remat reuse-map) '())
-(define reuse-final (materialize-fallback-fun reuse-fun reuse-live reuse-alloc reuse-map))
+(define reuse-final (materialize-fallback-fun reuse-fun (build-cfg reuse-fun) reuse-live reuse-alloc reuse-map))
 (check-equal? (verify-final reuse-final) '())
 (check-equal? (map core-slot-id (core-fun-slots reuse-final)) '(0 1))
 
@@ -274,10 +274,10 @@
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
 (define typed-spill-map
-  (spill-slots typed-spill-fun typed-spill-alloc typed-spill-live '()))
-(check-equal? (map (lambda (p) (core-slot-id (cadr p)))
-                   (spill-map-slots typed-spill-map))
+  (spill-slots typed-spill-fun (build-cfg typed-spill-fun) typed-spill-alloc typed-spill-live '()))
+(check-equal? (map core-slot-id (spill-map-slots typed-spill-map))
               '(1 2))
+(check-equal? (spill-map-homes typed-spill-map) '((0 1) (1 2)))
 
 ;; ---------------------------------------------------------------------------
 ;; move hints: prefer the source's colour when it is legal
@@ -304,9 +304,9 @@
 (define call-spill-alloc
   (make-allocation '() '(0 1 2) '()
                    '((k 16) (nodes 3) (colored 0) (spilled 3))))
-(define call-map (spill-slots call-fun call-spill-alloc (liveness call-fun (build-cfg call-fun)) '()))
+(define call-map (spill-slots call-fun (build-cfg call-fun) call-spill-alloc (liveness call-fun (build-cfg call-fun)) '()))
 (define call-live-info (liveness call-fun (build-cfg call-fun)))
-(define call-final (materialize-fallback-fun call-fun call-live-info call-spill-alloc call-map))
+(define call-final (materialize-fallback-fun call-fun (build-cfg call-fun) call-live-info call-spill-alloc call-map))
 (check-true (final-fun-no-vregs? call-final))
 (check-equal? (verify-final call-final) '())
 (check-equal? (spill-map-remat call-map) '((0 (i 1))))

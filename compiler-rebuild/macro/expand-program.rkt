@@ -151,8 +151,8 @@
     (set! store store*))
 
   (define modules
-    (for/hash ([p (in-list source-order)])
-      (values p (hash-ref expanded p))))
+    (for/list ([p (in-list source-order)])
+      (list p (hash-ref expanded p))))
 
   (macro-program source-order modules mgraph
                  (module-graph->macro-graph mgraph)

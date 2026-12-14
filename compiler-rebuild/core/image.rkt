@@ -216,8 +216,7 @@
 
 (define (make-image code-items data-items #:base [base default-image-base])
   ;; Always give the data segment an anchor label, so place can find it.
-  ;; Layout descriptors are not emitted into the image yet (rt-abi RA2);
-  ;; frame-layout->layout data stays in the compiler for later use.
+  ;; rt has no GC/layout metadata; frame offsets stay compile-time only.
   (define data-items*
     (append (list (asm-label 'data-start))
             data-items))

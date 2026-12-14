@@ -58,13 +58,6 @@
 (check-equal? (frame-layout-header loop-layout) 24)
 (check-equal? (frame-layout-params loop-layout) '())
 (check-equal? (frame-layout-slots loop-layout) '())
-(check-equal? (frame-layout-ptr loop-layout) '(24 0))
-(check-equal? (frame-layout-raw loop-layout) '(24 0 0))
-(check-equal? (frame-layout-val loop-layout) '(24 0))
-(check-equal? (frame-layout->layout loop-layout)
-              '(layout (size 24) (align 8) (ptr (24 0)) (raw (24 0 0)) (val (24 0))
-                       (n-param 0) (params ())
-                       (flags (sret? #f) (all-value-init? #t) (has-raw? #f))))
 
 ;; ---------------------------------------------------------------------------
 ;; frame layout: raw spill slots
@@ -82,17 +75,14 @@
 (define spill-layout (frame-fun spill-final))
 (check-equal? (frame-layout-slots spill-layout)
               '((0 24) (1 28) (2 32)))
-(check-equal? (frame-layout-ptr spill-layout) '(24 0))
-(check-equal? (frame-layout-raw spill-layout) '(24 12 2))
-(check-equal? (frame-layout-val spill-layout) '(40 0))
 (check-equal? (frame-layout-size spill-layout) 40)
 
 ;; ---------------------------------------------------------------------------
-;; frame layout: param first, val region after raw
+;; frame layout: params first, then remaining slots in source order
 
 (define mixed-final
   (make-core-fun 'f 'f
-                 (list (make-core-param 0 b32 'x))
+                 (list (make-core-param 0))
                  b32
                  '()
                  (list (make-core-slot 0 b32 'param "x")
@@ -105,27 +95,18 @@
 (check-equal? (frame-layout-params mixed-layout) '((0 24 raw 4 4)))
 (check-equal? (frame-layout-param-offset mixed-layout 0) 24)
 (check-equal? (frame-layout-slot-offset mixed-layout 0) 24)
-(check-equal? (frame-layout-slot-offset mixed-layout 2) 32)
-(check-equal? (frame-layout-slot-offset mixed-layout 1) 40)
-(check-equal? (frame-layout-ptr mixed-layout) '(24 0))
-(check-equal? (frame-layout-raw mixed-layout) '(24 16 2))
-(check-equal? (frame-layout-val mixed-layout) '(40 1))
+(check-equal? (frame-layout-slot-offset mixed-layout 1) 32)
+(check-equal? (frame-layout-slot-offset mixed-layout 2) 40)
 (check-equal? (frame-layout-align mixed-layout) 8)
 (check-equal? (frame-layout-size mixed-layout) 48)
-(check-equal? (frame-layout->layout mixed-layout)
-              '(layout (size 48) (align 8)
-                       (ptr (24 0)) (raw (24 16 2)) (val (40 1))
-                       (n-param 1)
-                       (params ((0 24 raw 4 4)))
-                       (flags (sret? #f) (all-value-init? #f) (has-raw? #t))))
 
 ;; ---------------------------------------------------------------------------
-;; frame layout: ptr region, hidden sret param, val region
+;; frame layout: all slots raw, including ptr/val/sret kinds
 
 (define ptr-sret-final
   (make-core-fun 'f 'f
-                 (list (make-core-param 0 b32 'x)
-                       (make-core-param 1 '(ptr b32) 'sret))
+                 (list (make-core-param 0)
+                       (make-core-param 1))
                  'void
                  '()
                  (list (make-core-slot 0 b32 'param "x")
@@ -136,24 +117,15 @@
                  (list (blk 'entry '() (ins 'ret #f #f)))
                  #f))
 (define ptr-sret-layout (frame-fun ptr-sret-final))
-(check-equal? (frame-layout-slot-offset ptr-sret-layout 2) 24)
-(check-equal? (frame-layout-slot-offset ptr-sret-layout 0) 32)
-(check-equal? (frame-layout-slot-offset ptr-sret-layout 1) 40)
+(check-equal? (frame-layout-slot-offset ptr-sret-layout 0) 24)
+(check-equal? (frame-layout-slot-offset ptr-sret-layout 1) 32)
+(check-equal? (frame-layout-slot-offset ptr-sret-layout 2) 40)
 (check-equal? (frame-layout-slot-offset ptr-sret-layout 3) 48)
-(check-equal? (frame-layout-ptr ptr-sret-layout) '(24 1))
-(check-equal? (frame-layout-raw ptr-sret-layout) '(32 16 2))
-(check-equal? (frame-layout-val ptr-sret-layout) '(48 1))
 (check-equal? (frame-layout-size ptr-sret-layout) 56)
 (check-equal? (frame-layout-params ptr-sret-layout)
-              '((0 32 raw 4 4) (1 40 sret 8 8)))
-(check-equal? (frame-layout->layout ptr-sret-layout)
-              '(layout (size 56) (align 8)
-                       (ptr (24 1)) (raw (32 16 2)) (val (48 1))
-                       (n-param 1)
-                       (params ((0 32 raw 4 4) (1 40 sret 8 8)))
-                       (flags (sret? #t) (all-value-init? #f) (has-raw? #t))))
+              '((0 24 raw 4 4) (1 32 sret 8 8)))
 
-;; `val` cannot be register-allocated (rt-abi RTA7)
+;; `val` is an opaque raw word in rt, so it can live in a vreg.
 (define val-vreg-fun
   (make-core-fun 'f 'f '() 'val
                  (list (make-core-vreg 0 'val 'local "v" #f))
@@ -162,7 +134,7 @@
                             (list (ins 'const #f (v 0) (im 0)))
                             (ins 'ret #f (v 0))))
                  #f))
-(check-true (pair? (verify-core (make-core-module 'm '() (list val-vreg-fun)))))
+(check-equal? (verify-core (make-core-module 'm '() (list val-vreg-fun))) '())
 
 ;; ---------------------------------------------------------------------------
 ;; emit: branch, jump, return
@@ -231,6 +203,32 @@
 (check-not-false (member (asm-insn 'li 'x29 7) store-imm-items))
 (check-not-false (member (asm-insn 'sw 'x29 'x27 24) store-imm-items))
 
+;; ---------------------------------------------------------------------------
+;; emit: large slot offset does not clobber an x31 source value
+
+(define big-slot-fun
+  (make-core-fun 'f 'f '() 'void '()
+                 (list (make-core-slot 0 (list 'array '(bnum 8 #f) 2048)
+                                       'local "big")
+                       (make-core-slot 1 b32 'local "tail"))
+                 'entry
+                 (list (blk 'entry
+                            (list (ins 'const #f (s 1) (im 42)))
+                            (ins 'ret #f #f)))
+                 #f))
+(check-equal? (verify-final big-slot-fun) '())
+(define big-slot-layout (frame-fun big-slot-fun))
+(check-equal? (frame-layout-slot-offset big-slot-layout 1) 2072)
+(define big-slot-items
+  (asm-items
+   (emit-module (make-core-module 'm '() (list big-slot-fun))
+                (frame-module (make-core-module 'm '() (list big-slot-fun))))))
+(check-not-false (member (asm-insn 'li 'x31 42) big-slot-items))
+(check-not-false (member (asm-insn 'li 'x30 2072) big-slot-items))
+(check-not-false (member (asm-insn 'add 'x30 'x27 'x30) big-slot-items))
+(check-not-false (member (asm-insn 'sw 'x31 'x30 0) big-slot-items))
+(check-false (member (asm-insn 'sw 'x31 'x31 0) big-slot-items))
+
 (define ret-imm-final
   (make-core-fun 'f 'f '() b32 '() '() 'entry
                  (list (blk 'entry '() (ins 'ret #f (im 42))))
@@ -281,15 +279,15 @@
 (define call-alloc
   (make-allocation '() '(0 1 2) '()
                    '((k 16) (nodes 3) (colored 0) (spilled 3))))
-(define call-spill-map (spill-slots call-fun call-alloc (liveness call-fun (build-cfg call-fun)) '()))
+(define call-spill-map (spill-slots call-fun (build-cfg call-fun) call-alloc (liveness call-fun (build-cfg call-fun)) '()))
 (define call-final
-  (materialize-fallback-fun call-fun call-live-info call-alloc call-spill-map))
+  (materialize-fallback-fun call-fun (build-cfg call-fun) call-live-info call-alloc call-spill-map))
 (check-equal? (verify-final call-final) '())
 
 ;; A final callee with one b32 parameter in slot 0.
 (define callee-final
   (make-core-fun 'callee 'callee
-                 (list (make-core-param 0 b32 'x))
+                 (list (make-core-param 0))
                  b32
                  '()
                  (list (make-core-slot 0 b32 'param "x"))
@@ -322,7 +320,7 @@
 ;; frame setup: x30 = sfp + self-size; header fields; parent seg
 (check-not-false (member (asm-insn 'addi 'x30 'x27 32) call-items))
 (check-not-false (member (asm-insn 'sd 'x31 'x30 0) call-items))
-;; layout data is not emitted into the image yet; SFP[1] gets a null placeholder
+;; rt has no GC/layout: SFP[1] is the no-scan/reserved marker (0)
 (check-not-false (member (asm-insn 'sd 'x0 'x30 8) call-items))
 (check-false (member (asm-insn 'sd 'x31 'x30 8) call-items))
 (check-not-false (member (asm-insn 'sd 'x31 'x30 16) call-items))
@@ -352,7 +350,7 @@
 
 (define callee-core
   (make-core-fun 'callee 'callee
-                 (list (make-core-param 0 b32 'x))
+                 (list (make-core-param 0))
                  b32
                  (list (make-core-vreg 0 b32 'param "x" #f))
                  (list (make-core-slot 0 b32 'param "x"))

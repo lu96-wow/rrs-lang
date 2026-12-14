@@ -60,21 +60,24 @@ text
 5. **帧布局在 materialize 之后一次定稿。**
    - 参数槽、取地址局部、聚合槽先排；
    - 被 spill 的 vreg 再排 spill 槽；
-   - call 的“本帧大小”在 emit 时直接取最终 layout，不需要符号帧大小。
+   - call 的“本帧大小”在 emit 时直接取最终 frame-layout，不需要符号帧大小。
 
-6. **所有标量局部都是 vreg。**
+6. **所有标量局部都是 vreg（包括 val）。**
    - 不区分“候选槽”；只有取地址局部、聚合、参数槽、sret、spill 是 slot；
    - 标量形参也有一个 vreg，入口从固定 param slot 装入；
-   - 被取地址的标量局部/形参才退回 slot 存储。
+   - 被取地址的标量局部/形参才退回 slot 存储；
+   - `val` 是 opaque 8 字节 raw word，不是 GC 根，可寄存器分配。
 
 7. **第一阶段使用内部固定布局。**
    - 不解析 layout module，不接 `layout-bind`；
-   - text / rodata / data / bss 的基址与顺序由 backend 固定生成；
-   - layout 描述符仍然按最终帧生成，后续再接完整 layout。
+   - text / data 的基址与顺序由 backend 固定生成；
+   - rt 不生成 per-frame `layout`/`code-desc`；需要时由可选 scheme boundary adapter
+     生成。
 
-8. **保留 `val` 槽的 `undefined` 初始化。**
-   - 最终 frame layout 定稿后，emitter prologue 把 value 区的每个槽写成 `undefined`；
-   - 这保证未来 GC 不会读到未初始化垃圾，也让 `val` 槽语义从第一天就固定。
+8. **rt 无 GC / 无 prologue GC 初始化。**
+   - 帧内槽全部是 raw 存储；没有 `ptr/raw/value` 分区；
+   - `SFP[1]` 写 0 作为 no-scan/reserved 标记；
+   - emitter 不做 value/ptr 区清零或 `undefined` 初始化。
 
 ---
 
@@ -221,7 +224,7 @@ core IR 需要的类型能力：
 | `cfg` | entry、blocks、succs、preds、rpo、depths | 活跃集 |
 | `live-info` | 活跃集、uses/defs、clobbers、call-live、ranges | 颜色、spill 决策 |
 | `alloc-result` | colors、spilled | 新 IR 指令 |
-| `frame-layout` | size/align、param offsets、slot offsets、raw/value 区 | 指令 |
+| `frame-layout` | size/align、param offsets、slot offsets（统一 raw 槽区） | 指令 |
 
 ---
 
@@ -256,7 +259,7 @@ core IR 必须保留语言语义，但只保留后端能理解的那部分。
 | `make/make-zero/array-of` | lower 成临时聚合槽 + 写入/清零 |
 | 类型推断变量 | typecheck 后收口 |
 | 模块命名空间 / require / provide | 已解析成 global/code label |
-| `val` 的 GC 语义 | core IR 只知道它是 8 字节值；槽分类由 layout 决定 |
+| GC/root 语义 | rt 无 GC；`val` 只是 8 字节 opaque raw word |
 
 ### 2.3 局部变量的分类规则
 
@@ -510,11 +513,11 @@ v1 没有：
 
 ### 5.4 spill 槽
 
-`spilled` 里的每个 vreg 在 frame layout 阶段获得一个槽：
+`spilled` 里的每个 vreg 在 spill 阶段获得一个 raw 槽：
 
-- `val` 类型 → value 区 8 字节槽（GC 可见性）；
-- 其他 → raw 区，按类型 size/align；
-- v1 一个 spilled vreg 一个槽；后续按 ranges 复用。
+- 所有类型按 size/align 放进统一 raw 槽区（`val` 是 8 字节 opaque word）；
+- 同 size/align 且不干涉的 spilled vreg 可复用槽，const 唯一 def 可 remat；
+- 槽身份稳定，offset 在 frame layout 阶段确定。
 
 ### 5.5 materialize 的职责
 
@@ -547,30 +550,25 @@ core IR + liveness + colors + spilled
 materialize 之后一次定稿：
 
 ```text
-frame header 24B
+frame header 24B: [0] return addr, [8] no-scan marker (0), [16] parent seg offset
 param slots（按 params 顺序，固定偏移）
-local/aggregate/sret slots
-spill slots（raw 与 value 分区）
-value 区
-final size 16B aligned
+local/aggregate/sret slots（按 core-fun slot 顺序）
+spill slots（按 spill 槽顺序追加）
+final size 按最大自然对齐（至少 8）对齐
 ```
 
 ```racket
-(struct frame-layout
-  (size align header-size
-   n-param
-   param-offsets     ; (listof fixnum)，按 core-fun.params 顺序
-   slot-offsets      ; hash slot-id -> fixnum
-   raw-base raw-size raw-n
-   val-base val-size val-n
-   flags))
+(frame-layout
+  (size n) (align n) (header 24)
+  (params ((index offset kind width align) ...))   ; kind = raw | sret
+  (slots ((slot-id offset) ...)))
 ```
 
 - 参数槽偏移必须稳定，因为调用者用 callee 的 param-slot 偏移写实参；
 - `slot-offsets` 同时覆盖参数、局部、聚合、sret、spill 槽；
-- `val` 类型槽（包括 `val` spill 槽）全部在 value 区；
-- `layout` 描述符在此时生成；
-- call 的“本帧大小”在 emit 时直接读最终 layout；
+- 帧内没有 `ptr/raw/value` 分区，也没有 GC `layout` 投影；
+- `SFP[1]` 写 0 作为 no-scan/reserved 标记；
+- call 的“本帧大小”在 emit 时直接读 frame-layout；
 - 不再需要旧实现的帧压缩 / `m-code-size` 符号。
 
 ---
@@ -595,10 +593,10 @@ s10 ap       s11 sfp
 `call` 在 emitter 中展开，使用保留 scratch，不产生 vreg：
 
 ```text
-x30 = s11 + self-frame-size
+x30 = sfp + self-frame-size
 x31 = ret-label              ; store x31, 0(x30)
-x31 = callee layout          ; store x31, 8(x30)
-x31 = s11 - s7               ; store x31, 16(x30)
+store x0, 8(x30)             ; SFP[1] no-scan marker
+x31 = sfp - seg              ; store x31, 16(x30)
 
 for arg in args:
   x29 = value(arg)           ; preg / slot / imm
@@ -611,8 +609,8 @@ ret-label:
   dst <- a0                  ; 标量返回；聚合走 sret（第二阶段）
 ```
 
-- `self-frame-size` 是当前函数最终 layout 的大小；
-- `param-off` 来自 callee 的最终 layout；
+- `self-frame-size` 是当前函数最终 frame-layout 的大小；
+- `param-off` 来自 callee 的最终 frame-layout；
 - `ret-label` 已在 core IR 的 `call` 上；
 - 参数是 slot 时，emitter 用 x29 load；
 - 参数是 imm 时，emitter 用 x29 `li`；
@@ -621,8 +619,7 @@ ret-label:
 ### 6.3 函数入口与返回
 
 - 入口 block 已有参数 `load`（标量）或聚合 slot 使用；
-- value 区初始化（`undefined`）在 emitter prologue 完成：最终 frame layout 定稿后，
-  遍历 value 区所有槽并写入 `undefined`；
+- rt 无 GC，emitter prologue 不做 value/ptr 区清理或初始化；
 - 返回序列沿用固定四条：
   ```text
   ld  x30, 0(s11)
@@ -655,17 +652,17 @@ emit 前检查：
 在 `backend/boot.rkt` 直接生成固定原生序列，而不是解析 `boot.asm`：
 
 ```text
-la   s7, arena
-addi s11, s7, 64
-la   s8, arena-end
-la   s10, heap
-la   s9, heap-end
-j    rt-entry
+la   x23(seg), arena
+addi x27(sfp), x23, 64
+la   x24(slim), arena-end
+la   x26(seg-ap), heap
+la   x25(seg-lim), heap-end
+j    main
 ```
 
-- `rt-entry` 由 `(bind-rt-entry f)` 或显式镜像入口指定；
-- 这段序列只依赖 layout 符号，不依赖 asm consumer；
-- 后续接入 asm module 时，可以无缝替换成 `boot.asm`。
+- `main` 由显式镜像入口/boot 指定；
+- `heap`/`heap-end` 是最小分段栈 arena（溢出段 bump 区），不是 GC 堆；
+- 这段序列只依赖 boot/data 符号，不依赖 asm consumer。
 
 ### 7.2 段与描述符
 
@@ -673,20 +670,18 @@ j    rt-entry
 
 ```text
 text     : 每个 module 的 code
-rodata   : code-desc + layout 描述符
-data     : 有初值的全局
-bss      : 零初始化全局 + arena/heap
+data     : 有初值的全局 + 常量数据 + 分段栈 arena
 ```
 
-- code-desc / layout 字段沿用 `design/stable/13`；
+- rt 不发射 code-desc / layout；可选 scheme boundary adapter 另行生成；
 - measure → link → encode 顺序不变；
 - 地址由 link 表决定，不在 emit 时写死。
 
 ### 7.3 入口
 
-- layout 的 `(entry …)` 或 `bind-rt-entry` 选择 boot 起点；
+- 镜像入口/boot 约定选择 boot 起点；
 - flat image 的 entry 地址来自 link 表；
-- 第一阶段可以只支持一个固定 layout 形状，后续再接完整 layout module。
+- 第一阶段只支持统一 raw 帧布局；不生成 scheme GC layout module。
 
 ---
 
@@ -760,14 +755,8 @@ C1–C5 可以用手写 core IR 测试，不依赖 rt 语法前端。C6 再补�
 
 ## 11. 已拍板的决定
 
-1. **所有标量局部/形参都是 vreg**；只有取地址局部、聚合、param slot、sret、spill
-   是 slot。
+1. **所有标量局部/形参都是 vreg（包括 val）**；只有取地址局部、聚合、param slot、
+   sret、spill 是 slot。
 2. **第一阶段使用内部固定布局**；不解析 layout module，不接 `layout-bind`。
-3. **保留 value 区的 `undefined` 初始化**；由 emitter prologue 在最终 frame layout
-   定稿后完成。
-
-实现前还需要检查的点（不需要再改 IR 形状）：
-
-- 固定布局的具体基址/段顺序；
-- boot stub 的 `la` 形式与固定指令宽度；
-- value 区初始化是否每个函数都做，还是只对有 value 槽的函数做。
+3. **rt 无 GC**：帧内统一 raw 槽区，`SFP[1]` 写 no-scan 标记 0，不做 GC layout
+   投影或 value/ptr 区初始化。

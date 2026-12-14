@@ -28,11 +28,11 @@ core fun
 | DCE | `dce.rkt` | `eliminate-dead-pure` | core fun | core fun |
 | CFG | `cfg.rkt` | `build-cfg` | core fun | `cfg` |
 | 活跃性 | `liveness.rkt` | `liveness` | core fun + `cfg` | `live-info` |
-| 权重 | `weights.rkt` | `compute-weights` | core fun + `live-info` | `weights` |
-| 干涉图 | `interference.rkt` | `interference` | core fun + `live-info` + `weights` | `ra-problem` |
+| 权重 | `weights.rkt` | `compute-weights` | core fun + `cfg` + `live-info` | `weights` |
+| 干涉图 | `interference.rkt` | `interference` | core fun + `cfg` + `live-info` + `weights` | `ra-problem` |
 | 分配 | `allocate.rkt` | `allocate` | `ra-problem` | `allocation` + diagnostics |
-| Spill homes | `spill.rkt` | `spill-slots` | core fun + `live-info` + `allocation` + moves | `spill-map` |
-| 寄存器段 | `spill-plan.rkt` | `build-spill-plan` | core fun + `live-info` + `allocation` + `spill-map` + `weights` | `spill-plan` |
+| Spill homes | `spill.rkt` | `spill-slots` | core fun + `cfg` + `allocation` + `live-info` + moves | `spill-map` |
+| 寄存器段 | `spill-plan.rkt` | `build-spill-plan` | core fun + `cfg` + `live-info` + `allocation` + `spill-map` + `weights` | `spill-plan` |
 | 物化 | `materialize.rkt` | `materialize-fun` | 以上 + `spill-plan` | final core fun |
 | 帧布局 | `frame.rkt` | `frame-module` | final core module | `frame-map` |
 | 发射 | `emit.rkt` | `emit-module` | final core module + `frame-map` | `asm` |
@@ -59,7 +59,7 @@ core fun
 | 文件 | 职责 |
 |---|---|
 | `bitset.rkt` | 可打印 bitset：块级活集、冲突/辅助位集 |
-| `types.rkt` | rt 类型 s-exp、size/align、raw/val/registerable 分类 |
+| `types.rkt` | rt 类型 s-exp、size/align、raw scalar（含 opaque `val`）分类 |
 | `ir.rkt` | core IR 构造器/访问器、operand、terminator |
 | `schema.rkt` | 指令操作数角色表、reads/writes、纯操作分类 |
 | `registers.rkt` | ABI 角色名、候选寄存器、spill/emitter scratch |
@@ -73,7 +73,7 @@ core fun
 
 ```scheme
 (live-info
-  (cfg cfg) (nvregs n)
+  (nvregs n)
   (live-in (bits ...)) (live-out (bits ...))
   (call-live (v ...))
   (barrier-sites ((pos kind (v ...)) ...))  ; kind = call | tailcall | asm
@@ -95,8 +95,9 @@ core fun
   (colors ((v preg) ...)) (spilled (...)) (forced (...)) (stats ...))
 
 (spill-map
-  (slots ((v (slot id type kind name)) ...))
-  (remat ((v const-operand) ...)))
+  (slots ((slot id type kind name) ...))
+  (homes ((vreg slot-id) ...))
+  (remat ((vreg const-operand) ...)))
 
 (spill-plan
   (segments ((v ((start end preg load? store?) ...)) ...))
@@ -114,6 +115,6 @@ core fun
 - **可打印**：所有中间结果都是 s-exp，可直接 `equal?` golden 或写入调试输出。
 - **scratch 分离**：`spill-scratch-registers`、`emitter-scratch-registers` 与
   `allocation-registers` 互不相交。
-- **ABI 角色**：`abi-zero/rv/seg/slim/lim/ap/sfp` 在 `registers.rkt` 集中定义。
+- **ABI 角色**：`abi-zero/rv/seg/slim/seg-lim/seg-ap/sfp` 在 `registers.rkt` 集中定义。rt 帧没有 GC `layout`，`SFP[1]` 是 no-scan/reserved 标记（写 0）。
 - **runtime helper**：`emit-module` 统一输出 `underflow_entry` / `stack-fault`；
   boot 只初始化初始段与假调用帧。

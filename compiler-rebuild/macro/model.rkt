@@ -1,21 +1,44 @@
 #lang racket/base
 
-;; Target macro-frontend data model.
+;; Target macro-frontend data model, encoded as printable tagged lists.
 ;;
 ;; These shapes contain macro / phase information only.  They never carry a
 ;; language value/type/label binding, a language interface, or a language type.
+;; Syntax objects and scope objects remain the syntax-layer leaves; `->datum`
+;; views convert them to printable data.
 
 (provide
- (struct-out macro-program)
- (struct-out macro-module)
- (struct-out macro-def)
- (struct-out macro-binding)
- (struct-out macro-import)
- (struct-out macro-export)
- (struct-out macro-protocol)
- (struct-out macro-require)
- (struct-out macro-provide)
- (struct-out macro-interface)
+ macro-program? make-macro-program macro-program
+ macro-program-source-order macro-program-modules macro-program-module-graph
+ macro-program-macro-graph macro-program-phase-store
+ macro-module? make-macro-module macro-module
+ macro-module-path macro-module-lang macro-module-scope macro-module-syntax
+ macro-module-definitions macro-module-bindings macro-module-protocol
+ macro-module-interface macro-module-source-form
+ macro-def? make-macro-def macro-def
+ macro-def-kind macro-def-phase macro-def-hname macro-def-name
+ macro-def-scope-ids macro-def-form-index macro-def-origin
+ macro-binding? make-macro-binding macro-binding
+ macro-binding-kind macro-binding-phase macro-binding-hname macro-binding-name
+ macro-binding-scope-ids macro-binding-form-index macro-binding-origin
+ macro-binding-source-path
+ macro-import? make-macro-import macro-import
+ macro-import-name macro-import-kind macro-import-hname macro-import-phase
+ macro-import-source-path
+ macro-export? make-macro-export macro-export
+ macro-export-name macro-export-kind macro-export-hname macro-export-phase
+ macro-export-origin
+ macro-protocol? make-macro-protocol macro-protocol
+ macro-protocol-requires macro-protocol-provides
+ macro-require? make-macro-require macro-require
+ macro-require-form macro-require-paths macro-require-origin
+ macro-require-replace? macro-require-imports
+ macro-provide? make-macro-provide macro-provide
+ macro-provide-form macro-provide-origin macro-provide-replace?
+ macro-provide-exports
+ macro-interface? make-macro-interface macro-interface
+ macro-interface-path macro-interface-lang macro-interface-exports
+ macro-interface-imports
  macro-program->datum
  macro-module->datum
  macro-def->datum
@@ -34,57 +57,130 @@
          "graph.rkt"
          "phase-store.rkt")
 
-(struct macro-program (source-order modules module-graph macro-graph phase-store) #:transparent)
-;; source-order : (listof module-path)
-;; modules      : hash[module-path -> macro-module]
-;; module-graph : module-graph          ; full syntax-level require/provide graph
-;; macro-graph  : macro-graph           ; macro-relevance projection
-;; phase-store : phase-store
+(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
-(struct macro-module
-  (path lang scope syntax definitions bindings protocol interface source-form)
-  #:transparent)
-;; syntax       : (listof stx)  ; language-facing body
-;; definitions  : (listof macro-def)
-;; bindings     : (listof macro-binding)
-;; protocol     : macro-protocol
-;; interface    : macro-interface
-;; source-form  : stx
+(define (macro-program? x) (tagged? x 'macro-program))
+(define (make-macro-program source-order modules module-graph macro-graph phase-store)
+  (list 'macro-program
+        (list 'source-order source-order)
+        (list 'modules modules)
+        (list 'module-graph module-graph)
+        (list 'macro-graph macro-graph)
+        (list 'phase-store phase-store)))
+(define (field x key) (cadr (assq key (cdr x))))
+(define (macro-program-source-order p) (field p 'source-order))
+(define (macro-program-modules p) (field p 'modules))
+(define (macro-program-module-graph p) (field p 'module-graph))
+(define (macro-program-macro-graph p) (field p 'macro-graph))
+(define (macro-program-phase-store p) (field p 'phase-store))
 
-(struct macro-def
-  (kind phase hname name scope-ids form-index origin)
-  #:transparent)
-;; kind : transformer | phase-value
-;; phase : named phase symbol
+(define (macro-module? x) (tagged? x 'macro-module))
+(define (make-macro-module path lang scope syntax definitions bindings protocol interface source-form)
+  (list 'macro-module
+        (list 'path path)
+        (list 'lang lang)
+        (list 'scope scope)
+        (list 'syntax syntax)
+        (list 'definitions definitions)
+        (list 'bindings bindings)
+        (list 'protocol protocol)
+        (list 'interface interface)
+        (list 'source-form source-form)))
+(define (macro-module-path m) (field m 'path))
+(define (macro-module-lang m) (field m 'lang))
+(define (macro-module-scope m) (field m 'scope))
+(define (macro-module-syntax m) (field m 'syntax))
+(define (macro-module-definitions m) (field m 'definitions))
+(define (macro-module-bindings m) (field m 'bindings))
+(define (macro-module-protocol m) (field m 'protocol))
+(define (macro-module-interface m) (field m 'interface))
+(define (macro-module-source-form m) (field m 'source-form))
 
-(struct macro-binding
-  (kind phase hname name scope-ids form-index origin source-path)
-  #:transparent)
-;; origin : source | macro | prelude | imported
-;; source-path : #f | module-path
+(define (macro-def? x) (tagged? x 'macro-def))
+(define (make-macro-def kind phase hname name scope-ids form-index origin)
+  (list 'macro-def kind phase hname name scope-ids form-index origin))
+(define (macro-def-kind d) (list-ref d 1))
+(define (macro-def-phase d) (list-ref d 2))
+(define (macro-def-hname d) (list-ref d 3))
+(define (macro-def-name d) (list-ref d 4))
+(define (macro-def-scope-ids d) (list-ref d 5))
+(define (macro-def-form-index d) (list-ref d 6))
+(define (macro-def-origin d) (list-ref d 7))
 
-(struct macro-import (name kind hname phase source-path) #:transparent)
-(struct macro-export (name kind hname phase origin) #:transparent)
-;; origin : defined | imported
+(define (macro-binding? x) (tagged? x 'macro-binding))
+(define (make-macro-binding kind phase hname name scope-ids form-index origin source-path)
+  (list 'macro-binding kind phase hname name scope-ids form-index origin source-path))
+(define (macro-binding-kind b) (list-ref b 1))
+(define (macro-binding-phase b) (list-ref b 2))
+(define (macro-binding-hname b) (list-ref b 3))
+(define (macro-binding-name b) (list-ref b 4))
+(define (macro-binding-scope-ids b) (list-ref b 5))
+(define (macro-binding-form-index b) (list-ref b 6))
+(define (macro-binding-origin b) (list-ref b 7))
+(define (macro-binding-source-path b) (list-ref b 8))
 
-(struct macro-protocol (requires provides) #:transparent)
-;; requires : (listof macro-require)
-;; provides : (listof macro-provide)
+(define (macro-import? x) (tagged? x 'macro-import))
+(define (make-macro-import name kind hname phase source-path)
+  (list 'macro-import name kind hname phase source-path))
+(define (macro-import-name i) (list-ref i 1))
+(define (macro-import-kind i) (list-ref i 2))
+(define (macro-import-hname i) (list-ref i 3))
+(define (macro-import-phase i) (list-ref i 4))
+(define (macro-import-source-path i) (list-ref i 5))
 
-(struct macro-require
-  (form paths origin replace? imports)
-  #:transparent)
-;; imports : (listof macro-import); each import carries its own phase
+(define (macro-export? x) (tagged? x 'macro-export))
+(define (make-macro-export name kind hname phase origin)
+  (list 'macro-export name kind hname phase origin))
+(define (macro-export-name e) (list-ref e 1))
+(define (macro-export-kind e) (list-ref e 2))
+(define (macro-export-hname e) (list-ref e 3))
+(define (macro-export-phase e) (list-ref e 4))
+(define (macro-export-origin e) (list-ref e 5))
 
-(struct macro-provide
-  (form origin replace? exports)
-  #:transparent)
-;; exports : (listof macro-export); each export carries its own phase
+(define (macro-protocol? x) (tagged? x 'macro-protocol))
+(define (make-macro-protocol requires provides)
+  (list 'macro-protocol requires provides))
+(define (macro-protocol-requires p) (list-ref p 1))
+(define (macro-protocol-provides p) (list-ref p 2))
 
-(struct macro-interface (path lang exports imports) #:transparent)
+(define (macro-require? x) (tagged? x 'macro-require))
+(define (make-macro-require form paths origin replace? imports)
+  (list 'macro-require form paths origin replace? imports))
+(define (macro-require-form r) (list-ref r 1))
+(define (macro-require-paths r) (list-ref r 2))
+(define (macro-require-origin r) (list-ref r 3))
+(define (macro-require-replace? r) (list-ref r 4))
+(define (macro-require-imports r) (list-ref r 5))
+
+(define (macro-provide? x) (tagged? x 'macro-provide))
+(define (make-macro-provide form origin replace? exports)
+  (list 'macro-provide form origin replace? exports))
+(define (macro-provide-form p) (list-ref p 1))
+(define (macro-provide-origin p) (list-ref p 2))
+(define (macro-provide-replace? p) (list-ref p 3))
+(define (macro-provide-exports p) (list-ref p 4))
+
+(define (macro-interface? x) (tagged? x 'macro-interface))
+(define (make-macro-interface path lang exports imports)
+  (list 'macro-interface path lang exports imports))
+(define (macro-interface-path i) (list-ref i 1))
+(define (macro-interface-lang i) (list-ref i 2))
+(define (macro-interface-exports i) (list-ref i 3))
+(define (macro-interface-imports i) (list-ref i 4))
+
+(define macro-program make-macro-program)
+(define macro-module make-macro-module)
+(define macro-def make-macro-def)
+(define macro-binding make-macro-binding)
+(define macro-import make-macro-import)
+(define macro-export make-macro-export)
+(define macro-protocol make-macro-protocol)
+(define macro-require make-macro-require)
+(define macro-provide make-macro-provide)
+(define macro-interface make-macro-interface)
 
 ;; ---------------------------------------------------------------------------
-;; datum views
+;; printable datum views (syntax/scope/hname converted to datum)
 
 (define (macro-def->datum d)
   (list 'macro-def
@@ -168,9 +264,8 @@
         (for/list ([path (in-list (macro-program-source-order p))])
           (cons path
                 (macro-module->datum
-                 (hash-ref (macro-program-modules p) path))))
+                 (let ([p* (assoc path (macro-program-modules p))])
+                   (and p* (cadr p*))))))
         (module-graph->datum (macro-program-module-graph p))
         (macro-graph->datum (macro-program-macro-graph p))
         (phase-store->datum (macro-program-phase-store p))))
-
-

@@ -190,19 +190,19 @@
        (for/list ([gd (in-list (rt-module-globals raw-module))])
          (define st (make-tc))
          (define c (build-cctx decls st))
-         (define init (global-decl-init gd))
+         (define init (rt-global-init gd))
          (define checked-init
            (and init (check-expr c init)))
          (when checked-init
-           (unify! (global-decl-type gd) (expr-type checked-init) st
+           (unify! (rt-global-type gd) (expr-type checked-init) st
                    'rt-check init (expr-src checked-init)))
          (define checked-init*
            (and checked-init
                 (let ([e* (finalize-expr checked-init st)])
                   (check-literal-ranges! e* st)
                   e*)))
-         (make-global-decl (global-decl-key gd) (global-decl-label gd)
-                           (global-decl-type gd) checked-init*)))
+         (make-rt-global (rt-global-key gd) (rt-global-label gd)
+                         (rt-global-type gd) checked-init*)))
      (define new-funs
        (for/list ([tf (in-list (rt-module-funs raw-module))])
          (define st (make-tc))
@@ -217,15 +217,7 @@
          (make-typed-fun (typed-fun-label tf) (typed-fun-name tf)
                          (typed-fun-formals tf) (typed-fun-ret tf)
                          body* (typed-fun-src tf))))
-     (values
-      (make-rt-module path
-                      (rt-module-types raw-module)
-                      (rt-module-structs raw-module)
-                      new-globals new-funs
-                      (rt-module-exports raw-module)
-                      (rt-module-imports raw-module)
-                      (rt-module-src raw-module))
-      '()))))
+     (values (make-rt-module path new-globals new-funs) '()))))
 
 (define (check-literal c e)
   (define src (expr-src e))

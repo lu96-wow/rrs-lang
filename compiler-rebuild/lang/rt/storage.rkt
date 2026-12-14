@@ -7,9 +7,10 @@
 ;;
 ;;   aggregate / vector type      -> slot(aggregate)
 ;;   address-taken scalar         -> slot(local | param)
-;;   val                          -> slot(local | param)    (GC-visible, no vreg)
 ;;   scalar param                 -> param slot + vreg(entry load)
-;;   other scalar                 -> vreg(local)
+;;   other scalar (including val) -> vreg(local)
+;;
+;; rt has no GC; `val` is an opaque 8-byte word, not a GC-visible slot.
 ;;   sret                         -> slot(sret), type (ptr ret)
 ;;
 ;; Input must already be typed (no ivar) and names resolved to keys.
@@ -118,7 +119,7 @@
 ;; plan
 
 (define (slot-needed? type address-taken?)
-  (or (type-aggregate? type) (type-value? type) address-taken?))
+  (or (type-aggregate? type) address-taken?))
 
 (define (plan-typed-fun fun)
   (define addr-taken (address-taken-keys fun))

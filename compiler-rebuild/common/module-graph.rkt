@@ -5,11 +5,19 @@
 ;; Edges come from `require`; `provide` is node data.  An edge keeps the
 ;; original form and parsed require spec so each consumer can project the part
 ;; it owns without re-parsing or guessing.
+;;
+;; The graph is printable tagged-list data: nodes are an alist in source order.
 
 (provide
- (struct-out module-graph)
- (struct-out module-node)
- (struct-out require-edge)
+ module-graph? make-module-graph module-graph
+ module-graph-source-order module-graph-nodes module-graph-require-edges
+ module-node? make-module-node module-node
+ module-node-path module-node-lang module-node-require-forms
+ module-node-provide-forms
+ require-edge? make-require-edge require-edge
+ require-edge-from require-edge-to require-edge-form require-edge-spec
+ require-edge-phase require-edge-origin require-edge-replace?
+ require-edge-form-index
  empty-module-graph
  module-graph-add-node
  module-graph-add-require-form
@@ -34,35 +42,51 @@
          "module-spec.rkt"
          "phase.rkt")
 
-(struct module-node
-  (path lang require-forms provide-forms)
-  #:transparent)
-;; require-forms / provide-forms : (listof stx)，source order
+(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
-(struct require-edge
-  (from to form spec phase origin replace? form-index)
-  #:transparent)
-;; from/to : module-path
-;; form    : stx
-;; spec    : require-spec
-;; phase   : named phase symbol
-;; origin  : source | macro
-;; replace? : boolean
-;; form-index : exact-nonnegative-integer
+(define (module-node? x) (tagged? x 'module-node))
+(define (make-module-node path lang require-forms provide-forms)
+  (list 'module-node path lang require-forms provide-forms))
+(define (module-node-path n) (list-ref n 1))
+(define (module-node-lang n) (list-ref n 2))
+(define (module-node-require-forms n) (list-ref n 3))
+(define (module-node-provide-forms n) (list-ref n 4))
 
-(struct module-graph
-  (source-order nodes require-edges)
-  #:transparent)
-;; nodes : hash[module-path -> module-node]
-;; require-edges : (listof require-edge)，source order
+(define (require-edge? x) (tagged? x 'require-edge))
+(define (make-require-edge from to form spec phase origin replace? form-index)
+  (list 'require-edge from to form spec phase origin replace? form-index))
+(define (require-edge-from e) (list-ref e 1))
+(define (require-edge-to e) (list-ref e 2))
+(define (require-edge-form e) (list-ref e 3))
+(define (require-edge-spec e) (list-ref e 4))
+(define (require-edge-phase e) (list-ref e 5))
+(define (require-edge-origin e) (list-ref e 6))
+(define (require-edge-replace? e) (list-ref e 7))
+(define (require-edge-form-index e) (list-ref e 8))
 
-(define empty-module-graph (module-graph '() (hash) '()))
+(define (module-graph? x) (tagged? x 'module-graph))
+(define (make-module-graph source-order nodes require-edges)
+  (list 'module-graph
+        (list 'source-order source-order)
+        (list 'nodes nodes)
+        (list 'require-edges require-edges)))
+(define (field x key) (cadr (assq key (cdr x))))
+(define (module-graph-source-order g) (field g 'source-order))
+(define (module-graph-nodes g) (field g 'nodes))
+(define (module-graph-require-edges g) (field g 'require-edges))
+
+(define empty-module-graph (make-module-graph '() '() '()))
+
+(define module-graph make-module-graph)
+(define module-node make-module-node)
+(define require-edge make-require-edge)
 
 (define (module-graph-node g path)
-  (hash-ref (module-graph-nodes g) path #f))
+  (define p (assoc path (module-graph-nodes g)))
+  (and p (cadr p)))
 
 (define (module-graph-has-node? g path)
-  (hash-has-key? (module-graph-nodes g) path))
+  (and (assoc path (module-graph-nodes g)) #t))
 
 (define (edge-phase-matches? e phase)
   (or (not phase) (phase=? (require-edge-phase e) phase)))
@@ -82,7 +106,6 @@
              #:when (edge-phase-matches? e phase))
     e))
 
-;; Outgoing dependency paths from `path`.
 (define (module-graph-dependencies g path [phase #f])
   (remove-duplicates
    (for/list ([e (in-list (module-graph-require-edges g))]
@@ -90,7 +113,6 @@
                           (edge-phase-matches? e phase)))
      (require-edge-to e))))
 
-;; Incoming provider paths for `path`.
 (define (module-graph-providers g path [phase #f])
   (remove-duplicates
    (for/list ([e (in-list (module-graph-require-edges g))]
@@ -100,43 +122,48 @@
 
 (define (module-graph-add-node g path lang)
   (cond
-    [(hash-has-key? (module-graph-nodes g) path) g]
+    [(module-graph-has-node? g path) g]
     [else
-     (module-graph
+     (make-module-graph
       (append (module-graph-source-order g) (list path))
-      (hash-set (module-graph-nodes g) path
-                (module-node path lang '() '()))
+      (append (module-graph-nodes g)
+              (list (list path (make-module-node path lang '() '()))))
       (module-graph-require-edges g))]))
 
 (define (update-node g path f)
   (define old (module-graph-node g path))
   (unless old (error 'module-graph "unknown module: ~a" path))
-  (module-graph
+  (make-module-graph
    (module-graph-source-order g)
-   (hash-set (module-graph-nodes g) path (f old))
+   (for/list ([entry (in-list (module-graph-nodes g))])
+     (if (equal? (car entry) path)
+         (list path (f (cadr entry)))
+         entry))
    (module-graph-require-edges g)))
 
 (define (module-graph-add-require-form g path form)
   (update-node g path
                (lambda (n)
-                 (struct-copy module-node n
-                              [require-forms
-                               (append (module-node-require-forms n)
-                                       (list form))]))))
+                 (make-module-node
+                  (module-node-path n)
+                  (module-node-lang n)
+                  (append (module-node-require-forms n) (list form))
+                  (module-node-provide-forms n)))))
 
 (define (module-graph-add-provide-form g path form)
   (update-node g path
                (lambda (n)
-                 (struct-copy module-node n
-                              [provide-forms
-                               (append (module-node-provide-forms n)
-                                       (list form))]))))
+                 (make-module-node
+                  (module-node-path n)
+                  (module-node-lang n)
+                  (module-node-require-forms n)
+                  (append (module-node-provide-forms n) (list form))))))
 
 (define (module-graph-add-require-edge g from to form spec phase origin replace? form-index)
-  (define e (require-edge from to form spec phase origin replace? form-index))
+  (define e (make-require-edge from to form spec phase origin replace? form-index))
   (if (member e (module-graph-require-edges g))
       g
-      (module-graph
+      (make-module-graph
        (module-graph-source-order g)
        (module-graph-nodes g)
        (append (module-graph-require-edges g) (list e)))))
@@ -144,10 +171,6 @@
 ;; ---------------------------------------------------------------------------
 ;; deterministic dependency order
 
-;; `module-graph-order` returns module paths with providers before dependents.
-;; `source-order` provides the node set and deterministic tie-breaking.
-;; `edge-filter` lets a consumer project its own value/type/label relevance
-;; without changing the shared graph.
 (define (module-graph-order g
                            [source-order (module-graph-source-order g)]
                            #:edge-filter [edge-filter (lambda (e) #t)])
@@ -214,6 +237,5 @@
         (module-graph-source-order g)
         (for/list ([path (in-list (module-graph-source-order g))])
           (cons path
-                (module-node->datum
-                 (hash-ref (module-graph-nodes g) path))))
+                (module-node->datum (module-graph-node g path))))
         (map require-edge->datum (module-graph-require-edges g))))

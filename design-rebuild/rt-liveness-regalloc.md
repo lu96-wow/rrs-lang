@@ -168,7 +168,6 @@ CFG 是 core IR 的只读派生数据。构造时一次确定 block id，后续�
 
 ```scheme
 (live-info
-  (cfg cfg)
   (nvregs 42)
   (live-in  (bits0 bits1 ...))     ; 索引 = block id
   (live-out (bits0 bits1 ...))     ; 索引 = block id
@@ -183,7 +182,8 @@ CFG 是 core IR 的只读派生数据。构造时一次确定 block id，后续�
 - 每个 call barrier 的 `live-after − defs` 并集；
 - barrier sites（call/tailcall/asm 逐位置记录）；
 - dead-pure 位置（供 DCE 删除）；
-- `cfg` 和 `nvregs`，让数据自包含、可 golden。
+- `nvregs`；`cfg` 是独立 leaf，不在 live-info 内嵌；需要 cfg 的 fold/consumer
+  显式接收 `fun + cfg + live-info`。
 
 不保存：
 
@@ -250,10 +250,11 @@ spill 槽在分配之后、materialize 之前确定：
 
 ```scheme
 (spill-map
-  (slots ((1 (slot 13 b32 spill "x"))
-          (3 (slot 14 (ptr 8) spill "p"))
-          ...))
-  (remat ((5 (i 7)) ...)))     ; 可选：唯一 def 是纯 const 的 spilled vreg
+  (slots ((slot 13 b32 spill "x")
+          (slot 14 (ptr 8) spill "p")
+          ...))               ; 新建 home 槽定义
+  (homes ((1 13) (3 14) ...)) ; vreg -> home slot-id
+  (remat ((5 (i 7)) ...)))    ; 可选：唯一 def 是纯 const 的 spilled vreg
 ```
 
 - `spilled` 中除 remat 外的 vreg 需要 home 槽；按 vreg id 升序处理。
@@ -263,7 +264,8 @@ spill 槽在分配之后、materialize 之前确定：
 - 唯一 def 是纯 `const`（imm 指向 global/code 也可）且未被 asm bind 的
   vreg 进入 `remat`，不占槽。
 - slot id 从 core fun 已有槽之后继续递增；类型来自 vreg 表。
-- `spill-map` 里的槽同时追加进 core fun slots；frame layout 之后统一给 offset。
+- `spill-map.slots` 是新建槽定义，`spill-map.homes` 是 vreg→slot-id 映射
+  （可复用已有参数槽）；新建槽追加进 core fun slots，frame layout 之后统一给 offset。
 - `materialize` 只把 `(v id)` 换成槽/常量/物理寄存器，不负责建槽。
 
 ### 3.7 final IR
@@ -600,7 +602,7 @@ for v in stack（后进先出）:
 
 ### 8.1 spill-slots
 
-输入 `core fun + live-info + allocation + moves`，输出 `spill-map`：
+输入 `core fun + cfg + live-info + allocation + moves`，输出 `spill-map`：
 
 ```text
 for v in sort(spilled):
@@ -806,7 +808,7 @@ B1–B9 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再�
 | LV1 | vreg id 稠密；block id 按布局稠密；pos 扁平 |
 | LV2 | `live-in(entry) = ∅`；每个 vreg 至少一个 def |
 | LV3 | 活集内部是 bitset；跨 pass 输出是 `(bits n (w ...))` |
-| LV4 | `live-info` 只含块级 in/out、call-live、barrier-sites、dead-pure、cfg、nvregs |
+| LV4 | `live-info` 只含块级 in/out、call-live、barrier-sites、dead-pure、nvregs；`cfg` 是独立 leaf |
 | LV5 | `live-before/after` 是反向 fold 派生，不是阶段数据 |
 | LV6 | `call-live = live-after − defs`；本 ABI 直接 forced-spill |
 | LV7 | `live-before/after` 的每次 fold 都以 `live-in[b]` 断言收尾 |
@@ -875,7 +877,7 @@ compiler-rebuild/tests/core/backend-test.rkt
 强制 spill、三角形 k=2 溢出、无 victim diagnostic、spill-map、三种 scratch
 物化、call 参数直接槽、final IR 无 vreg。
 
-`tests/core/frame-emit-test.rkt` 覆盖：ptr/raw/value/param 帧布局、spill 槽偏移、
+`tests/core/frame-emit-test.rkt` 覆盖：统一 raw/param 帧布局、spill 槽偏移、大偏移 store、
 block label 限定、`brz` 双目标、返回序列、call 头/参数/返回值展开、slot/imm
 store、global get/set、整模块 `run-module-backend`。
 
@@ -901,21 +903,19 @@ store、global get/set、整模块 `run-module-backend`。
   (align 8)
   (header 24)
   (params ((index offset kind width align) ...))
-  (slots ((slot-id offset) ...))
-  (ptr (base count))
-  (raw (base size count))
-  (val (base count)))
+  (slots ((slot-id offset) ...)))
 ```
 
-- header 固定 24B；区域从低到高：header | ptr | raw | value。
+- rt 无 GC：帧内是统一 raw 槽区，没有 `ptr/raw/value` 分区。
+- header 固定 24B：`[0]` return address、`[8]` no-scan/reserved marker（rt 写 0）、
+  `[16]` parent seg offset。
 - 参数槽先按签名顺序排，其余槽再按 fun slots 顺序排；
-  `params` 的 `kind ∈ {raw, value, ptr, sret}`。
-- `val` 类型进 value 区（8B/槽）；`ptr` kind 进 ptr 区（8B/槽）；
-  `sret` kind 进 raw 区；其余按 `type-size/type-align` 进 raw。
+  `params` 的 `kind ∈ {raw, sret}`。
+- 所有槽（包括 `val`/`ptr`/`sret`/spill）按 `slot-size/slot-align` 顺序排入
+  raw 槽区；`val` 是 opaque 8 字节 word。
 - `align` 至少 8、按最大自然对齐；size 对齐到 align（不再强制 16B）。
-- `frame-layout->layout` 投影 `layout` 描述符；镜像暂未发射 layout，
-  `SFP[1]` 写 0 占位。
-- `frame-map`：`(frame-map ((fun-label layout) ...))`。
+- 不生成 `layout`/`code-desc`；`SFP[1]` 写 0 作为 no-scan 标记。
+- `frame-map`：`(frame-map ((fun-label frame-layout) ...))`。
 
 ### 14.2 asm
 
@@ -938,7 +938,7 @@ x30 = x27 + self-size
 x31 = callee-size
 if x30 + x31 > slim -> slow-label
 sd ret-label, 0(x30)
-sd 0, 8(x30)          ; SFP[1] layout 占位（layout 尚未发射）
+sd 0, 8(x30)          ; SFP[1] no-scan marker
 x31 = x27 - x23
 sd x31, 16(x30)
 
@@ -950,8 +950,8 @@ x27 = x30
 j callee
 
 slow-label:
-  ; x26=ap 分配 >=4096B 新段；写 64B segment header + underflow record
-  ; 新段第一帧 SFP[0]=underflow_entry, SFP[2]=0；复制参数后切换 seg/slim/sfp
+  ; x26=seg-ap 分配 >=4096B 新段；写 64B segment header + underflow record
+  ; 新段第一帧 SFP[0]=underflow_entry, SFP[1]=0, SFP[2]=0；复制参数后切换 seg/slim/sfp
   j callee
 
 (label ret-label)
@@ -960,8 +960,8 @@ dst <- x10            ; scalar return；dst 是槽时直接 store
 
 - `self-size`/`callee-size`/`param-off` 来自对应 fun 的 frame-layout。
 - 参数按 callee 槽宽度写；参数槽偏移恒 ≥ 24。
-- tailcall：无参数槽非平凡重叠时在当前 `sfp` 原地复制参数、覆盖
-  `SFP[1]` 为占位、跳目标；重叠时 fallback 为普通 call + return；
+- tailcall：无参数槽非平凡重叠时在当前 `sfp` 原地复制参数、写 `SFP[1]`
+  no-scan 标记（0）、跳目标；重叠时 fallback 为普通 call + return；
   慢路径分配新段并保留当前返回地址/父帧偏移到 underflow 记录。
 - emit-module 统一发 `underflow_entry` 与 `stack-fault`；underflow 从段头
   恢复父段 `seg/slim/sfp` 并跳回。
@@ -973,7 +973,7 @@ dst <- x10            ; scalar return；dst 是槽时直接 store
 
 ## 15. B9：最小 image / boot / QEMU
 
-当前只做最小 QEMU 闭环（手写 IR 或前端 lower 到 core IR 后再 image），不做完整 layout module。
+当前只做最小 QEMU 闭环（手写 IR 或前端 lower 到 core IR 后再 image），不生成 scheme GC layout module。
 
 ### 15.1 RISC-V backend 接口（refs）
 
@@ -1026,7 +1026,7 @@ our asm items + data items
 - text 固定从 `0x80200000` 开始；
 - data 在 text 之后由 `layout` 求解，8 字节对齐；
 - label 绑定、段尺寸和字节全部来自 `build`；
-- 当前镜像不自动发射 `layout`/`code-desc` 数据；需要时由 data items 显式提供；
+- rt 镜像不发射 `layout`/`code-desc`；可选 scheme boundary 数据由 adapter 提供；
 - `reserve` 在 v1 转成 data 段 `(fill n 0)`；hole/bss 分区以后再做。
 
 ### 15.4 boot
@@ -1037,8 +1037,8 @@ our asm items + data items
 seg  (x23) = arena
 sfp  (x27) = arena + 64          ; 留出 64B 假调用帧（SFP[0]=halt）
 slim (x24) = arena-end           ; 初始段 4096B
-lim  (x25) = heap-end
-ap   (x26) = heap                ; overflow smoke 的 bump 区（16KB）
+seg-lim (x25) = heap-end
+seg-ap  (x26) = heap             ; 分段栈溢出 arena bump 区（16KB）
 
 初始段头：link=0, limit=4096, flags=bottom(1)
 SFP[0] = halt; SFP[1] = 0; SFP[2] = 0
@@ -1049,7 +1049,7 @@ halt:
   a7 = 93; a0 = 0; ecall
 ```
 
-`boot-data-items` 提供 `arena`（reserve 4096）、`heap`（reserve 16384）。
+`boot-data-items` 提供初始栈段 `arena`（reserve 4096）和分段栈溢出 arena `heap`（reserve 16384），不是语言 GC 堆。
 `image-qemu-test.rkt` 覆盖：
 
 - 手写 `main` 返回常量 -> QEMU 输出 `OK`；

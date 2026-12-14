@@ -29,7 +29,7 @@
   (check-equal? (verify-core (make-core-module 'm '() (list fun))) '())
   (define cfg (build-cfg fun))
   (define live (liveness fun cfg))
-  (check-equal? (verify-live-info fun live) '())
+  (check-equal? (verify-live-info fun cfg live) '())
   (values))
 
 ;; ---------------------------------------------------------------------------
@@ -195,7 +195,7 @@
 (define globals-decls
   (make-rt-declarations
    'm '()
-   (list (make-global-decl 'g 'g b32 (core-i 0)))))
+   (list (make-global-decl 'g 'g b32))))
 (define globals-plan
   (make-storage-plan
    (list (make-plan-vreg 0 'x b32 'local "x"))
@@ -377,16 +377,22 @@
         (core-fun-instrs when-core)))
 
 ; ---------------------------------------------------------------------------
-;; val is not register-allocatable (rt-abi RTA7)
+;; val is an opaque raw word; rt has no GC, so it is register-allocatable.
 
 (define val-plan
   (make-storage-plan
-   (list (make-plan-vreg 0 'x 'val 'local "x"))
-   '() '() '()))
+   (list (make-plan-vreg 0 'x 'val 'param "x"))
+   (list (make-plan-slot 0 'x 'param 'val "x"))
+   (list (make-plan-param 0 'x 0))
+   '()))
 (define val-tf
-  (make-typed-fun 'v "v" '() 'val (varref 'val 'x) #f))
-(define-values (_val-core val-diags)
+  (make-typed-fun 'v "v"
+                  (list (make-typed-formal 'x 'val "x"))
+                  'val
+                  (varref 'val 'x)
+                  #f))
+(define-values (val-core val-diags)
   (lower-fun val-tf val-plan empty-decls))
-(check-true (pair? val-diags))
+(check-lowered val-core val-diags)
 
 (printf "tests/rt/lower: ok\n")

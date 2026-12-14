@@ -1,30 +1,17 @@
 #lang racket/base
 
-;; Syntax objects.
+;; Syntax objects, encoded as printable tagged lists.
 ;;
-;; A syntax object wraps a datum-shaped tree whose interior nodes are syntax
-;; objects.  `e` is therefore
+;;   (srcloc source start end)
+;;   (stx e scopes srcloc props)
 ;;
-;;   symbol | number | string | char | boolean | bytes
-;;   | (cons stx stx)          ; list spine; lists end in the `nil` atom
-;;   | (vectorof stx)
-;;
-;; `nil` is the empty list: a list's final cdr is a syntax object whose `e` is
-;; the symbol `nil`.  `'()` (the host empty list) is accepted as an alias while
-;; old producers are migrated, but new constructors always use `nil`.
-;;
-;; `scopes` is a scope-set (see scope.rkt).  `srcloc` is #f or (srcloc source
-;; start end).  Only the reader and `datum->syntax` may manufacture a non-#f
-;; srcloc.
+;; `props` is a deterministic alist `((key . value) ...)`; hash inputs are
+;; accepted by the constructor for compatibility.  `scopes` is a scope-set
+;; (see scope.rkt).  Only the reader and `datum->syntax` manufacture srclocs.
 
 (provide
- (struct-out srcloc)
- (struct-out stx)
- stx?
- stx-e
- stx-scopes
- stx-srcloc
- stx-props
+ srcloc? srcloc srcloc-source srcloc-start srcloc-end
+ stx? stx stx-e stx-scopes stx-srcloc stx-props
  identifier?
  syntax-nil?
  syntax-end?
@@ -39,20 +26,29 @@
 
 (require racket/list)
 
-(struct srcloc (source start end) #:transparent
-  #:property prop:custom-write
-  (lambda (loc port mode)
-    (if (srcloc? loc)
-        (fprintf port "#<srcloc:~a:~a-~a>"
-                 (or (srcloc-source loc) '?) (srcloc-start loc) (srcloc-end loc))
-        (display "#f" port))))
+(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
-(struct stx (e scopes srcloc props) #:transparent
-  #:property prop:custom-write
-  (lambda (x port mode)
-    (if (stx? x)
-        (fprintf port "#<syntax:~s>" (stx->datum x))
-        (display x port))))
+(define (srcloc? x) (tagged? x 'srcloc))
+(define (srcloc source start end) (list 'srcloc source start end))
+(define (srcloc-source l) (list-ref l 1))
+(define (srcloc-start l) (list-ref l 2))
+(define (srcloc-end l) (list-ref l 3))
+
+(define (normalize-props p)
+  (cond
+    [(hash? p)
+     (sort (for/list ([(k v) (in-hash p)]) (cons k v))
+           (lambda (a b) (string<? (format "~s" (car a)) (format "~s" (car b)))))]
+    [(list? p) p]
+    [else '()]))
+
+(define (stx? x) (tagged? x 'stx))
+(define (stx e scopes srcloc props)
+  (list 'stx e scopes srcloc (normalize-props props)))
+(define (stx-e x) (list-ref x 1))
+(define (stx-scopes x) (list-ref x 2))
+(define (stx-srcloc x) (list-ref x 3))
+(define (stx-props x) (list-ref x 4))
 
 (define (identifier? x)
   ;; `nil` is the empty list, not an identifier, even though it is a symbol.
@@ -68,14 +64,12 @@
        (let ([e (stx-e x)])
          (or (eq? e 'nil) (null? e)))))
 
-(define (make-syntax-nil scopes loc [props (hash)])
+(define (make-syntax-nil scopes loc [props '()])
   (stx 'nil scopes loc props))
 
 ;; ---------------------------------------------------------------------------
 ;; conversion
 
-;; Host view of a datum: a nil-terminated chain becomes a host proper list,
-;; and the empty list is `nil`.  The syntax spine itself is not changed.
 (define (stx->datum x)
   (define (nil-terminated? s)
     (cond
@@ -113,15 +107,23 @@
 ;; ---------------------------------------------------------------------------
 ;; properties
 
-(define (normalize-props p) (if (hash? p) p (hash)))
+(define (props-get p key default)
+  (define hit (assq key p))
+  (if hit (cdr hit) default))
+
+(define (props-set p key value)
+  (sort (cons (cons key value)
+              (for/list ([kv (in-list p)] #:unless (eq? (car kv) key)) kv))
+        (lambda (a b) (string<? (format "~s" (car a)) (format "~s" (car b))))))
 
 (define (stx-property x key [default #f])
   (unless (stx? x) (raise-argument-error 'syntax-property "syntax?" x))
-  (hash-ref (normalize-props (stx-props x)) key default))
+  (props-get (stx-props x) key default))
 
 (define (stx-property-set x key value)
   (unless (stx? x) (raise-argument-error 'syntax-property-set "syntax?" x))
-  (struct-copy stx x [props (hash-set (normalize-props (stx-props x)) key value)]))
+  (stx (stx-e x) (stx-scopes x) (stx-srcloc x)
+       (props-set (stx-props x) key value)))
 
 (define (stx-track-origin out origin)
   (stx-property-set out 'origin origin))
@@ -129,7 +131,6 @@
 ;; ---------------------------------------------------------------------------
 ;; traversal
 
-;; Generic full-tree map.  `f` receives each node bottom-up.
 (define (stx-map f x)
   (define (walk x)
     (unless (stx? x) (error 'stx-map "non-syntax node: ~s" x))
@@ -139,5 +140,5 @@
         [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
         [(vector? e) (for/vector ([y (in-vector e)]) (walk y))]
         [else e]))
-    (f (struct-copy stx x [e e*])))
+    (f (stx e* (stx-scopes x) (stx-srcloc x) (stx-props x))))
   (walk x))

@@ -19,7 +19,8 @@
 | `rt-liveness-regalloc.md` | 已实现 | 后端细化：dense id + bitset、块级 liveness、`ra-problem`/`allocation`/`spill-map`、materialize、frame/emit |
 | `rt-spill-plan.md` | 已实现 | barrier 活跃性、权重、dead-pure DCE、spill 槽复用、spill-plan 寄存器段、栈检查/overflow/tailcall |
 | `rt-asm.md` | A1–A6 已实现 | inline asm：分析边界、in/out/inout 复用变量 vreg、temp 新 vreg、fixed 只钉 temp、asm clique |
-| `rt-abi.md` | 设计稿（RA1–RA2/栈与 tailcall 已落地） | rt ABI：复用纯 Scheme 帧设计，`ptr/raw/value` 三区、hidden sret、GC 扫描契约；聚合/sret/runtime GC 待实现 |
+| `s-exp-shapes.md` | 设计约定 | 全流 s-exp 编码规则、各层形状、拆分/组合边界 |
+| `rt-abi.md` | 设计稿（RA1–RA2/栈与 tailcall 已落地） | rt ABI：rt 无 GC；共享帧/分段栈骨架，统一 raw 槽区、no-scan 标记、hidden sret；聚合/sret 与 scheme 边界待实现 |
 | `rt-syntax-and-literals.md` | 细节说明 | reader、`#%...` 求值形式、char/string/bytes、`cond` 宏与常量分支后续设计 |
 | `macro-frontend.md` | M1–M6 已实现 | 宏前端职责边界、`macro-program` 数据形状、混合 require/provide 的宏投影机制 |
 | `module-names.md` | 设计约束（已落地到宏前端 + rt declare） | 模块名字：space 内部化、用户只写裸名字、冲突即错误、显式 `replace` |
@@ -64,10 +65,9 @@
 - string/bytes 常量 global 的 data/rodata 发射；
 - 多模块 value/type `require` 自动投影、runtime graph、`layout-bind` /
   `bind-rt-entry` 的 driver/link 消费；
-- `layout` 描述符生成到镜像（当前 `SFP[1]` 写 0 占位）、runtime GC/分配器、
-  aggregate sret；
-- 长跳转/分支松弛、hole/bss 正式段、code-map、正式 boot/layout module；
-- scheme consumer、asm module、layout module。
+- 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
+- 长跳转/分支松弛、hole/bss 正式段、code-map、正式 boot；
+- scheme consumer（可选 boundary adapter/root table）、asm module。
 
 ## 文档约定
 

@@ -94,7 +94,7 @@
 ;; ---------------------------------------------------------------------------
 ;; simplify
 
-(define (simplify remaining degree adj cost spillable k stack spilled diags)
+(define (simplify remaining degree adj cost spillable usable-k stack spilled diags)
   (let loop ([remaining remaining] [degree degree]
              [stack stack] [spilled spilled] [diags diags])
     (cond
@@ -102,7 +102,7 @@
       [else
        (define v (min-degree-node remaining degree))
        (cond
-         [(< (vector-ref degree v) k)
+         [(< (vector-ref degree v) (vector-ref usable-k v))
           (define-values (rem* deg*) (remove-node remaining degree adj v))
           (loop rem* deg* (cons v stack) spilled diags)]
          [else
@@ -193,6 +193,7 @@
   (define moves (ra-problem-moves p))
   (define forced-list (ra-problem-forced p))
   (define spillable-list (ra-problem-spillable p))
+  (define unspillable-list (ra-problem-unspillable p))
   (define cost-list (ra-problem-cost p))
 
   (define colors (make-vector n #f))
@@ -215,6 +216,12 @@
   (for ([fb (in-list forbidden-list)])
     (vector-set! forbidden (car fb) (cadr fb)))
 
+  (define usable-k
+    (for/vector ([v (in-range n)])
+      (define bad (filter (lambda (c) (memq c candidates))
+                          (vector-ref forbidden v)))
+      (max 0 (- k (length (remove-duplicates bad))))))
+
   (for ([fv (in-list fixed)])
     (define v (car fv))
     (define c (cadr fv))
@@ -233,12 +240,15 @@
 
   (define remaining
     (bits-diff (bits-diff (bits-full n) forced-bits) fixed-bits))
-  (define spillable (ids->bits n spillable-list))
+  (define unspillable-bits (ids->bits n unspillable-list))
+  (define spillable
+    (bits-diff (ids->bits n spillable-list)
+               (bits-union unspillable-bits fixed-bits)))
   (define degree (initial-degree remaining fixed-bits adj))
   (define-values (stack spilled simplify-diags)
     (simplify remaining degree adj
               (list->vector cost-list)
-              spillable k '() '() diags))
+              spillable usable-k '() '() diags))
   (define move-hints (build-move-hints n moves))
   (define select-diags
     (select stack adj colors candidates forbidden move-hints))

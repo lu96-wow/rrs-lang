@@ -54,8 +54,7 @@
 (define (block-weight depth)
   (expt 4 (min depth 5)))
 
-(define (compute-weights fun live)
-  (define cfg (live-info-cfg live))
+(define (compute-weights fun cfg live)
   (define n (live-info-nvregs live))
   (define npos
     (for/fold ([m 0]) ([b (in-range (cfg-nblocks cfg))])

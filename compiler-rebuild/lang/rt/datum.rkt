@@ -39,10 +39,11 @@
  plan-param? make-plan-param
  plan-param-index plan-param-key plan-param-slot
 
- ;; declarations
+ ;; module + declarations
  rt-module? make-rt-module
- rt-module-path rt-module-types rt-module-structs rt-module-globals
- rt-module-funs rt-module-exports rt-module-imports rt-module-src
+ rt-module-path rt-module-globals rt-module-funs
+ rt-global? make-rt-global
+ rt-global-key rt-global-label rt-global-type rt-global-init
 
  rt-declarations? make-rt-declarations
  rt-declarations-path rt-declarations-types rt-declarations-funs
@@ -54,7 +55,7 @@
  fun-decl? make-fun-decl
  fun-decl-key fun-decl-label fun-decl-ret fun-decl-param-types
  global-decl? make-global-decl
- global-decl-key global-decl-label global-decl-type global-decl-init
+ global-decl-key global-decl-label global-decl-type
  struct-decl? make-struct-decl
  struct-decl-key struct-decl-size struct-decl-align struct-decl-fields
  decl-fun decl-global decl-struct struct-field-offset)
@@ -212,24 +213,22 @@
 ;; declarations
 
 (define (rt-module? x) (tagged? x 'rt-module))
-(define (make-rt-module path types structs globals funs exports imports src)
+(define (make-rt-module path globals funs)
   (list 'rt-module
         (list 'path path)
-        (list 'types types)
-        (list 'structs structs)
         (list 'globals globals)
-        (list 'funs funs)
-        (list 'exports exports)
-        (list 'imports imports)
-        (list 'src src)))
+        (list 'funs funs)))
 (define (rt-module-path m) (field m 'path))
-(define (rt-module-types m) (field m 'types))
-(define (rt-module-structs m) (field m 'structs))
 (define (rt-module-globals m) (field m 'globals))
 (define (rt-module-funs m) (field m 'funs))
-(define (rt-module-exports m) (field m 'exports))
-(define (rt-module-imports m) (field m 'imports))
-(define (rt-module-src m) (field m 'src))
+
+(define (rt-global? x) (tagged? x 'rt-global))
+(define (make-rt-global key label type init)
+  (list 'rt-global key label type init))
+(define (rt-global-key g) (list-ref g 1))
+(define (rt-global-label g) (list-ref g 2))
+(define (rt-global-type g) (list-ref g 3))
+(define (rt-global-init g) (list-ref g 4))
 
 (define (rt-declarations? x) (tagged? x 'rt-declarations))
 (define (make-rt-declarations path funs globals
@@ -278,12 +277,11 @@
 (define (fun-decl-param-types f) (list-ref f 4))
 
 (define (global-decl? x) (tagged? x 'global-decl))
-(define (make-global-decl key label type init)
-  (list 'global-decl key label type init))
+(define (make-global-decl key label type)
+  (list 'global-decl key label type))
 (define (global-decl-key g) (list-ref g 1))
 (define (global-decl-label g) (list-ref g 2))
 (define (global-decl-type g) (list-ref g 3))
-(define (global-decl-init g) (list-ref g 4))
 
 (define (struct-decl? x) (tagged? x 'struct-decl))
 (define (make-struct-decl key size align fields)

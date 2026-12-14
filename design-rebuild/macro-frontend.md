@@ -252,7 +252,7 @@ require-edge 才进入这个子图。语言核心的 value/type 依赖图不在�
 形状不变：
 
 ```scheme
-(phase-store ((hname . transformer) ...) ...)
+(phase-store (entries ((hname . opaque-value) ...)))
 ```
 
 只存宏 transformer 和 phase opaque value；不存语言 value/type。

@@ -80,7 +80,7 @@ parse/check/storage 产生，但 lower 当前返回 diagnostic（见 §5）。
 ```text
 aggregate / vector type     -> slot(aggregate)
 address-taken scalar        -> slot(local | param)
-val                         -> slot(local | param)（不进 vreg）
+val                         -> vreg(local | param)（opaque 8 字节 raw word）
 scalar param                -> param slot + vreg（entry load）
 其他 raw scalar             -> vreg
 sret                        -> slot(sret)（当前 lower 尚未消费聚合 sret）
@@ -95,7 +95,7 @@ lower 需要函数签名/标签与 struct 字段 offset：
 (rt-declarations
   (path m)
   (funs    ((fun-decl key label ret param-types) ...))
-  (globals ((global-decl key label type init) ...))
+  (globals ((global-decl key label type) ...))
   (structs ((struct-decl key size align fields) ...))
   ...)
 ```
@@ -234,7 +234,7 @@ deref:
 - integer / boolean / char：立即数（`char` 投影为 b32）；
 - string / bytes：每个 literal 生成确定性 const global，init 记录
   `(bytes (b ...))`，代码里 `const dst (g label)`；
-- `layout-ref`：目前 lower 成 0 占位（layout 描述符接入时替换）；
+- `layout-ref`：目前 lower 成 0 占位（可选 boundary metadata，不属于 rt trunk）；
 - 后端目前尚未把 bytes global init 发射到 data/rodata。
 
 ### prim
@@ -281,7 +281,7 @@ deref:
 - `make` / `make-zero` / `array-of` / `vector-literal`；
 - 聚合赋值、聚合 read、聚合传参/返回、hidden sret；
 - 聚合尾返回转发 sret；
-- `layout-ref` 真正地址（当前 0 占位）。
+- `layout-ref` 真正地址（当前 0 占位；需要时由可选 boundary adapter 提供）。
 
 ---
 

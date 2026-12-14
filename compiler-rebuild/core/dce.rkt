@@ -18,13 +18,12 @@
          "cfg.rkt"
          "liveness.rkt")
 
-(define (remove-dead-pure fun live)
+(define (remove-dead-pure fun cfg live)
   (define dead-list (live-info-dead-pure live))
   (cond
     [(null? dead-list) fun]
     [else
      (define dead (list->set dead-list))
-     (define cfg (live-info-cfg live))
      (define blocks
        (for/list ([b (in-list (core-fun-blocks fun))]
                   [id (in-naturals)])
@@ -40,15 +39,12 @@
      (core-fun-with-blocks fun blocks)]))
 
 (define (eliminate-dead-pure fun)
-  (let loop ([f fun] [fuel 64])
+  (let loop ([f fun])
+    (define cfg (build-cfg f))
+    (define live (liveness f cfg))
     (cond
-      [(zero? fuel) f]
-      [else
-       (define cfg (build-cfg f))
-       (define live (liveness f cfg))
-       (cond
-         [(null? (live-info-dead-pure live)) f]
-         [else (loop (remove-dead-pure f live) (sub1 fuel))])])))
+      [(null? (live-info-dead-pure live)) f]
+      [else (loop (remove-dead-pure f cfg live))])))
 
 ;; Small local set helper to avoid depending on racket/set for one use.
 (define (list->set xs)

@@ -42,19 +42,19 @@
    (list (make-core-slot 0 b32 'param "x"))))
 (define call-cfg (build-cfg call-fun))
 (define call-live (liveness call-fun call-cfg))
-(check-equal? (verify-live-info call-fun call-live) '())
-(define call-weights (compute-weights call-fun call-live))
+(check-equal? (verify-live-info call-fun call-cfg call-live) '())
+(define call-weights (compute-weights call-fun call-cfg call-live))
 (check-equal? (weights-ref-of call-weights 0) 3)
 (check-equal? (weights-save-of call-weights 0) 2)
 (check-equal? (live-info-call-live call-live) '(0))
 (check-equal? (live-info-barrier-sites call-live) '((1 call (0))))
-(define call-problem (interference call-fun call-live call-weights))
+(define call-problem (interference call-fun call-cfg call-live call-weights))
 (check-equal? (ra-problem-forced call-problem) '(0))
 (define-values (call-alloc call-diags) (allocate call-problem))
 (check-equal? call-diags '())
-(define call-spill (spill-slots call-fun call-alloc call-live (ra-problem-moves call-problem)))
-(define call-plan (build-spill-plan call-fun call-live call-alloc call-spill call-weights))
-(check-equal? (verify-spill-plan call-fun call-live call-alloc call-spill call-plan) '())
+(define call-spill (spill-slots call-fun call-cfg call-alloc call-live (ra-problem-moves call-problem)))
+(define call-plan (build-spill-plan call-fun call-cfg call-live call-alloc call-spill call-weights))
+(check-equal? (verify-spill-plan call-fun call-cfg call-live call-alloc call-spill call-plan) '())
 ;; v0 is live across the call and used twice after it: one load, then cached.
 (define v0-slot (spill-map-slot-id-of call-spill 0))
 (define v0-segs (spill-plan-segment-of call-plan 0))
@@ -64,7 +64,7 @@
 (check-true (list-ref (car v0-segs) 3))   ; load?
 (check-false (list-ref (car v0-segs) 4))  ; no def in this segment -> no store
 (define call-final
-  (materialize-fun call-fun call-live call-alloc call-spill call-plan))
+  (materialize-fun call-fun call-cfg call-live call-alloc call-spill call-plan))
 (check-equal? (verify-final call-final) '())
 (define v0-loads
   (filter (lambda (i)
@@ -90,14 +90,14 @@
 (define local-alloc
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
-(define local-spill (spill-slots local-fun local-alloc local-live '()))
-(define local-plan (build-spill-plan local-fun local-live local-alloc local-spill (compute-weights local-fun local-live)))
-(check-equal? (verify-spill-plan local-fun local-live local-alloc local-spill local-plan) '())
+(define local-spill (spill-slots local-fun (build-cfg local-fun) local-alloc local-live '()))
+(define local-plan (build-spill-plan local-fun (build-cfg local-fun) local-live local-alloc local-spill (compute-weights local-fun (build-cfg local-fun) local-live)))
+(check-equal? (verify-spill-plan local-fun (build-cfg local-fun) local-live local-alloc local-spill local-plan) '())
 (define local-seg (car (spill-plan-segment-of local-plan 0)))
 (check-equal? (list-ref local-seg 3) #f)
 (check-equal? (list-ref local-seg 4) #f)
 (define local-final
-  (materialize-fun local-fun local-live local-alloc local-spill local-plan))
+  (materialize-fun local-fun (build-cfg local-fun) local-live local-alloc local-spill local-plan))
 (check-equal? (verify-final local-final) '())
 (define local-v0-slot (spill-map-slot-id-of local-spill 0))
 (check-false
@@ -126,10 +126,9 @@
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
 (define reuse-signed-map
-  (spill-slots reuse-signed-fun reuse-signed-alloc reuse-signed-live '()))
-(check-equal? (map (lambda (p) (core-slot-id (cadr p)))
-                   (spill-map-slots reuse-signed-map))
-              '(1 1))
+  (spill-slots reuse-signed-fun (build-cfg reuse-signed-fun) reuse-signed-alloc reuse-signed-live '()))
+(check-equal? (map core-slot-id (spill-map-slots reuse-signed-map)) '(1))
+(check-equal? (spill-map-homes reuse-signed-map) '((0 1) (1 1)))
 
 ;; ---------------------------------------------------------------------------
 ;; pipeline carries the spill-plan field
@@ -161,16 +160,16 @@
 (define cross-alloc
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
-(define cross-spill (spill-slots cross-fun cross-alloc cross-live '()))
-(define cross-plan (build-spill-plan cross-fun cross-live cross-alloc cross-spill (compute-weights cross-fun cross-live)))
-(check-equal? (verify-spill-plan cross-fun cross-live cross-alloc cross-spill cross-plan) '())
+(define cross-spill (spill-slots cross-fun (build-cfg cross-fun) cross-alloc cross-live '()))
+(define cross-plan (build-spill-plan cross-fun (build-cfg cross-fun) cross-live cross-alloc cross-spill (compute-weights cross-fun (build-cfg cross-fun) cross-live)))
+(check-equal? (verify-spill-plan cross-fun (build-cfg cross-fun) cross-live cross-alloc cross-spill cross-plan) '())
 (define cross-v0-seg (car (spill-plan-segment-of cross-plan 0)))
 (check-true (< (list-ref cross-v0-seg 0) (list-ref cross-v0-seg 1)))
 ;; def in entry, uses in next block, dies there -> no slot traffic at all
 (check-equal? (list-ref cross-v0-seg 3) #f)
 (check-equal? (list-ref cross-v0-seg 4) #f)
 (define cross-final
-  (materialize-fun cross-fun cross-live cross-alloc cross-spill cross-plan))
+  (materialize-fun cross-fun (build-cfg cross-fun) cross-live cross-alloc cross-spill cross-plan))
 (check-equal? (verify-final cross-final) '())
 
 ;; branch edges are not linear and must not be crossed
@@ -193,9 +192,9 @@
 (define branch-alloc
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
-(define branch-spill (spill-slots branch-fun branch-alloc branch-live '()))
-(define branch-plan (build-spill-plan branch-fun branch-live branch-alloc branch-spill (compute-weights branch-fun branch-live)))
-(check-equal? (verify-spill-plan branch-fun branch-live branch-alloc branch-spill branch-plan) '())
+(define branch-spill (spill-slots branch-fun (build-cfg branch-fun) branch-alloc branch-live '()))
+(define branch-plan (build-spill-plan branch-fun (build-cfg branch-fun) branch-live branch-alloc branch-spill (compute-weights branch-fun (build-cfg branch-fun) branch-live)))
+(check-equal? (verify-spill-plan branch-fun (build-cfg branch-fun) branch-live branch-alloc branch-spill branch-plan) '())
 (for ([seg (in-list (spill-plan-segment-of branch-plan 0))])
   (check-true (not (and (< (car seg) 1) (>= (cadr seg) 2)))))
 
@@ -204,7 +203,7 @@
 
 (define param-fun
   (make-core-fun 'f 'f
-                 (list (make-core-param 0 b32 "x"))
+                 (list (make-core-param 0))
                  b32
                  (list (make-core-vreg 0 b32 'param "x" #f)
                        (make-core-vreg 1 b32 'temp "t" #f))
@@ -221,11 +220,11 @@
 (define param-alloc
   (make-allocation '() '(0 1) '()
                    '((k 16) (nodes 2) (colored 0) (spilled 2))))
-(define param-spill (spill-slots param-fun param-alloc param-live '()))
+(define param-spill (spill-slots param-fun (build-cfg param-fun) param-alloc param-live '()))
 (check-equal? (spill-map-slot-id-of param-spill 0) 0)
 (check-equal? (spill-map-slot-id-of param-spill 1) 1)
 (define param-final
-  (materialize-fallback-fun param-fun param-live param-alloc param-spill))
+  (materialize-fallback-fun param-fun (build-cfg param-fun) param-live param-alloc param-spill))
 (check-equal? (verify-final param-final) '())
 (check-equal? (length (core-fun-slots param-final)) 2)
 

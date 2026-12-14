@@ -13,7 +13,7 @@
 ;; Operands are:
 ;;   preg symbol        x8, x27, ...
 ;;   integer            immediate
-;;   (sym label)        code/data/layout label
+;;   (sym label)        code/data label
 ;;
 ;; The encoder/image layer resolves labels and pseudo instructions (`li`,
 ;; `la`, `j`).

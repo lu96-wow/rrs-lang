@@ -368,7 +368,7 @@
          (install-binding! (stx-scopes name-id) 'value name
                            (make-rt-binding 'value key t)
                            hn #f (src-of form) form)
-         (make-global-decl key (list path name) t #f)))
+         (make-global-decl key (list path name) t)))
 
      ;; 7) provide projection
      (define exports

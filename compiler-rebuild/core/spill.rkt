@@ -3,7 +3,8 @@
 ;; Spill homes: allocation + live-info + weighted moves -> spill-map.
 ;;
 ;;   (spill-map
-;;     (slots ((vreg (slot id type kind name)) ...))
+;;     (slots ((slot id type kind name) ...))     ; newly created home slots
+;;     (homes ((vreg slot-id) ...))               ; vreg -> home slot id
 ;;     (remat ((vreg const-operand) ...)))
 ;;
 ;; Rules:
@@ -15,12 +16,13 @@
 ;; - a spilled vreg whose unique definition is a pure `const` is rematerialized
 ;;   instead of occupying a slot.
 ;;
-;; `spill-slots` requires explicit live-info and weighted moves; there is no
+;; `spill-slots` requires explicit cfg, live-info and weighted moves; there is no
 ;; "no-live" fallback mode in the main flow.
 
 (provide spill-map?
          make-spill-map
          spill-map-slots
+         spill-map-homes
          spill-map-slot-of
          spill-map-slot-id-of
          spill-map-new-slots
@@ -41,20 +43,26 @@
 (define (field x key) (cadr (assq key (cdr x))))
 
 (define (spill-map? x) (tagged? x 'spill-map))
-(define (make-spill-map slots remat)
-  (list 'spill-map (list 'slots slots) (list 'remat remat)))
+(define (make-spill-map slots homes remat)
+  (list 'spill-map
+        (list 'slots slots)
+        (list 'homes homes)
+        (list 'remat remat)))
 (define (spill-map-slots m) (field m 'slots))
+(define (spill-map-homes m) (field m 'homes))
 (define (spill-map-remat m)
   (define row (assq 'remat (cdr m)))
   (if row (cadr row) '()))
 
-(define (spill-map-slot-of m v)
-  (define p (assv v (spill-map-slots m)))
+(define (spill-map-slot-id-of m v)
+  (define p (assv v (spill-map-homes m)))
   (and p (cadr p)))
 
-(define (spill-map-slot-id-of m v)
-  (define s (spill-map-slot-of m v))
-  (and s (core-slot-id s)))
+(define (spill-map-slot-of m v)
+  (define id (spill-map-slot-id-of m v))
+  (and id
+       (findf (lambda (sl) (= id (core-slot-id sl)))
+              (spill-map-slots m))))
 
 (define (spill-map-remat-of m v)
   (define p (assv v (spill-map-remat m)))
@@ -64,8 +72,8 @@
   (map car (spill-map-remat m)))
 
 (define (spill-map-new-slots m)
-  (define slots (remove-duplicates (map cadr (spill-map-slots m))))
-  (sort slots < #:key core-slot-id))
+  (sort (remove-duplicates (spill-map-slots m) equal?)
+        < #:key core-slot-id))
 
 ;; ---------------------------------------------------------------------------
 ;; rematerialization classification
@@ -151,6 +159,7 @@
         (hash-set! counts id (add1 (hash-ref counts id 0)))))
     (when (eq? (core-instr-op instr) 'load)
       (define args (core-instr-args instr))
+      (define ltype (list-ref args 0))
       (define dst (list-ref args 1))
       (define addr (list-ref args 2))
       (define off (list-ref args 3))
@@ -162,24 +171,21 @@
         (when (member sid param-slot-ids)
           (define old (hash-ref load-vreg sid #f))
           (hash-set! load-vreg sid
-                     (cond
-                       [(not old) (core-operand-vreg-id dst)]
-                       [(= old (core-operand-vreg-id dst)) old]
-                       [else 'multi]))))))
+                     (list (core-operand-vreg-id dst) ltype))))))
   (define homes (make-hash))
   (for ([p (in-list params)])
     (define sid (core-param-slot p))
-    (define ty (core-param-type p))
     (define sv (hash-ref load-vreg sid #f))
     (define sl (hash-ref slot-by-id sid #f))
-    (when (and sv (exact-nonnegative-integer? sv)
+    (when (and sv
                (= 1 (hash-ref counts sid 0))
                sl
-               (slot-class-compatible? sl ty))
-      (hash-set! homes sv sl)))
+               (slot-class-compatible? sl (core-slot-type sl))
+               (slot-class-compatible? sl (cadr sv)))
+      (hash-set! homes (car sv) sl)))
   homes)
 
-(define (spill-slots fun allocation live moves)
+(define (spill-slots fun cfg allocation live moves)
   (define n (core-fun-nvregs fun))
   (define existing (core-fun-slots fun))
   (define next-id0
@@ -211,7 +217,7 @@
 
   ;; full interference graph (forced nodes included) so non-interfering
   ;; spilled vregs can share home slots
-  (define adj-vec (list->vector (build-interference-adj fun live)))
+  (define adj-vec (list->vector (build-interference-adj fun cfg live)))
 
   (define assigned (make-hash))
   (define param-homes (entry-param-homes fun))
@@ -235,8 +241,11 @@
     (define reusable
       (or (findf allowed? move-slots)
           (findf allowed? (reverse created-rev))))
+    (define param-home
+      (let ([ph (hash-ref param-homes v #f)])
+        (and ph (allowed? ph) ph)))
     (define chosen
-      (or (hash-ref param-homes v #f)
+      (or param-home
           reusable
           (let ([s (make-core-slot next-id ty 'spill
                                    (or (core-vreg-name vr) 'spill))])
@@ -245,10 +254,12 @@
             s)))
     (hash-set! assigned v chosen))
 
-  (define slot-entries
+  (define slot-defs
+    (sort (remove-duplicates created-rev equal?) < #:key core-slot-id))
+  (define home-entries
     (for/list ([v (in-list slot-vregs)])
-      (list v (hash-ref assigned v))))
-  (make-spill-map slot-entries remat-entries))
+      (list v (core-slot-id (hash-ref assigned v)))))
+  (make-spill-map slot-defs home-entries remat-entries))
 
 (define (append-spill-slots fun spill-map)
   (define existing-ids (map core-slot-id (core-fun-slots fun)))

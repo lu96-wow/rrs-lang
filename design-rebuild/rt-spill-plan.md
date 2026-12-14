@@ -42,7 +42,6 @@
 
 ```scheme
 (live-info
-  (cfg cfg)
   (nvregs n)
   (live-in  (bits ...))
   (live-out (bits ...))
@@ -116,7 +115,8 @@ Chez 的 `live-info-useless` 思路：
 
 ### 2.5 `spill-map` 槽复用
 
-- 保留原 `spill-map` 结构与接口，槽追加到 fun slots 末尾；
+- `spill-map` 分开 `slots`（新建槽定义）、`homes`（vreg→slot-id）与
+  `remat`；新建槽追加到 fun slots 末尾；
 - 同 `(size align)` 类别的 spilled vreg 可复用槽（signed/unsigned 不同也可，
   实际访问宽度来自指令/vreg 类型）；
 - 若提供了 move hints（pipeline 传入 `ra-problem-moves`），优先尝试
@@ -181,7 +181,7 @@ core IR
 
 - `emit-call` 在写帧前检查 `sfp + self-size + callee-size <= slim`；
   失败跳 per-call slow path；
-- slow path 从 `ap/lim` 分配 `max(4096, align(64+callee-size, 16))` 字节新段
+- slow path 从分段栈 arena `seg-ap/seg-lim` 分配 `max(4096, align(64+callee-size, 16))` 字节新段
   （boot 中 arena 为初始段、heap 为溢出段），写 64B 段头：
   `link/limit/flags/ur.ret-addr/ur.parent-sfp`，第一帧
   `SFP[0]=underflow_entry, SFP[2]=0`，复制参数后切换 `seg/slim/sfp`；
@@ -191,8 +191,8 @@ core IR
   underflow 从段头恢复父段 `seg/slim/sfp` 并跳到 `ur.ret-addr`；
 - core IR 新增 terminator `(tailcall src code rand...)`；
 - lower 在 return/tail 位置把直接/`lambda-ptr` 标量调用降成 `tailcall`；
-- `emit-tailcall` 快路径原地重建：保留 `SFP[0]/SFP[2]`，覆盖 `SFP[1]` 为
-  layout 占位（当前写 0），参数复制到当前 `sfp` 的目标参数槽，检查
+- `emit-tailcall` 快路径原地重建：保留 `SFP[0]/SFP[2]`，写 `SFP[1]` 为
+  no-scan 标记（0），参数复制到当前 `sfp` 的目标参数槽，检查
   `sfp + callee-size <= slim`；跨段慢路径分配新段，`ur` 取当前帧
   `SFP[0]/SFP[2]`；
 - 若源参数槽与目标参数槽发生非平凡重叠（例如交换槽；同位置同宽允许），

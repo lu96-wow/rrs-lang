@@ -31,7 +31,7 @@
          (ins 'const #f (v 2) (im 42)))))
 (define chain-cfg (build-cfg chain-fun))
 (define chain-live (liveness chain-fun chain-cfg))
-(check-equal? (verify-live-info chain-fun chain-live) '())
+(check-equal? (verify-live-info chain-fun chain-cfg chain-live) '())
 ;; only the last dead def is visible before DCE; iteration removes the chain
 (check-equal? (live-info-dead-pure chain-live) '(1))
 (define reduced (eliminate-dead-pure chain-fun))
