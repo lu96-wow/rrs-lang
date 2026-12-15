@@ -61,8 +61,7 @@
 (define (string-form-bytes s)
   (define els (syntax-list-elements s))
   (and els
-       (identifier? (car els))
-       (eq? (stx-e (car els)) string-head)
+       (eq? (syntax-head-symbol s) string-head)
        (let ([bs (for/list ([e (in-list (cdr els))]) (stx-e e))])
          (and (andmap exact-integer? bs)
               (andmap (lambda (b) (<= 0 b 255)) bs)
@@ -73,17 +72,17 @@
   (or (string-contains? s "/")
       (string-suffix? s ".rt")))
 
-(define (rebuild-syntax-list elems loc scopes props)
-  (syntax-list-rebuild elems loc scopes props))
-
 (define (rebuild-form form elems)
-  (rebuild-syntax-list elems (stx-srcloc form) (stx-scopes form) (stx-props form)))
+  (syntax-list-rebuild elems
+                        (stx-srcloc form)
+                        (stx-scopes form)
+                        (stx-props form)))
 
 (define (path-syntax mp loc scopes props)
   (cond
     [(symbol? mp) (stx mp scopes loc props)]
     [else
-     (rebuild-syntax-list
+     (syntax-list-rebuild
       (for/list ([seg (in-list mp)]) (stx seg scopes loc props))
       loc scopes props)]))
 

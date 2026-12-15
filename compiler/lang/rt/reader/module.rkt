@@ -54,9 +54,6 @@
   (unless (member mp (unbox box))
     (set-box! box (append (unbox box) (list mp)))))
 
-(define (rebuild-syntax-list elems loc)
-  (list-stx elems (nil-stx loc) loc))
-
 (define (module-form-path-datum m)
   (define elems (syntax-list-elements m))
   (stx->datum (cadr elems)))
@@ -70,18 +67,20 @@
     [(begin)
      (define els (syntax-list-elements f))
      (if els
-         (rebuild-syntax-list
+         (list-stx
           (cons (car els)
                 (for/list ([x (in-list (cdr els))])
                   (normalize-body-form x source-dir deps-box)))
+          (nil-stx (stx-srcloc f))
           (stx-srcloc f))
          f)]
     [(replace)
      (define els (syntax-list-elements f))
      (if (and els (= (length els) 2))
-         (rebuild-syntax-list
+         (list-stx
           (list (car els)
                 (normalize-body-form (cadr els) source-dir deps-box))
+          (nil-stx (stx-srcloc f))
           (stx-srcloc f))
          f)]
     [else f]))
@@ -93,7 +92,7 @@
   (define body*
     (for/list ([f (in-list (drop elems 3))])
       (normalize-body-form f source-dir deps-box)))
-  (rebuild-syntax-list (append header body*) loc))
+  (list-stx (append header body*) (nil-stx loc) loc))
 
 (define (inject-default-requires s require-mpaths default-mpaths)
   (cond
