@@ -63,11 +63,9 @@
 (define (live-info-call-live-bits i)
   (ids->bits (live-info-nvregs i) (live-info-call-live i)))
 (define (live-info-barrier-sites i)
-  (define row (assq 'barrier-sites (cdr i)))
-  (if row (cadr row) '()))
+  (tagged-field i 'barrier-sites))
 (define (live-info-dead-pure i)
-  (define row (assq 'dead-pure (cdr i)))
-  (if row (cadr row) '()))
+  (tagged-field i 'dead-pure))
 (define (live-in-bits i b) (list-ref (live-info-live-in i) b))
 (define (live-out-bits i b) (list-ref (live-info-live-out i) b))
 
@@ -90,16 +88,16 @@
 ;; dataflow
 
 (define (dataflow fun cfg n)
-  (define B (cfg-nblocks cfg))
+  (define nblocks (cfg-nblocks cfg))
   (define-values (use-vec def-vec)
-    (let ([u (make-vector B)] [d (make-vector B)])
-      (for ([b (in-range B)])
+    (let ([u (make-vector nblocks)] [d (make-vector nblocks)])
+      (for ([b (in-range nblocks)])
         (define-values (ub db) (block-use-def fun n b))
         (vector-set! u b ub)
         (vector-set! d b db))
       (values u d)))
-  (define in-vec (make-vector B (bits-empty n)))
-  (define out-vec (make-vector B (bits-empty n)))
+  (define in-vec (make-vector nblocks (bits-empty n)))
+  (define out-vec (make-vector nblocks (bits-empty n)))
   (define (succ-union b)
     (for/fold ([acc (bits-empty n)]) ([s (in-list (cfg-block-succs cfg b))])
       (bits-union acc (vector-ref in-vec s))))
@@ -160,27 +158,26 @@
 
 ;; Convenience views for tests/diagnostics.  They are O(block size); the hot
 ;; paths use `fold-block-live` directly.
-(define (live-before-at fun cfg info pos)
-  (define b (for/first ([id (in-range (cfg-nblocks cfg))]
-                        #:when (and (>= pos (cfg-block-first cfg id))
-                                    (< pos (cfg-block-end cfg id))))
-            id))
-  (unless b (raise-arguments-error 'live-before-at "position out of range" "pos" pos))
+(define (block-at-position cfg pos)
+  (for/first ([id (in-range (cfg-nblocks cfg))]
+              #:when (and (>= pos (cfg-block-first cfg id))
+                          (< pos (cfg-block-end cfg id))))
+    id))
+
+(define (live-at-position who fun cfg info pos after?)
+  (define b (block-at-position cfg pos))
+  (unless b
+    (raise-arguments-error who "position out of range" "pos" pos))
   (fold-block-live
    fun cfg info b #f
    (lambda (p instr before after acc)
-     (if (= p pos) before acc))))
+     (if (= p pos) (if after? after before) acc))))
+
+(define (live-before-at fun cfg info pos)
+  (live-at-position 'live-before-at fun cfg info pos #f))
 
 (define (live-after-at fun cfg info pos)
-  (define b (for/first ([id (in-range (cfg-nblocks cfg))]
-                        #:when (and (>= pos (cfg-block-first cfg id))
-                                    (< pos (cfg-block-end cfg id))))
-            id))
-  (unless b (raise-arguments-error 'live-after-at "position out of range" "pos" pos))
-  (fold-block-live
-   fun cfg info b #f
-   (lambda (p instr before after acc)
-     (if (= p pos) after acc))))
+  (live-at-position 'live-after-at fun cfg info pos #t))
 
 (define (live-before-after-vectors fun cfg live)
   (define npos
@@ -282,47 +279,37 @@
                   dead))
 
 (define (verify-live-info fun cfg info)
-  (define ds '())
+  (define ds-rev '())
+  (define (add! msg form)
+    (set! ds-rev (cons (make-diagnostic 'liveness msg form) ds-rev)))
+
   (define entry (cfg-entry cfg))
   (unless (bits-empty? (live-in-bits info entry))
-    (set! ds (cons (make-diagnostic
-                    'liveness
-                    "entry block has live-in vregs"
-                    (list 'block (cfg-block-label cfg entry)
-                          (bits->ids (live-in-bits info entry))))
-                   ds)))
+    (add! "entry block has live-in vregs"
+          (list 'block (cfg-block-label cfg entry)
+                (bits->ids (live-in-bits info entry)))))
+
   (for ([b (in-range (cfg-nblocks cfg))])
     (define-values (use def) (block-use-def fun (live-info-nvregs info) b))
     (define expected
       (bits-union use (bits-diff (live-out-bits info b) def)))
     (unless (bits=? expected (live-in-bits info b))
-      (set! ds (cons (make-diagnostic
-                      'liveness
-                      "live-in does not match block use/def"
-                      (list 'block (cfg-block-label cfg b)))
-                     ds))))
+      (add! "live-in does not match block use/def"
+            (list 'block (cfg-block-label cfg b)))))
+
   (define-values (expected-sites expected-dead expected-call-bits)
     (collect-annotations fun cfg info))
   (define expected-call-live (bits->ids expected-call-bits))
   (unless (equal? expected-call-live (live-info-call-live info))
-    (set! ds (cons (make-diagnostic
-                    'liveness
-                    "call-live set does not match backward scan"
-                    (list 'expected expected-call-live
-                          'got (live-info-call-live info)))
-                   ds)))
+    (add! "call-live set does not match backward scan"
+          (list 'expected expected-call-live
+                'got (live-info-call-live info))))
   (unless (equal? expected-sites (live-info-barrier-sites info))
-    (set! ds (cons (make-diagnostic
-                    'liveness
-                    "barrier sites do not match backward scan"
-                    (list 'expected expected-sites
-                          'got (live-info-barrier-sites info)))
-                   ds)))
+    (add! "barrier sites do not match backward scan"
+          (list 'expected expected-sites
+                'got (live-info-barrier-sites info))))
   (unless (equal? expected-dead (live-info-dead-pure info))
-    (set! ds (cons (make-diagnostic
-                    'liveness
-                    "dead-pure positions do not match backward scan"
-                    (list 'expected expected-dead
-                          'got (live-info-dead-pure info)))
-                   ds)))
-  (reverse ds))
+    (add! "dead-pure positions do not match backward scan"
+          (list 'expected expected-dead
+                'got (live-info-dead-pure info))))
+  (reverse ds-rev))

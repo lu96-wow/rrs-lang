@@ -95,19 +95,19 @@
   (values vec npos))
 
 (define (range-regions barrier-v first end)
-  (define regions '())
-  (let loop ([pos first] [start #f])
+  (let loop ([pos first] [start #f] [regions '()])
     (cond
       [(>= pos end)
-       (when start
-         (set! regions (cons (list start (sub1 pos)) regions)))
-       (reverse regions)]
+       (reverse (if start
+                    (cons (list start (sub1 pos)) regions)
+                    regions))]
       [(vector-ref barrier-v pos)
-       (when start
-         (set! regions (cons (list start (sub1 pos)) regions)))
-       (loop (add1 pos) #f)]
+       (loop (add1 pos) #f
+             (if start
+                 (cons (list start (sub1 pos)) regions)
+                 regions))]
       [else
-       (loop (add1 pos) (or start pos))])))
+       (loop (add1 pos) (or start pos) regions)])))
 
 ;; A segment may continue from block b to layout-next block b+1 only when the
 ;; CFG guarantees that this is the unique execution continuation:
@@ -139,12 +139,9 @@
        (loop (add1 b) (list b) (cons (reverse cur) groups))])))
 
 (define (segment-before? a b)
-  ;; a/b = (v first last load? store? count ref-weight)
-  (define av (list-ref a 0)) (define bv (list-ref b 0))
-  (define af (list-ref a 1)) (define bf (list-ref b 1))
-  (define al (list-ref a 2)) (define bl (list-ref b 2))
-  (define ac (list-ref a 5)) (define bc (list-ref b 5))
-  (define aw (list-ref a 6)) (define bw (list-ref b 6))
+  ;; a/b = (vreg first last load? store? access-count ref-weight)
+  (match-define (list av af al _a-load? _a-store? ac aw) a)
+  (match-define (list bv bf bl _b-load? _b-store? bc bw) b)
   (cond
     [(> aw bw) #t]
     [(< aw bw) #f]
@@ -177,44 +174,30 @@
 ;; ---------------------------------------------------------------------------
 ;; construction
 
-(define (build-spill-plan fun cfg live allocation spill-map weights)
-  (define n (core-fun-nvregs fun))
-  (define-values (instr-v npos) (position-instrs fun cfg))
-
-  (define colors (make-lookup n (allocation-colors allocation) cadr))
-  (define spilled-bits (ids->bits n (allocation-spilled allocation)))
-  (define remat-bits (ids->bits n (spill-map-remat-vregs spill-map)))
-  (define segmentable? (lambda (v)
-                         (and (bits-member? spilled-bits v)
-                              (not (bits-member? remat-bits v)))))
-
-  (define-values (before-v after-v _npos) (live-before-after-vectors fun cfg live))
-
-  ;; barrier positions: call or asm
-  (define barrier-v (make-vector npos #f))
+(define (barrier-vector live npos)
+  (define v (make-vector npos #f))
   (for ([site (in-list (live-info-barrier-sites live))])
     (define pos (car site))
     (when (< pos npos)
-      (vector-set! barrier-v pos #t)))
+      (vector-set! v pos #t)))
+  v)
 
-  ;; busy pregs at each position (coloured live vregs + instruction operands +
-  ;; literal pregs).  Candidate pregs are disjoint from spill/emitter scratch,
-  ;; so only allocation-register occupancies matter here.
-  (define busy-v
-    (for/vector ([pos (in-range npos)])
-      (busy-pregs-at n colors (vector-ref instr-v pos)
-                     (vector-ref before-v pos)
-                     (vector-ref after-v pos))))
+(define (busy-vector n npos instr-v before-v after-v colors)
+  (for/vector ([pos (in-range npos)])
+    (busy-pregs-at n colors (vector-ref instr-v pos)
+                   (vector-ref before-v pos)
+                   (vector-ref after-v pos))))
 
-  ;; collect candidate segments per linear chain of blocks, split at barriers
-  (define candidates '())
+(define (collect-segment-candidates fun cfg instr-v after-v
+                                    barrier-v segmentable? weights)
+  (define candidates-rev '())
   (for ([group (in-list (linear-block-groups fun cfg))])
     (define group-first (cfg-block-first cfg (car group)))
     (define group-last-block (car (reverse group)))
     (define group-end (cfg-block-end cfg group-last-block))
     (for ([region (in-list (range-regions barrier-v group-first group-end))])
       (define-values (rs re) (values (car region) (cadr region)))
-      (define accesses (make-hash)) ; v -> list of positions (reverse order)
+      (define accesses (make-hash))       ; v -> positions, reverse order
       (for ([pos (in-range rs (add1 re))])
         (define instr (vector-ref instr-v pos))
         (define touched
@@ -222,7 +205,7 @@
            (append (instr-reads instr) (instr-writes instr))))
         (for ([v (in-list touched)])
           (when (segmentable? v)
-            (hash-set! accesses v (cons pos (hash-ref accesses v '())))))) 
+            (hash-set! accesses v (cons pos (hash-ref accesses v '()))))))
       (for ([v (in-list (sort (hash-keys accesses) <))])
         (define ps (reverse (hash-ref accesses v)))
         (when (>= (length ps) 2)
@@ -236,13 +219,13 @@
               (and (member v (instr-writes instr)) #t)))
           (define live-after-last (vector-ref after-v last))
           (define store? (and has-def? (bits-member? live-after-last v)))
-          (define refw (weights-ref-of weights v))
-          (set! candidates
+          (set! candidates-rev
                 (cons (list v first last (and load? #t) (and store? #t)
-                            (length ps) refw)
-                      candidates))))))
+                            (length ps) (weights-ref-of weights v))
+                      candidates-rev))))))
+  (reverse candidates-rev))
 
-  ;; allocate segment registers greedily by priority, deterministic order
+(define (assign-segments candidates busy-v npos)
   (define reserved (make-vector npos '()))
   (define assigned (make-hash))
   (for ([entry (in-list (sort candidates segment-before?))])
@@ -253,12 +236,36 @@
       (for ([pos (in-range first (add1 last))])
         (vector-set! reserved pos (cons preg (vector-ref reserved pos))))
       (hash-set! assigned v
-                 (cons (list first last preg load? store?) 
+                 (cons (list first last preg load? store?)
                        (hash-ref assigned v '())))))
+  (for/list ([v (in-list (sort (hash-keys assigned) <))])
+    (list v (sort (hash-ref assigned v) < #:key car))))
 
+(define (build-spill-plan fun cfg live allocation spill-map weights)
+  (define n (core-fun-nvregs fun))
+  (define-values (instr-v npos) (position-instrs fun cfg))
+
+  (define colors (make-lookup n (allocation-colors allocation) cadr))
+  (define spilled-bits (ids->bits n (allocation-spilled allocation)))
+  (define remat-bits (ids->bits n (spill-map-remat-vregs spill-map)))
+  (define (segmentable? v)
+    (and (bits-member? spilled-bits v)
+         (not (bits-member? remat-bits v))))
+
+  (define-values (before-v after-v _npos)
+    (live-before-after-vectors fun cfg live))
+  (define barrier-v (barrier-vector live npos))
+
+  ;; Busy pregs at each position: coloured live vregs, instruction operands and
+  ;; literal pregs.  Candidate pregs are disjoint from spill/emitter scratch.
+  (define busy-v
+    (busy-vector n npos instr-v before-v after-v colors))
+
+  (define candidates
+    (collect-segment-candidates fun cfg instr-v after-v
+                                barrier-v segmentable? weights))
   (define segments
-    (for/list ([v (in-list (sort (hash-keys assigned) <))])
-      (list v (sort (hash-ref assigned v) < #:key car))))
+    (assign-segments candidates busy-v npos))
   (define seg-count
     (for/sum ([row (in-list segments)]) (length (cadr row))))
   (make-spill-plan
@@ -271,14 +278,16 @@
 
 (define (verify-spill-plan fun cfg live allocation spill-map plan)
   (define ds '())
+  (define (add! msg form)
+    (set! ds (cons (make-diagnostic 'spill-plan msg form) ds)))
+
   (define n (core-fun-nvregs fun))
   (define-values (instr-v npos) (position-instrs fun cfg))
-  (define-values (before-v after-v _npos) (live-before-after-vectors fun cfg live))
-  (define barrier-v (make-vector npos #f))
-  (for ([site (in-list (live-info-barrier-sites live))])
-    (when (< (car site) npos)
-      (vector-set! barrier-v (car site) #t)))
+  (define-values (before-v after-v _npos)
+    (live-before-after-vectors fun cfg live))
+  (define barrier-v (barrier-vector live npos))
   (define colors (make-lookup n (allocation-colors allocation) cadr))
+  (define busy-v (busy-vector n npos instr-v before-v after-v colors))
   (define spilled (ids->bits n (allocation-spilled allocation)))
   (define remat (ids->bits n (spill-map-remat-vregs spill-map)))
   (define seen-preg-pos (make-vector npos '()))
@@ -293,70 +302,40 @@
     (unless (and (exact-nonnegative-integer? v) (< v n)
                  (bits-member? spilled v)
                  (not (bits-member? remat v)))
-      (set! ds (cons (make-diagnostic
-                      'spill-plan
-                      "segment vreg is not a spillable non-remat vreg"
-                      (list 'vreg v))
-                     ds)))
+      (add! "segment vreg is not a spillable non-remat vreg" (list 'vreg v)))
     (define prev-end -1)
     (for ([seg (in-list (cadr row))])
       (match-define (list first last preg load? store?) seg)
       (when (or (< first 0) (> first last) (>= last npos))
-        (set! ds (cons (make-diagnostic
-                        'spill-plan "segment range out of order"
-                        (list 'vreg v 'segment seg))
-                       ds)))
+        (add! "segment range out of order" (list 'vreg v 'segment seg)))
       (when (<= first prev-end)
-        (set! ds (cons (make-diagnostic
-                        'spill-plan "segments for a vreg overlap"
-                        (list 'vreg v 'segment seg))
-                       ds)))
+        (add! "segments for a vreg overlap" (list 'vreg v 'segment seg)))
       (set! prev-end last)
       (unless (candidate-registers? preg)
-        (set! ds (cons (make-diagnostic
-                        'spill-plan "segment preg is not a candidate register"
-                        (list 'vreg v 'preg preg))
-                       ds)))
+        (add! "segment preg is not a candidate register"
+              (list 'vreg v 'preg preg)))
       (for ([pos (in-range first (add1 last))])
         (when (and (> pos first)
                    (hash-has-key? boundary pos)
                    (not (hash-ref boundary pos)))
-          (set! ds (cons (make-diagnostic
-                          'spill-plan "segment crosses a non-linear block boundary"
-                          (list 'vreg v 'pos pos))
-                         ds)))
+          (add! "segment crosses a non-linear block boundary"
+                (list 'vreg v 'pos pos)))
         (when (vector-ref barrier-v pos)
-          (set! ds (cons (make-diagnostic
-                          'spill-plan "segment crosses a barrier"
-                          (list 'vreg v 'pos pos))
-                         ds)))
+          (add! "segment crosses a barrier" (list 'vreg v 'pos pos)))
         (when (memq preg (vector-ref seen-preg-pos pos))
-          (set! ds (cons (make-diagnostic
-                          'spill-plan "overlapping segments share a register"
-                          (list 'vreg v 'pos pos 'preg preg))
-                         ds)))
+          (add! "overlapping segments share a register"
+                (list 'vreg v 'pos pos 'preg preg)))
         (vector-set! seen-preg-pos pos
                      (cons preg (vector-ref seen-preg-pos pos)))
-        (define instr (vector-ref instr-v pos))
-        (define busy
-          (busy-pregs-at n colors instr
-                         (vector-ref before-v pos)
-                         (vector-ref after-v pos)))
-        (when (memq preg busy)
-          (set! ds (cons (make-diagnostic
-                          'spill-plan "segment register is busy at position"
-                          (list 'vreg v 'pos pos 'preg preg))
-                         ds))))
+        (when (memq preg (vector-ref busy-v pos))
+          (add! "segment register is busy at position"
+                (list 'vreg v 'pos pos 'preg preg))))
       (when load?
         (unless (member v (instr-reads (vector-ref instr-v first)))
-          (set! ds (cons (make-diagnostic
-                          'spill-plan "load? segment does not start with a read"
-                          (list 'vreg v 'seg seg))
-                         ds))))
+          (add! "load? segment does not start with a read"
+                (list 'vreg v 'seg seg))))
       (when store?
         (unless (bits-member? (vector-ref after-v last) v)
-          (set! ds (cons (make-diagnostic
-                          'spill-plan "store? segment is not live after its end"
-                          (list 'vreg v 'seg seg))
-                         ds))))))
+          (add! "store? segment is not live after its end"
+                (list 'vreg v 'seg seg))))))
   (reverse ds))

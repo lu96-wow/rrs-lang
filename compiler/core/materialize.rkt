@@ -97,8 +97,8 @@
   (define busy0
     (append (initial-busy instr colors before after)
             (asm-colors bind colors)))
-  (define-values (mapping pre post _busy)
-    (for/fold ([mapping '()] [pre '()] [post '()] [busy busy0])
+  (define-values (mapping pre-rev post-rev _busy)
+    (for/fold ([mapping '()] [pre-rev '()] [post-rev '()] [busy busy0])
               ([b (in-list bind)])
       (define name (car b))
       (define id (cadr b))
@@ -106,18 +106,19 @@
       (define spilled? (bits-member? spilled id))
       (cond
         [fp
-         (values (cons (cons name (cadr fp)) mapping) pre post busy)]
+         (values (cons (cons name (cadr fp)) mapping)
+                 pre-rev post-rev busy)]
         [spilled?
          (define scratch (choose-scratch busy))
          (define ty (type-of! types id))
          (define sl (slot-of! spill-slot id))
          (values (cons (cons name scratch) mapping)
-                 (append pre
-                         (list (core-instr 'load src ty (core-p scratch)
-                                           (core-s sl) (core-i 0))))
-                 (append post
-                         (list (core-instr 'store src ty (core-s sl) (core-i 0)
-                                           (core-p scratch))))
+                 (cons (core-instr 'load src ty (core-p scratch)
+                                   (core-s sl) (core-i 0))
+                       pre-rev)
+                 (cons (core-instr 'store src ty (core-s sl) (core-i 0)
+                                   (core-p scratch))
+                       post-rev)
                  (cons scratch busy))]
         [else
          (define c (vector-ref colors id))
@@ -125,18 +126,19 @@
            (raise-arguments-error 'materialize
                                   "asm vreg has no colour or spill slot"
                                   "vreg" id))
-         (values (cons (cons name c) mapping) pre post busy)])))
+         (values (cons (cons name c) mapping)
+                 pre-rev post-rev busy)])))
   (define instrs*
     (for/list ([pair (in-list instrs)])
       (define datum (car pair))
       ;; never rename the mnemonic, only operand positions
       (list (cons (car datum) (replace-asm-name (cdr datum) mapping))
             (cadr pair))))
-  (append pre
+  (append (reverse pre-rev)
           (list (list 'asm src
                       (list 'effects effects)
                       (list 'instrs instrs*)))
-          post))
+          (reverse post-rev)))
 
 ;; The defining const of a rematerialized vreg is dropped: every use
 ;; re-materializes the operand instead.
@@ -161,23 +163,22 @@
      (define args (core-instr-args instr))
      (define nargs (length args))
      (define busy0 (initial-busy instr colors before after))
-     (define-values (new-args pres posts busy)
+     (define-values (args-rev pres-rev posts-rev busy)
        (for/fold ([args* '()] [pre '()] [post '()] [busy busy0])
                  ([arg (in-list args)] [pos (in-naturals)])
          (define role (instr-role op pos nargs))
          (define-values (arg* pre* post* busy*)
            (rewrite-arg op src arg role colors types spilled spill-slot remat n busy cache))
-         (values (append args* (list arg*))
-                 (append pre pre*)
-                 (append post post*)
+         (values (cons arg* args*)
+                 (append (reverse pre*) pre)
+                 (append (reverse post*) post)
                  busy*)))
-     (append pres
-             (list (cons op (cons src new-args)))
-             posts)]))
+     (append (reverse pres-rev)
+             (list (cons op (cons src (reverse args-rev))))
+             (reverse posts-rev))]))
 
 (define (rewrite-arg op src arg role colors types spilled spill-slot remat n busy
                      [cache #f])
-  (define (spilled-vreg? id) (bits-member? spilled id))
   (cond
     [(not (core-operand-vreg? arg))
      (values arg '() '() busy)]
@@ -185,79 +186,67 @@
      (define v (core-operand-vreg-id arg))
      (define cached-preg (and cache (vector-ref cache v)))
      (define remat-op (vector-ref remat v))
-     (define spilled? (spilled-vreg? v))
+     (define spilled? (bits-member? spilled v))
      (define color (vector-ref colors v))
      (cond
        [cached-preg
         (values (core-p cached-preg) '() '() busy)]
        [remat-op
-        (case role
-          [(value addr)
-           (define scratch (choose-scratch busy))
-           (values (core-p scratch)
-                   (list (core-instr 'const src (core-p scratch) remat-op))
-                   '()
-                   (cons scratch busy))]
-          [(mem-value)
-           (values remat-op '() '() busy)]
-          [else
-           (raise-arguments-error 'materialize
-                                  "rematerialized vreg appears as a destination"
-                                  "op" op "role" role "arg" arg)])]
+        (rewrite-remat-arg op src role v remat-op busy)]
+       [(not (memq role '(dst dst-mem value addr mem-value)))
+        (raise-arguments-error 'materialize
+                               "vreg operand in non-value role"
+                               "op" op "role" role "arg" arg)]
+       [spilled?
+        (rewrite-spilled-arg src role v colors types spill-slot busy)]
+       [color
+        (values (core-p color) '() '() busy)]
        [else
-        (case role
-          [(dst)
-           (cond
-             [spilled?
-              (define scratch (choose-scratch busy))
-              (define ty (type-of! types v))
-              (define sl (slot-of! spill-slot v))
-              (values (core-p scratch)
-                      '()
-                      (list (core-instr 'store src ty (core-s sl) (core-i 0)
-                                        (core-p scratch)))
-                      (cons scratch busy))]
-             [color (values (core-p color) '() '() busy)]
-             [else (raise-arguments-error 'materialize
-                                          "dst vreg has no colour"
-                                          "vreg" v)])]
-          [(dst-mem)
-           (cond
-             [spilled?
-              (define sl (slot-of! spill-slot v))
-              (values (core-s sl) '() '() busy)]
-             [color (values (core-p color) '() '() busy)]
-             [else (raise-arguments-error 'materialize
-                                          "dst-mem vreg has no colour"
-                                          "vreg" v)])]
-          [(value addr)
-           (cond
-             [spilled?
-              (define scratch (choose-scratch busy))
-              (define ty (type-of! types v))
-              (define sl (slot-of! spill-slot v))
-              (values (core-p scratch)
-                      (list (core-instr 'load src ty (core-p scratch)
-                                        (core-s sl) (core-i 0)))
-                      '()
-                      (cons scratch busy))]
-             [color (values (core-p color) '() '() busy)]
-             [else (raise-arguments-error 'materialize
-                                          "value vreg has no colour"
-                                          "vreg" v)])]
-          [(mem-value)
-           (cond
-             [spilled?
-              (define sl (slot-of! spill-slot v))
-              (values (core-s sl) '() '() busy)]
-             [color (values (core-p color) '() '() busy)]
-             [else (raise-arguments-error 'materialize
-                                          "mem-value vreg has no colour"
-                                          "vreg" v)])]
-          [else
-           (raise-arguments-error 'materialize
-                                  "vreg operand in non-value role"
-                                  "op" op "role" role "arg" arg)])])]))
+        (raise-arguments-error 'materialize
+                               (format "~a vreg has no colour" role)
+                               "vreg" v)])]))
+
+(define (rewrite-remat-arg op src role v remat-op busy)
+  (case role
+    [(value addr)
+     (define scratch (choose-scratch busy))
+     (values (core-p scratch)
+             (list (core-instr 'const src (core-p scratch) remat-op))
+             '()
+             (cons scratch busy))]
+    [(mem-value)
+     (values remat-op '() '() busy)]
+    [else
+     (raise-arguments-error 'materialize
+                            "rematerialized vreg appears as a destination"
+                            "op" op "role" role "vreg" v)]))
+
+(define (rewrite-spilled-arg src role v colors types spill-slot busy)
+  (case role
+    [(dst-mem mem-value)
+     (values (core-s (slot-of! spill-slot v)) '() '() busy)]
+    [(dst)
+     (define scratch (choose-scratch busy))
+     (define ty (type-of! types v))
+     (define sl (slot-of! spill-slot v))
+     (values (core-p scratch)
+             '()
+             (list (core-instr 'store src ty (core-s sl) (core-i 0)
+                               (core-p scratch)))
+             (cons scratch busy))]
+    [(value addr)
+     (define scratch (choose-scratch busy))
+     (define ty (type-of! types v))
+     (define sl (slot-of! spill-slot v))
+     (values (core-p scratch)
+             (list (core-instr 'load src ty (core-p scratch)
+                               (core-s sl) (core-i 0)))
+             '()
+             (cons scratch busy))]
+    [else
+     (raise-arguments-error 'materialize
+                            "vreg operand in non-value role"
+                            "role" role "vreg" v)]))
 
 (define (rewrite-block fun cfg live colors types spilled spill-slot remat n b)
   (define blk (list-ref (core-fun-blocks fun) b))
@@ -298,48 +287,49 @@
                                before-v after-v starts ends block-end cache)
   (define blk (list-ref (core-fun-blocks fun) b))
   (define first (cfg-block-first cfg b))
-  (define chunks '())
-  (for ([instr (in-list (core-block-instrs+term blk))]
-        [pos (in-naturals first)])
-    (define src (core-instr-src instr))
-    (define term? (= pos (sub1 block-end)))
-    (define starts-here (hash-ref starts pos '()))
-    (define ends-here (hash-ref ends pos '()))
-    ;; activate segments starting here, emitting initial loads before instr
-    (define load-insns
-      (append*
-       (for/list ([entry (in-list starts-here)])
-         (match-define (list v _first _last preg load? _store?) entry)
-         (vector-set! cache v preg)
-         (if load?
-             (let* ([ty (type-of! types v)]
-                    [sl (slot-of! spill-slot v)])
-               (list (core-instr 'load src ty (core-p preg)
-                                 (core-s sl) (core-i 0))))
-             '()))))
-    (define rw (rewrite-instr instr colors types spilled spill-slot remat n
-                              (vector-ref before-v pos)
-                              (vector-ref after-v pos)
-                              cache))
-    ;; deactivate segments ending here, emitting stores (before terminator
-    ;; because a terminator leaves the block immediately)
-    (define store-insns
-      (append*
-       (for/list ([entry (in-list ends-here)])
-         (match-define (list v _first _last preg _load? store?) entry)
-         (vector-set! cache v #f)
-         (if store?
-             (let* ([ty (type-of! types v)]
-                    [sl (slot-of! spill-slot v)])
-               (list (core-instr 'store src ty (core-s sl) (core-i 0)
-                                 (core-p preg))))
-             '()))))
-    (define chunk
-      (if term?
-          (append load-insns (drop-right rw 1) store-insns (list (last rw)))
-          (append load-insns rw store-insns)))
-    (set! chunks (cons chunk chunks)))
-  (define all (append* (reverse chunks)))
+  (define chunks-rev
+    (for/fold ([chunks '()])
+              ([instr (in-list (core-block-instrs+term blk))]
+               [pos (in-naturals first)])
+      (define src (core-instr-src instr))
+      (define term? (= pos (sub1 block-end)))
+      (define starts-here (hash-ref starts pos '()))
+      (define ends-here (hash-ref ends pos '()))
+      ;; activate segments starting here, emitting initial loads before instr
+      (define load-insns
+        (append*
+         (for/list ([entry (in-list starts-here)])
+           (match-define (list v _first _last preg load? _store?) entry)
+           (vector-set! cache v preg)
+           (if load?
+               (let* ([ty (type-of! types v)]
+                      [sl (slot-of! spill-slot v)])
+                 (list (core-instr 'load src ty (core-p preg)
+                                   (core-s sl) (core-i 0))))
+               '()))))
+      (define rw (rewrite-instr instr colors types spilled spill-slot remat n
+                                (vector-ref before-v pos)
+                                (vector-ref after-v pos)
+                                cache))
+      ;; deactivate segments ending here, emitting stores (before terminator
+      ;; because a terminator leaves the block immediately)
+      (define store-insns
+        (append*
+         (for/list ([entry (in-list ends-here)])
+           (match-define (list v _first _last preg _load? store?) entry)
+           (vector-set! cache v #f)
+           (if store?
+               (let* ([ty (type-of! types v)]
+                      [sl (slot-of! spill-slot v)])
+                 (list (core-instr 'store src ty (core-s sl) (core-i 0)
+                                   (core-p preg))))
+               '()))))
+      (define chunk
+        (if term?
+            (append load-insns (drop-right rw 1) store-insns (list (last rw)))
+            (append load-insns rw store-insns)))
+      (cons chunk chunks)))
+  (define all (append* (reverse chunks-rev)))
   (unless (pair? all)
     (raise-arguments-error 'materialize "empty block" "block" b))
   (define term (last all))
