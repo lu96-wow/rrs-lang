@@ -432,7 +432,9 @@ compiler-rebuild/lang/rt/
   optimize.rkt      typed -> typed（纯常量折叠与不可变 let 常量传播）
   storage.rkt       typed -> storage-plan-module
   lower.rkt         typed + plan -> core IR（含 char/string/bytes 投影）
-  frontend.rkt      analyze-rt-module / compile-rt-module（单模块）
+  imports.rkt       value/type require 投影 -> rt-imports
+  program.rkt       多模块 runtime 顺序、逐模块分析、core-module 合并
+  frontend.rkt      analyze-rt-module / compile-rt-module（单模块门面）
   api.rkt           门面
 ```
 
@@ -446,9 +448,11 @@ compiler-rebuild/tests/rt/frontend-test.rkt
 
 ## 7. 待接入/后续
 
-1. **多模块 value/type import/export**：当前 `declare-rt-module` 接受显式
-   `#:imports` 但还没有从 `module-graph` 自动投影 provider 的 value/type 接口；
-   `require` / `provide` 单模块内已能解析 `provide`，跨模块导入待补。
+1. **多模块 value/type import/export**：已接入 `lang/rt/imports.rkt` +
+   `lang/rt/program.rkt`：从共享 module-graph 按 runtime 依赖拓扑排序，
+   `require` spec 投影为 `rt-imports`（value/type，含 rename/prefix/only/
+   except/all-from-out 与 re-export），逐模块 declare/parse/check/storage/lower，
+   最后合并 core-module。剩余：label space 投影与完整 runtime graph。
 2. **后端接入**：
    - `char`/`string`/`bytes` 的 core 类型投影目前是临时方案；
    - string/bytes 常量 global 的 `(bytes ...)` init 已由 `emit-module-data` 发射；

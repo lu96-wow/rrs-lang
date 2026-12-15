@@ -14,7 +14,7 @@
 |---|---|---|
 | `rt-syntax.md` | v1 已实现 | **rt 表面语法唯一真源**：reader/literal、类型、模块协议、声明、表达式、place、顺序 `let`、asm、`cond`、类型检查/语义摘要 |
 | `rt-reader.md` | 已实现 | **rt reader 设计整理稿**：分层与边界、词法/datum 规范化、syntax/srcloc、模块路径、默认语法模块注入、依赖加载、评估与改进点 |
-| `rt-frontend.md` | v1 已实现 | rt 前端每步数据契约与算法：`declare` / `parse` / `check` / `storage` / `lower`；当前只做单模块并停在 core IR |
+| `rt-frontend.md` | v1 已实现 | rt 前端每步数据契约与算法：`declare` / `parse` / `check` / `storage` / `lower` + 多模块 value/type 投影与 core 合并 |
 | `rt-lower.md` | v1 已实现（聚合待补） | typed AST + storage-plan → core IR 的边界、状态、控制流、place、call、asm 与当前切面 |
 | `rt-overall.md` | 总入口（与实现同步） | 宏前端 → rt 前端 → core IR → 后端的总流水线、数据契约和设计原则 |
 | `rt-liveness-regalloc.md` | 已实现 | 后端细化：dense id + bitset、块级 liveness、`ra-problem`/`allocation`/`spill-map`、materialize、frame/emit |
@@ -50,7 +50,8 @@
 - rt 前端：`declare` / `parse` / `check` / `optimize` / `storage` / `lower` 纯 s-exp pass；
   `optimize` 折叠纯常量原语并传播不可变 let 常量，lower 将常量 `if` 变成 jump 并裁剪死块；
   `char` / `string` / `bytes`、顺序 `let`、block `define-var`、place、inline asm、
-  tailcall lowering、单模块到 core IR。
+  tailcall lowering、单模块到 core IR；多模块 value/type require 投影、
+  模块拓扑顺序与 core module 合并已接入 driver。
 - rt 后端：`verify` → dead-pure DCE → cfg → liveness（bitset、barrier sites、
   call-live、dead-pure）→ weights → interference → allocate（call-live forced
   spill、加权 move hint）→ spill-slots（槽复用/parameter home/remat）→
@@ -63,9 +64,9 @@
 
 尚未接入/未实现：
 
-- 顶层 driver 已接入单模块（`compiler/driver.rkt` / `compiler/main.rkt`），
-  多模块 value/type `require` 自动投影、runtime graph、`layout-bind` /
-  `bind-rt-entry` 的 driver/link 消费；
+- `layout-bind` / `bind-rt-entry` 的 driver/link 消费；
+- label space 的 module-graph 投影与完整 runtime graph 接入（当前 value/type
+  require 投影、拓扑排序与合并 core module 已接入）；
 - 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
 - hole/bss 正式段、code-map、正式 boot；
 - scheme consumer（可选 boundary adapter/root table）、asm module。

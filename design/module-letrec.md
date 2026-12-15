@@ -154,8 +154,8 @@ begin-for-syntax
 3. 在解析 RHS/body 前安装 binding；
 4. 再进入自己的 parse/check/storage/lower。
 
-这正是 rt `declare` 当前对单模块所做的实现；多模块 value/type 自动投影与
-runtime graph 尚未接入（见 `rt-frontend.md §7`）。
+这正是 rt `declare` 所做的实现；多模块 value/type 自动投影与 runtime 拓扑
+顺序已由 `lang/rt/imports.rkt` + `lang/rt/program.rkt` 接入（见 `rt-frontend.md §7`）。
 
 ## 6. 测试
 

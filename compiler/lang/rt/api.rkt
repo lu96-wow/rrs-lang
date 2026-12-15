@@ -18,6 +18,8 @@
          (all-from-out "lower.rkt")
          (all-from-out "frontend.rkt")
          (all-from-out "frontend-flow.rkt")
+         (all-from-out "imports.rkt")
+         (all-from-out "program.rkt")
          (all-from-out "reader.rkt")
          (all-from-out "syntax.rkt"))
 
@@ -33,5 +35,7 @@
          "lower.rkt"
          "frontend.rkt"
          "frontend-flow.rkt"
+         "imports.rkt"
+         "program.rkt"
          "reader.rkt"
          "syntax.rkt")

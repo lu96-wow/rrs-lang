@@ -720,7 +720,7 @@ object-as-layout layout-as-object
 
 尚未完成/待接入：
 
-1. 多模块 value/type `require` 导入投影与 runtime graph；
+1. label space 的 module-graph 投影与完整 runtime graph（value/type require 投影已接入）；
 2. string/bytes 常量 global 的 data/rodata 发射与后端接入；
 3. vector / 聚合构造/赋值/read/参数/返回/sret 的 lower；
 4. `(replace ...)` 对 value/type/label 的完整覆盖语义（宏投影已实现）；

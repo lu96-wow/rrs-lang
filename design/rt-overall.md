@@ -84,16 +84,18 @@ QEMU / 硬件
 
 - 每个 pass 都是 `input -> (values output diagnostics)`；跨阶段数据全部是
   s-exp；算法内部状态另放 accumulator，不进入契约。
-- 顶层 driver 已实现单模块入口：`compiler/driver.rkt` 组合
-  reader -> expand -> `analyze-rt-module` -> `run-backend-module-flow` ->
+- 顶层 driver 入口：`compiler/driver.rkt` 组合
+  reader -> expand -> `analyze-rt-program`（多模块排序、value/type import
+  投影、逐模块 analyze 并合并 core module）-> `run-backend-module-flow` ->
   `boot/emit-module-data` -> `make-image`；CLI 入口是
-  `compiler/main.rkt`（`racket compiler/main.rkt FILE.rt -o OUT.bin`）。
+  `compiler/main.rkt`（`racket compiler/main.rkt FILE.rt -o OUT.bin`，依赖文件由
+  require 自动加载）。
 - `racket compiler FILE.rt` 不能直接运行目录；必须显式指向 `main.rkt`（或包一层
   shell 脚本）。顶层 driver 目前仍按函数顺序组合，没有把 reader/macro 阶段并入
   同一个 `flow` 对象。
-- 多模块 value/type import 投影、`layout-bind`/`bind-rt-entry` 消费、正式
-  code-map、hole/bss 段仍未接入；见 §11/§12。
-- 当前单模块切片已覆盖 lower -> core IR -> image -> QEMU；长跳转/分支松弛
+- `layout-bind`/`bind-rt-entry` 消费、label space 投影、正式 code-map、
+  hole/bss 段仍未接入；value/type import 投影与多模块 core 合并已接入。
+- 当前切片已覆盖 lower -> core IR -> image -> QEMU；长跳转/分支松弛
   位于 backend emit 之后、upstream layout 之前，保持 image 前的 asm 数据可打印。
 
 ### 0.3 宏前端只做宏
@@ -605,13 +607,13 @@ compiler-rebuild/core/
 | 阶段 | 状态 |
 |---|---|
 | 宏前端（M1–M6） | 已完成：`macro-program`、`module-graph`、宏投影、命名 phase、宿主模块 |
-| 顶层 driver（单模块） | 已完成：`compiler/driver.rkt` + `compiler/main.rkt`；多模块投影未接入 |
+| 顶层 driver（多模块 value/type） | 已完成：`compiler/driver.rkt` + `compiler/main.rkt`；多模块 import 投影、拓扑顺序与 core 合并已接入 |
 | rt 前端 `declare/parse/check/storage/lower` | 已完成单模块 v1；未接入项见 §11 |
 | 后端 B1–B9 | 已完成：core IR/verify/cfg/liveness/interference/allocate/spill/materialize/frame/emit/image/boot |
 | 表达式级 asm A1–A6 | 已完成并接入前端 lower |
 | spill-plan / 权重 / DCE / tailcall / 栈 overflow-underflow | 已完成 |
 | R7 聚合数据切面（lower/sret/init） | 已实现：聚合构造/read/赋值/if/let、按值参数复制、hidden sret 返回、聚合 global init 经 `#%image-init`；聚合 tailcall 转发 sret（保守 fallback） |
-| 多模块 value/type 投影、runtime graph、layout-bind/bind-rt-entry | 未完成 |
+| layout-bind/bind-rt-entry、label space 投影、完整 runtime graph | 未完成（value/type import 投影已接入） |
 | 长跳转/分支松弛（`relax.rkt`） | 已实现：`j` -> `jump-auipc-jalr`，b-type -> `branch-jal` -> `branch-auipc-jalr` |
 | code-map、hole/bss 正式段 | 未完成 |
 | 可选 scheme boundary adapter / root table | 未完成（不属于 rt trunk） |

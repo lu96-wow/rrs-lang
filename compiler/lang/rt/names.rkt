@@ -148,36 +148,48 @@
 
 (define (resolve-field-key struct-decl field-id-or-key)
   ;; struct-decl: (struct-decl key size align fields)
-  (define fields (and struct-decl (list-ref struct-decl 4)))
+  (define fields (or (and struct-decl (list-ref struct-decl 4)) '()))
   (define name (if (identifier? field-id-or-key)
                    (stx-e field-id-or-key)
                    (field-key-name field-id-or-key)))
   (define ids (if (identifier? field-id-or-key)
                   (scope-set-ids (stx-scopes field-id-or-key))
                   (field-key-ids field-id-or-key)))
-  (define candidates
+  (define (pick-maximal candidates)
+    (filter (lambda (f)
+              (define kf (field-key-ids (car f)))
+              (not (ormap (lambda (g)
+                            (define kg (field-key-ids (car g)))
+                            (and (not (equal? kf kg))
+                                 (ids-subset? kf kg)))
+                          candidates)))
+            candidates))
+  (define scoped
     (filter (lambda (f)
               (define fk (car f))
               (and (field-key-name fk)
                    (eq? (field-key-name fk) name)
                    (ids-subset? (field-key-ids fk) ids)))
-            (or fields '())))
+            fields))
   (cond
-    [(null? candidates) #f]
-    [else
+    [(pair? scoped)
      ;; Choose maximal scope id list, like scope resolution.
-     (define maximal
+     (define maximal (pick-maximal scoped))
+     (and (pair? maximal) (caar maximal))]
+    [else
+     ;; Cross-module field access: a provider struct's field key carries the
+     ;; provider module's scopes, which are not a subset of the importer's
+     ;; identifier scopes.  Field names are unique within a struct, so an
+     ;; unambiguous name match is the imported struct's field.
+     (define by-name
        (filter (lambda (f)
-                 (define kf (field-key-ids (car f)))
-                 (not (ormap (lambda (g)
-                               (define kg (field-key-ids (car g)))
-                               (and (not (equal? kf kg))
-                                    (ids-subset? kf kg)))
-                             candidates)))
-               candidates))
-     (if (pair? maximal)
-         (caar maximal)
-         #f)]))
+                 (define fk (car f))
+                 (and (field-key-name fk)
+                      (eq? (field-key-name fk) name)))
+               fields))
+     (cond
+       [(= 1 (length by-name)) (caar by-name)]
+       [else #f])]))
 
 (define (strip-replace form)
   (if (syntax-is? form 'replace)

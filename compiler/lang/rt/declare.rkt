@@ -206,6 +206,15 @@
 ;; ---------------------------------------------------------------------------
 ;; declaration entry
 
+(define (key-datum->hname space key spelling)
+  (cond
+    [(hname? key) key]
+    [(and (pair? key) (eq? (car key) 'module-ref) (= 4 (length key)))
+     (hname space
+            (make-module-id (cadr key) (caddr key) (cadddr key))
+            spelling)]
+    [else (hname space key spelling)]))
+
 (define (declare-rt-module macro-module #:imports [imports '()])
   (with-rt-diagnostics
    (lambda ()
@@ -215,15 +224,23 @@
      (define forms (normalize-rt-module-forms raw-forms))
      (define src-of (lambda (f) (syntax-src f)))
 
-     ;; 0) install imported bindings (name space payload decls are supplied by
-     ;; the caller; the current implementation is used by declare-program or
-     ;; single-module tests).
-     (for ([imp (in-list imports)])
+     (define bundle? (rt-imports? imports))
+     (define import-bindings
+       (if bundle? (rt-imports-bindings imports) imports))
+     (define import-funs (if bundle? (rt-imports-funs imports) '()))
+     (define import-globals (if bundle? (rt-imports-globals imports) '()))
+     (define import-types (if bundle? (rt-imports-types imports) '()))
+     (define import-structs (if bundle? (rt-imports-structs imports) '()))
+
+     ;; 0) install imported bindings: each entry is
+     ;; (local-name space key payload), or a legacy (name space hname payload).
+     (for ([imp (in-list import-bindings)])
        (define name (car imp))
        (define space (cadr imp))
-       (define hname (caddr imp))
+       (define key-or-hname (caddr imp))
        (define payload (cadddr imp))
-       (install-binding! module-scope space name payload hname #f #f 'import))
+       (define hn (key-datum->hname space key-or-hname name))
+       (install-binding! module-scope space name payload hn #f #f 'import))
 
      ;; 1) collect headers in source order
      (define fun-headers '())
@@ -247,6 +264,11 @@
      ;; 2) assign function identities/labels and install value bindings
      (define value-defined-table (make-hash))
      (define fun-by-key (make-hash))
+     ;; Imported functions only need (key label) while parsing local type forms
+     ;; and lambda-ptr targets; resolve-provides filters records by length.
+     (for ([fd (in-list import-funs)])
+       (hash-set! fun-by-key (fun-decl-key fd)
+                  (list (fun-decl-key fd) (fun-decl-label fd))))
      (define fun-headers*
        (for/list ([pair (in-list fun-headers)])
          (define h (car pair))
@@ -267,7 +289,10 @@
      ;; 3) assign type names and install type placeholders
      (define type-defined-table (make-hash))
      (define type-env (make-hash))       ; key -> type
-     (define structs '())
+     (for ([td (in-list import-types)])
+       (when (type-decl? td)
+         (hash-set! type-env (type-decl-key td) (type-decl-type td))))
+     (define structs (append import-structs '()))
      (define type-entries
        (for/list ([f (in-list type-forms)])
          (define name-id (cadr (els f)))
@@ -371,12 +396,25 @@
                            hn #f (src-of form) form)
          (make-global-decl key (fun-label path name) t)))
 
-     ;; 7) provide projection
+     ;; 7) provide projection (local definitions + imported re-exports)
      (define exports
-       (resolve-provides provide-forms fun-by-key global-decls type-entries))
+       (resolve-provides provide-forms fun-by-key global-decls type-entries
+                         import-bindings))
+
+     ;; 8) assemble declarations: local definitions first, then imported
+     ;; declarations needed by parse/check/lower.  Exports remain local.
+     (define import-decls
+       (for/list ([imp (in-list import-bindings)])
+         (define key (caddr imp))
+         (make-import-decl (car imp) (cadr imp)
+                           (if (hname? key) (hname->datum key) key))))
+     (define all-funs (append fun-decls import-funs))
+     (define all-globals (append global-decls import-globals))
+     (define all-types (append types import-types))
 
      (values
-      (make-rt-declarations path fun-decls global-decls structs types exports '())
+      (make-rt-declarations path all-funs all-globals
+                            structs all-types exports import-decls)
       '()))))
 
 ;; ---------------------------------------------------------------------------
@@ -548,10 +586,10 @@
 ;; ---------------------------------------------------------------------------
 ;; provide resolution
 
-(define (resolve-provides provide-forms fun-by-key global-decls type-entries)
-  ;; Deterministic declaration list: functions in source order, then globals,
-  ;; then types.  (fun-by-key records are in source order as a hash; keep a
-  ;; sorted list by label for stable all-defined-out.)
+(define (resolve-provides provide-forms fun-by-key global-decls type-entries
+                          import-bindings)
+  ;; Deterministic local declaration list for all-defined-out: functions sorted
+  ;; by label, then globals, then types.
   (define fun-defs
     (for/list ([rec (in-list (sort (hash-values fun-by-key)
                                    string<?
@@ -566,30 +604,63 @@
     (for/list ([e (in-list type-entries)])
       (list (cadr e) 'type (caddr e))))
   (define defs (append fun-defs global-defs type-defs))
-  (define by-name (make-hash))
+
+  ;; Imported bindings may be re-exported by name or all-from-out.
+  ;; entry shape: (local-name space key payload [source-path export-name]).
+  (define import-origin
+    (for/list ([imp (in-list import-bindings)])
+      (list (car imp) (cadr imp) (caddr imp)
+            (and (>= (length imp) 5) (list-ref imp 4))
+            (and (>= (length imp) 6) (list-ref imp 5)))))
+  (define import-defs
+    (for/list ([imp (in-list import-origin)])
+      (list (car imp) (cadr imp) (caddr imp))))
+
+  (define local-by-name (make-hash))
   (for ([d (in-list defs)])
-    (hash-set! by-name (cons (cadr d) (car d)) d))
-  (define (lookup space name)
-    (hash-ref by-name (cons space name) #f))
-  (define (lookup-bare name)
+    (hash-set! local-by-name (cons (cadr d) (car d)) d))
+  (define import-by-name (make-hash))
+  (for ([d (in-list import-defs)])
+    (hash-set! import-by-name (cons (cadr d) (car d)) d))
+
+  (define (lookup-local space name)
+    (hash-ref local-by-name (cons space name) #f))
+  (define (lookup-local-bare name)
     (filter (lambda (d) (eq? (car d) name)) defs))
+  (define (lookup-imported space name)
+    (if space
+        (hash-ref import-by-name (cons space name) #f)
+        #f))
+  (define (lookup-imported-bare name)
+    (filter (lambda (d) (and (eq? (car d) name)
+                             (memq (cadr d) '(value type label))))
+            import-defs))
+
+  (define (export-for-def export-name space key)
+    (make-export-decl export-name space key))
+
   (define (expand-provide-name name space)
     (cond
       [(eq? space 'value)
-       (define d (lookup 'value name))
+       (define d (or (lookup-local 'value name)
+                     (lookup-imported 'value name)))
        (if d
-           (list (make-export-decl name 'value (caddr d)))
+           (list (export-for-def name 'value (caddr d)))
            (rt-fail 'rt-declare (format "undefined value export: ~a" name) name))]
       [(eq? space 'type)
-       (define d (lookup 'type name))
+       (define d (or (lookup-local 'type name)
+                     (lookup-imported 'type name)))
        (if d
-           (list (make-export-decl name 'type (caddr d)))
+           (list (export-for-def name 'type (caddr d)))
            (rt-fail 'rt-declare (format "undefined type export: ~a" name) name))]
       [else
-       (define ds (lookup-bare name))
+       (define ds (append (lookup-local-bare name)
+                          (filter (lambda (d)
+                                    (memq (cadr d) '(value type label)))
+                                  (lookup-imported-bare name))))
        (if (pair? ds)
            (for/list ([d (in-list ds)])
-             (make-export-decl name (cadr d) (caddr d)))
+             (export-for-def name (cadr d) (caddr d)))
            (rt-fail 'rt-declare (format "undefined export: ~a" name) name))]))
   (define (resolve-spec spec)
     (cond
@@ -600,7 +671,15 @@
       [(provide-all-defined? spec)
        (for/list ([d (in-list defs)])
          (make-export-decl (car d) (cadr d) (caddr d)))]
-      [(provide-all-from? spec) '()]
+      [(provide-all-from? spec)
+       (define wanted (provide-all-from-paths spec))
+       (define (wanted-source? p)
+         (or (null? wanted)
+             (ormap (lambda (x) (equal? x p)) wanted)))
+       (for/list ([imp (in-list import-origin)]
+                  #:when (and (wanted-source? (list-ref imp 3))
+                              (memq (cadr imp) '(value type label))))
+         (make-export-decl (car imp) (cadr imp) (caddr imp)))]
       [(provide-rename? spec)
        (append*
         (for/list ([pr (in-list (provide-rename-pairs spec))])
@@ -657,8 +736,14 @@
   (and entry-module
        (entry-module? entry-module)
        (equal? (entry-module-path entry-module) (rt-declarations-path decls))
-       (let ([funs (rt-declarations-funs decls)])
-         (and (pair? funs)
-              (let ([fd (car funs)])
+       (let* ([imported-keys
+               (for/list ([im (in-list (rt-declarations-imports decls))])
+                 (import-decl-key im))]
+              [local-funs
+               (filter (lambda (fd)
+                         (not (member (fun-decl-key fd) imported-keys)))
+                       (rt-declarations-funs decls))])
+         (and (pair? local-funs)
+              (let ([fd (car local-funs)])
                 (make-entry-function (fun-decl-key fd)
                                      (fun-decl-label fd)))))))

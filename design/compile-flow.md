@@ -101,9 +101,9 @@ core-fun
 
 ## 5. 顶层结合与后续接入
 
-- 当前单模块顶层 driver 在 `compiler/driver.rkt`（CLI: `compiler/main.rkt`），
-  按函数顺序组合 reader / expand / rt-frontend / backend-module / image；
-  诊断只在 driver 边界转异常。
+- 顶层 driver 在 `compiler/driver.rkt`（CLI: `compiler/main.rkt`），按函数顺序
+  组合 reader / expand / `analyze-rt-program`（多模块 value/type import 投影、
+  拓扑顺序与 core 合并）/ backend-module / image；诊断只在 driver 边界转异常。
 - 后续可以把 reader / macro-expand 也声明为同一个 flow 的 stage，由 flow 统一管理
   依赖文件、入口模块、入口函数、模块表和后端产物；多模块可用模块集合 key 或
   map-stage 组织，pass 仍然只拿自己需要的切片。

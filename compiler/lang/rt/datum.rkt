@@ -52,6 +52,9 @@
  type-decl? make-type-decl type-decl-key type-decl-name type-decl-type
  export-decl? make-export-decl export-decl-name export-decl-space export-decl-key
  import-decl? make-import-decl import-decl-name import-decl-space import-decl-key
+ rt-imports? make-rt-imports
+ rt-imports-bindings rt-imports-funs rt-imports-globals
+ rt-imports-types rt-imports-structs
  fun-decl? make-fun-decl
  fun-decl-key fun-decl-label fun-decl-ret fun-decl-param-types
  entry-function? make-entry-function
@@ -269,6 +272,24 @@
 (define (import-decl-name i) (list-ref i 1))
 (define (import-decl-space i) (list-ref i 2))
 (define (import-decl-key i) (list-ref i 3))
+
+;; Resolved value/type imports passed from the module-program projection into
+;; declare.  Each binding is `(local-name space key payload source-path
+;; export-name)`; the declaration lists are the provider declarations needed by
+;; parse/check/lower (and re-export).
+(define (rt-imports? x) (tagged? x 'rt-imports))
+(define (make-rt-imports bindings funs globals types structs)
+  (list 'rt-imports
+        (list 'bindings bindings)
+        (list 'funs funs)
+        (list 'globals globals)
+        (list 'types types)
+        (list 'structs structs)))
+(define (rt-imports-bindings i) (field i 'bindings))
+(define (rt-imports-funs i) (field i 'funs))
+(define (rt-imports-globals i) (field i 'globals))
+(define (rt-imports-types i) (field i 'types))
+(define (rt-imports-structs i) (field i 'structs))
 
 (define (fun-decl? x) (tagged? x 'fun-decl))
 (define (make-fun-decl key label ret param-types)

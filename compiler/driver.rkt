@@ -91,62 +91,17 @@
   (when (pair? diags)
     (raise-diagnostics! diags)))
 
-(define runtime-form-heads
-  '(define-var define-fun define struct layout-struct))
-
-(define (runtime-module? mm)
-  (ormap (lambda (f)
-           (and (pair? f) (memq (car f) runtime-form-heads) #t))
-         (map stx->datum (module-syntax mm))))
-
 (define (compile-expanded-program program entry-mod-info source
                                  #:base [base default-image-base]
                                  #:image-init? [image-init? #t])
-  (define order (macro-program-source-order program))
-  ;; Default syntax modules (and other macro-only modules) live in the macro
-  ;; graph but are not runtime modules.  The current rt runtime slice still
-  ;; accepts exactly one runtime module.
-  (define runtime-paths
-    (for/list ([p (in-list order)]
-               #:when (let ([mm (program-module program p)])
-                        (and mm (runtime-module? mm))))
-      p))
-  (define entry-path
-    (cond
-      [(entry-module? entry-mod-info) (entry-module-path entry-mod-info)]
-      [(pair? runtime-paths) (car runtime-paths)]
-      [(pair? order) (car order)]
-      [else #f]))
-  (unless (and entry-path (member entry-path order))
-    (raise-diagnostics!
-     (list (make-diagnostic 'driver
-                            "no entry module found in program"
-                            (list 'entry-module entry-mod-info
-                                  'modules order)))))
-  (unless (= 1 (length runtime-paths))
-    (raise-diagnostics!
-     (list (make-diagnostic
-            'driver
-            "multi-module value/type import projection is not wired yet"
-            (list 'modules order 'runtime-modules runtime-paths)))))
-  (define mm (program-module program entry-path))
-  (unless mm
-    (raise-diagnostics!
-     (list (make-diagnostic 'driver
-                            "entry module is missing from expanded program"
-                            entry-path))))
-  (define-values (analysis diags)
-    (analyze-rt-module mm
-                       #:entry-module (or entry-mod-info (entry-module entry-path))
-                       #:image-init? image-init?))
+  (define-values (program-analysis diags)
+    (analyze-rt-program program entry-mod-info #:image-init? image-init?))
   (raise-if-diags! diags)
-  (define core-module (field analysis 'core-module))
-  (define entry-function (field analysis 'entry-function))
-  (unless entry-function
-    (raise-diagnostics!
-     (list (make-diagnostic 'driver
-                            "entry module has no entry function"
-                            entry-path))))
+  (define core-module (rt-program-analysis-core-module program-analysis))
+  (define entry-function
+    (rt-program-analysis-entry-function program-analysis))
+  (define entry-path
+    (rt-program-analysis-entry-path program-analysis))
 
   (define-values (backend-result backend-diags)
     (run-backend-module-flow core-module))
@@ -167,12 +122,20 @@
   (make-compilation source entry-path entry-function core-module
                     final-module module-asm image))
 
+;; Dependencies introduced by macro expansion are loaded through the same
+;; reader/loader path as source-level require forms.  The shared module-graph
+;; path is already a canonical absolute s-exp module path at this boundary.
+(define (load-module-form dep)
+  (define-values (module-stx _deps _entry-module)
+    (read-module-file (module-path->file-path dep)))
+  module-stx)
+
 (define (compile-rt-file path
                          #:base [base default-image-base]
                          #:image-init? [image-init? #t])
   (define-values (modules entry-module)
     (read-program-file path))
-  (define program (expand-program modules))
+  (define program (expand-program modules #:load-module load-module-form))
   (compile-expanded-program program entry-module path
                             #:base base
                             #:image-init? image-init?))
@@ -183,7 +146,7 @@
                            #:image-init? [image-init? #t])
   (define modules
     (read-program-string source name #:module-path module-path))
-  (define program (expand-program modules))
+  (define program (expand-program modules #:load-module load-module-form))
   (compile-expanded-program program #f name
                             #:base base
                             #:image-init? image-init?))

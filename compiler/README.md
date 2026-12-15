@@ -9,9 +9,10 @@ data between stages.
 当前工作范围是**宏前端 + rt 后端垂直片 + rt 前端 v1**。
 rt 前端 `declare / parse / check / storage / lower` 已实现为纯 s-exp pass
 （`lang/rt/frontend.rkt`），支持 `char/string/bytes` literal、顺序 `let`、
-block `define-var`、struct/place、asm；单模块竖切片已由顶层 driver 接入到
-flat image：`compiler/driver.rkt` / `compiler/main.rkt`。多模块 value/type
-import 投影仍未接入。
+block `define-var`、struct/place、asm；多模块 value/type require 投影与
+模块顺序已接入（`lang/rt/imports.rkt` + `lang/rt/program.rkt`），顶层 driver
+把各模块 core IR 合并后接入 flat image：`compiler/driver.rkt` /
+`compiler/main.rkt`。
 
 ## Current slice
 
@@ -160,6 +161,8 @@ compiler-rebuild/
     api.rkt               rt 前端门面
     reader.rkt            rt 独立 reader；surface -> core s-exp、首词 rt/module 形式、默认语法模块、相对 require 解析、依赖文件加载、入口模块标识
     frontend-flow.rkt     rt 前端 flow：declare/parse/check/optimize/storage/lower 的数据依赖编排；declare 产出 entry-function
+    imports.rkt           value/type require 投影（require spec -> rt-imports）
+    program.rkt           多模块 runtime 顺序 + 逐模块分析 + core-module 合并
     optimize.rkt          纯常量原语折叠与不可变 let 常量传播
     syntax.rkt            legacy rt-syntax host module（兼容测试）
     datum.rkt             typed AST / storage-plan / declarations s-exp
@@ -305,10 +308,9 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 
 ## 尚未实现
 
-- 多模块 value/type import 投影、顶层 driver 的多模块编排
 - lower 的聚合构造/赋值/返回、sret、vector literal、多模块路径
 - string/bytes 常量 global 的 data/rodata 发射
 - hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
-- value/type/label 的 module-graph 投影与运行时顺序
+- label 的 module-graph 投影
 - scheme consumer（可选 boundary adapter/root table）、asm module
