@@ -216,6 +216,11 @@
     [else (datum->syntax defctx (stx-e tmpl))]))
 
 ;; Full-pattern matching (keyword included), used by syntax-case later.
+(define (current-identifier-comparator ctx)
+  (lambda (a b)
+    (free-identifier=? a b (ectx-phase ctx) 'all
+                       (initial-lookup (ectx-env ctx)))))
+
 (define (match-syntax pattern form lits)
   (define ctx (or (current-expansion-context)
                   (error 'syntax-case-match "no active expansion context")))
@@ -223,11 +228,7 @@
   (unless lit-list
     (raise-syntax-error 'syntax-case-match "literal list must be proper" lits))
   (define lit-syms (map stx-e lit-list))
-  (define cmp
-    (lambda (a b)
-      (free-identifier=? a b (ectx-phase ctx) 'all
-                         (initial-lookup (ectx-env ctx)))))
-  (match-list pattern form lits lit-syms cmp))
+  (match-list pattern form lits lit-syms (current-identifier-comparator ctx)))
 
 ;; ---------------------------------------------------------------------------
 ;; rule compilation
@@ -242,9 +243,8 @@
   (define ellipsis-sym (if custom-ellipsis? (stx-e (cadr els)) '...))
   (define lits-stx (if custom-ellipsis? (caddr els) (cadr els)))
   (define rule-forms (if custom-ellipsis? (cdddr els) (cddr els)))
-  (unless (and custom-ellipsis? (pair? rule-forms))
-    (when custom-ellipsis?
-      (raise-syntax-error 'syntax-rules "missing syntax-rules clause" rules-stx)))
+  (when (and custom-ellipsis? (null? rule-forms))
+    (raise-syntax-error 'syntax-rules "missing syntax-rules clause" rules-stx))
   (define lits (stx->list lits-stx))
   (unless lits
     (raise-syntax-error 'syntax-rules "expected a proper literal list" lits-stx))
@@ -271,10 +271,7 @@
     (parameterize ([current-ellipsis ellipsis-sym])
       (define ctx (or (current-expansion-context)
                       (error 'syntax-rules "no active expansion context")))
-      (define cmp
-        (lambda (a b)
-          (free-identifier=? a b (ectx-phase ctx) 'all
-                             (initial-lookup (ectx-env ctx)))))
+      (define cmp (current-identifier-comparator ctx))
       (let loop ([rs rules])
         (cond
           [(null? rs)

@@ -102,6 +102,13 @@
                   (macro-binding-phase b)
                   (if (eq? (macro-binding-origin b) 'imported) 'imported 'defined)))
 
+  (define (rename-export e new-name)
+    (macro-export new-name
+                  (macro-export-kind e)
+                  (macro-export-hname e)
+                  (macro-export-phase e)
+                  (macro-export-origin e)))
+
   (define (provide-id-name id)
     (if (stx? id) (stx-e id) id))
 
@@ -150,11 +157,7 @@
          (define new-name (provide-id-name (cadr pr)))
          (values (append exports
                          (for/list ([e (in-list es)])
-                           (macro-export new-name
-                                         (macro-export-kind e)
-                                         (macro-export-hname e)
-                                         (macro-export-phase e)
-                                         (macro-export-origin e))))
+                           (rename-export e new-name)))
                  (append diags ds)))]
 
       [(provide-prefix? spec)
@@ -163,15 +166,12 @@
          (define-values (es ds) (materialize sub phase*))
          (values (append exports
                          (for/list ([e (in-list es)])
-                           (macro-export
+                           (rename-export
+                            e
                             (string->symbol
                              (format "~a~a"
                                      (provide-prefix-prefix spec)
-                                     (macro-export-name e)))
-                            (macro-export-kind e)
-                            (macro-export-hname e)
-                            (macro-export-phase e)
-                            (macro-export-origin e))))
+                                     (macro-export-name e))))))
                  (append diags ds)))]
 
       [(provide-except? spec)

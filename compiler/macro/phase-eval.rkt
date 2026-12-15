@@ -18,6 +18,10 @@
 (define (eval-for-syntax stx ctx frame prims)
   (eval-expression stx ctx frame prims))
 
+(define (resolve-phase-binding id ctx)
+  (resolve id (ectx-phase ctx) 'value
+           (initial-lookup (ectx-env ctx))))
+
 (define (eval-expression s ctx frame prims)
   (define e (stx-e s))
   (cond
@@ -50,20 +54,18 @@
     [else (error 'phase "cannot evaluate datum at phase 1: ~a" (stx->datum s))]))
 
 (define (resolve-core-tag id ctx)
-  (define b (resolve id (ectx-phase ctx) 'value
-                     (initial-lookup (ectx-env ctx))))
+  (define b (resolve-phase-binding id ctx))
   (cond
     [(eq? b 'ambiguous) (error 'phase "ambiguous identifier: ~a" (stx->datum id))]
-    [(and (binding? b) (eq? (binding-kind b) 'core-form)) (binding-payload b)]
+    [(core-form-binding? b) (core-form-tag b)]
     [else #f]))
 
 (define (eval-identifier s ctx frame prims)
-  (define b (resolve s (ectx-phase ctx) 'value
-                     (initial-lookup (ectx-env ctx))))
+  (define b (resolve-phase-binding s ctx))
   (cond
     [(eq? b 'ambiguous) (error 'phase "ambiguous identifier: ~a" (stx->datum s))]
     [(not b) (error 'phase "unbound identifier: ~a" (stx->datum s))]
-    [(eq? (binding-kind b) 'variable)
+    [(variable-binding? b)
      (define key (binding-payload b))
      (define cell (eval-frame-lookup-box frame key))
      (unless cell
@@ -73,11 +75,11 @@
        (error 'phase "phase variable used before initialization: ~a"
               (stx->datum s)))
      v]
-    [(eq? (binding-kind b) 'primitive)
+    [(primitive-binding? b)
      (define id (binding-payload b))
      (or (hash-ref prims id #f)
          (error 'phase "primitive not available at phase 1: ~a" id))]
-    [(eq? (binding-kind b) 'transformer)
+    [(transformer-binding? b)
      (define payload (binding-payload b))
      (if (and (pair? payload) (procedure? (cdr payload)))
          (cdr payload)
@@ -106,10 +108,7 @@
 (define (eval-begin s ctx frame prims)
   (define els (stx->list s))
   (unless els (raise-syntax-error 'begin "malformed begin" s))
-  (define out (void))
-  (for ([e (in-list (cdr els))])
-    (set! out (eval-expression e ctx frame prims)))
-  out)
+  (eval-body (cdr els) frame ctx prims))
 
 (define (eval-lambda s ctx frame prims)
   (define els (stx->list s))
@@ -128,9 +127,8 @@
              (length names) (length args)))
     (define f (make-eval-frame frame))
     (for ([id (in-list formals)] [v (in-list args)])
-      (define b (resolve id (ectx-phase ctx) 'value
-                         (initial-lookup (ectx-env ctx))))
-      (unless (and (binding? b) (eq? (binding-kind b) 'variable))
+      (define b (resolve-phase-binding id ctx))
+      (unless (variable-binding? b)
         (error 'phase "lambda formal has no variable binding: ~a" (stx->datum id)))
       (eval-frame-define! f (binding-payload b) v))
     (eval-body body f ctx prims)))
@@ -146,12 +144,11 @@
   (unless (and els (= (length els) 3))
     (raise-syntax-error 'set! "expected (set! id rhs)" s))
   (define id (cadr els))
-  (define b (resolve id (ectx-phase ctx) 'value
-                     (initial-lookup (ectx-env ctx))))
+  (define b (resolve-phase-binding id ctx))
   (cond
     [(eq? b 'ambiguous) (error 'phase "ambiguous set! target: ~a" (stx->datum id))]
     [(not b) (error 'phase "set! target is unbound: ~a" (stx->datum id))]
-    [(not (eq? (binding-kind b) 'variable))
+    [(not (variable-binding? b))
      (error 'phase "set! target is not a variable: ~a" (stx->datum id))]
     [else
      (define v (eval-expression (caddr els) ctx frame prims))
@@ -181,9 +178,8 @@
   (define keys
     (for/list ([cl (in-list clauses)])
       (define id (car cl))
-      (define b (resolve id (ectx-phase ctx) 'value
-                         (initial-lookup (ectx-env ctx))))
-      (unless (and (binding? b) (eq? (binding-kind b) 'variable))
+      (define b (resolve-phase-binding id ctx))
+      (unless (variable-binding? b)
         (error 'phase "letrec identifier has no variable binding: ~a"
                (stx->datum id)))
       (define key (binding-payload b))
@@ -203,9 +199,8 @@
   (unless (and ids (= (length ids) 1) (identifier? (car ids)))
     (raise-syntax-error '#%define-values "only a single identifier is supported" s))
   (define id (car ids))
-  (define b (resolve id (ectx-phase ctx) 'value
-                     (initial-lookup (ectx-env ctx))))
-  (unless (and (binding? b) (eq? (binding-kind b) 'variable))
+  (define b (resolve-phase-binding id ctx))
+  (unless (variable-binding? b)
     (error 'phase "definition has no variable binding: ~a" (stx->datum id)))
   (define v (eval-expression (caddr els) ctx frame prims))
   (eval-frame-define! frame (binding-payload b) v)

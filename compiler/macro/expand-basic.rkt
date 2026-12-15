@@ -57,17 +57,15 @@
      s]
     [(pair? e)
      (define head (car e))
+     (define head-binding
+       (and (identifier? head) (resolve-head-binding head ctx)))
      (cond
-       [(and (identifier? head)
-             (transformer-binding? (resolve-head-binding head ctx)))
+       [(transformer-binding? head-binding)
         (expand-generic
-         (apply-transformer
-          (binding-payload (resolve-head-binding head ctx)) s ctx)
+         (apply-transformer (binding-payload head-binding) s ctx)
          ctx (sub1 fuel))]
-       [(and (identifier? head)
-             (core-form-binding? (resolve-head-binding head ctx)))
-        (expand-generic-core
-         (binding-payload (resolve-head-binding head ctx)) s ctx)]
+       [(core-form-binding? head-binding)
+        (expand-generic-core (binding-payload head-binding) s ctx)]
        [else (expand-generic-list s ctx)])]
     [(vector? e)
      (stx (for/vector ([x (in-vector e)]) (expand-generic x ctx))
@@ -82,19 +80,7 @@
      (cond
        [(pair? e)
         (stx (cons (expand-generic (car e) ctx)
-                   (expand-generic-tail (cdr e) ctx))
-             (stx-scopes s) (stx-srcloc s) (stx-props s))]
-       [else (expand-generic s ctx)])]))
-
-(define (expand-generic-tail s ctx)
-  (cond
-    [(syntax-end? s) s]
-    [else
-     (define e (stx-e s))
-     (cond
-       [(pair? e)
-        (stx (cons (expand-generic (car e) ctx)
-                   (expand-generic-tail (cdr e) ctx))
+                   (expand-generic-list (cdr e) ctx))
              (stx-scopes s) (stx-srcloc s) (stx-props s))]
        [else (expand-generic s ctx)])]))
 
