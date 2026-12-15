@@ -236,7 +236,7 @@ deref:
 - string / bytes：每个 literal 生成确定性 const global，init 记录
   `(bytes (b ...))`，代码里 `const dst (g label)`；
 - `layout-ref`：目前 lower 成 0 占位（可选 boundary metadata，不属于 rt trunk）；
-- 后端目前尚未把 bytes global init 发射到 data/rodata。
+- `emit-module-data` 将 `(bytes ...)` global init 发射为 data 字节序列。
 
 ### prim
 

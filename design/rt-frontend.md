@@ -449,8 +449,7 @@ compiler-rebuild/tests/rt/frontend-test.rkt
    `require` / `provide` 单模块内已能解析 `provide`，跨模块导入待补。
 2. **后端接入**：
    - `char`/`string`/`bytes` 的 core 类型投影目前是临时方案；
-   - string/bytes 常量 global 的 data/rodata 发射需要 core/backend 支持
-     `(bytes ...)` global init；
+   - string/bytes 常量 global 的 `(bytes ...)` init 已由 `emit-module-data` 发射；
    - vector/聚合 lower 尚未实现；
    - `layout-ref` 目前 lower 成 0 占位（可选 boundary metadata，不属于 rt trunk）；
    - 前端尚未接入 driver/link/镜像主流程。

@@ -35,38 +35,62 @@ syntax 来自宏前端，image 是后端产物；中途的分析数据（`cfg`�
 4. **确定性是正确性的一部分。** 遍历顺序、id 分配、spill 选择、寄存器候选、
    section 顺序都显式固定；不依赖 hash 迭代顺序。
 
-### 0.2 当前流水线（已落地部分）
+### 0.2 当前 rt 编译全流架构图（已落地部分）
 
 ```text
-text
-  └─ rt reader（独立 reader；#%... 规范化；拒绝 quote）
-       └─ macro frontend（宏展开；#%... opaque；注入 require rt-syntax）
-            └─ macro-program
-                 └─ rt declare         rt-declarations
-                      └─ rt parse      raw rt-module
-                           └─ rt check typed rt-module
-                                └─ rt storage storage-plan-module
-                                     └─ rt lower core IR
-                                          ├─ core verify
-                                          └─ backend
-                                               ├─ eliminate-dead-pure
-                                               ├─ cfg
-                                               ├─ liveness          live-info
-                                               ├─ weights           weights
-                                               ├─ interference      ra-problem
-                                               ├─ allocate          allocation
-                                               ├─ spill-slots       spill-map
-                                               ├─ build-spill-plan  spill-plan
-                                               ├─ materialize        final core IR
-                                               ├─ frame-module       frame-map
-                                               └─ emit-module        asm
-                                                    └─ image          flat image
+源文件 / 源字符串
+  │  reader/loader：rt 独立 reader（#%... 规范化；拒绝 quote）
+  │    shorthand `rt` 自动包 module；require 解析为绝对 s-exp path
+  │    产出：syntax 模块列表 + 依赖 + (entry-module <path>)
+  ▼
+syntax modules
+  │  macro frontend：expand-program
+  │    宏展开、宏 require/provide 投影、phase-store
+  │    产出：macro-program { syntax, module-graph, macro-graph, phase-store }
+  ▼
+macro-module
+  │  flow/flow.rkt + lang/rt/frontend-flow.rkt（按数据 key 编排）
+  │    declare   macro-module + imports + entry-module
+  │              -> rt-declarations + entry-function
+  │    parse     + declarations -> raw rt-module      （键已解析；类型 #f）
+  │    check     -> typed rt-module                    （类型收口；literal/place）
+  │    storage   -> storage-plan-module                （vreg/slot/param/sret）
+  │    lower     -> core-module                        （标量/控制/调用/聚合/asm）
+  │                 + #%image-init（有入口模块且 image-init?）
+  ▼
+core-module（globals + funs；全部可打印 s-exp）
+  │  core/verify.rkt：verify-core
+  │  flow/flow.rkt + core/backend-flow.rkt
+  │    backend-fun-flow（每函数）：
+  │      verify -> dce -> cfg -> liveness -> weights -> interference
+  │        -> allocate -> spill-slots -> build-spill-plan
+  │        -> materialize  = final core fun（无 vreg）
+  │    backend-module-flow：
+  │      final-module -> frame-module -> frame-map -> emit-module
+  ▼
+asm（label/insn/raw；短 j/b、li、la；inline asm raw）
+  │  image.rkt：make-image
+  │    relax-code      : 显式 site/form 状态，j/b 单调升级为长跳转
+  │    asm-upstream    : asm s-exp -> upstream item + 尺寸
+  │    blockify -> validate -> layout -> check -> bind-labels -> encode -> build
+  ▼
+flat image（segments/symbols/bytes；boot 入口 -> #%image-init/main）
+  ▼
+QEMU / 硬件
 ```
 
-当前 rt 前端只在单模块内跑到 core IR，**尚未接入顶层 driver/镜像主流程**；
-rt 前端与 core 后端阶段已经由编译流管理层（`flow/flow.rkt`）按数据 key 组织。
-后端测试既消费手写 core IR，也有 lower → core IR → image → QEMU 的端到端用例。
-跨模块 value/type 导入、聚合 lower/sret、string/bytes 常量发射等见 §11。
+边界与当前缺口：
+
+- 每个 pass 都是 `input -> (values output diagnostics)`；跨阶段数据全部是
+  s-exp；算法内部状态另放 accumulator，不进入契约。
+- `rt-frontend-flow` 与 `backend-module-flow` 已经分别由 flow 引擎编排，
+  但**顶层 driver 尚未实现**：目前由测试手工组合
+  reader/expand -> `analyze-rt-module` -> `run-module-backend` ->
+  `boot/emit-module-data` -> `make-image`。
+- 多模块 value/type import 投影、`layout-bind`/`bind-rt-entry` 消费、正式
+  code-map、hole/bss 段仍未接入；见 §11/§12。
+- 当前单模块切片已覆盖 lower -> core IR -> image -> QEMU；长跳转/分支松弛
+  位于 backend emit 之后、upstream layout 之前，保持 image 前的 asm 数据可打印。
 
 ### 0.3 宏前端只做宏
 
@@ -582,7 +606,8 @@ compiler-rebuild/core/
 | spill-plan / 权重 / DCE / tailcall / 栈 overflow-underflow | 已完成 |
 | R7 聚合数据切面（lower/sret/init） | 已实现：聚合构造/read/赋值/if/let、按值参数复制、hidden sret 返回、聚合 global init 经 `#%image-init`；聚合 tailcall 转发 sret（保守 fallback） |
 | 多模块 value/type 投影、runtime graph、layout-bind/bind-rt-entry | 未完成 |
-| code-map、长跳转松弛、hole/bss 正式段 | 未完成 |
+| 长跳转/分支松弛（`relax.rkt`） | 已实现：`j` -> `jump-auipc-jalr`，b-type -> `branch-jal` -> `branch-auipc-jalr` |
+| code-map、hole/bss 正式段 | 未完成 |
 | 可选 scheme boundary adapter / root table | 未完成（不属于 rt trunk） |
 | scheme consumer / scheme GC | 设计稿，无代码 |
 

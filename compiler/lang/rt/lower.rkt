@@ -1099,13 +1099,13 @@
        (unless (arity 2) (error 'rt-lower "bad conversion arity"))
        (match-define (list target x-e) rands)
        (define target-type target)
+       (define target-core (project-type target-type (lctx-decls ctx)))
        (define-values (v st1) (lower-expr ctx env st x-e))
        (define-values (dst st2) (new-vreg st1 target-type 'temp (symbol->string name)))
        (define st3 (emit-mov st2 src (core-v dst) v))
        (define st4
-         (if (rt:type-bnum? target-type)
-             (emit-norm st3 src (core-v dst) (core-v dst)
-                        (project-type target-type (lctx-decls ctx)))
+         (if (type-bnum? target-core)
+             (emit-norm st3 src (core-v dst) (core-v dst) target-core)
              st3))
        (list (core-v dst) st4)]
       [(object-as-layout layout-as-object)
@@ -1131,11 +1131,21 @@
                                 st3))
                 (values (core-v dst) st4))
               (values (core-i 0) (add-diag st1 "bad primitive arity" e))))
-        (define (unop op rhs)
+        ;; Unary integer ops keep the operand type and normalize narrow
+        ;; results.  `reverse?` swaps the operands for neg: 0 - x (not x - 0).
+        (define (unop op reverse?)
           (if (arity 1)
-              (let-values ([(dst st2) (new-vreg st1 type 'temp (symbol->string name))])
-                (values (core-v dst)
-                        (emit-binop st2 src op (core-v dst) (car ops) rhs)))
+              (let* ([x (car ops)]
+                     [a (if reverse? (core-i 0) x)]
+                     [b (if reverse? x (core-i -1))])
+                (let-values ([(dst st2) (new-vreg st1 type 'temp (symbol->string name))])
+                  (define st3 (emit-binop st2 src op (core-v dst) a b))
+                  (define st4
+                    (if (and (rt:type-bnum? type) (< (cadr type) 64))
+                        (emit-norm st3 src (core-v dst) (core-v dst)
+                                   (project-type type (lctx-decls ctx)))
+                        st3))
+                  (values (core-v dst) st4)))
               (values (core-i 0) (add-diag st1 "bad primitive arity" e))))
         (define (cmp cc)
           (if (arity 2)
@@ -1155,8 +1165,8 @@
           [(shl) (binop 'shl)]
           [(shr) (binop 'shr)]
           [(sar) (binop 'sar)]
-          [(neg) (unop 'sub (core-i 0))]
-          [(bnot) (unop 'xor (core-i -1))]
+          [(neg) (unop 'sub #t)]
+          [(bnot) (unop 'xor #f)]
           [(=) (cmp 'eq)] [(!=) (cmp 'ne)]
           [(<) (cmp 'lt)] [(<=) (cmp 'le)]
           [(>) (cmp 'gt)] [(>=) (cmp 'ge)]
@@ -1370,16 +1380,19 @@
                 (equal? (fun-decl-key fd) (entry-function-key entry-function)))
               (rt-declarations-funs decls))))
 
+;; Any global whose typed AST initializer is not statically encodable belongs
+;; in the synthetic #%image-init function.  This includes aggregates and
+;; scalar/lambda-ptr globals with non-literal initializer expressions.
 (define (lower-image-init-fun gls)
   (define src #f)
-  (define init-sets
-    (for/list ([g (in-list gls)]
-               #:when (and (rt:type-aggregate? (rt-global-type g))
-                           (rt-global-init g)))
-      (ast-set src 'void
-               (place-var src (rt-global-type g) (rt-global-key g))
-               (rt-global-init g))))
-  init-sets)
+  (for/list ([g (in-list gls)]
+             #:when (let ([init (rt-global-init g)])
+                      (and init
+                           (ast? init)
+                           (not (translate-global-init init)))))
+    (ast-set src 'void
+             (place-var src (rt-global-type g) (rt-global-key g))
+             (rt-global-init g))))
 
 (define (lower-typed-module typed-module decls plan-module
                             #:entry-function [entry-function #f]
@@ -1405,17 +1418,16 @@
                  (append cs cg)
                  (append ds cd))])))
   (define gls (rt-module-globals typed-module))
-  (define globals (append consts (core-globals-from-defs gls decls)))
-  (define-values (funs* diags*)
+  (define-values (funs* init-consts diags*)
     (if (not image-init?)
-        (values funs diags)
+        (values funs '() diags)
         (let ([fd (resolve-entry-fun decls entry-function)])
           (cond
             [(not fd)
              ;; No entry to wrap (e.g. library-only module); no image-init.
-             (values funs diags)]
+             (values funs '() diags)]
             [(not (null? (fun-decl-param-types fd)))
-             (values funs
+             (values funs '()
                      (append diags
                              (list (make-diagnostic
                                     'rt-lower
@@ -1433,7 +1445,10 @@
              (define-values (init-core init-consts init-diags)
                (lower-fun* init-tf init-plan decls))
              (values (append funs (list init-core))
+                     init-consts
                      (append diags init-diags))]))))
+  (define globals
+    (append consts init-consts (core-globals-from-defs gls decls)))
   (values (make-core-module (rt-module-path typed-module)
                             globals funs*)
           (append-global-diags gls diags*)))

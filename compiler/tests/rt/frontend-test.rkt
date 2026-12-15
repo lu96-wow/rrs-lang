@@ -318,4 +318,56 @@
  (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
         (core-module-funs (find-field nonentry-analysis 'core-module))))
 
+;; ---------------------------------------------------------------------------
+;; layout-struct rejects overlapping fields
+
+(define-values (a-overlap d-overlap)
+  (analyze-src
+   "(module m rt
+      (layout-struct Bad (size 8) (align 4)
+        ((a s64 0) (b s64 0)))
+      (define-fun main () void (return))
+      (provide main))"))
+(check-false a-overlap)
+(check-true (ormap (lambda (s) (regexp-match? #rx"overlap" s))
+                   (diag-msgs d-overlap)))
+
+;; ---------------------------------------------------------------------------
+;; non-static global initializers go through #%image-init (and keep their
+;; literal const globals)
+
+(define-values (a-ginit d-ginit)
+  (analyze-rt-module
+   (expand-source
+    "(module m rt
+       (define-var (s64 g) (+ 1 2))
+       (define-var (string s) (if #t \"a\" \"b\"))
+       (define-fun main () s64 (return g))
+       (provide main))"
+    'm)
+   #:entry-module (entry-module 'm)))
+(check-equal? (diag-msgs d-ginit) '())
+(define ginit-core (find-field a-ginit 'core-module))
+(check-equal? (verify-core ginit-core) '())
+(define ginit-globals (core-module-globals ginit-core))
+(define ginit-g (findf (lambda (g) (equal? (core-global-label g) '(m g)))
+                       ginit-globals))
+(check-not-false ginit-g)
+(check-false (core-global-init ginit-g))
+(define ginit-init
+  (findf (lambda (f) (eq? (core-fun-label f) '#%image-init))
+         (core-module-funs ginit-core)))
+(check-not-false ginit-init)
+(check-true
+ (ormap (lambda (i) (eq? (core-instr-op i) 'store))
+        (core-fun-instrs ginit-init)))
+(check-true
+ (and (member (list 'const '#%image-init 0)
+              (map core-global-label ginit-globals))
+      #t))
+(check-true
+ (and (member (list 'const '#%image-init 1)
+              (map core-global-label ginit-globals))
+      #t))
+
 (printf "tests/rt/frontend: ok\n")

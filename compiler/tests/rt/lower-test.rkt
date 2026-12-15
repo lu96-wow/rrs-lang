@@ -395,4 +395,41 @@
   (lower-fun val-tf val-plan empty-decls))
 (check-lowered val-core val-diags)
 
+;; ---------------------------------------------------------------------------
+;; unary ops: neg is 0 - x and narrow results are normalized
+
+(define neg-tf
+  (make-typed-fun 'neg "neg" '() b32
+                  (ret b32 (prim-e b32 'neg (list (lit b32 5))))
+                  #f))
+(define-values (neg-core neg-diags)
+  (lower-fun neg-tf empty-plan empty-decls))
+(check-lowered neg-core neg-diags)
+(define neg-sub
+  (findf (lambda (i) (and (eq? (core-instr-op i) 'binop)
+                          (eq? (list-ref (core-instr-args i) 0) 'sub)))
+         (core-fun-instrs neg-core)))
+(check-not-false neg-sub)
+(check-equal? (drop (core-instr-args neg-sub) 1)
+              (list (core-v 0) (core-i 0) (core-i 5)))
+(check-true
+ (ormap (lambda (i) (eq? (core-instr-op i) 'norm))
+        (core-fun-instrs neg-core)))
+
+;; conversion to char normalizes to the projected b32 unsigned core type
+(define char-conv-tf
+  (make-typed-fun 'charcast "charcast" '() 'char
+                  (ret 'char
+                       (ast-prim #f 'char 'truncate
+                                 (list 'char (lit '(bnum 64 #f) 258))))
+                  #f))
+(define-values (char-conv-core char-conv-diags)
+  (lower-fun char-conv-tf empty-plan empty-decls))
+(check-lowered char-conv-core char-conv-diags)
+(check-true
+ (ormap (lambda (i)
+          (and (eq? (core-instr-op i) 'norm)
+               (equal? (list-ref (core-instr-args i) 2) '(bnum 32 #f))))
+        (core-fun-instrs char-conv-core)))
+
 (printf "tests/rt/lower: ok\n")

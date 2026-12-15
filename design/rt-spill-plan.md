@@ -54,9 +54,9 @@
 barrier-live(pos, kind) = live-after(pos) − defs(pos)
 ```
 
-- `call` 与 `tailcall` 站点进入 `call-live` → allocator 的 forced spill；
-- `asm` 站点暂时不进入 `call-live`（asm vreg 由局部 clique 约束），但
-  `spill-plan` 的寄存器段不得跨过它；
+- 只有 `call` 站点进入 `call-live` → allocator 的 forced spill；
+- `tailcall` 没有后继（不返回），不进入 `call-live`；`tailcall` 与 `asm` 都作为
+  barrier-sites 记录，`spill-plan` 的寄存器段不得跨过它们；
 - `dead-pure` 记录 `const/mov/binop/cmp/norm/lea` 中唯一结果不活跃的位置，
   供 DCE 删除；
 - `verify-live-info` 用反向 fold 复核 barrier-sites / call-live / dead-pure。

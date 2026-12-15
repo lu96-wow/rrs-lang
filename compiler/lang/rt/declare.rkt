@@ -503,6 +503,17 @@
      (define end (for/fold ([m 0]) ([fld (in-list laid)])
                    (max m (+ (list-ref fld 1)
                              (type-size (list-ref fld 2) structs)))))
+     ;; Explicit layout fields must not overlap each other.
+     (let ([sorted (sort laid < #:key cadr)])
+       (let loop ([fs sorted] [prev-end 0])
+         (when (pair? fs)
+           (define fld (car fs))
+           (define off (cadr fld))
+           (define fsize (type-size (caddr fld) structs))
+           (when (< off prev-end)
+             (rt-fail 'rt-declare "layout-struct fields overlap"
+                      (stx->datum f) src))
+           (loop (cdr fs) (+ off fsize)))))
      (unless (and (exact-positive-integer? size) (exact-positive-integer? align)
                   (>= align (apply max 1 (map (lambda (x) (type-align (caddr x) structs)) laid)))
                   (<= end size))
