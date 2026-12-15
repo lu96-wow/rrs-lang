@@ -1,10 +1,9 @@
-# compiler-rebuild
+# compiler
 
-Clean rewrite of the compiler.  This tree does not try to be compatible with
-`compiler/`; it preserves the design intent while using explicit, printable
-data between stages.
+RISC-V compiler, macro frontend, rt frontend, and core backend.  Every stage
+boundary exchanges printable s-exp data.
 
-设计记录在 `../design-rebuild/`；原 `compiler/` 的文档继续留在 `design/`。
+设计记录在 `../design/`。
 
 当前工作范围是**宏前端 + rt 后端垂直片 + rt 前端 v1**。
 rt 前端 `declare / parse / check / storage / lower` 已实现为纯 s-exp pass
@@ -75,22 +74,25 @@ provide forms
 ## 目录
 
 ```text
-compiler-rebuild/
+compiler/
   flow/
     flow.rkt             编译流引擎：stage 依赖/产出声明、数据 alist、诊断短路、flow-result
     api.rkt              flow 门面
 
   common/
-    api.rkt              syntax + scope 基础门面
-    syntax.rkt           syntax object / srcloc / nil spine
-    scope.rkt            scope / hname / key / module-id
+    api.rkt              公共基础门面
+    sexp.rkt             tagged list / alist helper
+    syntax.rkt           syntax object / srcloc / nil spine / syntax-head-symbol
+    scope.rkt            scope / scope-set / hname / key / module-id / binding table
     phase.rkt            named phase symbols / phase-name? / phase=?
     module-path.rkt      核心模块路径 s-exp 表示与判定
     protocol-path.rkt    reader / 宏展开边界：协议形式路径规范化与文件路径转换
-    diagnostic.rkt       diagnostic 数据
-    error.rkt            syntax-exn / raise-diagnostics!
+    diagnostic.rkt       diagnostic 数据与输出
+    compiler-site.rkt    编译期源码位置记录
+    error.rkt            syntax-exn / raise-diagnostics! 边界
     module-spec.rkt      require/provide 语法解析
     module-graph.rkt     共享 syntax-level require/provide 图
+    topo.rkt             确定性拓扑排序
 
   macro/
     api.rkt                  宏前端门面
@@ -108,7 +110,7 @@ compiler-rebuild/
     module-env.rkt           宏环境 pure key/identity helpers
     module-phase.rkt         begin-for-syntax 定义解析
     module-output.rkt        macro-module / protocol / interface 装配
-    context.rkt              expansion context
+    context.rkt              expansion context / syntax 构造 helper
     head.rkt                 head 分类
     initial-binding.rkt      宏语言初始 binding 数据
     initial-env.rkt          宏语言初始环境
@@ -123,6 +125,62 @@ compiler-rebuild/
     syntax-rules.rkt         syntax-rules
     syntax-case.rkt          syntax-case / with-syntax
     quasiquote.rkt           quasiquote
+
+  lang/rt/
+    api.rkt                  rt 语言门面
+    reader.rkt               rt reader 门面
+    reader/
+      error.rkt              reader 诊断异常
+      syntax.rkt             reader 级 syntax 构造 / `#%...` head
+      datum.rkt              cursor、注释、token、literal、datum 读取
+      module.rkt             module/shorthand/默认语法模块/协议路径规范化
+      loader.rkt             文件、字符串、程序加载与依赖遍历
+    declare.rkt              rt declaration pass 门面
+    declare/
+      forms.rkt              module form 分类、规范化、类型依赖扫描
+      types.rkt              type 表达式与 struct/layout-struct 解析
+      provides.rkt           provide 投影与 entry function 发现
+    parse.rkt                rt parser 门面
+    parse/
+      context.rkt            parse context、类型查找、名字解析
+      module.rkt             module form 与函数体
+      expr.rkt               expression / block / let / place
+      asm.rkt                行内 asm
+    check.rkt                rt check 门面
+    check/
+      state.rkt              type variable、checker context、声明索引
+      unify.rkt              unify / join / expect / final resolve
+      expr.rkt               expression / place / primitive / asm 检查
+      finalize.rkt           typed AST finalize 与 literal range 检查
+      error.rkt              共享 checker failure macro
+    optimize.rkt             rt optimize 门面
+    optimize/
+      fold.rkt               纯常量原语折叠
+      expr.rkt               expression 遍历与不可变 let 常量传播
+      pass.rkt               module-level optimize pass
+    storage.rkt              typed module -> storage-plan
+    lower.rkt                rt lower 门面
+    lower/
+      state.rkt              lctx/lstate、plan 绑定、指令发射、块/vreg 裁剪
+      expr.rkt               expression / place / 控制流 / call / primitive
+      asm.rkt                行内 asm lowering
+      module.rkt             function/module 入口与 global initializer
+    datum.rkt                rt 前端数据门面
+    datum/
+      ast.rkt                typed function / typed AST / binding
+      place.rkt              place 数据形状
+      storage-plan.rkt       storage-plan 数据形状
+      declarations.rkt        declarations / imports / struct decl
+    imports.rkt              value/type require 投影
+    program.rkt              多模块 runtime 顺序、逐模块分析、core-module 合并
+    frontend.rkt             单模块便捷 API facade
+    frontend-flow.rkt        rt 前端 flow 编排
+    syntax.rkt               legacy rt-syntax host module（兼容测试）
+    literal.rkt              `#%...` literal 求值
+    prim.rkt                 primitive arity 表
+    types.rkt                rt 前端类型 / check core / lower projection / layout
+    names.rkt                names / binding payload / field key
+    errors.rkt               rt pass 诊断异常边界
 
   core/
     README.md            后端主干流/数据契约/文件结构
@@ -152,32 +210,19 @@ compiler-rebuild/
     registers.rkt        ABI 角色名 / 候选寄存器 / spill scratch / emitter scratch
     verify.rkt           core/final IR 校验，返回 diagnostic
 
-  RISC-V 后端不复制进本树；接口经 `refs/racket-s-compiler/riscv/`：
-
-    riscv-compiler/api.rkt                      编译 / layout / encode
-    riscv-compiler/tools/instruction-effects/   指令读写分析
-
-  lang/rt/
-    api.rkt               rt 前端门面
-    reader.rkt            rt 独立 reader；surface -> core s-exp、首词 rt/module 形式、默认语法模块、相对 require 解析、依赖文件加载、入口模块标识
-    frontend-flow.rkt     rt 前端 flow：declare/parse/check/optimize/storage/lower 的数据依赖编排；declare 产出 entry-function
-    imports.rkt           value/type require 投影（require spec -> rt-imports）
-    program.rkt           多模块 runtime 顺序 + 逐模块分析 + core-module 合并
-    optimize.rkt          纯常量原语折叠与不可变 let 常量传播
-    syntax.rkt            legacy rt-syntax host module（兼容测试）
-    datum.rkt             typed AST / storage-plan / declarations s-exp
-    lower.rkt             typed AST + storage-plan -> core IR（常量 if -> jump + 死块/vreg 裁剪）
-
   spec/
     legacy/              旧 binding/interface/spec 参考数据页
     binding/ phase/ head/ reader/   旧参考页
 
   tests/
-    run.rkt              并行 runner（自动发现、最大线程、30s timeout）
+    run.rkt              并行 runner（自动发现、--list、-c/-j/-t）
     macro/               宏展开 / 宏投影测试
     graph/               module-graph 投影测试
     core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit/image/asm
-    rt/                  typed AST + storage-plan -> core IR lower 测试
+    rt/                  rt 前端 / typed AST / storage-plan / lower 测试
+    driver/              driver 测试
+    common/              公共层测试
+    flow/                flow 测试
     legacy/              旧参考页 golden
 ```
 
