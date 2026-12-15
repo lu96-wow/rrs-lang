@@ -51,10 +51,12 @@
        (ast-ref e 0)))
 
 (define (bool-literal-value e)
+  ;; Return a one-element list so a literal #f is distinguishable from a
+  ;; non-literal operand.
   (and (ast? e)
        (eq? (ast-tag e) 'literal)
        (boolean? (ast-ref e 0))
-       (ast-ref e 0)))
+       (list (ast-ref e 0))))
 
 (define (expr-rands rands)
   (for/list ([r (in-list rands)] #:when (ast? r)) r))
@@ -122,7 +124,7 @@
     (and (= (length es) 2)
          (let ([a (bool-literal-value (car es))]
                [b (bool-literal-value (cadr es))])
-           (and (boolean? a) (boolean? b) (cons a b)))))
+           (and a b (cons (car a) (car b))))))
   (case prim
     [(+ - * / rem band bor bxor)
      (define ab (ints))
@@ -149,7 +151,7 @@
     [(lnot)
      (and (= 1 (length es))
           (let ([a (bool-literal-value (car es))])
-            (and (boolean? a) (make-bool-literal src (not a)))))]
+            (and a (make-bool-literal src (not (car a))))))]
     [(sizeof alignof array-bytes)
      (define typ (and (= 1 (length rands)) (car rands)))
      (define n (and (type? typ)
@@ -207,7 +209,15 @@
   (define (walk x)
     (when (ast? x)
       (case (ast-tag x)
-        [(literal void var lambda-ptr asm) (void)]
+        [(literal void var lambda-ptr) (void)]
+        [(asm)
+         ;; out/inout bindings write back to their rt variables; those keys
+         ;; must not be propagated as immutable constants.
+         (define bfield (ast-ref x 0))
+         (for ([b (in-list (cadr bfield))])
+           (define mode (and (pair? b) (cadr b)))
+           (define key (and (pair? b) (caddr b)))
+           (when (and key (memq mode '(out inout))) (add! key)))]
         [(define-var) (when (ast-ref x 1) (walk (ast-ref x 1)))]
         [(set)
          (for ([k (in-list (place-root-var-keys (ast-ref x 0)))]) (add! k))

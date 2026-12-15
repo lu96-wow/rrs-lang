@@ -36,7 +36,6 @@
   (add! 'new-interned-scope (lambda (kind) (new-interned-scope kind)))
   (add! 'add-scope (lambda (s sc) (add-syntax-scope s sc)))
   (add! 'flip-scope (lambda (s sc) (flip-syntax-scope s sc)))
-  (add! 'syntax-scopes (lambda (s) (stx-scopes s)))
   (add! 'resolve
         (lambda (s [phase #f] [space 'value])
           (define ctx (require-context))
@@ -47,14 +46,35 @@
           (add-binding! scopes space sym b phase replace?)))
 
   ;; syntax
+  ;; These operate on our printable datum syntax records (common/syntax.rkt),
+  ;; not on host Racket syntax objects.  Constructors and spine operations are
+  ;; included so phase-language macros can build and inspect syntax directly.
   (add! 'syntax? stx?)
   (add! 'identifier? identifier?)
   (add! 'syntax-e stx-e)
   (add! 'syntax->datum stx->datum)
   (add! 'syntax->list stx->list)
+  (add! 'syntax-pair? syntax-pair?)
+  (add! 'syntax-null? syntax-null?)
+  (add! 'syntax-list? syntax-list?)
+  (add! 'syntax-nil? syntax-nil?)
+  (add! 'syntax-end? syntax-end?)
+  (add! 'syntax-car syntax-car)
+  (add! 'syntax-cdr syntax-cdr)
+  (add! 'syntax-elements syntax-list-elements)
+  (add! 'syntax-scopes stx-scopes)
   (add! 'syntax-srcloc stx-srcloc)
+  (add! 'syntax-props stx-props)
+  (add! 'make-syntax (lambda (e scopes loc [props '()]) (stx e scopes loc props)))
+  (add! 'make-syntax-list make-syntax-list)
+  (add! 'make-syntax-nil make-syntax-nil)
+  (add! 'make-form-syntax make-form-syntax)
+  (add! 'make-introduced-id make-introduced-id)
+  (add! 'make-introduced-form make-introduced-form)
+  (add! 'empty-scope-set empty-scope-set)
   (add! 'syntax-property stx-property)
   (add! 'syntax-property-set stx-property-set)
+  (add! 'syntax-track-origin stx-track-origin)
   (add! 'datum->syntax datum->syntax)
   (add! 'free-identifier=?
         (lambda (a b [phase #f] [space 'all])

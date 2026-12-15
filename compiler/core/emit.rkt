@@ -343,8 +343,9 @@
     [(core-operand-slot? dst)
      (define id (core-operand-slot-id dst))
      (define t (slot-type! (current-fun) id))
-     (append (value->reg src 'x31)
-             (emit-store* layout t (core-s id) (core-i 0) (core-p 'x31)))]
+     (define-values (pre r) (value->reg src 'x31))
+     (append pre
+             (emit-store* layout t (core-s id) (core-i 0) (core-p r)))]
     [else (errorf 'emit "bad mov dst: ~a" dst)]))
 
 (define (global-type! globals label)

@@ -1,0 +1,79 @@
+rt
+;; rt-syntax §2 + macro frontend: syntax-rules / syntax-case / phase values /
+;; hygiene / quasiquote in phase code.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+;; syntax-rules literals
+(define-syntax choose
+  (syntax-rules (yes no)
+    [(_ yes) 65]
+    [(_ no) 66]
+    [(_ other) 67]))
+
+;; recursive ellipsis macro
+(define-syntax sum
+  (syntax-rules ()
+    [(_) 0]
+    [(_ x rest ...) (+ x (sum rest ...))]))
+
+;; custom ellipsis
+(define-syntax add2
+  (syntax-rules ::: ()
+    [(_ x :::) (+ x :::)]))
+
+;; ellipsis over binding pairs
+(define-syntax sum-pairs
+  (syntax-rules ()
+    [(_ (name val) ...)
+     (let (((s64 name) val) ...)
+       (+ name ...))]))
+
+;; hygiene: macro-introduced tmp must not capture the caller's tmp
+(define-syntax with-tmp
+  (syntax-rules ()
+    [(_ arg) (let (((s64 tmp) 65)) (+ tmp arg))]))
+
+;; syntax-case / with-syntax / syntax / fenders
+(define-syntax sc
+  (lambda (stx)
+    (syntax-case stx (=>)
+      [(_ x => y) (syntax (+ x y))]
+      [(_ x)
+       (number? (syntax->datum (syntax x)))
+       (with-syntax ((n 65))
+         (syntax n))]
+      [(_ x) (syntax 66)])))
+
+;; begin-for-syntax phase values/functions (letrec across forms)
+(begin-for-syntax
+  (define (call-add x) (phase-add x))
+  (define (phase-quasi)
+    (quasiquote (+ 60 5))))
+(begin-for-syntax
+  (define (phase-add x) (+ x 10))
+  (define base (call-add 55)))
+
+(define-syntax answer (lambda (stx) (datum->syntax stx base)))
+(define-syntax quasi-answer (lambda (stx) (datum->syntax stx (phase-quasi))))
+
+(define-fun main () void
+  (put (choose yes))                         ; A
+  (put (choose no))                          ; B
+  (put (choose other))                       ; C
+  (put (if (= (sum 1 2 3) 6) 68 33))          ; D
+  (put (if (= (add2 30 35) 65) 69 33))        ; E
+  (put (if (= (sum-pairs (a 30) (b 35)) 65) 70 33)) ; F
+  (let (((s64 tmp) 1))
+    (put (if (= (with-tmp tmp) 66) 71 33)))  ; G
+  (put (+ 48 (sc 1 => 2)))                          ; 3
+  (put (sc 99))                              ; 65 A
+  (put (sc z))                               ; 66 B
+  (put (if (= (answer) 65) 72 33))             ; H
+  (put (if (= (quasi-answer) 65) 73 33))       ; I
+  (put 10)
+  (return))
+
+(define-fun put ((s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

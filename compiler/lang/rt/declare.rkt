@@ -56,7 +56,8 @@
              [name (cadr e)]
              [target (caddr e)]
              [head (datum->syntax f 'lambda-ptr)]
-             [type-form (stx (cons head (list target)) scopes loc (stx-props f))]
+             [type-form (make-rt-syntax-list (list head target) loc scopes
+                                             (stx-props f))]
              [init-form type-form]
              [binding (make-rt-syntax-list (list type-form name) loc scopes)])
         (make-rt-syntax-list
@@ -78,10 +79,11 @@
     (list 'header name-id formals ret body))
   (case (head-name f)
     [(define-fun)
-     (when (and (>= (length e) 4) (identifier? (cadr e))
-                (list? (els (caddr e)))
-                (andmap formal-shape? (els (caddr e))))
-       (mk (cadr e) (els (caddr e)) (cadddr e) (cddddr e)))]
+     (if (and (>= (length e) 4) (identifier? (cadr e))
+              (list? (els (caddr e)))
+              (andmap formal-shape? (els (caddr e))))
+         (mk (cadr e) (els (caddr e)) (cadddr e) (cddddr e))
+         #f)]
     [(define)
      (match e
        [(list _ target rest ...)
@@ -90,17 +92,19 @@
            (match rest
              [(list lam)
               (define le (els lam))
-              (when (and le (eq? (stx-e (car le)) 'lambda) (>= (length le) 4)
-                         (list? (els (cadr le)))
-                         (andmap formal-shape? (els (cadr le))))
-                (mk target (els (cadr le)) (caddr le) (cdddr le)))]
+              (if (and le (eq? (stx-e (car le)) 'lambda) (>= (length le) 4)
+                       (list? (els (cadr le)))
+                       (andmap formal-shape? (els (cadr le))))
+                  (mk target (els (cadr le)) (caddr le) (cdddr le))
+                  #f)]
              [_ #f])]
           [else
            (define te (els target))
-           (when (and te (identifier? (car te))
-                      (andmap formal-shape? (cdr te))
-                      (pair? rest))
-             (mk (car te) (cdr te) (car rest) (cdr rest)))])]
+           (if (and te (identifier? (car te))
+                    (andmap formal-shape? (cdr te))
+                    (pair? rest))
+               (mk (car te) (cdr te) (car rest) (cdr rest))
+               #f)])]
        [_ #f])]
     [else #f]))
 
@@ -175,7 +179,7 @@
     [(and (stx? t) (pair? (stx-e t)))
      (define e (els t))
      (case (and e (stx-e (car e)))
-       [(array) (match e [(list _ elem _) (type-expr-identifier-deps elem)] [_ '()])]
+       [(array vector) (match e [(list _ elem _) (type-expr-identifier-deps elem)] [_ '()])]
        [(ptr) (match e [(list _ target) (type-expr-identifier-deps target)] [_ '()])]
        [(lambda-ptr) '()]
        [else '()])]
@@ -438,15 +442,20 @@
      (define e (els form))
      (define head (and e (identifier? (car e)) (stx-e (car e))))
      (case head
-       [(array)
+       [(array vector)
         (match e
           [(list _ elem n)
            (define n* (stx-e n))
            (unless (exact-nonnegative-integer? n*)
-             (rt-fail 'rt-declare "array length must be a literal nonnegative integer"
+             (rt-fail 'rt-declare
+                      (format "~a length must be a literal nonnegative integer" head)
                       (stx->datum n) (syntax-src n)))
-           (make-array (parse-type-syntax elem lookup-type-key type-env fun-by-key) n*)]
-          [_ (rt-fail 'rt-declare "bad array type" (stx->datum form) src)])]
+           (define elem* (parse-type-syntax elem lookup-type-key type-env fun-by-key))
+           (if (eq? head 'vector)
+               (make-vector elem* n*)
+               (make-array elem* n*))]
+          [_ (rt-fail 'rt-declare (format "bad ~a type" head)
+                      (stx->datum form) src)])]
        [(ptr)
         (match e
           [(list _ target)

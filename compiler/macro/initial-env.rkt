@@ -45,10 +45,16 @@
 (define runtime-primitive-names '())
 
 (define syntax-primitive-names
-  '(new-scope new-interned-scope add-scope flip-scope syntax-scopes
+  '(new-scope new-interned-scope add-scope flip-scope
     resolve add-binding!
     syntax? identifier? syntax-e syntax->datum syntax->list
-    syntax-srcloc syntax-property syntax-property-set datum->syntax
+    syntax-pair? syntax-null? syntax-list? syntax-nil? syntax-end?
+    syntax-car syntax-cdr syntax-elements
+    syntax-scopes syntax-srcloc syntax-props
+    make-syntax make-syntax-list make-syntax-nil
+    make-form-syntax make-introduced-id make-introduced-form
+    empty-scope-set
+    syntax-property syntax-property-set syntax-track-origin datum->syntax
     free-identifier=? bound-identifier=?
     syntax-local-introduce
     syntax-local-context syntax-local-phase-level
@@ -71,7 +77,7 @@
     bytevector-length bytevector-u8-ref bytevector-u8-set!
     make-bytevector bytevector=?
     box unbox set-box!
-    error))
+    error void))
 
 ;; Convert the expander's initial env into the explicit spec shape.  A partial
 ;; provide/import pass uses it only to explain why a prelude/core name is not a

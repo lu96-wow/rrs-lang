@@ -37,7 +37,7 @@
    '+ '(2 . 2) '- '(2 . 2) '* '(2 . 2) '/ '(2 . 2) 'rem '(2 . 2) 'neg '(1 . 1)
    'band '(2 . 2) 'bor '(2 . 2) 'bxor '(2 . 2) 'bnot '(1 . 1)
    'shl '(2 . 2) 'shr '(2 . 2) 'sar '(2 . 2)
-   '= '(2 . 2) '!= '(2 . 2) '< '(2 . 2) '<=' '(2 . 2) '> '(2 . 2) '>= '(2 . 2)
+   '= '(2 . 2) '!= '(2 . 2) '< '(2 . 2) '<= '(2 . 2) '> '(2 . 2) '>= '(2 . 2)
    'land '(2 . 2) 'lor '(2 . 2) 'lnot '(1 . 1)
    'ptr-add '(2 . 2) 'ptr-sub '(2 . 2) 'ptr-diff '(2 . 2)
    'ptr-null '(0 . 0) 'ptr-null? '(1 . 1)
@@ -248,8 +248,8 @@
 ;; ---------------------------------------------------------------------------
 ;; blocks and sequential let
 
-;; parse-block : ctx x (listof stx) x parent-src -> raw ast (begin)
-(define (parse-block c forms parent-src form-src)
+;; parse-block-exprs : ctx x (listof stx) x parent-src x form-src -> (listof raw ast)
+(define (parse-block-exprs c forms parent-src form-src)
   (define sc (new-scope 'local))
   (define forms0 (normalize-rt-module-forms forms))
   (define forms* (for/list ([f (in-list forms0)]) (add-scope-to-syntax f sc)))
@@ -268,24 +268,27 @@
     (match-define (list 'var name-id type-syn init-syn) v)
     (define type (parse-type-in c type-syn))
     (install-local-binding! name-id type (src-of f)))
-  (define exprs
-    (for/list ([f (in-list forms*)])
-      (define head (head-name f))
-      (cond
-        [(or (eq? head 'define-var)
-             (and (eq? head 'define) (form-variable-decl f)))
-         (define v (form-variable-decl f))
-         (match-define (list 'var name-id type-syn init-syn) v)
-         (define-values (key type) (resolve-value name-id c))
-         (define init (and init-syn (parse-expr c init-syn (src-of f))))
-         (ast-define-var (src-of f) type key init)]
-        [(eq? head 'define-fun)
-         (rt-fail 'rt-parse "define-fun is only allowed at module top level"
-                  (stx->datum f) (src-of f))]
-        [(eq? head 'define)
-         (rt-fail 'rt-parse "bad block define" (stx->datum f) (src-of f))]
-        [else (parse-expr c f (src-of f))])))
-  (ast-begin (or form-src parent-src) #f exprs))
+  (for/list ([f (in-list forms*)])
+    (define head (head-name f))
+    (cond
+      [(or (eq? head 'define-var)
+           (and (eq? head 'define) (form-variable-decl f)))
+       (define v (form-variable-decl f))
+       (match-define (list 'var name-id type-syn init-syn) v)
+       (define-values (key type) (resolve-value name-id c))
+       (define init (and init-syn (parse-expr c init-syn (src-of f))))
+       (ast-define-var (src-of f) type key init)]
+      [(eq? head 'define-fun)
+       (rt-fail 'rt-parse "define-fun is only allowed at module top level"
+                (stx->datum f) (src-of f))]
+      [(eq? head 'define)
+       (rt-fail 'rt-parse "bad block define" (stx->datum f) (src-of f))]
+      [else (parse-expr c f (src-of f))])))
+
+;; parse-block : ctx x (listof stx) x parent-src -> raw ast (begin)
+(define (parse-block c forms parent-src form-src)
+  (ast-begin (or form-src parent-src) #f
+             (parse-block-exprs c forms parent-src form-src)))
 
 (define (parse-let c s e)
   ;; e = (let bindings body ...)
@@ -370,14 +373,14 @@
        [(list _ test body ...)
         (ast-when src #f
                   (parse-expr c test src)
-                  (parse-block c body src src))]
+                  (parse-block-exprs c body src src))]
        [_ (bad "bad when")])]
     [(while)
      (match e
        [(list _ test body ...)
         (ast-while src #f
                    (parse-expr c test src)
-                   (parse-block c body src src))]
+                   (parse-block-exprs c body src src))]
        [_ (bad "bad while")])]
     [(begin)
      (parse-block c (cdr e) src src)]
@@ -587,7 +590,10 @@
              (unless (identifier? v)
                (rt-fail 'rt-parse "asm temp vreg must be an identifier"
                         (stx->datum v) (src-of entry src)))
-             (list (stx-e v) 'temp #f (parse-type-in c tform))]
+             ;; Surface syntax is `(temp name (type))`; also accept a bare type.
+             (define te (els tform))
+             (define tform* (if (and te (= (length te) 1)) (car te) tform))
+             (list (stx-e v) 'temp #f (parse-type-in c tform*))]
             [_ (rt-fail 'rt-parse "bad asm temp bind" (stx->datum entry) (src-of entry src))])]
          [else
           (match ee

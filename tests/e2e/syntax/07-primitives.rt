@@ -1,0 +1,61 @@
+rt
+;; rt-syntax §6.8, §6.10: arithmetic, comparisons, boolean, conversions.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define-fun main () void
+  ;; integer arithmetic / wrapping per width
+  (let (((s64 a) 7) ((s64 b) 3))
+    (put (if (= (+ a b) 10) 65 33))                  ; A
+    (put (if (= (- a b) 4) 66 33))                   ; B
+    (put (if (= (* a b) 21) 67 33))                  ; C
+    (put (if (= (/ a b) 2) 68 33))                   ; D
+    (put (if (= (rem a b) 1) 69 33))                 ; E
+    (put (if (= (neg b) -3) 70 33)))                 ; F
+  (let (((b8 x) 250) ((b8 y) 10))
+    (put (if (= (+ x y) 4) 71 33))                   ; G wrap 260 -> 4
+    (let (((b8 z) 0))
+      (put (if (= (bnot z) 255) 72 33))))            ; H
+  (let (((s8 x) -8) ((b64 sh) 1))
+    (put (if (= (sar x sh) -4) 73 33))               ; I
+    (put (if (= (sext s64 x) -8) 74 33)))            ; J
+  (let (((b8 x) 128) ((b8 one) 1) ((b64 sh1) 1) ((b64 sh7) 7))
+    (put (if (= (shr x sh1) 64) 75 33))              ; K
+    (put (if (= (shl one sh7) 128) 76 33)))          ; L
+  ;; bitwise ops
+  (let (((b8 x) #x0f) ((b8 y) #x33))
+    (put (if (= (band x y) #x03) 77 33))             ; M
+    (put (if (= (bor x y) #x3f) 78 33))              ; N
+    (put (if (= (bxor x y) #x3c) 79 33)))            ; O
+  ;; comparisons
+  (let (((s64 a) 1) ((s64 b) 2))
+    (put (if (< a b) 80 33))                         ; P
+    (put (if (<= a a) 81 33))                        ; Q
+    (put (if (> b a) 82 33))                         ; R
+    (put (if (>= b b) 83 33))                        ; S
+    (put (if (!= a b) 84 33))                        ; T
+    (put (if (= a a) 85 33)))                        ; U
+  ;; booleans
+  (put (if (land #t #f) 33 86))                      ; V
+  (put (if (lor #f #t) 87 33))                       ; W
+  (put (if (lnot #f) 88 33))                         ; X
+  ;; conversions: truncate / zext / sext / bitcast / char <-> b32
+  (let (((s64 big) 258)
+        ((b8 u) 200)
+        ((s8 s) -2)
+        ((char c) #\A)
+        ((b32 u32) 66)
+        ((s32 neg) -1))
+    (put (if (= (truncate b8 big) 2) 89 33))         ; Y
+    (put (if (= (zext s64 u) 200) 90 33))            ; Z
+    (put (if (= (sext s64 s) -2) 91 33))             ; [
+    (put (if (= (bitcast b32 c) 65) 92 33))          ; backslash
+    (put (if (= (bitcast char u32) #\B) 93 33))      ; ]
+    (put (if (= (bitcast b32 neg) 4294967295) 94 33)) ; ^
+    (put (if (= (bitcast s32 (bitcast b32 neg)) -1) 95 33))) ; _
+  (put 10)
+  (return))
+
+(define-fun put ((s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

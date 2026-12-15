@@ -520,7 +520,7 @@
      (define rs (checked))
      (unless (= (length rs) 2) (fail 'rt-check "shift arity" e src))
      (define t (expect-int! (expr-type (car rs)) st prim e src))
-     (unify! (make-bnum 64 #t) (expr-type (cadr rs)) st prim e src)
+     (unify! (make-bnum 64 #f) (expr-type (cadr rs)) st prim e src)
      (ast-prim src t prim rs)]
     [(= != < <= > >=)
      (define rs (checked))
@@ -546,7 +546,7 @@
      (define rs (checked))
      (unless (= (length rs) 2) (fail 'rt-check "ptr arithmetic arity" e src))
      (define lt (expect-address! (expr-type (car rs)) st e src))
-     (unify! (make-bnum 64 #t) (expr-type (cadr rs)) st prim e src)
+     (unify! (make-bnum 64 #f) (expr-type (cadr rs)) st prim e src)
      (ast-prim src lt prim rs)]
     [(ptr-diff)
      (define rs (checked))
@@ -563,7 +563,16 @@
      ;; rands are type objects, not expressions.
      (ast-prim src (make-bnum 64 #t) prim rands)]
     [(offsetof)
-     (ast-prim src (make-bnum 64 #t) prim rands)]
+     (match rands
+       [(list typ fk)
+        (define st* (deref typ st))
+        (define sd (and (type-struct? st*)
+                        (hash-ref (cctx-structs-by-key c) (cadr st*) #f)))
+        (unless sd (fail 'rt-check "offsetof needs a known struct type" e src))
+        (define fk* (resolve-field-key sd fk))
+        (unless fk* (fail 'rt-check "unknown offsetof field" fk src))
+        (ast-prim src (make-bnum 64 #t) prim (list st* fk*))]
+       [_ (fail 'rt-check "bad offsetof" e src)])]
     [(load)
      (match rands
        [(list target p off)

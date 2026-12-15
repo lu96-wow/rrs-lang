@@ -364,6 +364,15 @@
 (define (emit-lea st src dst base off)
   (emit-instr st (i 'lea src dst base off)))
 
+;; Core address roles only accept a vreg or a frame slot.  A constant raw
+;; address (for example `(deref #x10000000 T)`) arrives as an immediate, so
+;; materialize it into a scratch vreg before using it as an address.
+(define (ensure-addr-vreg st src op)
+  (if (core-operand-imm? op)
+      (let-values ([(id st*) (new-vreg st (rt:make-bnum 64 #f) 'temp "addr")])
+        (values (core-v id) (emit-mov st* src (core-v id) op)))
+      (values op st)))
+
 (define (emit-copy st src dst-addr src-addr size)
   (emit-instr st (i 'copy-bytes src dst-addr src-addr (core-i size))))
 
@@ -730,7 +739,8 @@
         (values (core-v id)
                 (emit-lea st5 src (core-v id) base-addr (core-v off)))])]
     [(deref)
-     (lower-expr ctx env st (place-ref p 0))]
+     (define-values (addr st1) (lower-expr ctx env st (place-ref p 0)))
+     (ensure-addr-vreg st1 src addr)]
     [else (values (core-i 0) (add-diag st "bad place" p))]))
 
 ;; ---------------------------------------------------------------------------
@@ -1165,14 +1175,15 @@
       [(load)
        (unless (arity 3) (error 'rt-lower "bad load arity"))
        (match-define (list target p-e off-e) rands)
-       (define-values (base st1) (lower-expr ctx env st p-e))
+       (define-values (base0 st0) (lower-expr ctx env st p-e))
+       (define-values (base st1) (ensure-addr-vreg st0 src base0))
        (define-values (off st2) (lower-expr ctx env st1 off-e))
        (define-values (addr st3)
          (cond
-           [(core-operand-imm? off) (list base st2)]
+           [(core-operand-imm? off) (values base st2)]
            [else
             (define-values (a st*) (new-vreg st2 (rt:make-ptr (rt:make-bnum 8 #f)) 'temp "laddr"))
-            (list (core-v a)
+            (values (core-v a)
                     (emit-binop st* src 'add (core-v a) base off))]))
        (define-values (dst st4) (new-vreg st3 target 'temp "load"))
        (define off0 (if (core-operand-imm? off) off (core-i 0)))
@@ -1181,15 +1192,16 @@
       [(store)
        (unless (arity 4) (error 'rt-lower "bad store arity"))
        (match-define (list target p-e off-e v-e) rands)
-       (define-values (base st1) (lower-expr ctx env st p-e))
+       (define-values (base0 st0) (lower-expr ctx env st p-e))
+       (define-values (base st1) (ensure-addr-vreg st0 src base0))
        (define-values (off st2) (lower-expr ctx env st1 off-e))
        (define-values (val st3) (lower-expr ctx env st2 v-e))
        (define-values (addr st4)
          (cond
-           [(core-operand-imm? off) (list base st3)]
+           [(core-operand-imm? off) (values base st3)]
            [else
             (define-values (a st*) (new-vreg st3 (rt:make-ptr (rt:make-bnum 8 #f)) 'temp "saddr"))
-            (list (core-v a)
+            (values (core-v a)
                     (emit-binop st* src 'add (core-v a) base off))]))
        (define off0 (if (core-operand-imm? off) off (core-i 0)))
        (list (core-i 0)

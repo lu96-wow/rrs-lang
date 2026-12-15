@@ -1,0 +1,14 @@
+rt
+;; Module provider for the module/protocol QEMU test.
+
+(struct Point ((x s64) (y s64)))
+
+(define-var (s64 base) 10)
+
+(define-fun inc ((s64 x)) s64
+  (return (+ x 1)))
+
+(define-fun makept ((s64 x) (s64 y)) Point
+  (return (make Point (x x) (y y))))
+
+(provide Point base inc makept)

@@ -1340,4 +1340,82 @@
                   (let (((bool cond-tmp) #f))
                     (if cond-tmp (lambda-ptr-call f cond-tmp) 0)))))
 
+
+;; Datum syntax-object operations are available to phase-language macros.
+(define pe-syntax-ops
+  (expand-src
+   "(module m rt
+      (begin-for-syntax
+        (define s (quote-syntax (a b)))
+        (define pair-ok (syntax-pair? s))
+        (define car-sym (syntax-e (syntax-car s)))
+        (define tail (syntax-cdr s))
+        (define tail-list? (syntax-list? tail))
+        (define tail-null? (syntax-null? (syntax-cdr tail)))
+        (define made (make-form-syntax
+                      (make-introduced-id (syntax-e (quote-syntax list))
+                                          (syntax-srcloc s))
+                      (syntax-srcloc s)
+                      empty-scope-set
+                      (list (syntax-car tail)))))
+      (define-syntax get-pair (lambda (stx) (datum->syntax stx pair-ok)))
+      (define-syntax get-car (lambda (stx) (datum->syntax stx car-sym)))
+      (define-syntax get-tail (lambda (stx) (datum->syntax stx tail-list?)))
+      (define-syntax get-null (lambda (stx) (datum->syntax stx tail-null?)))
+      (define-syntax get-made (lambda (stx) (datum->syntax stx made)))
+      (define-var (s64 a) (get-pair))
+      (define-var (s64 b) (get-car))
+      (define-var (s64 c) (get-tail))
+      (define-var (s64 d) (get-null))
+      (define-var (s64 e) (get-made))
+      (provide a b c d e))"))
+(check-equal? (map stx->datum (module-syntax (program-module pe-syntax-ops 'm)))
+              '((define-var (s64 a) #t)
+                (define-var (s64 b) a)
+                (define-var (s64 c) #t)
+                (define-var (s64 d) #t)
+                (define-var (s64 e) (list b))))
+
+;; The default rt cond is a phase-language syntax transformer; it validates
+;; clause shapes similarly to Racket's cond.
+(define rt-cond-forms
+  (read-program-string
+   "(module m rt
+      (define-var (s64 a) (cond))
+      (define-var (s64 b) (cond [#t 1 2] [else 3 4]))
+      (define-var (s64 c) (cond [(= 1 1)] [(= 2 2)] [else #f]))
+      (define-var (s64 d) (cond [#f => f] [else 0]))
+      (provide a b c d))"))
+(check-equal?
+ (map stx->datum
+      (module-syntax
+       (program-module
+        (expand-program rt-cond-forms #:host-modules rt-host-modules) 'm)))
+ '((define-var (s64 a) (begin))
+   (define-var (s64 b) (if #t (begin 1 2) (begin 3 4)))
+   (define-var (s64 c)
+     (let (((bool cond-tmp) (= 1 1)))
+       (if cond-tmp cond-tmp
+           (let (((bool cond-tmp) (= 2 2)))
+             (if cond-tmp cond-tmp #f)))))
+   (define-var (s64 d)
+     (let (((bool cond-tmp) #f))
+       (if cond-tmp (lambda-ptr-call f cond-tmp) 0)))))
+
+(define (rt-cond-errors src)
+  (lambda ()
+    (expand-program
+     (read-program-string src)
+     #:host-modules rt-host-modules)))
+(check-exn syntax-exn? (rt-cond-errors
+  "(module m rt (define-var (s64 a) (cond [else 1] [else 2])) (provide a))"))
+(check-exn syntax-exn? (rt-cond-errors
+  "(module m rt (define-var (s64 a) (cond [else])) (provide a))"))
+(check-exn syntax-exn? (rt-cond-errors
+  "(module m rt (define-var (s64 a) (cond [#t =>])) (provide a))"))
+(check-exn syntax-exn? (rt-cond-errors
+  "(module m rt (define-var (s64 a) (cond [#t => f 1])) (provide a))"))
+(check-exn syntax-exn? (rt-cond-errors
+  "(module m rt (define-var (s64 a) (cond [else => f])) (provide a))"))
+
 (printf "tests/macro/expansion: ok\n")

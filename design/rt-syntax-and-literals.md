@@ -206,9 +206,17 @@ reader 自动包成：
 
 ---
 
-## 4. `rt-syntax` host module
+## 4. 默认语法模块与 `rt-syntax` host module
 
-`lang/rt/syntax.rkt` 是 host module：
+默认语法模块 `lang-lib/rt-default-syntax.rt` 里的 `cond` 是 phase 语言中的
+语法操作过程：`begin-for-syntax` 定义遍历/构造 datum syntax 对象的函数，
+`(define-syntax cond (lambda (stx) ...))` 调用它。它只使用宏运行时环境暴露的
+datum syntax 操作（`syntax-pair?` / `syntax-car` / `syntax-cdr` /
+`syntax->list` / `make-syntax-list` / `make-introduced-id` /
+`make-introduced-form` / `generate-temporaries` 等），不依赖宿主 Racket 的
+syntax object。
+
+`lang/rt/syntax.rkt` 保留为兼容测试的 host module：
 
 ```scheme
 (host-module 'rt-syntax 'rt transformers)

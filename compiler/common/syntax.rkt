@@ -15,6 +15,11 @@
  identifier?
  syntax-nil?
  syntax-end?
+ syntax-pair?
+ syntax-null?
+ syntax-list?
+ syntax-car
+ syntax-cdr
  make-syntax-nil
  stx->datum
  stx->list
@@ -66,6 +71,35 @@
 
 (define (make-syntax-nil scopes loc [props '()])
   (stx 'nil scopes loc props))
+
+;; ---------------------------------------------------------------------------
+;; datum-syntax list spine operations
+;;
+;; Our syntax objects are printable datum records, not opaque Racket syntax
+;; structs.  These operations expose the pair/null spine directly so macro code
+;; can walk a syntax list one cell at a time without going through host data.
+
+(define (syntax-pair? x)
+  (and (stx? x) (pair? (stx-e x))))
+
+(define (syntax-null? x)
+  (syntax-end? x))
+
+(define (syntax-list? x)
+  (cond
+    [(syntax-end? x) #t]
+    [(syntax-pair? x) (syntax-list? (syntax-cdr x))]
+    [else #f]))
+
+(define (syntax-car x)
+  (unless (syntax-pair? x)
+    (raise-argument-error 'syntax-car "(and/c syntax? syntax-pair?)" x))
+  (car (stx-e x)))
+
+(define (syntax-cdr x)
+  (unless (syntax-pair? x)
+    (raise-argument-error 'syntax-cdr "(and/c syntax? syntax-pair?)" x))
+  (cdr (stx-e x)))
 
 ;; ---------------------------------------------------------------------------
 ;; conversion

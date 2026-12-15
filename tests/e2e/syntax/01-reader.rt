@@ -1,0 +1,48 @@
+rt
+;; rt-syntax §1: reader normalization, comments, brackets, atoms.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define-fun main () void
+  ;; line comment
+  #| nested #| block comment |# still a comment |#
+  #;(this datum is ignored by the reader)
+  (let (((char c1) #\A)
+        ((char c2) #\space)
+        ((char c3) #\x42)
+        ((char c4) #\newline)
+        ((string s) "CD\n")
+        ((bytes b) #u8(69 70))
+        ((bytes b2) #vu8(71 72))
+        ((b8 x) #x10)
+        ((b16 y) #b1010)
+        ((s32 z) #o12)
+        ((bool t) #true)
+        ((bool f) #false))
+    ;; bracket families are equivalent and nest.
+    {let (({s64 q} 3))
+      (put (if (= c1 #\A) 65 33))       ; A
+      (put (if (= c2 #\space) 66 33))   ; B
+      (put (if (= c3 #\B) 67 33))       ; C
+      (put (if (= c4 #\newline) 68 33)) ; D
+      (put (if (= s s) 69 33))          ; E
+      (put (if (= b b) 70 33))          ; F
+      (put (if (= b2 b2) 71 33))        ; G
+      (put (if (= x 16) 72 33))         ; H
+      (put (if (= y 10) 73 33))         ; I
+      (put (if (= z 10) 74 33))         ; J
+      (put (if t 75 33))                ; K
+      (put (if (lnot f) 76 33))         ; L
+      (put (if (= q 3) 77 33))          ; M
+      (put (if (= (|my helper| 78) 78) 78 33)) ; N
+      (put 10)                          ; newline
+    }
+    (return)))
+
+;; Escaped identifiers are valid symbols.
+(define (|my helper| (s64 |x y|)) s64
+  (return |x y|))
+
+(define-fun put ((s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))
