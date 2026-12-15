@@ -17,6 +17,7 @@
          allocation-registers
          spill-scratch-registers
          emitter-scratch-registers
+         relax-scratch
          candidate-registers?
          register-sets-disjoint?)
 
@@ -44,6 +45,10 @@
 
 (define spill-scratch-registers '(x5 x6 x7))
 (define emitter-scratch-registers '(x29 x30 x31))
+
+;; Scratch register used by relaxed long branches/jumps.  It is an emitter
+;; scratch, so it is never allocated to a live vreg across a control transfer.
+(define relax-scratch 'x31)
 
 (define (candidate-registers? p)
   (and (memq p allocation-registers) #t))

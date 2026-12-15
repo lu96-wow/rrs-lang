@@ -52,7 +52,8 @@
 - rt 后端：`verify` → dead-pure DCE → cfg → liveness（bitset、barrier sites、
   call-live、dead-pure）→ weights → interference → allocate（call-live forced
   spill、加权 move hint）→ spill-slots（槽复用/parameter home/remat）→
-  spill-plan（跨线性 block 的寄存器段）→ materialize → frame → emit → image。
+  spill-plan（跨线性 block 的寄存器段）→ materialize → frame → emit →
+  relax（长跳转/分支松弛）→ image。
 - ABI/后端切面：3 字帧头、`ptr/raw/value` 分区、call 展开、固定返回序列、
   分段栈 stack check / overflow / underflow、tailcall 原地重建与重叠 fallback、
   inline asm（fixed precolor/clique/spill scratch/raw item）。
@@ -67,7 +68,7 @@
 - 多模块 value/type `require` 自动投影、runtime graph、`layout-bind` /
   `bind-rt-entry` 的 driver/link 消费；
 - 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
-- 长跳转/分支松弛、hole/bss 正式段、code-map、正式 boot；
+- hole/bss 正式段、code-map、正式 boot；
 - scheme consumer（可选 boundary adapter/root table）、asm module。
 
 ## 文档约定

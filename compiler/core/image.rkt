@@ -8,8 +8,9 @@
 ;;     -> build
 ;;     -> flat image + symbols
 ;;
-;; Short forms are chosen here (`j` -> `jal x0`, branches stay B-type,
-;; `la` -> `la-pcrel`).  Long forms / relaxation are later work.
+;; `relax.rkt` selects short or explicit long control forms before layout;
+;; `asm-upstream.rkt` is the single asm -> upstream conversion and size
+;; boundary.  This file only assembles sections and runs the upstream flow.
 
 (provide image?
          make-image
@@ -26,6 +27,8 @@
 (require racket/list
          racket/bytes
          "asm.rkt"
+         "asm-upstream.rkt"
+         "relax.rkt"
          "riscv-api.rkt")
 
 (define default-image-base #x80200000)
@@ -49,63 +52,13 @@
   (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
 
 ;; ---------------------------------------------------------------------------
-;; our labels -> upstream chains
-
-(define (label-chain x)
-  (cond
-    [(symbol? x) (list x)]
-    [(string? x) (list x)]
-    [(exact-integer? x) (list x)]
-    [(pair? x) (append* (map label-chain x))]
-    [else (raise-arguments-error 'image "bad label component" "label" x)]))
+;; data item predicates
 
 (define (data-label? x) (asm-label? x))
 (define (align-item? x) (and (pair? x) (eq? (car x) 'align)))
 (define (value-item? x) (and (pair? x) (eq? (car x) 'value)))
 (define (reserve-item? x) (and (pair? x) (eq? (car x) 'reserve)))
 (define (bytes-item? x) (and (pair? x) (eq? (car x) 'bytes)))
-
-;; ---------------------------------------------------------------------------
-;; asm -> upstream program items
-
-(define (asm-label->upstream it)
-  (cons 'label (label-chain (asm-label-name it))))
-
-(define (asm-insn->upstream it)
-  (define op (asm-insn-mnemonic it))
-  (define ops (asm-insn-operands it))
-  (case op
-    [(li) (list 'li (car ops) (cadr ops))]
-    [(la)
-     (list 'la-pcrel (car ops)
-           (label-chain (asm-sym-label (cadr ops))))]
-    [(j)
-     (list 'jal 'x0 (label-chain (asm-sym-label (car ops))))]
-    [(beq bne blt bge bltu bgeu)
-     (list op
-           (label-chain (asm-sym-label (caddr ops)))
-           (car ops)
-           (cadr ops))]
-    [(sb sh sw sd)
-     ;; our order: (src base off); native: (off base src)
-     (list op (caddr ops) (cadr ops) (car ops))]
-    [else
-     (cons op ops)]))
-
-(define (asm-items->program-items items)
-  (for/list ([it (in-list items)])
-    (cond
-      [(asm-label? it) (asm-label->upstream it)]
-      [(asm-insn? it) (asm-insn->upstream it)]
-      ;; inline asm keeps native order and is handed upstream unchanged
-      [(asm-raw? it) (asm-raw-datum it)]
-      [else (raise-arguments-error 'image "bad asm item" "item" it)])))
-
-(define (code-items-size program-items)
-  (for/fold ([n 0]) ([it (in-list program-items)])
-    (if (eq? (car it) 'label)
-        n
-        (+ n (riscv-instruction-size it)))))
 
 ;; ---------------------------------------------------------------------------
 ;; data items -> upstream
@@ -221,17 +174,18 @@
     (append (list (asm-label 'data-start))
             data-items))
 
-  (define program-items (asm-items->program-items code-items))
+  (define-values (relaxed-code _relax-info) (relax-code code-items))
+  (define program-items (asm-items->program-items relaxed-code))
   (define code (blockify program-items))
   (define first-label (findf (lambda (it) (eq? (car it) 'label)) program-items))
   (unless first-label
     (raise-arguments-error 'image "code has no label" "items" code-items))
-  (define text-size (code-items-size program-items))
+  (define text-size (asm-items-size relaxed-code))
   (define data-size (data-items-size data-items*))
   (define upstream-data (map data-item->upstream data-items*))
   (define data-chains
     (for/list ([it (in-list data-items*)] #:when (data-label? it))
-      (label-chain (asm-label-name it))))
+      (asm-label-chain (asm-label-name it))))
 
   (define layout-spec
     (list (list 'origin base)

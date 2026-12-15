@@ -17,6 +17,8 @@ core fun
   ├─ materialize.rkt    materialize-fun            final core fun
   ├─ frame.rkt          frame-module               frame-map
   ├─ emit.rkt           emit-module                asm
+  ├─ relax.rkt          relax-code                 relaxed asm + relax-info
+  ├─ asm-upstream.rkt   asm-items->program-items   upstream program items
   └─ image.rkt          make-image                 image
 ```
 
@@ -36,6 +38,8 @@ core fun
 | 物化 | `materialize.rkt` | `materialize-fun` | 以上 + `spill-plan` | final core fun |
 | 帧布局 | `frame.rkt` | `frame-module` | final core module | `frame-map` |
 | 发射 | `emit.rkt` | `emit-module` | final core module + `frame-map` | `asm` |
+| 松弛 | `relax.rkt` | `relax-code` | asm items | relaxed asm items + `relax-info` |
+| 上游转换 | `asm-upstream.rkt` | `asm-items->program-items` | asm items | upstream program items |
 | 镜像 | `image.rkt` | `make-image` | `asm` items + data items | `image` |
 
 `backend-flow.rkt` 用编译流管理层声明各 stage 的数据依赖与产出；`pipeline.rkt`
@@ -72,6 +76,8 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
 | `schema.rkt` | 指令操作数角色表、reads/writes、纯操作分类 |
 | `registers.rkt` | ABI 角色名、候选寄存器、spill/emitter scratch |
 | `asm.rkt` | asm s-exp（label/insn/sym/raw） |
+| `asm-upstream.rkt` | asm s-exp -> upstream program item 形状与尺寸的唯一转换点 |
+| `relax.rkt` | 长跳转/分支松弛：显式 site/form 状态 + 单调升级定点 |
 | `asm-analysis.rkt` | inline asm 的 effects/方向/fixed 校验 |
 | `riscv-api.rkt` | refs 下 RISC-V 编译器唯一导入点 |
 | `boot.rkt` | 固定 boot 段/假调用帧/UART 退出 |
@@ -126,3 +132,6 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
 - **ABI 角色**：`abi-zero/rv/seg/slim/seg-lim/seg-ap/sfp` 在 `registers.rkt` 集中定义。rt 帧没有 GC `layout`，`SFP[1]` 是 no-scan/reserved 标记（写 0）。
 - **runtime helper**：`emit-module` 统一输出 `underflow_entry` / `stack-fault`；
   boot 只初始化初始段与假调用帧。
+- **长跳转/分支松弛**：`relax.rkt` 在 image 之前按当前布局距离单调升级：
+  `j` -> `jump-auipc-jalr`，`b-type` -> `branch-jal` -> `branch-auipc-jalr`；
+  显式长形式的目标与 scratch 作为可打印 asm 数据传给 `asm-upstream.rkt`。

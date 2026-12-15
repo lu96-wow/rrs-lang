@@ -332,8 +332,11 @@ global-get global-set call asm
 - inline asm 在 final IR 变成 `raw` item，emit 原样交给 upstream；
 - image 走 refs 下 RISC-V 后端的 `core-flow`：validate → layout → check →
   bind-labels → encode → flat image；
-- 伪指令 `li` / `la` / `j` 在 image 层展开；长跳转/松弛/hole/bss/code-map
-  仍是后续工作。
+- image 前由 `relax.rkt` 对 asm 控制转移做单调松弛：`j` -> `jump-auipc-jalr`，
+  b-type -> `branch-jal` -> `branch-auipc-jalr`；site/form 状态和 `relax-info`
+  都是可打印 s-exp；
+- `asm-upstream.rkt` 是 asm -> upstream program item 形状与尺寸的唯一转换点；
+- hole/bss/code-map/正式 boot 仍是后续工作。
 
 ---
 

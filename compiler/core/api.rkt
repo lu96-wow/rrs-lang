@@ -21,6 +21,8 @@
          (all-from-out "registers.rkt")
          (all-from-out "verify.rkt")
          (all-from-out "asm.rkt")
+         (all-from-out "asm-upstream.rkt")
+         (all-from-out "relax.rkt")
          (all-from-out "asm-analysis.rkt")
          (all-from-out "frame.rkt")
          (all-from-out "emit.rkt")
@@ -45,6 +47,8 @@
          "registers.rkt"
          "verify.rkt"
          "asm.rkt"
+         "asm-upstream.rkt"
+         "relax.rkt"
          "asm-analysis.rkt"
          "frame.rkt"
          "emit.rkt"

@@ -291,7 +291,7 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 - rt 前端与后端的最终接入、多模块 value/type import 投影
 - lower 的聚合构造/赋值/返回、sret、vector literal、多模块路径
 - string/bytes 常量 global 的 data/rodata 发射
-- 长跳转/分支松弛、hole/bss 段、code-map、正式 boot
+- hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
 - value/type/label 的 module-graph 投影与运行时顺序
 - scheme consumer（可选 boundary adapter/root table）、asm module
