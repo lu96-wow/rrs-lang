@@ -1,89 +1,101 @@
 # lang — RISC-V 编译器与运行时
 
-RISC-V 编译器项目。当前实现位于 `compiler/`，按 `design/stable/00-overview.md` 的架构主干与
-`design/stable/14-engineering.md` 的边界规则组织为八个边界 + 消费者/组合层。
-功能域划分与 `scheme` 接入设计见 `design/stable/15-architecture-map.md`。
-旧设计文档已归档到 `history-log/`，不再作为规范。
+RISC-V 编译器项目。当前实现位于 `compiler/`，设计文档在 `design/`；旧设计/实现
+资料归档在 `history-log/`，只作背景参考。
+
+## 编译流水线
+
+```text
+源码 .rt
+  -> lang/rt/reader/          lexer / datum / module / loader
+  -> macro/                   reader syntax -> macro-program
+  -> lang/rt/frontend-flow    declare -> parse -> check -> optimize -> storage -> lower
+  -> core/                    verify/dce/cfg/liveness/weights/interference/allocate
+                              -> spill -> spill-plan -> materialize -> frame -> emit
+  -> core/{relax,asm-upstream,image} -> flat image
+  -> QEMU / 硬件
+```
+
+所有阶段之间只交换可打印 s-exp 数据；pass 是纯函数，诊断是数据，只有 driver/CLI
+边界把诊断转成异常。
+
+## 目录
 
 ```text
 compiler/
-  common/      无阶段语义的底座（syntax/scope/key/source/graph/registers）
-  frontend/    reader + 宏展开 + 模块协议 + program-expansion
-  types/       前端 type / check core / module-symbol / IntVar
-  typecheck/   与语言无关的检查引擎（unify/join/ivar/literal）
-  core/        BIR、frame/slot、BIR CFG、verify
-  regalloc/    通用 alloc-node、干涉图、图着色
-  mir/         BIR 之后的 MIR：select/liveness/barrier/RA/spill/ABI/emit/sections
-  backend/     section/measure、emit、image、source-map、effects
-  lang/
-    rt/        rt consumer：declare / binders / parse / typecheck / flow / lower
-    asm/       asm module consumer
-  layout/      region/symbol/place/link/layout datum
-  asm-region/  asm region 校验、统一分配编排、spill plan、lower（vasm 已并入）
-  driver/      compile-program / analyze-program / compile-image / CLI
-  tests/       测试入口
+  common/      无阶段语义的底座：sexp/syntax/scope/phase/module-path/protocol-path/
+               module-spec/module-graph/topo/diagnostic/compiler-site/error
+  macro/       宏前端：model/binding/interface/graph/expand/expand-program/
+               module-expand/phase-*/
+  lang/rt/     rt 语言前端
+    reader/    lexer / read-datum / module 规范化 / 文件依赖加载
+    declare/   form 分类、类型语法与 struct layout、provide 解析
+    parse/     context / module / expr / asm
+    check/     state / unify / expr / finalize
+    optimize/  constant fold / let 常量传播 / module pass
+    lower/     state / expr / asm / module
+    datum/     typed AST / place / storage-plan / declarations
+  core/        rt 后端：IR/schema/cfg/liveness/interference/allocate/spill/
+               spill-plan/materialize/frame/emit/{memory,ops,call}/verify/
+               asm/asm-analysis/relax/asm-upstream/image/boot
+  flow/        编译流管理层：stage 依赖/产出、数据切片、诊断短路
+  driver.rkt / main.rkt   顶层 driver 与 CLI
+  spec/        旧参考数据页/legacy golden
+  tests/       编译器开发测试（自动发现、并行 runner）
+
+design/        当前设计文档（入口见 design/README.md）
+human-read/    架构与代码阅读笔记
+history-log/   旧设计归档
+runtime/       用 rt 写的运行时库（随每次编译走完整前端）
+examples/      可运行样例
+lang-lib/      语言默认语法模块（如 rt-default-syntax.rt）
+tests/         完整 rt 语法 conformance / 负例（tests/syntax/）
+refs/          本机参考资料（不入库）
 ```
 
-共享资源：
+## 当前状态
 
-```text
-design/       当前设计文档（stable / todo / notes）
-history-log/  旧设计文档归档（只读；changes / notes / stable）
-runtime/      用 rt 写的运行时库（固定源文件列表，随每次编译走完整前端）
-examples/     可运行样例
-lang-lib/     语言默认语法模块（真实 rt module，如 rt-default-syntax.rt）
-lib/          boot-0 / boot-1 / prelude（待建）
-tests/        跨层 conformance / golden（待建）
-refs/         本机资料（不入库）
-```
-
-## compiler 当前状态
-
-- ✔ 所有 module profile 共用宏展开器；无 profile 回调。
-- ✔ syntax / interface / protocol 三路数据。
-- ✔ `require` / `provide` 可由宏生成；展开驱动建图与 macro 环检测。
-- ✔ rt declaration / provide / binder scope / parse / typecheck / flow / core CFG。
-- ✔ 前端类型与检查 core 分离：`addr`/`b64` 前端身份不同，检查 core 相同；struct 保留 nominal core；`(ptr S)` 保留 pointee。
-- ✔ `struct` / `layout-struct` / `array` 是值聚合：`make` / `make-zero` / `array-of`、字段级定值、整体赋值、按值传参、hidden sret 返回；聚合槽不参与 RA；聚合赋值/传参/返回只允许完全相同的聚合类型。旧 3 参 field-ref/index-ref、field-addr/index-addr、裸 ptr 别名已删除。
-- ✔ rt 默认语法模块（`lang-lib/rt-default-syntax.rt`）：`cond`/`when`/`unless` 展开为 `if`/`begin`/typed `let`；reader 按路径读取并解析 module path 注入普通模块；常量 test 的分支在 BIR 前消除。
-- ✔ BIR / 统一分配（asm-region allocate + regalloc 通用原语）/ asm-region lower（原 vasm 已并入）。
-- ✔ layout / link / asm section / flat image。
-- ✔ runtime 固定源文件列表：`rt.mem`、`rt`、`alloc`、`rt.boot` 作为普通模块随每次编译走完整前端。
-- ✔ `layout-bind` pinned globals。
-- ✔ asm：A 扩展（AMO/LR/SC）、Zicsr、`fence`/`ecall`、effects 校验；指令只认 vreg，物理寄存器只经 `fixed-reg` 进入分配。
-- ✔ asm 分配为 region 局部：asm 块之间不共享 vreg，跨块值走 rt 槽。
-- ✔ MIR 后端：BIR→MIR→barrier→ABI→RA/spill→emit→image；旧 slot-allocation 路径已删除。
-- ✔ machine 视图：扁平 SlotIndex、CFG liveness、live interval；BIR 指令到镜像地址的 `code-map`。
-- ✔ source provenance 主链路：core-expr / flow / BIR / machine / `code-position` / native asm listing；当前缺口见 `design/notes/srcloc-mapping.md`。
-- ✘ asm 向量 V（需要 vector 寄存器类与 `vl`/`vtype` 状态，见 `T5 §7`）。
-- ✔ `examples/rt/*.rt` 单模块样例均编译并在 QEMU 上输出历史结果；`value-struct.rt` 覆盖值聚合。
-- ✔ 多模块 `app.rt`、`uart-bind.rt` 可运行。
-- ✘ scheme consumer（parse/static）尚未迁移；当前先忽略 scheme。
+- ✔ 宏前端：reader/syntax/scope/hygiene、宏展开、命名 phase、`macro-program` +
+  共享 `module-graph`/`macro-graph` 投影。
+- ✔ rt 前端：`declare` / `parse` / `check` / `optimize` / `storage` / `lower`
+  纯 s-exp pass；多模块 value/type require 投影、拓扑顺序与 core module 合并。
+- ✔ 标量/控制流/调用/global/place/顺序 `let`/block `define-var`/char/string/bytes/
+  inline asm/tailcall lowering。
+- ✔ 值聚合：`struct`/`layout-struct`/`array`/`vector` 的构造、读写、整体赋值、
+  按值传参、hidden sret 返回、聚合 global init（`#%image-init`）。
+- ✔ 后端：verify/dce/cfg/liveness/weights/interference/allocate/spill/spill-plan/
+  materialize/frame/emit/relax/image；3 字帧头、分段栈栈检查/overflow/underflow、
+  tailcall、inline asm（fixed-reg/clique/spill scratch/raw item）。
+- ✔ 默认语法模块 `lang-lib/rt-default-syntax.rt`：`cond`/`when`/`unless`；
+  reader 自动注入并解析依赖文件。
+- ✔ `racket compiler/tests/run.rkt` 并行测试与 QEMU smoke 测试。
+- ✘ `layout-bind`/`bind-rt-entry` 的 driver/link 消费、label space module-graph 投影。
+- ✘ code-map、hole/bss 正式段、完整运行时栈段服务。
+- ✘ scheme consumer / scheme GC（设计稿见 `design/scheme-*.md`）。
 
 ## 跑
 
 编译报错默认显示错误类型和用户源码位置；加 `--debug-errors` 附加编译器自身
-源码位置（`compiler/...:line:col`）用于调试，规范见 `design/diagnostics.md`。
+源码位置用于调试，规范见 `design/diagnostics.md`。
 
 ```sh
-# compiler 测试：按 manifest 分类、raco make 预编译、多进程并行
-# 每个测试独立进程，30s 超时；--list 查看分类，-c/-j/-t 调整
+# 全量测试：自动发现、raco make 预编译、多进程并行、每测试 30s 超时
 racket compiler/tests/run.rkt
 racket compiler/tests/run.rkt --list
-racket compiler/tests/run.rkt -c rt,core -j 4
+racket compiler/tests/run.rkt -c core,rt -j 4
 
-# 编译 + QEMU（MIR backend）
-racket compiler/main.rkt -o /tmp/app.bin \
-  examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
+# 单入口编译：.rt -> flat image（依赖由 require 自动加载）
+racket compiler/main.rkt examples/rt/app.rt -o /tmp/app.bin
 timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/app.bin
+
+# 查看 core IR / asm
+racket compiler/main.rkt path.rt --core
+racket compiler/main.rkt path.rt --asm
 ```
 
-历史实现已从工作区移除，归档在 git tag：
+`tests/syntax/` 是按 `design/rt-syntax.md` 组织的完整语法与负例，运行约定见
+`tests/syntax/README.md`。
 
-```sh
-git show archive/pre-three-stream:compiler/api.rkt
-git worktree add ../lang-old archive/pre-three-stream
-```
-
-外部依赖：`../racket-s-compiler/riscv/riscv-compiler`（含 `riscv-asm`、`riscv-help`、
-`tools/instruction-effects`）。只有 `compiler/backend/` 直接依赖它。
+外部依赖：`../racket-s-compiler/riscv/riscv-compiler`（含 `riscv-asm`、
+`riscv-help`、`tools/instruction-effects`）。只有 `compiler/core/riscv-api.rkt`
+直接依赖它。
