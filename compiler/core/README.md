@@ -1,13 +1,128 @@
-# core/ — 核心语法（BIR）
+# rt 后端主干流（compiler-rebuild/core）
 
-BIR 是 rt 与未来 scheme 的唯一共同目标（R13）。
+所有阶段之间只传递可打印 s-exp 数据；每个 pass 都是纯函数，没有跨运行的隐藏状态。
+主干只有一条流水线：
 
-| 文件 | 内容 |
+```text
+core fun
+  │
+  ├─ dce.rkt            eliminate-dead-pure        core fun
+  ├─ cfg.rkt            build-cfg                  cfg
+  ├─ liveness.rkt       liveness                   live-info
+  ├─ weights.rkt        compute-weights            weights
+  ├─ interference.rkt   interference               ra-problem
+  ├─ allocate.rkt       allocate                   allocation
+  ├─ spill.rkt          spill-slots                spill-map
+  ├─ spill-plan.rkt     build-spill-plan           spill-plan
+  ├─ materialize.rkt    materialize-fun            final core fun
+  ├─ frame.rkt          frame-module               frame-map
+  ├─ emit.rkt           emit-module                asm
+  └─ image.rkt          make-image                 image
+```
+
+## 1. 主干函数与数据
+
+| 阶段 | 文件 | 主函数 | 输入 | 输出 |
+|---|---|---|---|---|
+| 校验 | `verify.rkt` | `verify-core` | core module | diagnostics |
+| DCE | `dce.rkt` | `eliminate-dead-pure` | core fun | core fun |
+| CFG | `cfg.rkt` | `build-cfg` | core fun | `cfg` |
+| 活跃性 | `liveness.rkt` | `liveness` | core fun + `cfg` | `live-info` |
+| 权重 | `weights.rkt` | `compute-weights` | core fun + `cfg` + `live-info` | `weights` |
+| 干涉图 | `interference.rkt` | `interference` | core fun + `cfg` + `live-info` + `weights` | `ra-problem` |
+| 分配 | `allocate.rkt` | `allocate` | `ra-problem` | `allocation` + diagnostics |
+| Spill homes | `spill.rkt` | `spill-slots` | core fun + `cfg` + `allocation` + `live-info` + moves | `spill-map` |
+| 寄存器段 | `spill-plan.rkt` | `build-spill-plan` | core fun + `cfg` + `live-info` + `allocation` + `spill-map` + `weights` | `spill-plan` |
+| 物化 | `materialize.rkt` | `materialize-fun` | 以上 + `spill-plan` | final core fun |
+| 帧布局 | `frame.rkt` | `frame-module` | final core module | `frame-map` |
+| 发射 | `emit.rkt` | `emit-module` | final core module + `frame-map` | `asm` |
+| 镜像 | `image.rkt` | `make-image` | `asm` items + data items | `image` |
+
+`backend-flow.rkt` 用编译流管理层声明各 stage 的数据依赖与产出；`pipeline.rkt`
+保留兼容结果视图：
+
+```scheme
+(run-backend fun)        -> backend-result
+(run-module-backend mod) -> module-backend-result
+```
+
+后端 flow 的单函数数据 key：
+
+```text
+core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
+         -> allocation -> spill-map -> spill-plan -> final
+```
+
+`backend-result` 保留每个阶段的数据：
+
+```scheme
+(backend-result
+  (final ...) (cfg ...) (live ...) (weights ...)
+  (ra-problem ...) (allocation ...) (spill-map ...) (spill-plan ...)
+  (diagnostics ...))
+```
+
+## 2. 支撑数据模块
+
+| 文件 | 职责 |
 |---|---|
-| `bir.rkt` | BIR 结构体、`i-src`；不含寄存器分配字段 |
-| `frame.rkt` | slot、frame-layout、builder |
-| `bir-cfg.rkt` | BIR block/目标/fallthrough/可达性 |
-| `verify.rkt` | BIR 类型/宽度校验 |
+| `bitset.rkt` | 可打印 bitset：块级活集、冲突/辅助位集 |
+| `types.rkt` | rt 类型 s-exp、size/align、raw scalar（含 opaque `val`）分类 |
+| `ir.rkt` | core IR 构造器/访问器、operand、terminator |
+| `schema.rkt` | 指令操作数角色表、reads/writes、纯操作分类 |
+| `registers.rkt` | ABI 角色名、候选寄存器、spill/emitter scratch |
+| `asm.rkt` | asm s-exp（label/insn/sym/raw） |
+| `asm-analysis.rkt` | inline asm 的 effects/方向/fixed 校验 |
+| `riscv-api.rkt` | refs 下 RISC-V 编译器唯一导入点 |
+| `boot.rkt` | 固定 boot 段/假调用帧/UART 退出 |
+| `api.rkt` | 后端门面，按阶段重导出全部纯数据与函数 |
 
-BIR 只描述代码形状。寄存器分配、spill、最终位置都在 MIR 层完成，
-不在 core 中保存旁路分配状态。
+## 3. 主干数据形状
+
+```scheme
+(live-info
+  (nvregs n)
+  (live-in (bits ...)) (live-out (bits ...))
+  (call-live (v ...))
+  (barrier-sites ((pos kind (v ...)) ...))  ; kind = call | tailcall | asm
+  (dead-pure (pos ...)))
+
+(weights
+  (ref   ((v weight) ...))
+  (save  ((v weight) ...))
+  (moves ((v1 v2 weight) ...)))
+
+(ra-problem
+  (nvregs n) (k k) (candidates (...))
+  (adj (...)) (fixed (...)) (forbidden (...))
+  (forced (...)) (spillable (...)) (unspillable (...))
+  (cost (...))
+  (moves ((v1 v2 weight) ...)))             ; 唯一 move 表示，显式权重
+
+(allocation
+  (colors ((v preg) ...)) (spilled (...)) (forced (...)) (stats ...))
+
+(spill-map
+  (slots ((slot id type kind name) ...))
+  (homes ((vreg slot-id) ...))
+  (remat ((vreg const-operand) ...)))
+
+(spill-plan
+  (segments ((v ((start end preg load? store?) ...)) ...))
+  (stats ((segments n) (cached-vregs m))))
+```
+
+## 4. 主干契约
+
+- **无隐式状态**：阶段之间只通过返回值/alist 传递数据；没有可变全局缓存。
+- **显式输入**：`make-live-info`、`make-ra-problem`、`interference`、`spill-slots`、
+  `build-spill-plan`、`materialize-fun` 的必需参数都必须显式给出；不存在旧的
+  未加权 move/缺省权重兼容路径。
+- **单一起点**：主流程只从 `pipeline.rkt` 进入；测试可以直接调用单独 pass
+  验证 golden。
+- **可打印**：所有中间结果都是 s-exp，可直接 `equal?` golden 或写入调试输出。
+- **scratch 分离**：`spill-scratch-registers`、`emitter-scratch-registers` 与
+  `allocation-registers` 互不相交。
+- **ABI 角色**：`abi-zero/rv/seg/slim/seg-lim/seg-ap/sfp` 在 `registers.rkt` 集中定义。rt 帧没有 GC `layout`，`SFP[1]` 是 no-scan/reserved 标记（写 0）。
+- **runtime helper**：`emit-module` 统一输出 `underflow_entry` / `stack-fault`；
+  boot 只初始化初始段与假调用帧。

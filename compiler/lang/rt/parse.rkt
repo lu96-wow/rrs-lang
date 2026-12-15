@@ -1,518 +1,619 @@
 #lang racket/base
-(require "../../types/api.rkt")
 
-;; rt body parser, first slice.
+;; rt parser: expanded syntax + declarations -> raw AST (s-exp).
 ;;
-;; Consumes the annotated syntax stream from lang/rt/binders.rkt.  Types are
-;; taken from the declaration pass; this parser builds core-expr nodes with
-;; type fields left #f for the later typecheck pass.
+;; The parser performs local binder resolution itself:
+;;   * function formals: one local scope for the whole formal list;
+;;   * block-level define-var / (define (τ x) ...): names are letrec-bound for
+;;     the whole block; initializers run at the declaration position;
+;;   * let: SEQUENTIAL binding.  Binding i's initializer sees only bindings
+;;     0..i-1; each binding gets its own local scope, so shadowing works and
+;;     forward references inside the same let are unbound.
+;;
+;; Names are resolved through common scope tables to printable hname/key data.
+;; AST node types are left #f for the check pass.
 
-(provide parse-rt-module)
+(provide parse-rt-module
+         prim-name?
+         prim-arity)
 
 (require racket/list
          racket/match
+         racket/string
          "../../common/api.rkt"
-         "../../frontend/api.rkt"
-         "../../core/api.rkt"
-         "declare.rkt"
+         "../../macro/model.rkt"
+         "datum.rkt"
+         "types.rkt"
          "names.rkt"
-         "core-expr.rkt"
-         "prims.rkt")
+         "declare.rkt"
+         "literal.rkt"
+         "errors.rkt")
 
-(define (errorf fmt . args) (apply error 'rt-parse fmt args))
+;; ---------------------------------------------------------------------------
+;; primitive table
 
-(define (els s) (syntax-list-elements s))
+(define prim-arity-table
+  (hash
+   '+ '(2 . 2) '- '(2 . 2) '* '(2 . 2) '/ '(2 . 2) 'rem '(2 . 2) 'neg '(1 . 1)
+   'band '(2 . 2) 'bor '(2 . 2) 'bxor '(2 . 2) 'bnot '(1 . 1)
+   'shl '(2 . 2) 'shr '(2 . 2) 'sar '(2 . 2)
+   '= '(2 . 2) '!= '(2 . 2) '< '(2 . 2) '<=' '(2 . 2) '> '(2 . 2) '>= '(2 . 2)
+   'land '(2 . 2) 'lor '(2 . 2) 'lnot '(1 . 1)
+   'ptr-add '(2 . 2) 'ptr-sub '(2 . 2) 'ptr-diff '(2 . 2)
+   'ptr-null '(0 . 0) 'ptr-null? '(1 . 1)
+   'make-foreign '(1 . 1) 'foreign? '(1 . 1) 'foreign-ptr '(1 . 1)
+   'value-tag '(1 . 1) 'unsafe-borrow '(1 . 1)
+   'load '(3 . 3) 'store '(4 . 4)
+   'sizeof '(1 . 1) 'alignof '(1 . 1) 'offsetof '(2 . 2)
+   'array-bytes '(1 . 1)))
 
+(define place-prims '(field-ref index-ref deref))
+
+(define (prim-name? n)
+  (memq n '(+ - * / rem neg band bor bxor bnot shl shr sar
+             = != < <= > >= land lor lnot
+             ptr-add ptr-sub ptr-diff ptr-null ptr-null?
+             make-foreign foreign? foreign-ptr value-tag unsafe-borrow
+             load store sizeof alignof offsetof array-bytes
+             get-addr field-ref index-ref deref
+             truncate zext sext bitcast object-as-layout layout-as-object)))
+
+(define (prim-arity n) (hash-ref prim-arity-table n #f))
+
+;; ---------------------------------------------------------------------------
+;; parse context
+
+(struct pctx
+  (decls path module-scope
+   type-env fun-by-key global-by-key fun-decl-by-key)
+  #:transparent)
+
+(define (build-pctx decls path module-scope)
+  (define type-env (make-hash))
+  (for ([td (in-list (rt-declarations-types decls))])
+    (when (type-decl? td)
+      (hash-set! type-env (type-decl-key td) (type-decl-type td))))
+  (define fun-by-key (make-hash))
+  (define fun-decl-by-key (make-hash))
+  (for ([fd (in-list (rt-declarations-funs decls))])
+    (hash-set! fun-by-key (fun-decl-key fd) (list (fun-decl-key fd) (fun-decl-label fd)))
+    (hash-set! fun-decl-by-key (fun-decl-key fd) fd))
+  (define global-by-key (make-hash))
+  (for ([gd (in-list (rt-declarations-globals decls))])
+    (hash-set! global-by-key (global-decl-key gd) gd))
+  (pctx decls path module-scope
+        type-env fun-by-key global-by-key fun-decl-by-key))
+
+(define (els s) (and (stx? s) (syntax-list-elements s)))
 (define (head-name s)
   (define e (els s))
   (and e (identifier? (car e)) (stx-e (car e))))
 
-;; 当前正在解析的表达式来源：没有 srcloc 的宏生成节点继承父来源。
-(define current-src (make-parameter #f))
-
-(define (src-of s)
-  (define loc (and (stx? s) (stx-srcloc s)))
-  (cond
-    [loc (direct-source loc)]
-    [(current-src) (derived-source (current-src))]
-    [else #f]))
-
-(struct ctx (funs globals types
-             fun-by-hname global-by-hname type-by-hname)
-  #:transparent)
-
-(define (formal-shape? f)
-  (match (els f)
-    [(list _ v) (identifier? v)]
-    [_ #f]))
-
-(define (resolve-var! id c)
-  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
-  (cond
-    [(eq? b 'ambiguous)
-     (errorf "ambiguous variable: ~a" (stx-e id))]
-    [(and (binding? b) (var-binding? (binding-payload b)))
-     (binding-payload b)]
-    [(binding? b)
-     (or (hash-ref (ctx-global-by-hname c) (binding-hname b) #f)
-         (errorf "unbound variable binding: ~a" (stx-e id)))]
-    [else
-     (errorf "unbound variable: ~a" (stx-e id))]))
-
-;; Function heads are identifiers too.  Resolve them through the same scope
-;; tables as variables; never fall back to the spelling.
-(define (lookup-fun id c)
-  (define b (resolve id 0 'value (lambda (_p _s _n) #f)))
-  (cond
-    [(eq? b 'ambiguous)
-     (errorf "ambiguous function: ~a" (stx-e id))]
-    [(binding? b)
-     (hash-ref (ctx-fun-by-hname c) (binding-hname b) #f)]
-    [else #f]))
-
-(define (parse-type* form c)
-  (parse-type-expr (ctx-types c) form
-                   #:funs (ctx-funs c)
-                   #:type-by-hname (ctx-type-by-hname c)
-                   #:fun-by-hname (ctx-fun-by-hname c)))
-
-(define (merge-hash* a b)
-  (define out (make-hash))
-  (for ([(k v) (in-hash a)]) (hash-set! out k v))
-  (when b (for ([(k v) (in-hash b)]) (hash-set! out k v)))
-  out)
-
-(define (parse-rt-module path decls annotated-forms
-                          #:exports [exports (hash)]
-                          #:fun-by-hname [extra-fun-by-hname #f]
-                          #:global-by-hname [extra-global-by-hname #f]
-                          #:type-by-hname [extra-type-by-hname #f])
-  (define c (ctx (rt-declarations-funs decls)
-                 (rt-declarations-globals decls)
-                 (rt-declarations-types decls)
-                 (merge-hash* (rt-declarations-fun-by-hname decls)
-                              extra-fun-by-hname)
-                 (merge-hash* (rt-declarations-global-by-hname decls)
-                              extra-global-by-hname)
-                 (merge-hash* (rt-declarations-type-by-hname decls)
-                              extra-type-by-hname)))
-  (define defs
-    (for/list ([f (in-list annotated-forms)])
-      ;; 顶层 form 也作为来源上下文，宏生成的无 srcloc 子节点可以继承。
-      (parameterize ([current-src (src-of f)])
-        (case (head-name f)
-          [(struct layout-struct) #f]
-          [(define-fun) (parse-define-fun f c)]
-          [(define-var) (parse-define-var f c)]
-          [(define) (parse-define f c)]
-          [else
-           ;; Module-level expressions are not in the first slice.
-           (errorf "unsupported module-level form: ~a" (stx->datum f))]))))
-  (rt-module (if (symbol? path) (list path) path)
-             (rt-declarations-types decls) (rt-declarations-structs decls)
-             '() (filter values defs) exports))
+(define (src-of s [fallback #f]) (syntax-src s fallback))
 
 ;; ---------------------------------------------------------------------------
-;; block / expression
+;; type lookup and primitive type parsing (same function as declare)
 
-(define (block-define-variable? f)
-  (and (eq? (head-name f) 'define)
-       (let* ([e (els f)] [te (and (pair? e) (els (cadr e)))])
-         (and te (= 2 (length te)) (identifier? (cadr te))))))
-
-(define (parse-block forms c)
-  (for/list ([f (in-list forms)])
-    (cond
-      [(eq? (head-name f) 'define-var) (parse-define-var f c)]
-      [(block-define-variable? f) (parse-block-define f c)]
-      [else (parse-expr f c)])))
-
-(define (parse-block-define form c)
-  (define e (els form))
-  (match e
-    [(list _ target init ...)
-     (define te (els target))
-     (match te
-       [(list _ id)
-        (define b (resolve-var! id c))
-        (define init* (and (pair? init) (parse-expr (car init) c)))
-        (define-var-expr (var-binding-type b) (var-binding-key b) init* (src-of form))]
-       [_ (errorf "bad block define: ~a" (stx->datum form))])]
-    [_ (errorf "bad block define: ~a" (stx->datum form))]))
-
-(define (parse-define-var form c)
-  (define e (els form))
-  (match e
-    [(list _ bform init ...)
-     (define bparts (els bform))
-     (match bparts
-       [(list _ id)
-        (define b (resolve-var! id c))
-        (define init* (and (pair? init) (parse-expr (car init) c)))
-        (define-var-expr (var-binding-type b) (var-binding-key b) init* (src-of form))]
-       [_ (errorf "bad define-var: ~a" (stx->datum form))])]
-    [_ (errorf "bad define-var: ~a" (stx->datum form))]))
-
-(define (parse-define-fun form c)
-  (define e (els form))
-  (match e
-    [(list _ name formals _ret body ...)
-     (define info (or (lookup-fun name c)
-                      (errorf "missing function declaration for ~a" (stx-e name))))
-     (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
-                      (fun-info-ret info)
-                      (begin-expr #f (parse-block body c) (derived-source (src-of form)))
-                      (src-of form))]
-    [_ (errorf "bad define-fun: ~a" (stx->datum form))]))
-
-(define (parse-define form c)
-  (define e (els form))
-  (match e
-    [(list _ target rest ...)
-     (cond
-       [(identifier? target)
-        (match rest
-          [(list lam)
-           (define info (or (lookup-fun target c)
-                            (errorf "missing function declaration for ~a" (stx-e target))))
-           (define le (els lam))
-           (define body (cdddr le))
-           (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
-                            (fun-info-ret info)
-                            (begin-expr #f (parse-block body c) (derived-source (src-of form)))
-                            (src-of form))]
-          [_ (errorf "unsupported define: ~a" (stx->datum form))])]
-       [else
-        (define te (els target))
-        (cond
-          [(and te (identifier? (car te)) (andmap formal-shape? (cdr te)) (pair? rest))
-           (define name (stx-e (car te)))
-           (define info (or (lookup-fun (car te) c)
-                            (errorf "missing function declaration for ~a" name)))
-           (define-fun-expr #f (fun-info-key info) (fun-info-formals info)
-                            (fun-info-ret info)
-                            (begin-expr #f (parse-block (cdr rest) c) (derived-source (src-of form)))
-                            (src-of form))]
-          [(and te (= 2 (length te)) (identifier? (cadr te)))
-           (define name (stx-e (cadr te)))
-           (define b (resolve-var! (cadr te) c))
-           (define init* (and (pair? rest) (parse-expr (car rest) c)))
-           (define-var-expr (var-binding-type b) (var-binding-key b) init* (src-of form))]
-          [else (errorf "unsupported define: ~a" (stx->datum form))])])]
-    [_ (errorf "bad define: ~a" (stx->datum form))]))
-
-(define (parse-expr s c)
-  (parameterize ([current-src (src-of s)])
-    (parse-expr* s c)))
-
-(define (parse-expr* s c)
+(define (lookup-type-key-in c id)
+  (define b (resolve id phase-runtime 'type (lambda (_p _s _n) #f)))
   (cond
-    [(exact-integer? (stx-e s)) (literal-expr #f (stx-e s) (src-of s))]
-    [(boolean? (stx-e s)) (literal-expr #f (stx-e s) (src-of s))]
-    [(symbol? (stx-e s))
-     (define b (resolve-var! s c))
-     (var-ref-expr (var-binding-type b) (var-binding-key b) (src-of s))]
-    [(pair? (stx-e s)) (parse-pair s c)]
-    [else (errorf "unsupported expression: ~a" (stx->datum s))]))
+    [(eq? b 'ambiguous) (rt-fail 'rt-parse "ambiguous type name" (stx->datum id))]
+    [(binding? b)
+     (define p (binding-payload b))
+     (cond
+       [(rt-binding? p) (rt-binding-key p)]
+       [else (hname->datum (binding-hname b))])]
+    [else #f]))
 
-(define (parse-pair s c)
-  (define head (head-name s))
+(define (parse-type-in c form)
+  (parse-type-syntax form
+                     (lambda (id) (lookup-type-key-in c id))
+                     (pctx-type-env c)
+                     (pctx-fun-by-key c)))
+
+;; ---------------------------------------------------------------------------
+;; local bindings
+
+(define (install-local-binding! id type src)
+  ;; id already carries its local scope.
+  (define key (make-key (stx-e id)))
+  (define key-datum (local-key-datum key))
+  (with-handlers ([exn:fail?
+                   (lambda (e)
+                     (rt-fail 'rt-parse
+                              (format "duplicate local name: ~a" (stx-e id))
+                              (stx->datum id) src))])
+    (add-binding! (stx-scopes id) 'value (stx-e id)
+                  (make-binding 'variable
+                                (make-rt-binding 'value key-datum type)
+                                (hname 'value key-datum (stx-e id)))
+                  phase-runtime #f))
+  key-datum)
+
+(define (resolve-value id c)
+  (define b (resolve id phase-runtime 'value (lambda (_p _s _n) #f)))
+  (cond
+    [(eq? b 'ambiguous)
+     (rt-fail 'rt-parse "ambiguous variable" (stx->datum id) (src-of id))]
+    [(not (binding? b))
+     (rt-fail 'rt-parse (format "unbound variable: ~a" (stx->datum id))
+              (stx->datum id) (src-of id))]
+    [else
+     (define p (binding-payload b))
+     (cond
+       [(and (rt-binding? p) (rt-value-binding? p))
+        (values (rt-binding-key p) (rt-binding-type p))]
+       [(and (rt-binding? p) (rt-procedure-binding? p))
+        (rt-fail 'rt-parse
+                 (format "function name is not a value: ~a" (stx->datum id))
+                 (stx->datum id) (src-of id))]
+       [else
+        (rt-fail 'rt-parse
+                 (format "unbound variable: ~a" (stx->datum id))
+                 (stx->datum id) (src-of id))])]))
+
+(define (resolve-function id c)
+  (define b (resolve id phase-runtime 'value (lambda (_p _s _n) #f)))
+  (cond
+    [(eq? b 'ambiguous)
+     (rt-fail 'rt-parse "ambiguous function" (stx->datum id) (src-of id))]
+    [(not (binding? b))
+     (rt-fail 'rt-parse (format "unbound function: ~a" (stx->datum id))
+              (stx->datum id) (src-of id))]
+    [else
+     (define p (binding-payload b))
+     (unless (and (rt-binding? p) (rt-procedure-binding? p))
+       (rt-fail 'rt-parse
+                (format "not a function: ~a" (stx->datum id))
+                (stx->datum id) (src-of id)))
+     (define key (rt-binding-key p))
+     (define fd (hash-ref (pctx-fun-decl-by-key c) key #f))
+     (unless fd
+       (rt-fail 'rt-parse
+                (format "missing function declaration: ~a" (stx->datum id))
+                (stx->datum id) (src-of id)))
+     (values key (fun-decl-label fd) fd)]))
+
+;; ---------------------------------------------------------------------------
+;; module entry
+
+(define (parse-rt-module macro-module decls)
+  (with-rt-diagnostics
+   (lambda ()
+     (define path (macro-module-path macro-module))
+     (define module-scope (macro-module-scope macro-module))
+     (define forms (normalize-rt-module-forms (macro-module-syntax macro-module)))
+     (define c (build-pctx decls path module-scope))
+     (define funs-rev '())
+     (define globals-rev '())
+     (for ([f (in-list forms)])
+       (define head (head-name f))
+       (define src (src-of f))
+       (cond
+         [(memq head '(struct layout-struct require provide replace layout-bind bind-rt-entry))
+          (void)]
+         [(form-function-header f)
+          => (lambda (h)
+               (set! funs-rev (cons (parse-function-form c f h) funs-rev)))]
+         [(form-variable-decl f)
+          => (lambda (v)
+               (set! globals-rev
+                     (cons (parse-module-variable c f v) globals-rev)))]
+         [else
+          (rt-fail 'rt-parse
+                   (format "unsupported module-level form: ~a" (stx->datum f))
+                   (stx->datum f) src)]))
+     (values
+      (make-rt-module path
+                      (reverse globals-rev)
+                      (reverse funs-rev))
+      '()))))
+
+(define (parse-module-variable c form v)
+  (match-define (list 'var name-id type-syn init-syn) v)
+  (define-values (key type) (resolve-value name-id c))
+  (define gd (hash-ref (pctx-global-by-key c) key #f))
+  (unless gd
+    (rt-fail 'rt-parse (format "missing global declaration: ~a" (stx->datum name-id))
+             (stx->datum name-id) (src-of form)))
+  (define init
+    (and init-syn (parse-expr c init-syn (src-of form))))
+  (make-rt-global key (global-decl-label gd) type init))
+
+(define (parse-function-form c form h)
+  (match-define (list 'header name-id formals ret body-syn) h)
+  (define-values (key label fd) (resolve-function name-id c))
+  (define sc (new-scope 'local))
+  ;; Pair each formal with its declared signature entry by position.
+  (define decl-formal-types (fun-decl-param-types fd))
+  (define typed-formals
+    (for/list ([fm (in-list formals)] [i (in-naturals)])
+      (match (els fm)
+        [(list t v)
+         (define fm* (add-scope-to-syntax fm sc))
+         (define v* (cadr (els fm*)))
+         (define type (if (< i (length decl-formal-types))
+                          (list-ref decl-formal-types i)
+                          (parse-type-in c t)))
+         (define key* (install-local-binding! v* type (src-of fm)))
+         (make-typed-formal key* type (stx-e v*))]
+        [_ (rt-fail 'rt-parse "bad formal" (stx->datum fm) (src-of fm))])))
+  (define body*
+    (for/list ([b (in-list body-syn)])
+      (add-scope-to-syntax b sc)))
+  (define body-ast (parse-block c body* (lambda () (src-of form)) (src-of form)))
+  (make-typed-fun label (stx-e name-id) typed-formals (fun-decl-ret fd)
+                  body-ast (src-of form)))
+
+;; ---------------------------------------------------------------------------
+;; blocks and sequential let
+
+;; parse-block : ctx x (listof stx) x parent-src -> raw ast (begin)
+(define (parse-block c forms parent-src form-src)
+  (define sc (new-scope 'local))
+  (define forms0 (normalize-rt-module-forms forms))
+  (define forms* (for/list ([f (in-list forms0)]) (add-scope-to-syntax f sc)))
+  ;; Collect block-level variable declarations (define-var, define variable,
+  ;; lambda-ptr declaration sugar) and bind them for the whole block.
+  (define decl-forms
+    (for/list ([f (in-list forms*)]
+               #:when (or (eq? (head-name f) 'define-var)
+                          (and (eq? (head-name f) 'define)
+                               (form-variable-decl f))))
+      f))
+  (for ([f (in-list decl-forms)])
+    (define v (form-variable-decl f))
+    (unless v
+      (rt-fail 'rt-parse "bad block variable declaration" (stx->datum f) (src-of f)))
+    (match-define (list 'var name-id type-syn init-syn) v)
+    (define type (parse-type-in c type-syn))
+    (install-local-binding! name-id type (src-of f)))
+  (define exprs
+    (for/list ([f (in-list forms*)])
+      (define head (head-name f))
+      (cond
+        [(or (eq? head 'define-var)
+             (and (eq? head 'define) (form-variable-decl f)))
+         (define v (form-variable-decl f))
+         (match-define (list 'var name-id type-syn init-syn) v)
+         (define-values (key type) (resolve-value name-id c))
+         (define init (and init-syn (parse-expr c init-syn (src-of f))))
+         (ast-define-var (src-of f) type key init)]
+        [(eq? head 'define-fun)
+         (rt-fail 'rt-parse "define-fun is only allowed at module top level"
+                  (stx->datum f) (src-of f))]
+        [(eq? head 'define)
+         (rt-fail 'rt-parse "bad block define" (stx->datum f) (src-of f))]
+        [else (parse-expr c f (src-of f))])))
+  (ast-begin (or form-src parent-src) #f exprs))
+
+(define (parse-let c s e)
+  ;; e = (let bindings body ...)
+  (define bindings-syn (els (cadr e)))
+  (define body-syn (cddr e))
+  (define n (length bindings-syn))
+  (define scs (for/list ([_ (in-range n)]) (new-scope 'local)))
+  (define binding-asts
+    (for/list ([b (in-list bindings-syn)] [i (in-naturals)])
+      (define be (els b))
+      (match be
+        [(list bform init)
+         (match (els bform)
+           [(list t v)
+            (define type (parse-type-in c t))
+            ;; init_i sees all *earlier* let scopes, never its own or later.
+            (define init* (for/fold ([x init]) ([sc (in-list (take scs i))])
+                            (add-scope-to-syntax x sc)))
+            (define init-ast (parse-expr c init* (src-of b)))
+            ;; id_i carries earlier scopes + its own scope.
+            (define v* (for/fold ([x v]) ([sc (in-list (take scs (add1 i)))])
+                         (add-scope-to-syntax x sc)))
+            (define key (install-local-binding! v* type (src-of b)))
+            (make-let-binding key type init-ast (src-of b))]
+           [_ (rt-fail 'rt-parse "bad let binding shape" (stx->datum b) (src-of b))])]
+        [_ (rt-fail 'rt-parse "bad let binding" (stx->datum b) (src-of b))])))
+  (define body* (for/list ([f (in-list body-syn)])
+                  (for/fold ([x f]) ([sc (in-list scs)])
+                    (add-scope-to-syntax x sc))))
+  (define body-ast (parse-block c body* (src-of s) (src-of s)))
+  (ast-let (src-of s) #f binding-asts body-ast))
+
+;; ---------------------------------------------------------------------------
+;; expressions
+
+(define (parse-expr c s [parent-src #f])
+  (define src (src-of s parent-src))
+  (define v (stx-e s))
+  (cond
+    [(exact-integer? v) (ast-literal src #f v)]
+    [(boolean? v) (ast-literal src #f v)]
+    [(identifier? s)
+     (define-values (key type) (resolve-value s c))
+     (ast-var src type key)]
+    [(and (pair? v) (compiler-form? s))
+     (parse-compiler-form c s src)]
+    [(pair? v) (parse-pair c s src)]
+    [else
+     (rt-fail 'rt-parse (format "unsupported expression: ~a" (stx->datum s))
+              (stx->datum s) src)]))
+
+(define (parse-compiler-form c s src)
+  (cond
+    [(char-form? s)
+     (ast-literal src #f (eval-char-form s src))]
+    [(string-form? s)
+     (ast-literal src #f (eval-string-form s src))]
+    [(bytes-form? s)
+     (ast-literal src #f (eval-bytes-form s src))]
+    [(vector-form? s)
+     (define es (els s))
+     (define elems (for/list ([x (in-list (cdr es))]) (parse-expr c x src)))
+     (ast-vector-literal src #f #f elems)]
+    [else
+     (rt-fail 'rt-parse (format "unknown compiler form: ~a" (stx->datum s))
+              (stx->datum s) src)]))
+
+(define (parse-pair c s src)
   (define e (els s))
+  (define head (head-name s))
+  (define (bad why)
+    (rt-fail 'rt-parse (format "~a: ~a" why (stx->datum s)) (stx->datum s) src))
   (case head
     [(if)
      (match e
        [(list _ test then else)
-        (if-expr #f (parse-expr test c) (parse-expr then c) (parse-expr else c) (src-of s))]
-       [_ (errorf "bad if: ~a" (stx->datum s))])]
+        (ast-if src #f (parse-expr c test src) (parse-expr c then src)
+                (parse-expr c else src))]
+       [_ (bad "bad if")])]
     [(when)
      (match e
        [(list _ test body ...)
-        (when-expr #f (parse-expr test c) (parse-block body c) (src-of s))]
-       [_ (errorf "bad when: ~a" (stx->datum s))])]
+        (ast-when src #f
+                  (parse-expr c test src)
+                  (parse-block c body src src))]
+       [_ (bad "bad when")])]
     [(while)
      (match e
        [(list _ test body ...)
-        (while-expr #f (parse-expr test c) (parse-block body c) (src-of s))]
-       [_ (errorf "bad while: ~a" (stx->datum s))])]
+        (ast-while src #f
+                   (parse-expr c test src)
+                   (parse-block c body src src))]
+       [_ (bad "bad while")])]
     [(begin)
-     (begin-expr #f (parse-block (cdr e) c) (src-of s))]
+     (parse-block c (cdr e) src src)]
     [(let)
      (match e
-       [(list _ bindings body ...)
-        (define bs (syntax-list-elements bindings))
-        (unless bs (errorf "bad let bindings: ~a" (stx->datum s)))
-        (define defs
-          (for/list ([b (in-list bs)])
-            (match (els b)
-              [(list bform init)
-               (define bparts (els bform))
-               (match bparts
-                 [(list _ id)
-                  (define vb (resolve-var! id c))
-                  (define-var-expr (var-binding-type vb) (var-binding-key vb)
-                                   (parse-expr init c)
-                                   (src-of b))]
-                 [_ (errorf "bad let binding: ~a" (stx->datum b))])]
-              [_ (errorf "bad let binding: ~a" (stx->datum b))])))
-        (begin-expr #f (append defs (parse-block body c)) (src-of s))]
-       [_ (errorf "bad let: ~a" (stx->datum s))])]
+       [(list _ bindings body ...) (parse-let c s e)]
+       [_ (bad "bad let")])]
     [(set!)
      (match e
        [(list _ target rhs)
-        (assign-expr #f (parse-assign-target target c) (parse-expr rhs c) (src-of s))]
-       [_ (errorf "bad set!: ~a" (stx->datum s))])]
+        (ast-set src #f (parse-place c target src) (parse-expr c rhs src))]
+       [_ (bad "bad set!")])]
     [(return)
      (match e
-       [(list _) (return-expr #f #f (src-of s))]
-       [(list _ v) (return-expr #f (parse-expr v c) (src-of s))]
-       [_ (errorf "bad return: ~a" (stx->datum s))])]
+       [(list _) (ast-return src #f #f)]
+       [(list _ v) (ast-return src #f (parse-expr c v src))]
+       [_ (bad "bad return")])]
     [(lambda-ptr)
      (match e
        [(list _ f)
-        (define name (stx-e f))
-        (define info (lookup-fun f c))
-        (unless info (errorf "lambda-ptr expects a function name: ~a" name))
-        (lambda-ptr-expr
-         (lambda-ptr-type (fun-info-label info))
-         (fun-info-key info)
-         (src-of s))]
-       [_ (errorf "bad lambda-ptr: ~a" (stx->datum s))])]
+        (unless (identifier? f) (bad "lambda-ptr needs a function name"))
+        (define-values (_key label _fd) (resolve-function f c))
+        (ast-lambda-ptr src (list 'lambda-ptr label) label)]
+       [_ (bad "bad lambda-ptr")])]
     [(lambda-ptr-call)
      (match e
-       [(list _ fp arg ...)
-        (call-ptr-expr #f (parse-expr fp c)
-                       (for/list ([a (in-list arg)]) (parse-expr a c))
-                       #f
-                       (src-of s))]
-       [_ (errorf "bad lambda-ptr-call: ~a" (stx->datum s))])]
+       [(list _ fp args ...)
+        (ast-call-ptr src #f (parse-expr c fp src)
+                      (for/list ([a (in-list args)]) (parse-expr c a src)))]
+       [_ (bad "bad lambda-ptr-call")])]
     [(get-addr)
      (match e
        [(list _ x)
-        (define v (parse-expr x c))
-        ;; 变量保留旧的 prim 路径，lower 仍按 get-addr 处理；任意 place
-        ;; （字段、元素、deref）走新的 addr-of 节点，由后续 lower 实现。
-        (if (var-ref-expr? v)
-            (prim-app-expr #f 'get-addr (list v) (src-of s))
-            (addr-of-expr #f v (src-of s)))]
-       [_ (errorf "bad get-addr: ~a" (stx->datum s))])]
+        (ast-addr-of src #f (parse-place c x src))]
+       [_ (bad "bad get-addr")])]
+    [(field-ref index-ref deref)
+     (define p (parse-place c s src))
+     (ast-read src #f p)]
     [(make)
      (match e
-       [(list _ tname field ...)
-        (define bt (parse-type* tname c))
-        (unless (type-struct? bt)
-          (errorf "make needs a struct type: ~a" (stx->datum tname)))
-        (define fields
-          (for/list ([f (in-list field)])
-            (match (els f)
-              [(list fld val)
-               (unless (identifier? fld)
-                 (errorf "make field name must be an identifier: ~a" (stx->datum fld)))
-               (cons (resolve-field-hname bt fld) (parse-expr val c))]
-              [_ (errorf "make field must be (name expr): ~a" (stx->datum f))])))
-        (make-expr #f bt fields (src-of s))]
-       [_ (errorf "bad make: ~a" (stx->datum s))])]
+       [(list _ tname fields ...)
+        (define st (parse-type-in c tname))
+        (define fs
+          (for/list ([fld (in-list fields)])
+            (match (els fld)
+              [(list fname val)
+               (unless (identifier? fname) (bad "make field name must be identifier"))
+               (cons (make-field-key fname) (parse-expr c val src))]
+              [_ (bad "make field must be (name expr)")])))
+        (ast-make src #f st fs)]
+       [_ (bad "bad make")])]
     [(make-zero)
      (match e
-       [(list _ tname)
-        (zero-expr (parse-type* tname c) (src-of s))]
-       [_ (errorf "bad make-zero: ~a" (stx->datum s))])]
+       [(list _ tname) (ast-zero src #f (parse-type-in c tname))]
+       [_ (bad "bad make-zero")])]
     [(array-of)
      (match e
-       [(list _ tname elem ...)
-        (define et (parse-type* tname c))
-        (define at (make-array-type et (length elem)))
-        (array-of-expr at et
-                       (for/list ([x (in-list elem)]) (parse-expr x c))
-                       (src-of s))]
-       [_ (errorf "bad array-of: ~a" (stx->datum s))])]
-    [(deref)
-     (match e
-       [(list _ p)
-        (deref-expr #f (parse-expr p c) #f (src-of s))]
-       [(list _ p tname)
-        (deref-expr #f (parse-expr p c) (parse-type* tname c) (src-of s))]
-       [_ (errorf "bad deref: ~a" (stx->datum s))])]
-    [(field-ref)
-     (match e
-       [(list _ base fld)
-        (unless (identifier? fld) (errorf "field name must be an identifier: ~a" (stx->datum fld)))
-        (field-ref-expr #f (parse-expr base c) #f (field-hname fld) (src-of s))]
-       [_ (errorf "bad field-ref: ~a" (stx->datum s))])]
-    [(index-ref)
-     (match e
-       [(list _ base idx)
-        (index-ref-expr #f (parse-expr base c) #f (parse-expr idx c) (src-of s))]
-       [_ (errorf "bad index-ref: ~a" (stx->datum s))])]
-    [(sizeof alignof)
+       [(list _ tname elems ...)
+        (define et (parse-type-in c tname))
+        (ast-array-of src (make-array et (length elems)) et
+                      (for/list ([x (in-list elems)]) (parse-expr c x src)))]
+       [_ (bad "bad array-of")])]
+    [(sizeof alignof array-bytes)
      (match e
        [(list _ tname)
-        (prim-app-expr #f head (list (parse-type* tname c)) (src-of s))]
-       [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
+        (ast-prim src #f head (list (parse-type-in c tname)))]
+       [_ (bad (format "bad ~a" head))])]
     [(offsetof)
      (match e
        [(list _ tname fld)
-        (define bt (parse-type* tname c))
-        (unless (type-struct? bt) (errorf "offsetof needs a struct type: ~a" (stx->datum tname)))
-        (unless (identifier? fld) (errorf "field name must be an identifier: ~a" (stx->datum fld)))
-        (define fh (resolve-field-hname bt fld))
-        (prim-app-expr #f 'offsetof (list bt fh) (src-of s))]
-       [_ (errorf "bad offsetof: ~a" (stx->datum s))])]
-    [(array-bytes)
-     (match e
-       [(list _ tname)
-        (prim-app-expr #f 'array-bytes (list (parse-type* tname c)) (src-of s))]
-       [_ (errorf "bad array-bytes: ~a" (stx->datum s))])]
+        (unless (identifier? fld) (bad "offsetof field must be identifier"))
+        (ast-prim src #f 'offsetof
+                  (list (parse-type-in c tname) (make-field-key fld)))]
+       [_ (bad "bad offsetof")])]
     [(layout-addr layout-end layout-size layout-align)
      (match e
        [(list _ name)
-        (literal-expr #f (list 'layout-ref (stx->datum name)
-                               (string->symbol (substring (symbol->string head) 7)))
-                      (src-of s))]
-       [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
-    [(load store)
+        (define kind (string->symbol (substring (symbol->string head) 7)))
+        (ast-literal src #f (list 'layout-ref (stx-e name) kind))]
+       [_ (bad (format "bad ~a" head))])]
+    [(load)
      (match e
        [(list _ tname p off)
-        (prim-app-expr #f 'load
-                       (list (parse-type* tname c)
-                             (parse-expr p c) (parse-expr off c))
-                       (src-of s))]
-       [(list _ tname p off v)
-        (prim-app-expr #f 'store
-                       (list (parse-type* tname c)
-                             (parse-expr p c) (parse-expr off c) (parse-expr v c))
-                       (src-of s))]
-       [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
+        (ast-prim src #f 'load
+                  (list (parse-type-in c tname)
+                        (parse-expr c p src) (parse-expr c off src)))]
+       [_ (bad "bad load")])]
+    [(store)
+     (match e
+       [(list _ tname p off val)
+        (ast-prim src #f 'store
+                  (list (parse-type-in c tname)
+                        (parse-expr c p src) (parse-expr c off src)
+                        (parse-expr c val src)))]
+       [_ (bad "bad store")])]
     [(truncate zext sext bitcast)
      (match e
        [(list _ tname x)
-        (prim-app-expr #f head
-                       (list (parse-type* tname c)
-                             (parse-expr x c))
-                       (src-of s))]
-       [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
+        (ast-prim src #f head (list (parse-type-in c tname) (parse-expr c x src)))]
+       [_ (bad (format "bad ~a" head))])]
     [(object-as-layout layout-as-object)
      (match e
        [(list _ x tname)
-        (prim-app-expr #f head
-                       (list (parse-expr x c)
-                             (parse-type* tname c))
-                       (src-of s))]
-       [_ (errorf "bad ~a: ~a" head (stx->datum s))])]
-    [(asm) (parse-asm s c)]
-    [(define-var) (parse-define-var s c)]
-    [(define-fun define lambda) (errorf "definition/lambda not allowed here: ~a" (stx->datum s))]
+        (ast-prim src #f head (list (parse-expr c x src) (parse-type-in c tname)))]
+       [_ (bad (format "bad ~a" head))])]
+    [(asm) (parse-asm c s src)]
+    [(define-var define-fun lambda)
+     (rt-fail 'rt-parse "definition not allowed here: " (stx->datum s) src)]
     [else
      (cond
-       [(and (identifier? (car e)) (lookup-fun (car e) c))
-        (define info (lookup-fun (car e) c))
-        (call-expr #f (fun-info-key info)
-                   (for/list ([a (in-list (cdr e))]) (parse-expr a c))
-                   (src-of s))]
+       [(and (identifier? (car e))
+             (resolve-function-head? (car e) c))
+        (define-values (key _label fd) (resolve-function (car e) c))
+        (ast-call src (fun-decl-ret fd) key
+                  (for/list ([a (in-list (cdr e))]) (parse-expr c a src)))]
        [(prim-name? head)
         (define ar (prim-arity head))
         (when ar
           (unless (= (length (cdr e)) (car ar))
-            (errorf "~a expects ~a argument(s), got ~a" head (car ar) (length (cdr e)))))
-        (prim-app-expr #f head
-                       (for/list ([a (in-list (cdr e))]) (parse-expr a c))
-                       (src-of s))]
-       [else (errorf "unknown function or primitive: ~a" head)])]))
-;; ---------------------------------------------------------------------------
-;; assignment targets
+            (bad (format "~a expects ~a argument(s), got ~a"
+                         head (car ar) (length (cdr e))))))
+        (ast-prim src #f head
+                  (for/list ([a (in-list (cdr e))]) (parse-expr c a src)))]
+       [else (bad (format "unknown function or primitive: ~a" head))])]))
 
-(define (parse-assign-target target c)
+(define (resolve-function-head? id c)
+  (define b (resolve id phase-runtime 'value (lambda (_p _s _n) #f)))
+  (and (binding? b)
+       (let ([p (binding-payload b)])
+         (and (rt-binding? p) (rt-procedure-binding? p)))))
+
+;; ---------------------------------------------------------------------------
+;; places
+
+(define (parse-place c s src)
   (cond
-    [(and (pair? (stx-e target))
-          (memq (head-name target) '(field-ref index-ref deref)))
-     (parse-pair target c)]
-    [(symbol? (stx-e target)) (parse-expr target c)]
-    [else (errorf "set! target must be a variable, field-ref, index-ref, or deref: ~a"
-                  (stx->datum target))]))
+    [(identifier? s)
+     (define-values (key type) (resolve-value s c))
+     (place-var (src-of s src) type key)]
+    [(and (pair? (stx-e s)) (memq (head-name s) place-prims))
+     (define e (els s))
+     (case (head-name s)
+       [(field-ref)
+        (match e
+          [(list _ base fld)
+           (unless (identifier? fld)
+             (rt-fail 'rt-parse "field name must be an identifier"
+                      (stx->datum fld) (src-of fld src)))
+           (place-field (src-of s src) #f (parse-place c base src)
+                        (make-field-key fld))]
+          [_ (rt-fail 'rt-parse "bad field-ref" (stx->datum s) (src-of s src))])]
+       [(index-ref)
+        (match e
+          [(list _ base idx)
+           (place-index (src-of s src) #f (parse-place c base src)
+                        (parse-expr c idx (src-of s src)))]
+          [_ (rt-fail 'rt-parse "bad index-ref" (stx->datum s) (src-of s src))])]
+       [(deref)
+        (match e
+          [(list _ p)
+           (place-deref (src-of s src) #f (parse-expr c p (src-of s src)) #f)]
+          [(list _ p tname)
+           (place-deref (src-of s src) #f (parse-expr c p (src-of s src))
+                        (parse-type-in c tname))]
+          [_ (rt-fail 'rt-parse "bad deref" (stx->datum s) (src-of s src))])]
+       [else (rt-fail 'rt-parse "bad place" (stx->datum s) (src-of s src))])]
+    [else
+     (rt-fail 'rt-parse "set!/get-addr target must be a variable, field-ref, index-ref, or deref"
+              (stx->datum s) (or (src-of s) src))]))
 
 ;; ---------------------------------------------------------------------------
 ;; asm
 
-(struct asm-bind-spec (vreg mode key type) #:transparent)
-
-(define (asm-bind-spec->raw b)
-  (list (asm-bind-spec-vreg b) (asm-bind-spec-mode b)
-        (asm-bind-spec-key b) (asm-bind-spec-type b)))
-
-;; A local asm vreg is not a link label.  Its identity is an hname generated at
-;; parse time; asm-region/prepare maps it to a unique symbol at that boundary.
-(define (parse-asm-bind c bind-form)
-  (match (els bind-form)
-    [(list _ entries)
-     (define es (syntax-list-elements entries))
-     (unless es (errorf "bad asm bind: ~a" (stx->datum bind-form)))
-     (define vregs (make-hash))
-     (define specs
-       (for/list ([entry (in-list es)])
-         (define ee (els entry))
-         (cond
-           [(and ee (eq? (stx-e (car ee)) 'temp))
-            (match ee
-              [(list _ v tform)
-               (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
-               (define vh (asm-vreg-hname v))
-               (hash-set! vregs (asm-vreg-key v) vh)
-               (define te (els tform))
-               (match te
-                 [(list tname)
-                  (asm-bind-spec vh 'temp #f (parse-type* tname c))]
-                 [_ (errorf "bad asm temp type: ~a" (stx->datum tform))])]
-              [_ (errorf "bad asm temp bind: ~a" (stx->datum entry))])]
-           [else
-            (match ee
-              [(list mode var v)
-               (define m (stx-e mode))
-               (unless (memq m '(in out inout))
-                 (errorf "asm bind mode must be in/out/inout/temp: ~a" (stx->datum mode)))
-               (unless (identifier? var) (errorf "asm bind rt variable must be an identifier: ~a" (stx->datum var)))
-               (unless (identifier? v) (errorf "asm bind vreg must be an identifier: ~a" (stx->datum v)))
-               (define vh (asm-vreg-hname v))
-               (hash-set! vregs (asm-vreg-key v) vh)
-               (define b (resolve-var! var c))
-               (asm-bind-spec vh m (var-binding-key b) (var-binding-type b))]
-              [_ (errorf "bad asm bind entry: ~a" (stx->datum entry))])])))
-     (values specs vregs)]
-    [_ (errorf "bad asm bind: ~a" (stx->datum bind-form))]))
-
-(define (asm-instr-datum s vregs)
-  (cond
-    [(identifier? s)
-     (or (hash-ref vregs (asm-vreg-key s) #f) (stx-e s))]
-    [(stx? s)
-     (define e (stx-e s))
-     (cond
-       [(pair? e)
-        (cons (asm-instr-datum (car e) vregs)
-              (asm-instr-datum (cdr e) vregs))]
-       [(vector? e)
-        (for/vector ([x (in-vector e)]) (asm-instr-datum x vregs))]
-       [else e])]
-    [else s]))
-
-(define (parse-asm-effects effects-form)
-  (define ee (els effects-form))
-  (cond
-    [(and ee (eq? (stx-e (car ee)) 'effects))
-     (define es (map stx-e (cdr ee)))
-     (for ([e (in-list es)])
-       (unless (memq e '(:memory-read :memory-write :memory :trap
-                      :csr-read :csr-write :csr))
-         (errorf "unknown asm effect: ~a" e)))
-     es]
-    [else (errorf "bad asm effects: ~a" (stx->datum effects-form))]))
-
-(define (parse-asm s c)
+(define (parse-asm c s src)
   (match (els s)
     [(list _ bind-form effects-form instr ...)
-     (define-values (binds vregs) (parse-asm-bind c bind-form))
-     (asm-expr #f
-               (map asm-bind-spec->raw binds)
-               (parse-asm-effects effects-form)
-               (for/list ([i (in-list instr)])
-                 (asm-instr (asm-instr-datum i vregs) (src-of i)))
-               (src-of s))]
-    [_ (errorf "bad asm: ~a" (stx->datum s))]))
+     (define-values (binds) (parse-asm-bind c bind-form src))
+     (define effects (parse-asm-effects effects-form src))
+     (define-values (fixed instrs)
+       (for/fold ([fixed '()] [ins '()]) ([i (in-list instr)])
+         (define h (head-name i))
+         (cond
+           [(eq? h 'fixed-reg)
+            (match (els i)
+              [(list _ v preg)
+               (unless (and (identifier? v) (or (identifier? preg) (symbol? (stx-e preg))))
+                 (rt-fail 'rt-parse "bad fixed-reg" (stx->datum i) (src-of i src)))
+               (values (append fixed (list (list (stx-e v) (stx-e preg))))
+                       ins)]
+              [_ (rt-fail 'rt-parse "bad fixed-reg" (stx->datum i) (src-of i src))])]
+           [else
+            (values fixed
+                    (append ins (list (list (stx->datum i) (src-of i src)))))])))
+     (ast-asm src #f binds fixed effects instrs)]
+    [_ (rt-fail 'rt-parse "bad asm" (stx->datum s) src)]))
+
+(define (parse-asm-bind c bind-form src)
+  (match (els bind-form)
+    [(list _ entries)
+     (define es (els entries))
+     (for/list ([entry (in-list (or es '()))])
+       (define ee (els entry))
+       (cond
+         [(and ee (eq? (stx-e (car ee)) 'temp))
+          (match ee
+            [(list _ v tform)
+             (unless (identifier? v)
+               (rt-fail 'rt-parse "asm temp vreg must be an identifier"
+                        (stx->datum v) (src-of entry src)))
+             (list (stx-e v) 'temp #f (parse-type-in c tform))]
+            [_ (rt-fail 'rt-parse "bad asm temp bind" (stx->datum entry) (src-of entry src))])]
+         [else
+          (match ee
+            [(list mode var v)
+             (define m (stx-e mode))
+             (unless (memq m '(in out inout))
+               (rt-fail 'rt-parse "asm bind mode must be in/out/inout/temp"
+                        (stx->datum entry) (src-of entry src)))
+             (unless (identifier? var)
+               (rt-fail 'rt-parse "asm bind rt variable must be an identifier"
+                        (stx->datum var) (src-of var src)))
+             (unless (identifier? v)
+               (rt-fail 'rt-parse "asm vreg must be an identifier"
+                        (stx->datum v) (src-of v src)))
+             (define-values (key type) (resolve-value var c))
+             (list (stx-e v) m key type)]
+            [_ (rt-fail 'rt-parse "bad asm bind entry" (stx->datum entry) (src-of entry src))])]))]
+    [_ (rt-fail 'rt-parse "bad asm bind" (stx->datum bind-form) src)]))
+
+(define (parse-asm-effects effects-form src)
+  (define ee (els effects-form))
+  (if (and ee (eq? (stx-e (car ee)) 'effects))
+      (for/list ([x (in-list (cdr ee))])
+        (define e (stx-e x))
+        (unless (memq e '(:memory-read :memory-write :memory :trap
+                          :csr-read :csr-write :csr))
+          (rt-fail 'rt-parse (format "unknown asm effect: ~a" e) e (src-of x src)))
+        e)
+      (rt-fail 'rt-parse "bad asm effects" (stx->datum effects-form) src)))

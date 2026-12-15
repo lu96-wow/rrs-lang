@@ -1,43 +1,35 @@
 #lang racket/base
 
-;; 层门面：lang/rt（rt 前端 + lowering）
+;; rt language facade: data, types, reader/syntax, frontend passes, lowering.
 ;;
-;; 只 re-export 本消费者自己的文件；common/types/core/typecheck 由调用方
-;; 分别 require 对应边界的 api.rkt。
+;; The frontend flow lives in frontend-flow.rkt; frontend.rkt keeps the
+;; `analyze-rt-module` / `compile-rt-module` convenience facade.  It is not
+;; wired into a top-level driver/image flow yet.
 
-(provide expand-rt-program
-         rt-language-preludes
-         (all-from-out "core-expr.rkt")
+(provide (all-from-out "datum.rkt")
+         (all-from-out "names.rkt")
+         (all-from-out "errors.rkt")
+         (all-from-out "literal.rkt")
          (all-from-out "declare.rkt")
-         (all-from-out "binders.rkt")
          (all-from-out "parse.rkt")
-         (all-from-out "typecheck.rkt")
-         (all-from-out "optimize.rkt")
-         (all-from-out "flow-core.rkt")
-         (all-from-out "flow-cfg.rkt")
+         (all-from-out "check.rkt")
+         (all-from-out "storage.rkt")
          (all-from-out "lower.rkt")
-         (all-from-out "provide.rkt")
-         (all-from-out "prelude.rkt")
-         (all-from-out "prims.rkt"))
+         (all-from-out "frontend.rkt")
+         (all-from-out "frontend-flow.rkt")
+         (all-from-out "reader.rkt")
+         (all-from-out "syntax.rkt"))
 
-(require "../../frontend/api.rkt"
-         "prelude.rkt"
-         "core-expr.rkt"
+(require "datum.rkt"
+         "names.rkt"
+         "errors.rkt"
+         "literal.rkt"
          "declare.rkt"
-         "binders.rkt"
          "parse.rkt"
-         "typecheck.rkt"
-         "optimize.rkt"
-         "flow-core.rkt"
-         "flow-cfg.rkt"
+         "check.rkt"
+         "storage.rkt"
          "lower.rkt"
-         "provide.rkt"
-         "prelude.rkt"
-         "prims.rkt")
-
-;; rt 语言消费层负责把 prelude 交给与语言无关的 expander。
-(define rt-language-preludes
-  (hash 'rt rt-prelude-macros))
-
-(define (expand-rt-program forms)
-  (expand-program forms #:language-preludes rt-language-preludes))
+         "frontend.rkt"
+         "frontend-flow.rkt"
+         "reader.rkt"
+         "syntax.rkt")

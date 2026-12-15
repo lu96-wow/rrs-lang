@@ -1,110 +1,186 @@
 #lang racket/base
 
-;; rt front-end hygienic names.
+;; rt names, syntax scopes, source conversion, and pure-data binding payloads.
 ;;
-;; This file is the single place that knows how rt maps syntax identifiers to
-;; hnames.  Other rt passes should use these helpers instead of inventing
-;; their own make-hname/scope-set logic.
+;; The macro frontend installs only macro/phase bindings.  rt installs
+;; value/type bindings into the same common scope tables.  A binding payload is
+;; printable data:
+;;
+;;   (rt-binding value     key type)
+;;   (rt-binding procedure key #f)
+;;   (rt-binding type      key type)
+;;   (rt-binding type-ref  key #f)
+;;
+;; `key` is the printable hname datum for module names and `(local-ref ...)`
+;; for local binders.  Source locations in AST data are
+;; `#f` or `(src source start end)`.
 
-(provide value-hname
-         type-hname
-         field-hname
-         asm-vreg-hname
-         resolve-hname
-         resolve-value-hname
-         resolve-type-hname
-         resolve-field-hname
-         resolve-field-hname-id
-         asm-vreg-key)
+(provide
+ add-scope-to-syntax
+ make-rt-syntax-list
+ syntax-src
+ syntax-head
+ syntax-list
+ syntax-is?
+ syntax-nonempty-list?
+ identifier-name
+ datum-key
+
+ make-rt-binding
+ rt-binding? rt-binding-kind rt-binding-key rt-binding-type
+ rt-value-binding? rt-procedure-binding? rt-type-binding? rt-type-ref-binding?
+ binding-value
+
+ module-hname-datum
+ local-key-datum
+ hname-datum-of-binding
+ make-field-key
+ field-key-name field-key-ids
+ resolve-field-key
+
+ strip-replace)
 
 (require racket/list
-         "../../common/api.rkt"
-         "../../types/api.rkt")
+         racket/match
+         "../../common/api.rkt")
 
-(define (value-hname key spelling)
-  (make-hname 'value key spelling))
+;; ---------------------------------------------------------------------------
+;; syntax helpers
 
-(define (type-hname labels spelling)
-  (make-hname 'type labels spelling))
+(define (add-scope-to-syntax s sc)
+  (define (walk x)
+    (define e (stx-e x))
+    (define e*
+      (cond
+        [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
+        [(vector? e) (for/vector ([y (in-vector e)]) (walk y))]
+        [else e]))
+    (stx e* (scope-set-add (stx-scopes x) sc) (stx-srcloc x) (stx-props x)))
+  (walk s))
 
-;; Field identity carries its declaration scope key so a field reference can
-;; be matched by maximum scope-subset within the type's field list.
-(define (field-hname id)
-  (make-hname 'field
-              (list 'field (stx-e id) (scope-set-key (stx-scopes id)))
-              (stx-e id)))
 
-(define (asm-vreg-hname id)
-  (make-hname 'vreg (make-key (stx-e id)) (stx-e id)))
+(define (make-rt-syntax-list elems loc scopes [props (hash)])
+  (for/fold ([out (make-syntax-nil scopes loc props)])
+            ([x (in-list (reverse elems))])
+    (stx (cons x out) scopes loc props)))
 
-(define (asm-vreg-key id)
-  (cons (stx-e id) (scope-set-key (stx-scopes id))))
-
-(define (resolve-hname id phase space)
-  (define b (resolve id phase space (lambda (_p _s _n) #f)))
+(define (syntax-src s [fallback #f])
+  (define loc (and (stx? s) (stx-srcloc s)))
   (cond
-    [(eq? b 'ambiguous) 'ambiguous]
-    [(binding? b) (binding-hname b)]
-    [else #f]))
+    [(srcloc? loc)
+     (list 'src (srcloc-source loc) (srcloc-start loc) (srcloc-end loc))]
+    [else fallback]))
 
-(define (resolve-value-hname id)
-  (resolve-hname id 0 'value))
+(define (syntax-head s)
+  (define els (and (stx? s) (syntax-list-elements s)))
+  (and els (identifier? (car els)) (stx-e (car els))))
 
-(define (resolve-type-hname id)
-  (resolve-hname id 0 'type))
+(define (syntax-list s)
+  (and (stx? s) (syntax-list-elements s)))
 
-(define (field-entry-id f) (hname-id (car f)))
+(define (syntax-is? s name)
+  (eq? (syntax-head s) name))
 
-(define (field-entry-subset? f id)
-  (define hid (field-entry-id f))
-  (and (pair? hid)
-       (eq? (cadr hid) (stx-e id))
-       (scope-key-subset? (caddr hid) (scope-set-key (stx-scopes id)))))
+(define (syntax-nonempty-list? s)
+  (define es (syntax-list s))
+  (and (pair? es) es))
 
-;; Same as field-entry-subset?, but the reference is already a field hname
-;; captured by parse (used by the typed (field-ref place field) form, where the
-;; struct type is not known until typecheck).
-(define (field-entry-hname-subset? f ref)
-  (define hid (field-entry-id f))
-  (define rid (hname-id ref))
-  (and (pair? hid)
-       (pair? rid)
-       (eq? (cadr hid) (cadr rid))
-       (scope-key-subset? (caddr hid) (caddr rid))))
+(define (identifier-name s)
+  (and (identifier? s) (stx-e s)))
 
-(define (resolve-field-hname* bt subset? display)
-  (define fields (or (struct-fields bt) '()))
+(define (datum-key d)
+  (if (symbol? d) d d))
+
+;; ---------------------------------------------------------------------------
+;; binding payloads
+
+(define (make-rt-binding kind key type)
+  (list 'rt-binding kind key type))
+(define (rt-binding? x)
+  (and (pair? x) (eq? (car x) 'rt-binding) (= 4 (length x))))
+(define (rt-binding-kind x) (list-ref x 1))
+(define (rt-binding-key x) (list-ref x 2))
+(define (rt-binding-type x) (list-ref x 3))
+(define (rt-value-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'value)))
+(define (rt-procedure-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'procedure)))
+(define (rt-type-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'type)))
+(define (rt-type-ref-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'type-ref)))
+
+(define (binding-value b) (and (binding? b) (binding-payload b)))
+
+;; ---------------------------------------------------------------------------
+;; hname / local key datum
+
+(define (module-hname-datum space path defined-sym)
+  (list 'module-ref path phase-runtime defined-sym))
+
+(define (local-key-datum key)
+  (list 'local-ref (key-name key) (key-id key)))
+
+(define (hname-datum-of-binding b)
+  (and (binding? b)
+       (let ([h (binding-hname b)])
+         (and (hname? h) (hname->datum h)))))
+
+;; ---------------------------------------------------------------------------
+;; field keys
+;;
+;; A field identity carries the declaration scope ids for hygienic resolution
+;; within a struct type.  The printable form is `(field name (id ...))`.
+
+(define (make-field-key id)
+  (list 'field (stx-e id) (scope-set-ids (stx-scopes id))))
+
+(define (field-key-name k)
+  (and (pair? k) (eq? (car k) 'field) (cadr k)))
+
+(define (field-key-ids k)
+  (and (pair? k) (eq? (car k) 'field) (caddr k)))
+
+(define (ids-subset? a b)
+  (let loop ([a a] [b b])
+    (cond
+      [(null? a) #t]
+      [(null? b) #f]
+      [(= (car a) (car b)) (loop (cdr a) (cdr b))]
+      [(< (car a) (car b)) (loop a (cdr b))]
+      [else #f])))
+
+(define (resolve-field-key struct-decl field-id-or-key)
+  ;; struct-decl: (struct-decl key size align fields)
+  (define fields (and struct-decl (list-ref struct-decl 4)))
+  (define name (if (identifier? field-id-or-key)
+                   (stx-e field-id-or-key)
+                   (field-key-name field-id-or-key)))
+  (define ids (if (identifier? field-id-or-key)
+                  (scope-set-ids (stx-scopes field-id-or-key))
+                  (field-key-ids field-id-or-key)))
   (define candidates
-    (filter (lambda (f) (subset? f)) fields))
+    (filter (lambda (f)
+              (define fk (car f))
+              (and (field-key-name fk)
+                   (eq? (field-key-name fk) name)
+                   (ids-subset? (field-key-ids fk) ids)))
+            (or fields '())))
   (cond
-    [(null? candidates)
-     (error 'rt-names "no field ~a in ~a" display (type->string bt))]
+    [(null? candidates) #f]
     [else
+     ;; Choose maximal scope id list, like scope resolution.
      (define maximal
-       (filter
-        (lambda (f)
-          (define kf (caddr (field-entry-id f)))
-          (not (ormap (lambda (g)
-                        (define kg (caddr (field-entry-id g)))
-                        (and (not (equal? kf kg))
-                             (scope-key-subset? kf kg)))
-                      candidates)))
-        candidates))
-     (cond
-       [(null? (cdr maximal)) (car (car maximal))]
-       [(andmap (lambda (f) (equal? (field-entry-id f)
-                                    (field-entry-id (car (car maximal)))))
-                maximal)
-        (car (car maximal))]
-       [else (error 'rt-names "ambiguous field ~a in ~a"
-                    display (type->string bt))])]))
+       (filter (lambda (f)
+                 (define kf (field-key-ids (car f)))
+                 (not (ormap (lambda (g)
+                               (define kg (field-key-ids (car g)))
+                               (and (not (equal? kf kg))
+                                    (ids-subset? kf kg)))
+                             candidates)))
+               candidates))
+     (if (pair? maximal)
+         (caar maximal)
+         #f)]))
 
-(define (resolve-field-hname bt id)
-  (resolve-field-hname* bt
-                        (lambda (f) (field-entry-subset? f id))
-                        (stx-e id)))
-
-(define (resolve-field-hname-id bt ref)
-  (resolve-field-hname* bt
-                        (lambda (f) (field-entry-hname-subset? f ref))
-                        (hname-display ref)))
+(define (strip-replace form)
+  (if (syntax-is? form 'replace)
+      (let ([es (syntax-list form)])
+        (and es (cadr es)))
+      form))
