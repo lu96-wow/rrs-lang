@@ -73,7 +73,7 @@
 ;; block use/def
 
 (define (block-use-def fun n b)
-  (define blk (list-ref (core-fun-blocks fun) b))
+  (define blk (core-fun-block fun b))
   (define-values (use def _seen)
     (for/fold ([use (bits-empty n)] [def (bits-empty n)] [seen (bits-empty n)])
               ([instr (in-list (core-block-instrs+term blk))])
@@ -125,7 +125,7 @@
 ;; The fold visits instructions from the end of the block to the beginning.
 (define (fold-block-live fun cfg info b seed proc)
   (define n (live-info-nvregs info))
-  (define blk (list-ref (core-fun-blocks fun) b))
+  (define blk (core-fun-block fun b))
   (define instrs (core-block-instrs+term blk))
   (define first (cfg-block-first cfg b))
   (define end (cfg-block-end cfg b))

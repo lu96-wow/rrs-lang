@@ -59,14 +59,12 @@
 
 ;; all symbols below the instruction head, recursively
 (define (asm-raw-operand-symbols datum)
-  (define out '())
   (define (walk x)
     (cond
-      [(symbol? x) (set! out (cons x out))]
-      [(pair? x) (for-each walk x)]
-      [else (void)]))
-  (for ([x (in-list (cdr datum))]) (walk x))
-  (reverse out))
+      [(symbol? x) (list x)]
+      [(pair? x) (append* (map walk x))]
+      [else '()]))
+  (append* (map walk (cdr datum))))
 
 ;; ---------------------------------------------------------------------------
 ;; memory-effect classification
@@ -184,6 +182,23 @@
 
 (define valid-modes '(in out inout temp))
 
+(define (asm-name-mode name name->mode)
+  (define p (assoc name name->mode))
+  (and p (cdr p)))
+
+(define (asm-names->ids bind-id names)
+  (for/fold ([acc '()]) ([name (in-list names)])
+    (define p (assoc name bind-id))
+    (if p (cons (cdr p) acc) acc)))
+
+(define (fixed-bound-ids bind-id fixed)
+  (for/list ([f (in-list fixed)])
+    (define p (assoc (car f) bind-id))
+    (and p (cdr p))))
+
+(define (sorted-unique-ids xs)
+  (sort (remove-duplicates (filter exact-nonnegative-integer? xs)) <))
+
 (define (valid-fixed-preg? p)
   (and (symbol? p)
        (regexp-match? #rx"^x([3-9]|[12][0-9]|3[01])$" (symbol->string p))
@@ -244,7 +259,7 @@
   (define defined '())
   (for ([entry (in-list order)])
     (for ([r (in-list (car entry))])
-      (define mode (let ([p (assoc r name->mode)]) (and p (cdr p))))
+      (define mode (asm-name-mode r name->mode))
       (when (and (eq? mode 'temp) (not (member r defined)))
         (diag! "asm temp is read before it is defined" r)))
     (set! defined (append (cadr entry) defined)))
@@ -262,7 +277,7 @@
       [else
        (define name (car f))
        (define preg (cadr f))
-       (define mode (let ([p (assoc name name->mode)]) (and p (cdr p))))
+       (define mode (asm-name-mode name name->mode))
        (unless (eq? mode 'temp)
          (diag! "asm fixed-reg is only allowed on temp" f))
        (unless (valid-fixed-preg? preg)
@@ -282,20 +297,15 @@
     (unless (memq e effects)
       (diag! "asm effects do not cover the raw instructions" e)))
 
-  ;; map to vreg ids, then add fixed temps as writes.  `reads` is the
+  ;; Map to vreg ids, then add fixed temps as writes.  `reads` is the
   ;; upward-exposed set (read before first write inside the asm).
-  (define (names->ids names)
-    (for/fold ([acc '()]) ([n (in-list names)])
-      (define p (assoc n bind-id))
-      (if p (cons (cdr p) acc) acc)))
-  (define read-ids (names->ids (exposed-read-names order)))
+  (define read-ids
+    (asm-names->ids bind-id (exposed-read-names order)))
   (define write-ids
-    (append (names->ids write-names)
-            (for/list ([f (in-list fixed)])
-              (define p (assoc (car f) bind-id))
-              (and p (cdr p)))))
-  (define writes* (sort (remove-duplicates (filter exact-nonnegative-integer? write-ids)) <))
-  (define reads* (sort (remove-duplicates (filter exact-nonnegative-integer? read-ids)) <))
+    (append (asm-names->ids bind-id write-names)
+            (fixed-bound-ids bind-id fixed)))
+  (define writes* (sorted-unique-ids write-ids))
+  (define reads* (sorted-unique-ids read-ids))
   (values reads* writes* (reverse ds)))
 
 ;; ---------------------------------------------------------------------------
@@ -305,23 +315,13 @@
 ;; Diagnostics are available through `asm-check`; this entry is for callers
 ;; that already validated the form.
 (define (asm-analysis bind-id fixed instrs)
-  (define-values (read-names write-names _order required _ds)
+  (define-values (read-names write-names order required _ds)
     (scan-instrs instrs (lambda (_msg _form) (void))))
-  (define (names->ids names)
-    (for/fold ([acc '()]) ([n (in-list names)])
-      (define p (assoc n bind-id))
-      (if p (cons (cdr p) acc) acc)))
   (define reads*
-    (sort (remove-duplicates
-           (filter exact-nonnegative-integer?
-                   (names->ids (exposed-read-names _order))))
-          <))
+    (sorted-unique-ids
+     (asm-names->ids bind-id (exposed-read-names order))))
   (define writes*
-    (sort (remove-duplicates
-           (filter exact-nonnegative-integer?
-                   (append (names->ids write-names)
-                           (for/list ([f (in-list fixed)])
-                             (define p (assoc (car f) bind-id))
-                             (and p (cdr p))))))
-          <))
+    (sorted-unique-ids
+     (append (asm-names->ids bind-id write-names)
+             (fixed-bound-ids bind-id fixed))))
   (values reads* writes* required))

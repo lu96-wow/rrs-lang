@@ -114,31 +114,36 @@
     [else (raise-arguments-error 'image "bad segment bytes" "segment" seg)]))
 
 (define (flatten-build build)
-  (define segments (sort (build-segments build) < #:key (lambda (s) (segment-field s 'start))))
+  (define segments
+    (sort (build-segments build) < #:key (lambda (s) (segment-field s 'start))))
   (define base (build-base build))
-  (define chunks-rev '())
-  (define cursor base)
-  (for ([seg (in-list segments)] [i (in-naturals)])
-    (define start (segment-field seg 'start))
-    (define size (segment-field seg 'size))
-    (define kind (segment-field seg 'kind))
-    (when (> start cursor)
-      (set! chunks-rev (cons (make-bytes (- start cursor) 0) chunks-rev)))
-    (cond
-      [(eq? kind 'hole)
-       ;; hole is address-only.  If it is not last, materialize zeros so the
-       ;; following segment lands at its declared address.
-       (when (< (add1 i) (length segments))
-         (set! chunks-rev (cons (make-bytes size 0) chunks-rev)))]
-      [else
-       (define bs (segment-bytes seg))
-       (unless (= (bytes-length bs) size)
-         (raise-arguments-error 'image "segment size mismatch"
-                                "name" (segment-field seg 'name)
-                                "size" size
-                                "bytes" (bytes-length bs)))
-       (set! chunks-rev (cons bs chunks-rev))])
-    (set! cursor (+ start size)))
+  (define-values (chunks-rev _cursor)
+    (for/fold ([chunks '()] [cursor base])
+              ([seg (in-list segments)] [i (in-naturals)])
+      (define start (segment-field seg 'start))
+      (define size (segment-field seg 'size))
+      (define kind (segment-field seg 'kind))
+      (define chunks*
+        (if (> start cursor)
+            (cons (make-bytes (- start cursor) 0) chunks)
+            chunks))
+      (define chunks**
+        (cond
+          [(eq? kind 'hole)
+           ;; hole is address-only.  If it is not last, materialize zeros so
+           ;; the following segment lands at its declared address.
+           (if (< (add1 i) (length segments))
+               (cons (make-bytes size 0) chunks*)
+               chunks*)]
+          [else
+           (define bs (segment-bytes seg))
+           (unless (= (bytes-length bs) size)
+             (raise-arguments-error 'image "segment size mismatch"
+                                    "name" (segment-field seg 'name)
+                                    "size" size
+                                    "bytes" (bytes-length bs)))
+           (cons bs chunks*)]))
+      (values chunks** (+ start size))))
   (apply bytes-append (reverse chunks-rev)))
 
 (define (build->image build base)

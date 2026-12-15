@@ -59,7 +59,7 @@
  core-term-op? core-term?
  core-block-instrs+term
  core-fun-nvregs core-fun-nslots
- core-fun-vreg-by-id core-fun-slot-by-id
+ core-fun-vreg-by-id core-fun-slot-by-id core-fun-block
  core-fun-instrs
  core-fun-with-vregs core-fun-with-slots core-fun-with-blocks)
 
@@ -201,6 +201,7 @@
   (if t (append (core-block-instrs b) (list t)) (core-block-instrs b)))
 
 (define (core-fun-nvregs f) (length (core-fun-vregs f)))
+(define (core-fun-block f id) (list-ref (core-fun-blocks f) id))
 (define (core-fun-nslots f) (length (core-fun-slots f)))
 
 (define (core-fun-vreg-by-id f id)

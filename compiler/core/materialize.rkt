@@ -249,7 +249,7 @@
                             "role" role "vreg" v)]))
 
 (define (rewrite-block fun cfg live colors types spilled spill-slot remat n b)
-  (define blk (list-ref (core-fun-blocks fun) b))
+  (define blk (core-fun-block fun b))
   (define chunks
     (fold-block-live
      fun cfg live b '()
@@ -285,7 +285,7 @@
 
 (define (rewrite-block-planned fun cfg live b colors types spilled spill-slot remat n
                                before-v after-v starts ends block-end cache)
-  (define blk (list-ref (core-fun-blocks fun) b))
+  (define blk (core-fun-block fun b))
   (define first (cfg-block-first cfg b))
   (define chunks-rev
     (for/fold ([chunks '()])

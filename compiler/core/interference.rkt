@@ -63,9 +63,7 @@
 (define (ra-problem-spillable p) (tagged-field p 'spillable))
 (define (ra-problem-unspillable p) (tagged-field p 'unspillable))
 (define (ra-problem-cost p) (tagged-field p 'cost))
-(define (ra-problem-moves p)
-  (define row (assq 'moves (cdr p)))
-  (if row (cadr row) '()))
+(define (ra-problem-moves p) (tagged-field p 'moves))
 
 
 ;; ---------------------------------------------------------------------------
@@ -91,7 +89,7 @@
   (define cost (make-vector n 0))
   (for ([b (in-range (cfg-nblocks cfg))])
     (define w (block-weight (cfg-block-depth cfg b)))
-    (define blk (list-ref (core-fun-blocks fun) b))
+    (define blk (core-fun-block fun b))
     (for ([instr (in-list (core-block-instrs+term blk))])
       (define ids
         (bits->ids

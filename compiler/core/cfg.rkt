@@ -34,18 +34,19 @@
 
 (require racket/list
          "../common/sexp.rkt"
-         "ir.rkt")
+         "ir.rkt"
+         "schema.rkt")
 
 
 (define (cfg? x) (tagged-list? x 'cfg))
 (define (make-cfg entry labels blocks rpo positions)
   (list 'cfg (list 'entry entry) (list 'labels labels)
         (list 'blocks blocks) (list 'rpo rpo) (list 'positions positions)))
-(define (cfg-entry c) (cadr (assq 'entry (cdr c))))
-(define (cfg-labels c) (cadr (assq 'labels (cdr c))))
-(define (cfg-blocks c) (cadr (assq 'blocks (cdr c))))
-(define (cfg-rpo c) (cadr (assq 'rpo (cdr c))))
-(define (cfg-positions c) (cadr (assq 'positions (cdr c))))
+(define (cfg-entry c) (tagged-field c 'entry))
+(define (cfg-labels c) (tagged-field c 'labels))
+(define (cfg-blocks c) (tagged-field c 'blocks))
+(define (cfg-rpo c) (tagged-field c 'rpo))
+(define (cfg-positions c) (tagged-field c 'positions))
 (define (cfg-nblocks c) (length (cfg-blocks c)))
 
 (define (cfg-label->id c label)
@@ -66,9 +67,8 @@
 
 (define (term-targets t)
   (case (core-instr-op t)
-    [(jump) (list (list-ref (core-instr-args t) 0))]
-    [(brz brnz) (list (list-ref (core-instr-args t) 1)
-                      (list-ref (core-instr-args t) 2))]
+    [(jump) (list (instr-arg t 0))]
+    [(brz brnz) (list (instr-arg t 1) (instr-arg t 2))]
     [(ret tailcall) '()]
     [else
      (raise-arguments-error 'cfg "block does not end in a terminator"
@@ -160,12 +160,12 @@
       (vector-set! depth v (add1 (vector-ref depth v)))))
 
   ;; positions
-  (define positions '())
-  (define next-pos 0)
-  (for ([b (in-list blocks)] [id (in-naturals)])
-    (define count (length (core-block-instrs+term b)))
-    (set! positions (cons (list id next-pos (+ next-pos count)) positions))
-    (set! next-pos (+ next-pos count)))
+  (define-values (positions-rev _next-pos)
+    (for/fold ([ps '()] [next-pos 0])
+              ([b (in-list blocks)] [id (in-naturals)])
+      (define count (length (core-block-instrs+term b)))
+      (values (cons (list id next-pos (+ next-pos count)) ps)
+              (+ next-pos count))))
 
   (make-cfg entry-id
             labels
@@ -175,4 +175,4 @@
                     (vector-ref preds id)
                     (vector-ref depth id)))
             rpo
-            (reverse positions)))
+            (reverse positions-rev)))

@@ -67,7 +67,7 @@
   (for ([b (in-range (cfg-nblocks cfg))])
     (define w (block-weight (cfg-block-depth cfg b)))
     (define first (cfg-block-first cfg b))
-    (define blk (list-ref (core-fun-blocks fun) b))
+    (define blk (core-fun-block fun b))
     (for ([instr (in-list (core-block-instrs+term blk))]
           [pos (in-naturals first)])
       (vector-set! pos-weight pos w)

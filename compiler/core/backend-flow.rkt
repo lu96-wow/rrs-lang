@@ -175,16 +175,16 @@
      '(function-results)
      (lambda (inputs options)
        (define module (flow-data-ref inputs 'core-module))
-       (define-values (results diags)
+       (define-values (results-rev diags)
          (for/fold ([rs '()] [ds '()])
                    ([fun (in-list (core-module-funs module))])
            (define-values (result result-diags)
              (run-backend-flow fun))
-           (values (append rs (list result))
+           (values (cons result rs)
                    (append ds result-diags))))
        (if (pair? diags)
            (values #f diags)
-           (values (flow-output 'function-results results) '()))))
+           (values (flow-output 'function-results (reverse results-rev)) '()))))
 
     (flow-stage
      'final-module

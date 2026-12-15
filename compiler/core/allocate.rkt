@@ -122,13 +122,12 @@
 ;; select
 
 (define (bad-colours adj colors forbidden v)
-  (define bad '())
-  (for ([nbr (in-list (vector-ref adj v))])
-    (define c (vector-ref colors nbr))
-    (when c (set! bad (cons c bad))))
-  (for ([c (in-list (vector-ref forbidden v))])
-    (set! bad (cons c bad)))
-  bad)
+  (append
+   (for/list ([nbr (in-list (vector-ref adj v))]
+              #:do [(define c (vector-ref colors nbr))]
+              #:when c)
+     c)
+   (vector-ref forbidden v)))
 
 (define (build-move-hints n moves)
   ;; moves : ((v1 v2 weight) ...).  Group per endpoint and order by descending
@@ -251,11 +250,10 @@
   (define move-hints (build-move-hints n moves))
   (define select-diags
     (select stack adj colors candidates forbidden move-hints))
-  (define colors* colors)
   (define spilled* (sort (remove-duplicates (append forced-list (reverse spilled))) <))
   (define colors-alist
-    (for/list ([v (in-range n)] #:when (vector-ref colors* v))
-      (list v (vector-ref colors* v))))
+    (for/list ([v (in-range n)] #:when (vector-ref colors v))
+      (list v (vector-ref colors v))))
   (values
    (make-allocation colors-alist
                     spilled*

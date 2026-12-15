@@ -88,7 +88,7 @@
   (define vec (make-vector npos #f))
   (for ([b (in-range (cfg-nblocks cfg))])
     (define first (cfg-block-first cfg b))
-    (define blk (list-ref (core-fun-blocks fun) b))
+    (define blk (core-fun-block fun b))
     (for ([instr (in-list (core-block-instrs+term blk))]
           [pos (in-naturals first)])
       (vector-set! vec pos instr)))
@@ -119,10 +119,10 @@
   (define n (cfg-nblocks cfg))
   (and (< b (sub1 n))
        (let* ([next (add1 b)]
-              [blk (list-ref (core-fun-blocks fun) b)]
+              [blk (core-fun-block fun b)]
               [term (core-block-term blk)])
          (and (eq? (core-instr-op term) 'jump)
-              (equal? (list-ref (core-instr-args term) 0)
+              (equal? (instr-arg term 0)
                       (cfg-block-label cfg next))
               (equal? (cfg-block-preds cfg next) (list b))))))
 
