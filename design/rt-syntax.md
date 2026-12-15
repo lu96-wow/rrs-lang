@@ -585,9 +585,9 @@ object-as-layout layout-as-object
 - test 必须 `bool`；
 - `else` 必须最后且不能 `=>`；
 - 没有 `else` 时落空结果为 `void`，只能作语句；
-- `cond` 宏不做常量判断；常量 test 的分支消除设计为后续通用的 `if` 常量折叠 /
-  CFG 不可达裁剪，不是 `cond` 特判。当前 rebuild 尚未实现该优化，lower 仍为
-  所有 `if` 生成普通分支。
+- `cond` 宏不做常量判断；常量 test 的分支消除由 check 后的 `optimize.rkt`
+  折叠纯原语与不可变 let 常量，再由 lower 将常量 `if` 变成无条件 `jump` 并
+  裁剪不可达块；这是通用 `if` 优化，不是 `cond` 特判。
 
 ---
 
@@ -711,6 +711,7 @@ object-as-layout layout-as-object
 - `declare`：类型/struct/layout-struct/函数签名/全局、provide 解析、模块 letrec scope；
 - `parse`：本地 binder、顺序 `let`、block define-var、place、asm、literal 求值；
 - `check`：类型收口、literal 范围、顺序 let、place、转换、asm 类型；
+- `optimize`：纯常量原语折叠与不可变 let 常量传播；
 - `storage`：vreg/slot 分类、address-taken、param/sret、确定性 id；
 - `lower`：标量/控制/调用/global/place/asm、顺序 let、block define-var、
   tailcall、char/string/bytes 投影与常量 global；
@@ -724,7 +725,6 @@ object-as-layout layout-as-object
 4. `(replace ...)` 对 value/type/label 的完整覆盖语义（宏投影已实现）；
 5. `layout-bind` / `bind-rt-entry` 的 driver/link 消费；
 6. 严格读未初始化/定值检查；
-7. 常量 `if` 分支消除/不可达裁剪优化；
 8. inline asm 之外的 module 级 `asm` profile 语法不在本文范围。
 
 相关文档：

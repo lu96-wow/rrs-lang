@@ -46,7 +46,8 @@
 
 - 宏前端：reader / syntax / scope / hygiene、宏展开、命名 phase、`macro-program` +
   共享 `module-graph`，只产出宏投影。
-- rt 前端：`declare` / `parse` / `check` / `storage` / `lower` 纯 s-exp pass；
+- rt 前端：`declare` / `parse` / `check` / `optimize` / `storage` / `lower` 纯 s-exp pass；
+  `optimize` 折叠纯常量原语并传播不可变 let 常量，lower 将常量 `if` 变成 jump 并裁剪死块；
   `char` / `string` / `bytes`、顺序 `let`、block `define-var`、place、inline asm、
   tailcall lowering、单模块到 core IR。
 - rt 后端：`verify` → dead-pure DCE → cfg → liveness（bitset、barrier sites、

@@ -370,4 +370,53 @@
               (map core-global-label ginit-globals))
       #t))
 
+
+;; ---------------------------------------------------------------------------
+;; cond constant tests fold to unconditional jumps; runtime tests keep branches
+
+(define (core-has-branch? c)
+  (for/or ([b (in-list (core-fun-blocks c))])
+    (or (and (memq (core-instr-op (core-block-term b)) '(brz brnz)) #t)
+        (for/or ([i (in-list (core-block-instrs b))])
+          (and (memq (core-instr-op i) '(brz brnz)) #t))
+        #f)))
+
+(define-values (a-cond-const d-cond-const)
+  (analyze-src
+   "(module m rt
+      (struct S ((x s64)))
+      (define-fun f ((s64 x)) s64
+        (return (cond [(= (sizeof S) 4) 1]
+                      [(= (sizeof S) 8) 2]
+                      [else x])))
+      (provide f))"))
+(check-equal? (diag-msgs d-cond-const) '())
+(define core-cond-const (find-field a-cond-const 'core-module))
+(check-equal? (verify-core core-cond-const) '())
+(check-false (core-has-branch? (car (core-module-funs core-cond-const))))
+(check-true
+ (for/or ([b (in-list (core-fun-blocks (car (core-module-funs core-cond-const))))])
+   (and (eq? (core-instr-op (core-block-term b)) 'jump) #t)))
+
+(define-values (a-cond-testonly d-cond-testonly)
+  (analyze-src
+   "(module m rt
+      (define-fun f () bool
+        (return (cond [#t] [else #f])))
+      (provide f))"))
+(check-equal? (diag-msgs d-cond-testonly) '())
+(define core-cond-testonly (find-field a-cond-testonly 'core-module))
+(check-equal? (verify-core core-cond-testonly) '())
+(check-false (core-has-branch? (car (core-module-funs core-cond-testonly))))
+
+(define-values (a-cond-runtime d-cond-runtime)
+  (analyze-src
+   "(module m rt
+      (define-fun f ((s64 x)) s64
+        (return (cond [(< x 0) 0] [else x])))
+      (provide f))"))
+(check-equal? (diag-msgs d-cond-runtime) '())
+(check-true (core-has-branch? (car (core-module-funs
+                                     (find-field a-cond-runtime 'core-module)))))
+
 (printf "tests/rt/frontend: ok\n")

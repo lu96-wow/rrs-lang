@@ -5,7 +5,8 @@
 ;;   macro-module
 ;;     -> declare   declarations
 ;;     -> parse     raw-module
-;;     -> check     typed-module
+;;     -> check     checked-module
+;;     -> optimize  typed-module
 ;;     -> storage   storage-plan
 ;;     -> lower     core-module
 ;;
@@ -22,6 +23,7 @@
          "declare.rkt"
          "parse.rkt"
          "check.rkt"
+         "optimize.rkt"
          "storage.rkt"
          "lower.rkt")
 
@@ -66,12 +68,23 @@
     (flow-stage
      'check
      '(raw-module declarations)
-     '(typed-module)
+     '(checked-module)
      (lambda (inputs options)
        (define-values (typed diags)
          (check-rt-module (flow-data-ref inputs 'raw-module)
                           (flow-data-ref inputs 'declarations)))
-       (ok-output 'typed-module typed diags)))
+       (ok-output 'checked-module typed diags)))
+
+    (flow-stage
+     'optimize
+     '(checked-module declarations)
+     '(typed-module)
+     (lambda (inputs options)
+       (ok-output 'typed-module
+                  (optimize-rt-module
+                   (flow-data-ref inputs 'checked-module)
+                   (flow-data-ref inputs 'declarations))
+                  '())))
 
     (flow-stage
      'storage

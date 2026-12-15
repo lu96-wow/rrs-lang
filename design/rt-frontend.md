@@ -17,9 +17,10 @@ reader（rt 独立 reader）
   -> macro-module（language-facing syntax）
        -> declare     rt-declarations
        -> parse       raw rt-module（AST 类型字段为 #f）
-       -> check       typed rt-module（所有类型收口）
+       -> check       checked rt-module（所有类型收口）
+       -> optimize    折叠纯常量原语/不可变 let 常量 -> typed rt-module
        -> storage     storage-plan-module
-       -> lower       core-module
+       -> lower       core-module（常量 if -> jump + 死块裁剪）
 ```
 
 关键决定：
@@ -428,6 +429,7 @@ compiler-rebuild/lang/rt/
   declare.rkt       macro-module -> rt-declarations
   parse.rkt         syntax + declarations -> raw rt-module
   check.rkt         raw -> typed rt-module（含顺序 let、literal、place）
+  optimize.rkt      typed -> typed（纯常量折叠与不可变 let 常量传播）
   storage.rkt       typed -> storage-plan-module
   lower.rkt         typed + plan -> core IR（含 char/string/bytes 投影）
   frontend.rkt      analyze-rt-module / compile-rt-module（单模块）

@@ -13,6 +13,7 @@
          (all-from-out "declare.rkt")
          (all-from-out "parse.rkt")
          (all-from-out "check.rkt")
+         (all-from-out "optimize.rkt")
          (all-from-out "storage.rkt")
          (all-from-out "lower.rkt")
          (all-from-out "frontend.rkt")
@@ -27,6 +28,7 @@
          "declare.rkt"
          "parse.rkt"
          "check.rkt"
+         "optimize.rkt"
          "storage.rkt"
          "lower.rkt"
          "frontend.rkt"

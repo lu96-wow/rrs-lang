@@ -3,8 +3,9 @@
 > 状态：reader、`#%...` 求值、literal 类型与 `rt-syntax` 的 `cond` 已实现；
 > 表面语法真源是 `rt-syntax.md`，前端数据形状是 `rt-frontend.md`。
 > 本文只记录这一层的细节和设计理由。
-> 注意：`cond` 常量分支消除目前**尚未在 rebuild 中实现**；`cond` 宏本身不做
-> 常量判断，lower 目前对所有 `if` 都生成普通分支。
+> `cond` 宏本身不做常量判断；常量 test 的分支消除由 typecheck 后的
+> `optimize.rkt`（纯原语折叠 + let 常量传播）与 `lower`（常量 `if` 变成
+> 无条件 `jump`，不可达块裁剪）通用实现。
 
 ---
 
@@ -17,7 +18,8 @@ text
   -> literal evaluator  #%utf8 / #%string / #%bytes -> atom；#%vector -> 表达式
   -> rt parse           atom + 语言形式 -> raw AST
   -> rt check           raw AST -> typed AST（literal 类型收口、范围检查）
-  -> rt storage/lower   storage-plan -> core IR
+  -> rt optimize        折叠纯常量原语；常量 if test 变成 literal bool
+  -> rt storage/lower   storage-plan -> core IR（常量 if 变成 jump + 死块裁剪）
 ```
 
 各层负责：
@@ -28,7 +30,8 @@ text
 | generic macro frontend | 展开真正的宏（`cond`）；`#%...` 原样保留 | 认识 `#%utf8`/`#%bytes`/`#%vector` |
 | literal evaluator / parse | 求值 `#%...` 成 printable atom / vector-literal | 宏展开、类型推断 |
 | rt check | 给 literal 定类型、收口整数 ivar、范围检查 | rodata 分配、代码生成 |
-| rt lower | 决定立即数/常量 global/聚合构造 | 宏展开、类型推断 |
+| rt optimize | 折叠纯常量原语、传播不可变 let 常量 | 运行时求值、副作用 |
+| rt lower | 决定立即数/常量 global/聚合构造；常量 if 变 jump | 宏展开、类型推断 |
 
 关键规则：
 
@@ -243,18 +246,17 @@ reader 自动包成：
 
 ---
 
-## 5. `cond` 常量分支消除（后续设计，未实现）
+## 5. `cond` 常量分支消除（已实现）
 
-设计目标是：常量 test 的分支消除是**所有 `if` 的通用优化**，不是 `cond`
-专属逻辑：
+常量 test 的分支消除是**所有 `if` 的通用优化**，不是 `cond` 专属逻辑：
 
 ```text
 cond -> if / let / begin
   -> parse -> check
-  -> (将来) 纯常量折叠
-  -> (将来) constant if -> jump
-  -> (将来) 不可达块裁剪
-  -> lower
+  -> optimize       纯常量折叠（及不可变 let 常量传播）
+  -> storage
+  -> lower          constant if -> jump
+  -> prune-blocks   不可达块裁剪（vreg 同步裁剪/重编号）
 ```
 
 可折叠候选：
@@ -270,10 +272,14 @@ cond -> if / let / begin
 
 当前状态：
 
-- `cond` 宏本身正确展开为 `if`/`let`/`begin`；
-- rebuild 中没有单独的 optimize/flow/BIR pass；`if` 常量分支裁剪**尚未实现**；
-- 后续实现应作为通用的 `if` 常量折叠 + CFG 不可达裁剪（core 已有 block
-  prune 基础），不要写成 `cond` 特判。
+- `cond` 宏本身只展开为 `if`/`let`/`begin`，不做常量判断；
+- `lang/rt/optimize.rkt` 在 check 后、storage 前折叠纯原语（含
+  `sizeof`/`alignof`/`offsetof`/`array-bytes`、字面量算术/比较/布尔/转换）
+  并传播不可变 `let` 常量（test-only / `=>` 的临时量也会被折叠）；
+- lower 对 literal-bool test 的 `if` 发无条件 `jump` 而不是 `brz`，随后裁剪
+  不可达块和未引用 vreg，因此全常量 `cond` 不产生条件分支；
+- 只折叠可证明无副作用的表达式；除零、越界移位、未知 offsetof 字段保持原样；
+- `when`/`while` 不走该折叠（当前仅 `if` 及其展开产物 `cond`）。
 
 ---
 
@@ -287,10 +293,11 @@ cond -> if / let / begin
 - literal 类型：char/string/bytes 与 UTF-8 字节序列；
 - char 名字/码点范围诊断（literal helper）；
 - `cond`：普通 clause、test-only、`=>`、`else` 规则、空 `cond`；
-- `cond` 展开结果通过 parse/check/storage/lower 到 core IR 并 verify。
+- `cond` 展开结果通过 parse/check/storage/lower 到 core IR 并 verify；
+- 全常量 `cond`（含 `sizeof` 比较与 test-only）无 `brz/brnz`、含 `jump`；
+- 运行时 test 的 `cond` 保留条件分支。
 
 后续增加：
 
 - `#%vector` 表达式元素的 lower；
-- 常量 `if` 折叠及不可达分支裁剪；
 - string/bytes 常量 global 到 data/rodata 的发射。

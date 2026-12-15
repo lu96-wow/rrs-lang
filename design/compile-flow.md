@@ -61,7 +61,8 @@
 macro-module imports entry-module
   -> declare      declarations entry-function
   -> parse        raw-module
-  -> check        typed-module
+  -> check        checked-module
+  -> optimize     typed-module（常量折叠）
   -> storage      storage-plan
   -> lower        core-module
 ```

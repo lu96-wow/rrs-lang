@@ -160,10 +160,11 @@ compiler-rebuild/
   lang/rt/
     api.rkt               rt 前端门面
     reader.rkt            rt 独立 reader；文件首词 rt 自动包 module、相对 require 解析、依赖文件加载、入口模块标识
-    frontend-flow.rkt     rt 前端 flow：declare/parse/check/storage/lower 的数据依赖编排；declare 产出 entry-function
+    frontend-flow.rkt     rt 前端 flow：declare/parse/check/optimize/storage/lower 的数据依赖编排；declare 产出 entry-function
+    optimize.rkt          纯常量原语折叠与不可变 let 常量传播
     syntax.rkt            rt-syntax host module（cond）
     datum.rkt             typed AST / storage-plan / declarations s-exp
-    lower.rkt             typed AST + storage-plan -> core IR
+    lower.rkt             typed AST + storage-plan -> core IR（常量 if -> jump + 死块/vreg 裁剪）
 
   spec/
     legacy/              旧 binding/interface/spec 参考数据页

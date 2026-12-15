@@ -53,7 +53,8 @@ macro-module
   │    declare   macro-module + imports + entry-module
   │              -> rt-declarations + entry-function
   │    parse     + declarations -> raw rt-module      （键已解析；类型 #f）
-  │    check     -> typed rt-module                    （类型收口；literal/place）
+  │    check     -> checked rt-module                  （类型收口；literal/place）
+  │    optimize  -> typed rt-module                    （纯常量折叠/let 常量传播）
   │    storage   -> storage-plan-module                （vreg/slot/param/sret）
   │    lower     -> core-module                        （标量/控制/调用/聚合/asm）
   │                 + #%image-init（有入口模块且 image-init?）

@@ -220,6 +220,83 @@
              #:when (member (core-block-label b) reachable))
     b))
 
+;; Dead branches are not lowered, but the storage plan may still have reserved
+;; vregs for locals declared inside them.  Drop vregs that no remaining block
+;; references and renumber the rest densely (0..n-1) across operands and asm
+;; bind/fixed/reads/writes fields.
+
+(define (asm-vreg-ids instr)
+  (append
+   (for/list ([b (in-list (core-asm-bind instr))]) (cadr b))
+   (for/list ([f (in-list (core-asm-fixed instr))]) (car f))
+   (core-asm-reads instr)
+   (core-asm-writes instr)))
+
+(define (instr-vreg-ids instr)
+  (if (eq? (core-instr-op instr) 'asm)
+      (asm-vreg-ids instr)
+      (filter exact-nonnegative-integer?
+              (for/list ([a (in-list (core-instr-args instr))])
+                (and (core-operand-vreg? a)
+                     (core-operand-vreg-id a))))))
+
+(define (block-vreg-ids b)
+  (append*
+   (for/list ([i (in-list (core-block-instrs+term b))])
+     (instr-vreg-ids i))))
+
+(define (prune-vregs fun)
+  (define seen (make-hash))
+  (for ([b (in-list (core-fun-blocks fun))])
+    (for ([id (in-list (block-vreg-ids b))])
+      (hash-set! seen id #t)))
+  (define ids (sort (hash-keys seen) <))
+  (define mp (make-hash))
+  (for ([id (in-list ids)] [i (in-naturals)])
+    (hash-set! mp id i))
+  (define (remap id) (hash-ref mp id))
+  (define (rename-operand a)
+    (if (core-operand-vreg? a)
+        (core-v (remap (core-operand-vreg-id a)))
+        a))
+  (define (rename-asm instr)
+    (define fields
+      (for/list ([f (in-list (cddr instr))])
+        (case (car f)
+          [(bind)
+           (list 'bind
+                 (for/list ([b (in-list (cadr f))])
+                   (list (car b) (remap (cadr b)) (caddr b))))]
+          [(fixed)
+           (list 'fixed
+                 (for/list ([x (in-list (cadr f))])
+                   (list (remap (car x)) (cadr x))))]
+          [(reads writes)
+           (list (car f) (map remap (cadr f)))]
+          [else f])))
+    (apply core-instr 'asm (core-instr-src instr) fields))
+  (define (rename-instr instr)
+    (if (eq? (core-instr-op instr) 'asm)
+        (rename-asm instr)
+        (apply core-instr (core-instr-op instr) (core-instr-src instr)
+               (map rename-operand (core-instr-args instr)))))
+  (define blocks
+    (for/list ([b (in-list (core-fun-blocks fun))])
+      (make-core-block (core-block-label b)
+                       (for/list ([i (in-list (core-block-instrs b))])
+                         (rename-instr i))
+                       (rename-instr (core-block-term b))
+                       (core-block-src b))))
+  (define vregs
+    (for/list ([id (in-list ids)] [new-id (in-naturals)])
+      (define v (findf (lambda (v) (= (core-vreg-id v) id))
+                       (core-fun-vregs fun)))
+      (unless v
+        (error 'rt-lower "referenced vreg has no metadata" id))
+      (make-core-vreg new-id (core-vreg-type v) (core-vreg-kind v)
+                      (core-vreg-name v) (core-vreg-key v))))
+  (core-fun-with-blocks (core-fun-with-vregs fun vregs) blocks))
+
 ;; ---------------------------------------------------------------------------
 ;; environments / params
 
@@ -659,12 +736,31 @@
 ;; ---------------------------------------------------------------------------
 ;; control
 
+;; ---------------------------------------------------------------------------
+;; constant control
+
+(define (constant-bool e)
+  (cond
+    [(and (ast? e)
+          (eq? (ast-tag e) 'literal)
+          (boolean? (ast-ref e 0)))
+     (if (ast-ref e 0) 'true 'false)]
+    [else #f]))
+
+
+(define (constant-branch-term st src test cb then-l else-l)
+  (cond
+    [(eq? cb 'true) (emit-jump st src then-l)]
+    [(eq? cb 'false) (emit-jump st src else-l)]
+    [else (emit-brz st src test else-l then-l)]))
+
 (define (lower-if-value ctx env st e)
   (define src (ast-src e))
   (define type (ast-type e))
   (define test-e (ast-ref e 0))
   (define then-e (ast-ref e 1))
   (define else-e (ast-ref e 2))
+  (define cb (constant-bool test-e))
   (cond
     [(void-or-never? type)
      (values (core-i 0) (lower-if-stmt ctx env st e))]
@@ -675,7 +771,7 @@
      (define then-l (list-ref ls 0))
      (define else-l (list-ref ls 1))
      (define join-l (list-ref ls 2))
-     (define st4 (emit-brz st3 src test else-l then-l))
+     (define st4 (constant-branch-term st3 src test cb then-l else-l))
      (define (branch expr label st0)
        (define st* (start-block st0 label))
        (define expr-src (ast-src expr))
@@ -698,7 +794,7 @@
      (define then-l (list-ref ls 0))
      (define else-l (list-ref ls 1))
      (define join-l (list-ref ls 2))
-     (define st4 (emit-brz st3 src test else-l then-l))
+     (define st4 (constant-branch-term st3 src test cb then-l else-l))
      (define st5 (lower-branch-value ctx env st4 then-e then-l join-l dst))
      (define st6 (lower-branch-value ctx env st5 else-e else-l join-l dst))
      (define st7 (start-block st6 join-l))
@@ -719,12 +815,13 @@
   (define test-e (ast-ref e 0))
   (define then-e (ast-ref e 1))
   (define else-e (ast-ref e 2))
+  (define cb (constant-bool test-e))
   (define-values (test st1) (lower-expr ctx env st test-e))
   (define-values (ls st2) (fresh-blocks st1 3))
   (define then-l (list-ref ls 0))
   (define else-l (list-ref ls 1))
   (define join-l (list-ref ls 2))
-  (define st3 (emit-brz st2 src test else-l then-l))
+  (define st3 (constant-branch-term st2 src test cb then-l else-l))
   (define st4 (lower-branch-stmt ctx env (start-block st3 then-l) then-e join-l))
   (define st5 (lower-branch-stmt ctx env (start-block st4 else-l) else-e join-l))
   (start-block st5 join-l))
@@ -941,11 +1038,13 @@
 
 (define (lower-if-tail ctx env st e ret-type)
   (define src (ast-src e))
-  (define-values (test st1) (lower-expr ctx env st (ast-ref e 0)))
+  (define test-e (ast-ref e 0))
+  (define cb (constant-bool test-e))
+  (define-values (test st1) (lower-expr ctx env st test-e))
   (define-values (ls st2) (fresh-blocks st1 2))
   (define then-l (list-ref ls 0))
   (define else-l (list-ref ls 1))
-  (define st3 (emit-brz st2 src test else-l then-l))
+  (define st3 (constant-branch-term st2 src test cb then-l else-l))
   (define st4 (lower-tail ctx env (start-block st3 then-l) (ast-ref e 1) ret-type))
   (lower-tail ctx env (start-block st4 else-l) (ast-ref e 2) ret-type))
 
@@ -1307,7 +1406,7 @@
   (define st3 (finish-state st2))
   (define blocks
     (prune-blocks (reverse (lstate-done-rev st3)) (list 'block 0)))
-  (define fun
+  (define raw-fun
     (make-core-fun (typed-fun-label tf)
                    (typed-fun-name tf)
                    (core-params tf plan)
@@ -1317,6 +1416,7 @@
                    (list 'block 0)
                    blocks
                    (typed-fun-src tf)))
+  (define fun (prune-vregs raw-fun))
   (values fun
           (reverse (lstate-consts-rev st3))
           (reverse (lstate-diags-rev st3))))
