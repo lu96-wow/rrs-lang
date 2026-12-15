@@ -126,37 +126,41 @@
 
 ;; -> (values read-names write-names order required diags)
 ;; order : ((reads writes) ...) in instruction order
+(define (valid-asm-instr-pair? pair)
+  (and (list? pair)
+       (= 2 (length pair))
+       (list? (car pair))
+       (pair? (car pair))
+       (symbol? (caar pair))))
+
 (define (scan-instrs instrs diag!)
-  (define read-names '())
-  (define write-names '())
-  (define order-rev '())
-  (define required '())
-  (for ([pair (in-list instrs)])
-    (cond
-      [(not (and (list? pair)
-                 (= 2 (length pair))
-                 (list? (car pair))
-                 (pair? (car pair))
-                 (symbol? (caar pair))))
-       (diag! "asm instruction must be (datum src)" pair)]
-      [else
-       (define datum (car pair))
-       (when (memq (car datum) forbidden-mnemonics)
-         (diag! "inline asm may not contain control flow or la"
-                (car datum)))
-       (scan-physical! datum diag!)
-       (define-values (rr ww)
-         (with-handlers ([exn:fail?
-                          (lambda (e)
-                            (diag! "asm instruction-effects failed"
-                                   (list (car datum) (exn-message e)))
-                            (values '() '()))])
-           (values (drop-x0 (riscv-instruction-reads datum))
-                   (drop-x0 (riscv-instruction-writes datum)))))
-       (set! required (append (asm-instr-memory-effects datum) required))
-       (set! read-names (append rr read-names))
-       (set! write-names (append ww write-names))
-       (set! order-rev (cons (list rr ww) order-rev))]))
+  (define-values (read-names write-names order-rev required)
+    (for/fold ([read-names '()] [write-names '()]
+               [order-rev '()] [required '()])
+              ([pair (in-list instrs)])
+      (cond
+        [(not (valid-asm-instr-pair? pair))
+         (diag! "asm instruction must be (datum src)" pair)
+         (values read-names write-names order-rev required)]
+        [else
+         (define datum (car pair))
+         (when (memq (car datum) forbidden-mnemonics)
+           (diag! "inline asm may not contain control flow or la"
+                  (car datum)))
+         (scan-physical! datum diag!)
+         (define-values (rr ww)
+           (with-handlers ([exn:fail?
+                            (lambda (e)
+                              (diag! "asm instruction-effects failed"
+                                     (list (car datum) (exn-message e)))
+                              (values '() '()))])
+             (values (drop-x0 (riscv-instruction-reads datum))
+                     (drop-x0 (riscv-instruction-writes datum)))))
+         (values
+          (append rr read-names)
+          (append ww write-names)
+          (cons (list rr ww) order-rev)
+          (append (asm-instr-memory-effects datum) required))])))
   (values (remove-duplicates read-names)
           (remove-duplicates write-names)
           (reverse order-rev)
@@ -221,14 +225,13 @@
     (scan-instrs instrs diag!))
 
   ;; bind names are region-local and must not shadow a physical register
-  (define seen-bind '())
-  (for ([entry (in-list name->mode)])
+  (for/fold ([seen '()]) ([entry (in-list name->mode)])
     (define name (car entry))
-    (when (member name seen-bind)
+    (when (member name seen)
       (diag! "asm bind duplicates an asm-name" name))
     (when (physical-register? name)
       (diag! "asm-name must not be a physical register" name))
-    (set! seen-bind (cons name seen-bind)))
+    (cons name seen))
 
   ;; unknown asm-names
   (define (bound? name) (and (assoc name bind-id) #t))
@@ -256,24 +259,24 @@
       [else (void)]))
 
   ;; temp must be defined before each read
-  (define defined '())
-  (for ([entry (in-list order)])
+  (for/fold ([defined '()]) ([entry (in-list order)])
     (for ([r (in-list (car entry))])
       (define mode (asm-name-mode r name->mode))
       (when (and (eq? mode 'temp) (not (member r defined)))
         (diag! "asm temp is read before it is defined" r)))
-    (set! defined (append (cadr entry) defined)))
+    (append (cadr entry) defined))
 
   ;; fixed
-  (define seen-pregs '())
-  (define seen-names '())
-  (for ([f (in-list fixed)])
+  (define (valid-fixed-entry? f)
+    (and (list? f)
+         (= 2 (length f))
+         (symbol? (car f))
+         (symbol? (cadr f))))
+  (for/fold ([seen-pregs '()] [seen-names '()]) ([f (in-list fixed)])
     (cond
-      [(not (and (list? f)
-                 (= 2 (length f))
-                 (symbol? (car f))
-                 (symbol? (cadr f))))
-       (diag! "asm fixed-reg must be (asm-name preg)" f)]
+      [(not (valid-fixed-entry? f))
+       (diag! "asm fixed-reg must be (asm-name preg)" f)
+       (values seen-pregs seen-names)]
       [else
        (define name (car f))
        (define preg (cadr f))
@@ -286,8 +289,7 @@
          (diag! "asm fixed-reg duplicates a physical register" f))
        (when (member name seen-names)
          (diag! "asm fixed-reg duplicates an asm-name" f))
-       (set! seen-pregs (cons preg seen-pregs))
-       (set! seen-names (cons name seen-names))]))
+       (values (cons preg seen-pregs) (cons name seen-names))]))
 
   ;; effects
   (for ([e (in-list effects)])

@@ -101,7 +101,7 @@
 
 (define valid-asm-modes '(in out inout temp))
 
-(define (check-asm-instrs instr final?)
+(define (check-asm-instrs instr)
   (for/fold ([ds '()]) ([pair (in-list (core-asm-instrs instr))])
     (cond
       [(not (and (list? pair)
@@ -156,7 +156,7 @@
        (add! (diag "final asm has no effects field" instr)))
      (unless (asm-field-present? instr 'instrs)
        (add! (diag "final asm has no instrs field" instr)))
-     (add-list! (check-asm-instrs instr #t))]
+     (add-list! (check-asm-instrs instr))]
     [else
      (for ([key (in-list '(bind fixed effects reads writes instrs))])
        (unless (asm-field-present? instr key)
@@ -168,7 +168,7 @@
      (for ([e (in-list (core-asm-effects instr))])
        (unless (symbol? e)
          (add! (diag "asm effect must be a symbol" e))))
-     (add-list! (check-asm-instrs instr #f))
+     (add-list! (check-asm-instrs instr))
      ;; Recompute reads/writes from the raw instructions and compare.
      (with-handlers ([exn:fail?
                       (lambda (e)

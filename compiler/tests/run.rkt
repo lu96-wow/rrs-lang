@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; Parallel macro-frontend test runner.
+;; Parallel compiler test runner.
 ;;
 ;;   discover  -> every *.rkt under tests/<category>/
 ;;   precompile-> one `raco make -j N` over all discovered files
