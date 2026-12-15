@@ -14,6 +14,8 @@
          add-syntax-scope
          make-introduced-id
          make-introduced-form
+         introduced-form
+         empty-scope-form
          make-form-syntax
          make-syntax-list)
 
@@ -68,3 +70,12 @@
 
 (define (make-introduced-form head loc args)
   (make-form-syntax (make-introduced-id head loc) loc empty-scope-set args))
+
+;; Common internal form: introduced head, already-ordered arguments, location.
+(define (introduced-form head args loc)
+  (make-introduced-form head loc args))
+
+;; Form whose head may already be a syntax object and whose nodes carry no
+;; additional scopes.
+(define (empty-scope-form head args loc)
+  (make-form-syntax head loc empty-scope-set args))

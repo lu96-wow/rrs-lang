@@ -14,23 +14,17 @@
          "syntax-case.rkt"
          "quasiquote.rkt")
 
-(define (form head args loc)
-  (make-form-syntax head loc empty-scope-set args))
-
-(define (introduced sym loc)
-  (make-introduced-id sym loc))
-
 (define (id-list ids loc)
   (make-syntax-list ids loc empty-scope-set))
 
 (define (void-form loc)
-  (form (introduced 'void loc) '() loc))
+  (empty-scope-form (make-introduced-id 'void loc) '() loc))
 
 (define (begin-form forms loc)
   (cond
     [(null? forms) (void-form loc)]
     [(null? (cdr forms)) (car forms)]
-    [else (form 'begin forms loc)]))
+    [else (empty-scope-form 'begin forms loc)]))
 
 (define (binding->stx b loc)
   (make-syntax-list b loc empty-scope-set))
@@ -45,16 +39,16 @@
   (cond
     [(identifier? target)
      (define rhs (begin-form body loc))
-     (form (introduced '#%define-values loc)
+     (empty-scope-form (make-introduced-id '#%define-values loc)
            (list (id-list (list target) loc) rhs)
            loc)]
     [(and (stx? target) (pair? (stx-e target)) (identifier? (car (stx-e target))))
      (define name (car (stx-e target)))
      (define formals (cdr (stx-e target)))
-     (define lam (form (introduced 'lambda loc)
+     (define lam (empty-scope-form (make-introduced-id 'lambda loc)
                        (cons formals body)
                        loc))
-     (form (introduced '#%define-values loc)
+     (empty-scope-form (make-introduced-id '#%define-values loc)
            (list (id-list (list name) loc) lam)
            loc)]
     [else (raise-syntax-error 'define "bad definition target" stx)]))
@@ -77,8 +71,8 @@
   (define bs (bindings-of (cadr e) loc))
   (define ids (map car bs))
   (define inits (map cadr bs))
-  (define lam (form (introduced 'lambda loc) (cons (id-list ids loc) (cddr e)) loc))
-  (form lam inits loc))
+  (define lam (empty-scope-form (make-introduced-id 'lambda loc) (cons (id-list ids loc) (cddr e)) loc))
+  (empty-scope-form lam inits loc))
 
 (define (transformer-let* stx)
   (define e (syntax-list-elements stx))
@@ -91,7 +85,7 @@
     (cond
       [(null? bs) (begin-form body loc)]
       [else
-       (form (introduced 'let loc)
+       (empty-scope-form (make-introduced-id 'let loc)
              (list (make-syntax-list (list (binding->stx (car bs) loc))
                                      loc empty-scope-set)
                    (loop (cdr bs)))
@@ -118,9 +112,9 @@
             (raise-syntax-error 'cond "else must be last" c))
           (begin-form body loc)]
          [(null? body)
-          (form (introduced 'if loc) (list test test (loop (cdr clauses))) loc)]
+          (empty-scope-form (make-introduced-id 'if loc) (list test test (loop (cdr clauses))) loc)]
          [else
-          (form (introduced 'if loc)
+          (empty-scope-form (make-introduced-id 'if loc)
                 (list test (begin-form body loc) (loop (cdr clauses)))
                 loc)])])))
 
@@ -128,7 +122,7 @@
   (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'when "expected (when test body ...)" stx))
-  (form (introduced 'if (stx-srcloc stx))
+  (empty-scope-form (make-introduced-id 'if (stx-srcloc stx))
         (list (cadr e) (begin-form (cddr e) (stx-srcloc stx)) (void-form (stx-srcloc stx)))
         (stx-srcloc stx)))
 
@@ -136,7 +130,7 @@
   (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'unless "expected (unless test body ...)" stx))
-  (form (introduced 'if (stx-srcloc stx))
+  (empty-scope-form (make-introduced-id 'if (stx-srcloc stx))
         (list (cadr e) (void-form (stx-srcloc stx)) (begin-form (cddr e) (stx-srcloc stx)))
         (stx-srcloc stx)))
 
@@ -148,7 +142,7 @@
     (cond
       [(null? xs) (make-stx #t loc)]
       [(null? (cdr xs)) (car xs)]
-      [else (form (introduced 'if loc) (list (car xs) (loop (cdr xs)) (make-stx #f loc)) loc)])))
+      [else (empty-scope-form (make-introduced-id 'if loc) (list (car xs) (loop (cdr xs)) (make-stx #f loc)) loc)])))
 
 (define (transformer-or stx)
   (define e (syntax-list-elements stx))
@@ -160,11 +154,11 @@
       [(null? (cdr xs)) (car xs)]
       [else
        (define t (fresh-id 'or-tmp loc))
-       (form (introduced 'let loc)
+       (empty-scope-form (make-introduced-id 'let loc)
              (list (make-syntax-list
                     (list (make-syntax-list (list t (car xs)) loc empty-scope-set))
                     loc empty-scope-set)
-                   (form (introduced 'if loc)
+                   (empty-scope-form (make-introduced-id 'if loc)
                          (list t t (loop (cdr xs)))
                          loc))
              loc)])))
@@ -184,7 +178,7 @@
   (define first (cadr e))
   (define rest (cddr e))
   (define tmp (fresh-id 'begin0-tmp loc))
-  (form (introduced 'let loc)
+  (empty-scope-form (make-introduced-id 'let loc)
         (list (make-syntax-list (list (make-syntax-list (list tmp first) loc empty-scope-set))
                                 loc empty-scope-set)
               (if (null? rest)
@@ -219,13 +213,13 @@
           (define datum-list
             (datum->syntax #f (map stx->datum datums)))
           (define test
-            (form (introduced 'memv loc)
-                  (list tmp (form (introduced 'quote loc) (list datum-list) loc))
+            (empty-scope-form (make-introduced-id 'memv loc)
+                  (list tmp (empty-scope-form (make-introduced-id 'quote loc) (list datum-list) loc))
                   loc))
-          (form (introduced 'if loc)
+          (empty-scope-form (make-introduced-id 'if loc)
                 (list test (begin-form body loc) (compile (cdr clauses)))
                 loc)])]))
-  (form (introduced 'let loc)
+  (empty-scope-form (make-introduced-id 'let loc)
         (list (make-syntax-list (list (make-syntax-list (list tmp (cadr e))
                                                         loc empty-scope-set))
                                 loc empty-scope-set)
@@ -236,7 +230,7 @@
   (define e (syntax-list-elements stx))
   (unless (and e (= (length e) 2))
     (raise-syntax-error 'not "expected (not x)" stx))
-  (form (introduced 'if (stx-srcloc stx))
+  (empty-scope-form (make-introduced-id 'if (stx-srcloc stx))
         (list (cadr e) (make-stx #f (stx-srcloc stx)) (make-stx #t (stx-srcloc stx)))
         (stx-srcloc stx)))
 

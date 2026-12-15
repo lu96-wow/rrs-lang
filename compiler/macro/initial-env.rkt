@@ -112,11 +112,8 @@
 ;; ---------------------------------------------------------------------------
 ;; boot macros at phase-runtime
 
-(define (form head args ctx)
-  (datum->syntax ctx (cons head args)))
-
-(define (introduced sym loc)
-  (make-introduced-id sym loc))
+(define (make-form-with-template head args template)
+  (datum->syntax template (cons head args)))
 
 (define (boot-define-syntax stx)
   (define e (syntax-list-elements stx))
@@ -129,10 +126,11 @@
       [(null? rhs-forms)
        (raise-syntax-error 'define-syntax "missing transformer expression" stx)]
       [(null? (cdr rhs-forms)) (car rhs-forms)]
-      [else (form (introduced 'begin (stx-srcloc stx)) rhs-forms stx)]))
-  (form (introduced '#%define-syntaxes (stx-srcloc stx))
-        (list (datum->syntax stx (list name)) rhs)
-        stx))
+      [else (make-form-with-template (make-introduced-id 'begin (stx-srcloc stx))
+                                       rhs-forms stx)]))
+  (make-form-with-template (make-introduced-id '#%define-syntaxes (stx-srcloc stx))
+                           (list (datum->syntax stx (list name)) rhs)
+                           stx))
 
 ;; ---------------------------------------------------------------------------
 ;; environments

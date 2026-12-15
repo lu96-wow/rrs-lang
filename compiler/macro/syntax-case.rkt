@@ -41,37 +41,31 @@
 ;; ---------------------------------------------------------------------------
 ;; form construction
 
-(define (form head args loc)
-  (make-form-syntax (make-introduced-id head loc) loc empty-scope-set args))
-
 (define (as-syntax d)
   (if (stx? d) d (datum->syntax #f d)))
 
 (define (quote-form d loc)
-  (form 'quote (list (as-syntax d)) loc))
+  (introduced-form 'quote (list (as-syntax d)) loc))
 
 (define (quote-syntax-form s loc)
-  (form 'quote-syntax (list (as-syntax s)) loc))
+  (introduced-form 'quote-syntax (list (as-syntax s)) loc))
 
 (define (begin-form body loc)
   (cond
-    [(null? body) (form 'begin '() loc)]
+    [(null? body) (introduced-form 'begin '() loc)]
     [(null? (cdr body)) (car body)]
-    [else (form 'begin body loc)]))
-
-(define (list-form elems loc)
-  (datum->syntax #f elems))
+    [else (introduced-form 'begin body loc)]))
 
 (define (make-bindings-alist pvars loc)
-  (form 'list
+  (introduced-form 'list
         (for/list ([pv (in-list pvars)])
-          (form 'cons
+          (introduced-form 'cons
                 (list (quote-form (stx-e pv) loc) pv)
                 loc))
         loc))
 
 (define (let-form bindings body loc)
-  (form 'let (cons (datum->syntax #f bindings) body) loc))
+  (introduced-form 'let (cons (datum->syntax #f bindings) body) loc))
 
 ;; ---------------------------------------------------------------------------
 ;; clause compilation
@@ -93,7 +87,7 @@
 (define (compile-clauses clauses tmp lits loc)
   (cond
     [(null? clauses)
-     (form 'raise-syntax-error
+     (introduced-form 'raise-syntax-error
            (list (quote-form 'syntax-case loc)
                  (datum->syntax #f "no matching syntax-case pattern")
                  tmp)
@@ -102,7 +96,7 @@
      (define cl (car clauses))
      (define b (fresh-id 'sc-b))
      (define match-call
-       (form 'syntax-case-match
+       (introduced-form 'syntax-case-match
              (list (quote-syntax-form (clause-pattern cl) loc)
                    tmp
                    (quote-syntax-form lits loc))
@@ -113,36 +107,36 @@
      (define then
        (if (null? (clause-pvars cl))
            (if fender
-               (form 'if (list fender (begin-form body loc) next) loc)
+               (introduced-form 'if (list fender (begin-form body loc) next) loc)
                (begin-form body loc))
            (let* ([pvars (clause-pvars cl)]
                   [pv-bindings
                    (for/list ([pv (in-list pvars)])
                      (list pv
-                           (form 'syntax-case-ref
+                           (introduced-form 'syntax-case-ref
                                  (list b (quote-form (stx-e pv) loc))
                                  loc)))]
                   [old (fresh-id 'sc-old)]
                   [result (fresh-id 'sc-result)]
                   [merged
-                   (form 'append
+                   (introduced-form 'append
                          (list (make-bindings-alist pvars loc) old)
                          loc)]
                   [body-expr (begin-form body loc)]
                   [restore-next
-                   (form 'begin
-                         (list (form 'set! (list (bindings-id) old) loc)
+                   (introduced-form 'begin
+                         (list (introduced-form 'set! (list (bindings-id) old) loc)
                                next)
                          loc)]
                   [body-result
                    (let-form
                     (list (list result body-expr))
-                    (list (form 'set! (list (bindings-id) old) loc)
+                    (list (introduced-form 'set! (list (bindings-id) old) loc)
                           result)
                     loc)]
                   [after-fender
                    (if fender
-                       (form 'if (list fender body-result restore-next) loc)
+                       (introduced-form 'if (list fender body-result restore-next) loc)
                        body-result)])
              (let-form
               pv-bindings
@@ -150,13 +144,13 @@
                (let-form
                 (list (list old (bindings-id)))
                 (list
-                 (form 'set! (list (bindings-id) merged) loc)
+                 (introduced-form 'set! (list (bindings-id) merged) loc)
                  after-fender)
                 loc))
               loc))))
      (let-form
       (list (list b match-call))
-      (list (form 'if (list b then next) loc))
+      (list (introduced-form 'if (list b then next) loc))
       loc)]))
 
 ;; ---------------------------------------------------------------------------
@@ -189,7 +183,7 @@
   (unless (and els (= (length els) 2))
     (raise-syntax-error 'syntax "expected (syntax template)" stx))
   (define loc (stx-srcloc stx))
-  (form 'syntax-case-template
+  (introduced-form 'syntax-case-template
         (list (quote-syntax-form (cadr els) loc)
               (bindings-id)
               (quote-syntax-form stx loc))
@@ -216,13 +210,13 @@
   (define exprs* (reverse exprs))
   (define loc (stx-srcloc stx))
   (define list-expr
-    (form 'datum->syntax
+    (introduced-form 'datum->syntax
           (list (quote-syntax-form stx loc)
                 (datum->syntax #f (cons 'list exprs*)))
           loc))
   (define pat-list (datum->syntax stx pats*))
   (define clause (datum->syntax stx (cons pat-list (cddr els))))
-  (form 'syntax-case
+  (introduced-form 'syntax-case
         (list list-expr
               (datum->syntax #f '())
               clause)

@@ -18,24 +18,17 @@
          "../common/error.rkt"
          "syntax-pattern.rkt")
 
-(define (form head args loc)
-  (make-form-syntax (make-introduced-id head loc) loc empty-scope-set args))
-
 (define (quote-form d loc)
-  (form 'quote (list d) loc))
+  (introduced-form 'quote (list d) loc))
 
 (define (list-form args loc)
-  (form 'list args loc))
+  (introduced-form 'list args loc))
 
 (define (append-form args loc)
-  (form 'append args loc))
+  (introduced-form 'append args loc))
 
 (define (symbol-id sym loc)
   (datum->syntax #f sym))
-
-(define (head-symbol s)
-  (define e (syntax-list-elements s))
-  (and e (identifier? (car e)) (stx-e (car e))))
 
 (define (qq-error msg form)
   (raise-syntax-error 'quasiquote msg form))
@@ -79,7 +72,7 @@
        [else (qq-list e (if proper? #f tail) level loc)])]
     [(vector? (stx-e tmpl))
      (define elems (vector->list (stx-e tmpl)))
-     (form 'list->vector
+     (introduced-form 'list->vector
            (list (qq-list elems #f level loc))
            loc)]
     [else (quote-form tmpl loc)]))
