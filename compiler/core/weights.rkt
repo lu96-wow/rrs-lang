@@ -24,6 +24,7 @@
          compute-weights)
 
 (require racket/list
+         "../common/sexp.rkt"
          racket/match
          "ir.rkt"
          "bitset.rkt"
@@ -31,18 +32,16 @@
          "cfg.rkt"
          "liveness.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
-(define (weights? x) (tagged? x 'weights))
+(define (weights? x) (tagged-list? x 'weights))
 (define (make-weights ref save moves)
   (list 'weights
         (list 'ref ref)
         (list 'save save)
         (list 'moves moves)))
-(define (weights-ref w) (field w 'ref))
-(define (weights-save w) (field w 'save))
-(define (weights-moves w) (field w 'moves))
+(define (weights-ref w) (tagged-field w 'ref))
+(define (weights-save w) (tagged-field w 'save))
+(define (weights-moves w) (tagged-field w 'moves))
 
 (define (weights-ref-of w v)
   (define row (assv v (weights-ref w)))

@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require racket/list)
+(require racket/list
+         "../common/sexp.rkt")
 
 ;; Core IR: printable s-exp data only.
 ;;
@@ -64,27 +65,25 @@
 
 (struct core-error exn:fail (message form) #:transparent)
 
-(define (tagged? x tag)
-  (and (pair? x) (eq? (car x) tag)))
 
 ;; ---------------------------------------------------------------------------
 ;; module / global / function
 
-(define (core-module? x) (tagged? x 'module))
+(define (core-module? x) (tagged-list? x 'module))
 (define (make-core-module path globals funs)
   (list 'module path globals funs))
 (define (core-module-path m) (list-ref m 1))
 (define (core-module-globals m) (list-ref m 2))
 (define (core-module-funs m) (list-ref m 3))
 
-(define (core-global? x) (tagged? x 'global))
+(define (core-global? x) (tagged-list? x 'global))
 (define (make-core-global label type init)
   (list 'global label type init))
 (define (core-global-label g) (list-ref g 1))
 (define (core-global-type g) (list-ref g 2))
 (define (core-global-init g) (list-ref g 3))
 
-(define (core-fun? x) (tagged? x 'fun))
+(define (core-fun? x) (tagged-list? x 'fun))
 (define (make-core-fun label name params ret vregs slots entry blocks src)
   (list 'fun label name params ret vregs slots entry blocks src))
 (define (core-fun-label f) (list-ref f 1))
@@ -97,11 +96,11 @@
 (define (core-fun-blocks f) (list-ref f 8))
 (define (core-fun-src f) (list-ref f 9))
 
-(define (core-param? x) (tagged? x 'param))
+(define (core-param? x) (tagged-list? x 'param))
 (define (make-core-param slot-id) (list 'param slot-id))
 (define (core-param-slot p) (list-ref p 1))
 
-(define (core-vreg? x) (tagged? x 'vreg))
+(define (core-vreg? x) (tagged-list? x 'vreg))
 (define (make-core-vreg id type kind name key)
   (list 'vreg id type kind name key))
 (define (core-vreg-id v) (list-ref v 1))
@@ -110,14 +109,14 @@
 (define (core-vreg-name v) (list-ref v 4))
 (define (core-vreg-key v) (list-ref v 5))
 
-(define (core-slot? x) (tagged? x 'slot))
+(define (core-slot? x) (tagged-list? x 'slot))
 (define (make-core-slot id type kind name) (list 'slot id type kind name))
 (define (core-slot-id s) (list-ref s 1))
 (define (core-slot-type s) (list-ref s 2))
 (define (core-slot-kind s) (list-ref s 3))
 (define (core-slot-name s) (list-ref s 4))
 
-(define (core-block? x) (tagged? x 'block))
+(define (core-block? x) (tagged-list? x 'block))
 (define (make-core-block label instrs term src)
   (list 'block label instrs term src))
 (define (core-block-label b) (list-ref b 1))

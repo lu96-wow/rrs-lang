@@ -27,6 +27,7 @@
          interference-cost)
 
 (require racket/list
+         "../common/sexp.rkt"
          "ir.rkt"
          "cfg.rkt"
          "bitset.rkt"
@@ -35,10 +36,8 @@
          "weights.rkt"
          "registers.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
-(define (ra-problem? x) (tagged? x 'ra-problem))
+(define (ra-problem? x) (tagged-list? x 'ra-problem))
 (define (make-ra-problem nvregs k candidates adj fixed forbidden
                          forced spillable unspillable cost moves)
   ;; moves : ((v1 v2 weight) ...), explicit weighted move hints only.
@@ -54,16 +53,16 @@
         (list 'unspillable unspillable)
         (list 'cost cost)
         (list 'moves moves)))
-(define (ra-problem-nvregs p) (field p 'nvregs))
-(define (ra-problem-k p) (field p 'k))
-(define (ra-problem-candidates p) (field p 'candidates))
-(define (ra-problem-adj p) (field p 'adj))
-(define (ra-problem-fixed p) (field p 'fixed))
-(define (ra-problem-forbidden p) (field p 'forbidden))
-(define (ra-problem-forced p) (field p 'forced))
-(define (ra-problem-spillable p) (field p 'spillable))
-(define (ra-problem-unspillable p) (field p 'unspillable))
-(define (ra-problem-cost p) (field p 'cost))
+(define (ra-problem-nvregs p) (tagged-field p 'nvregs))
+(define (ra-problem-k p) (tagged-field p 'k))
+(define (ra-problem-candidates p) (tagged-field p 'candidates))
+(define (ra-problem-adj p) (tagged-field p 'adj))
+(define (ra-problem-fixed p) (tagged-field p 'fixed))
+(define (ra-problem-forbidden p) (tagged-field p 'forbidden))
+(define (ra-problem-forced p) (tagged-field p 'forced))
+(define (ra-problem-spillable p) (tagged-field p 'spillable))
+(define (ra-problem-unspillable p) (tagged-field p 'unspillable))
+(define (ra-problem-cost p) (tagged-field p 'cost))
 (define (ra-problem-moves p)
   (define row (assq 'moves (cdr p)))
   (if row (cadr row) '()))

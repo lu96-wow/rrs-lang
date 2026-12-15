@@ -33,23 +33,22 @@
          append-spill-slots)
 
 (require racket/list
+         "../common/sexp.rkt"
          "ir.rkt"
          "schema.rkt"
          "types.rkt"
          "allocate.rkt"
          "interference.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
-(define (spill-map? x) (tagged? x 'spill-map))
+(define (spill-map? x) (tagged-list? x 'spill-map))
 (define (make-spill-map slots homes remat)
   (list 'spill-map
         (list 'slots slots)
         (list 'homes homes)
         (list 'remat remat)))
-(define (spill-map-slots m) (field m 'slots))
-(define (spill-map-homes m) (field m 'homes))
+(define (spill-map-slots m) (tagged-field m 'slots))
+(define (spill-map-homes m) (tagged-field m 'homes))
 (define (spill-map-remat m)
   (define row (assq 'remat (cdr m)))
   (if row (cadr row) '()))

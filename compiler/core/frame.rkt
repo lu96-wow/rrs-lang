@@ -37,16 +37,15 @@
          frame-module)
 
 (require racket/list
+         "../common/sexp.rkt"
          "ir.rkt"
          "types.rkt")
 
 (define frame-header-size 24)
 (define frame-min-align 8)
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
-(define (frame-layout? x) (tagged? x 'frame-layout))
+(define (frame-layout? x) (tagged-list? x 'frame-layout))
 (define (make-frame-layout size align header params slots)
   (list 'frame-layout
         (list 'size size)
@@ -54,11 +53,11 @@
         (list 'header header)
         (list 'params params)
         (list 'slots slots)))
-(define (frame-layout-size l) (field l 'size))
-(define (frame-layout-align l) (field l 'align))
-(define (frame-layout-header l) (field l 'header))
-(define (frame-layout-params l) (field l 'params))
-(define (frame-layout-slots l) (field l 'slots))
+(define (frame-layout-size l) (tagged-field l 'size))
+(define (frame-layout-align l) (tagged-field l 'align))
+(define (frame-layout-header l) (tagged-field l 'header))
+(define (frame-layout-params l) (tagged-field l 'params))
+(define (frame-layout-slots l) (tagged-field l 'slots))
 
 (define (frame-layout-slot-offset l slot-id)
   (define p (assv slot-id (frame-layout-slots l)))
@@ -145,7 +144,7 @@
 ;; ---------------------------------------------------------------------------
 ;; module frame map
 
-(define (frame-map? x) (tagged? x 'frame-map))
+(define (frame-map? x) (tagged-list? x 'frame-map))
 (define (make-frame-map entries) (list 'frame-map entries))
 (define (frame-map-entries m) (cadr m))
 (define (frame-map-layout m label)

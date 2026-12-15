@@ -38,6 +38,7 @@
          verify-live-info)
 
 (require racket/list
+         "../common/sexp.rkt"
          racket/match
          "../common/diagnostic.rkt"
          "ir.rkt"
@@ -45,9 +46,8 @@
          "bitset.rkt"
          "schema.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
-(define (live-info? x) (tagged? x 'live-info))
+(define (live-info? x) (tagged-list? x 'live-info))
 (define (make-live-info n live-in live-out call-live barrier-sites dead-pure)
   (list 'live-info
         (list 'nvregs n)
@@ -56,11 +56,10 @@
         (list 'call-live call-live)
         (list 'barrier-sites barrier-sites)
         (list 'dead-pure dead-pure)))
-(define (field x key) (cadr (assq key (cdr x))))
-(define (live-info-nvregs i) (field i 'nvregs))
-(define (live-info-live-in i) (field i 'live-in))
-(define (live-info-live-out i) (field i 'live-out))
-(define (live-info-call-live i) (field i 'call-live))
+(define (live-info-nvregs i) (tagged-field i 'nvregs))
+(define (live-info-live-in i) (tagged-field i 'live-in))
+(define (live-info-live-out i) (tagged-field i 'live-out))
+(define (live-info-call-live i) (tagged-field i 'call-live))
 (define (live-info-call-live-bits i)
   (ids->bits (live-info-nvregs i) (live-info-call-live i)))
 (define (live-info-barrier-sites i)

@@ -15,26 +15,25 @@
          allocate)
 
 (require racket/list
+         "../common/sexp.rkt"
          racket/vector
          "../common/diagnostic.rkt"
          "ir.rkt"
          "bitset.rkt"
          "interference.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
-(define (allocation? x) (tagged? x 'allocation))
+(define (allocation? x) (tagged-list? x 'allocation))
 (define (make-allocation colors spilled forced stats)
   (list 'allocation
         (list 'colors colors)
         (list 'spilled spilled)
         (list 'forced forced)
         (list 'stats stats)))
-(define (allocation-colors a) (field a 'colors))
-(define (allocation-spilled a) (field a 'spilled))
-(define (allocation-forced a) (field a 'forced))
-(define (allocation-stats a) (field a 'stats))
+(define (allocation-colors a) (tagged-field a 'colors))
+(define (allocation-spilled a) (tagged-field a 'spilled))
+(define (allocation-forced a) (tagged-field a 'forced))
+(define (allocation-stats a) (tagged-field a 'stats))
 
 ;; ---------------------------------------------------------------------------
 

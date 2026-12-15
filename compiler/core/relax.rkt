@@ -35,26 +35,25 @@
          relax-code)
 
 (require racket/list
+         "../common/sexp.rkt"
          "asm.rkt"
          "asm-upstream.rkt"
          "registers.rkt"
          "riscv-api.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
 ;; ---------------------------------------------------------------------------
 ;; public info shape
 
-(define (relax-info? x) (tagged? x 'relax-info))
+(define (relax-info? x) (tagged-list? x 'relax-info))
 (define (make-relax-info iterations converged? sites)
   (list 'relax-info
         (list 'iterations iterations)
         (list 'converged? converged?)
         (list 'sites sites)))
-(define (relax-info-iterations i) (field i 'iterations))
-(define (relax-info-converged? i) (field i 'converged?))
-(define (relax-info-sites i) (field i 'sites))
+(define (relax-info-iterations i) (tagged-field i 'iterations))
+(define (relax-info-converged? i) (tagged-field i 'converged?))
+(define (relax-info-sites i) (tagged-field i 'sites))
 
 ;; ---------------------------------------------------------------------------
 ;; internal site / state data (also printable s-exp)
@@ -71,15 +70,15 @@
         (list 'target-chain target-chain)
         (list 'item item)))
 
-(define (site-index s) (field s 'index))
-(define (site-kind s) (field s 'kind))
-(define (site-form s) (field s 'form))
-(define (site-cond s) (field s 'cond))
-(define (site-rs1 s) (field s 'rs1))
-(define (site-rs2 s) (field s 'rs2))
-(define (site-target-label s) (field s 'target-label))
-(define (site-target-chain s) (field s 'target-chain))
-(define (site-item-origin s) (field s 'item))
+(define (site-index s) (tagged-field s 'index))
+(define (site-kind s) (tagged-field s 'kind))
+(define (site-form s) (tagged-field s 'form))
+(define (site-cond s) (tagged-field s 'cond))
+(define (site-rs1 s) (tagged-field s 'rs1))
+(define (site-rs2 s) (tagged-field s 'rs2))
+(define (site-target-label s) (tagged-field s 'target-label))
+(define (site-target-chain s) (tagged-field s 'target-chain))
+(define (site-item-origin s) (tagged-field s 'item))
 
 (define branch-short-mnemonics '(beq bne blt bge bltu bgeu))
 

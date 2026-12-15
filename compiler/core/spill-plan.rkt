@@ -38,6 +38,7 @@
          verify-spill-plan)
 
 (require racket/list
+         "../common/sexp.rkt"
          racket/vector
          racket/match
          "../common/diagnostic.rkt"
@@ -52,16 +53,14 @@
          "spill.rkt"
          "weights.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
-(define (spill-plan? x) (tagged? x 'spill-plan))
+(define (spill-plan? x) (tagged-list? x 'spill-plan))
 (define (make-spill-plan segments stats)
   (list 'spill-plan
         (list 'segments segments)
         (list 'stats stats)))
-(define (spill-plan-segments p) (field p 'segments))
-(define (spill-plan-stats p) (field p 'stats))
+(define (spill-plan-segments p) (tagged-field p 'segments))
+(define (spill-plan-stats p) (tagged-field p 'stats))
 (define (spill-plan-segment-of p v)
   (define row (assv v (spill-plan-segments p)))
   (if row (cadr row) '()))

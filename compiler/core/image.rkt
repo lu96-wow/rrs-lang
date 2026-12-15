@@ -25,6 +25,7 @@
          default-image-base)
 
 (require racket/list
+         "../common/sexp.rkt"
          racket/bytes
          "asm.rkt"
          "asm-upstream.rkt"
@@ -33,15 +34,13 @@
 
 (define default-image-base #x80200000)
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
 
-(define (image? x) (tagged? x 'image))
-(define (image-base i) (field i 'base))
-(define (image-entry i) (field i 'entry))
-(define (image-segments i) (field i 'segments))
-(define (image-symbols i) (field i 'symbols))
-(define (image-bytes i) (field i 'bytes))
+(define (image? x) (tagged-list? x 'image))
+(define (image-base i) (tagged-field i 'base))
+(define (image-entry i) (tagged-field i 'entry))
+(define (image-segments i) (tagged-field i 'segments))
+(define (image-symbols i) (tagged-field i 'symbols))
+(define (image-bytes i) (tagged-field i 'bytes))
 (define (image->bytes i) (image-bytes i))
 (define (image-text i)
   (findf (lambda (s) (eq? (cadr s) 'code)) (image-segments i)))

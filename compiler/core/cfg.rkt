@@ -33,11 +33,11 @@
          cfg-block-pos-count)
 
 (require racket/list
+         "../common/sexp.rkt"
          "ir.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
-(define (cfg? x) (tagged? x 'cfg))
+(define (cfg? x) (tagged-list? x 'cfg))
 (define (make-cfg entry labels blocks rpo positions)
   (list 'cfg (list 'entry entry) (list 'labels labels)
         (list 'blocks blocks) (list 'rpo rpo) (list 'positions positions)))
