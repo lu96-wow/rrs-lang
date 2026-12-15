@@ -102,44 +102,40 @@
 (define valid-asm-modes '(in out inout temp))
 
 (define (check-asm-instrs instr final?)
-  (define ds '())
-  (for ([pair (in-list (core-asm-instrs instr))])
+  (for/fold ([ds '()]) ([pair (in-list (core-asm-instrs instr))])
     (cond
       [(not (and (list? pair)
                  (= 2 (length pair))
                  (list? (car pair))
                  (pair? (car pair))
                  (symbol? (caar pair))))
-       (set! ds (cons (diag "asm instruction must be (datum src)" pair) ds))]
+       (cons (diag "asm instruction must be (datum src)" pair) ds)]
       [(asm-datum-has-vreg? (car pair))
-       (set! ds (cons (diag "asm raw instruction contains a vreg operand"
-                            (car pair))
-                      ds))]
-      [else (void)]))
-  ds)
+       (cons (diag "asm raw instruction contains a vreg operand"
+                   (car pair))
+             ds)]
+      [else ds])))
 
 (define (check-asm-bind instr n)
-  (define ds '())
-  (for ([b (in-list (core-asm-bind instr))])
-    (unless (and (list? b)
-                 (= 3 (length b))
-                 (symbol? (car b))
-                 (exact-nonnegative-integer? (cadr b))
-                 (< (cadr b) n)
-                 (memq (caddr b) valid-asm-modes))
-      (set! ds (cons (diag "malformed asm bind entry" b) ds))))
-  ds)
+  (for/fold ([ds '()]) ([b (in-list (core-asm-bind instr))])
+    (if (and (list? b)
+             (= 3 (length b))
+             (symbol? (car b))
+             (exact-nonnegative-integer? (cadr b))
+             (< (cadr b) n)
+             (memq (caddr b) valid-asm-modes))
+        ds
+        (cons (diag "malformed asm bind entry" b) ds))))
 
 (define (check-asm-fixed instr n)
-  (define ds '())
-  (for ([f (in-list (core-asm-fixed instr))])
-    (unless (and (list? f)
-                 (= 2 (length f))
-                 (exact-nonnegative-integer? (car f))
-                 (< (car f) n)
-                 (symbol? (cadr f)))
-      (set! ds (cons (diag "malformed asm fixed-reg entry" f) ds))))
-  ds)
+  (for/fold ([ds '()]) ([f (in-list (core-asm-fixed instr))])
+    (if (and (list? f)
+             (= 2 (length f))
+             (exact-nonnegative-integer? (car f))
+             (< (car f) n)
+             (symbol? (cadr f)))
+        ds
+        (cons (diag "malformed asm fixed-reg entry" f) ds))))
 
 (define (check-asm-id-list who ids n ds)
   (for/fold ([ds ds]) ([id (in-list ids)])
@@ -149,34 +145,35 @@
 
 (define (check-asm-shape instr n final?)
   (define ds '())
+  (define (add! d) (set! ds (cons d ds)))
+  (define (add-list! new) (set! ds (append new ds)))
   (cond
     [final?
      (for ([key (in-list '(bind fixed reads writes))])
        (when (asm-field-present? instr key)
-         (set! ds (cons (diag (format "final asm still has ~a" key) instr) ds))))
+         (add! (diag (format "final asm still has ~a" key) instr))))
      (unless (asm-field-present? instr 'effects)
-       (set! ds (cons (diag "final asm has no effects field" instr) ds)))
+       (add! (diag "final asm has no effects field" instr)))
      (unless (asm-field-present? instr 'instrs)
-       (set! ds (cons (diag "final asm has no instrs field" instr) ds)))
-     (set! ds (append (check-asm-instrs instr #t) ds))]
+       (add! (diag "final asm has no instrs field" instr)))
+     (add-list! (check-asm-instrs instr #t))]
     [else
      (for ([key (in-list '(bind fixed effects reads writes instrs))])
        (unless (asm-field-present? instr key)
-         (set! ds (cons (diag (format "asm has no ~a field" key) instr) ds))))
-     (set! ds (append (check-asm-bind instr n) ds))
-     (set! ds (append (check-asm-fixed instr n) ds))
+         (add! (diag (format "asm has no ~a field" key) instr))))
+     (add-list! (check-asm-bind instr n))
+     (add-list! (check-asm-fixed instr n))
      (set! ds (check-asm-id-list 'asm-reads (core-asm-reads instr) n ds))
      (set! ds (check-asm-id-list 'asm-writes (core-asm-writes instr) n ds))
      (for ([e (in-list (core-asm-effects instr))])
        (unless (symbol? e)
-         (set! ds (cons (diag "asm effect must be a symbol" e) ds))))
-     (set! ds (append (check-asm-instrs instr #f) ds))
+         (add! (diag "asm effect must be a symbol" e))))
+     (add-list! (check-asm-instrs instr #f))
      ;; Recompute reads/writes from the raw instructions and compare.
      (with-handlers ([exn:fail?
                       (lambda (e)
-                        (set! ds (cons (diag "asm analysis failed"
-                                            (exn-message e))
-                                       ds)))])
+                        (add! (diag "asm analysis failed"
+                                    (exn-message e))))])
        (define bind (core-asm-bind instr))
        (define fixed (core-asm-fixed instr))
        (define name->id (asm-bind-name->id bind))
@@ -187,15 +184,13 @@
          (asm-check name->id fixed-names name->mode
                     (core-asm-effects instr) (core-asm-instrs instr)
                     #:srcloc (src->srcloc (core-instr-src instr))))
-       (set! ds (append diags ds))
+       (add-list! diags)
        (unless (equal? reads (core-asm-reads instr))
-         (set! ds (cons (diag "asm reads do not match raw instructions"
-                              (list 'expected reads 'got (core-asm-reads instr)))
-                        ds)))
+         (add! (diag "asm reads do not match raw instructions"
+                     (list 'expected reads 'got (core-asm-reads instr)))))
        (unless (equal? writes (core-asm-writes instr))
-         (set! ds (cons (diag "asm writes do not match raw instructions"
-                              (list 'expected writes 'got (core-asm-writes instr)))
-                        ds))))])
+         (add! (diag "asm writes do not match raw instructions"
+                     (list 'expected writes 'got (core-asm-writes instr))))))])
   (reverse ds))
 
 (define (check-instr-shape instr n nslots labels final?)
@@ -206,15 +201,16 @@
      (define args (core-instr-args instr))
      (define nargs (length args))
      (define ds '())
+     (define (add! d) (set! ds (cons d ds)))
      (unless (known-op? op)
-       (set! ds (cons (diag (format "unknown op ~a" op) instr) ds)))
+       (add! (diag (format "unknown op ~a" op) instr)))
      (cond
        [(eq? op 'call)
         (when (< nargs 3)
-          (set! ds (cons (diag "call needs dst, code, and ret label" instr) ds)))]
+          (add! (diag "call needs dst, code, and ret label" instr)))]
        [(eq? op 'tailcall)
         (when (< nargs 1)
-          (set! ds (cons (diag "tailcall needs a code operand" instr) ds)))]
+          (add! (diag "tailcall needs a code operand" instr)))]
        [else
         (define entry (op-schema-ref op))
         (when entry
@@ -222,18 +218,16 @@
             (for/fold ([m -1]) ([p (in-list (cdr entry))])
               (max m (car p))))
           (unless (= nargs (add1 max-pos))
-            (set! ds (cons (diag (format "~a expects ~a operands, got ~a"
-                                         op (add1 max-pos) nargs)
-                                 instr)
-                           ds))))])
+            (add! (diag (format "~a expects ~a operands, got ~a"
+                                op (add1 max-pos) nargs)
+                        instr))))])
      (when (known-op? op)
        (for ([arg (in-list args)] [pos (in-naturals)])
          (define role (instr-role op pos nargs))
          (unless (operand-shape-ok? role arg final?)
-           (set! ds (cons (diag (format "~a: operand ~a has wrong shape for role ~a"
-                                        op pos role)
-                                arg)
-                          ds)))
+           (add! (diag (format "~a: operand ~a has wrong shape for role ~a"
+                               op pos role)
+                       arg)))
          (set! ds (check-vreg-id n arg (format "~a" op) ds))
          (set! ds (check-slot-id nslots arg (format "~a" op) ds))))
      ds]))
@@ -242,78 +236,78 @@
   (equal? ids (range (length ids))))
 
 (define (verify-fun-vregs fun)
-  (define ds '())
   (define vregs (core-fun-vregs fun))
   (define ids (map core-vreg-id vregs))
-  (unless (vreg-id-list-dense? ids)
-    (set! ds (cons (diag "vreg ids are not dense 0..n-1" ids) ds)))
-  (for ([v (in-list vregs)])
+  (define ds
+    (if (vreg-id-list-dense? ids)
+        '()
+        (list (diag "vreg ids are not dense 0..n-1" ids))))
+  (for/fold ([ds ds]) ([v (in-list vregs)])
     (cond
       [(not (core-vreg? v))
-       (set! ds (cons (diag "malformed vreg entry" v) ds))]
+       (cons (diag "malformed vreg entry" v) ds)]
       [(not (type-register-allocatable? (core-vreg-type v)))
-       (set! ds (cons (diag "vreg type is not register-allocatable" v) ds))]))
-  ds)
+       (cons (diag "vreg type is not register-allocatable" v) ds)]
+      [else ds])))
 
 (define (verify-fun-slots fun)
-  (define ds '())
   (define slots (core-fun-slots fun))
   (define ids (map core-slot-id slots))
-  (unless (vreg-id-list-dense? ids)
-    (set! ds (cons (diag "slot ids are not dense 0..n-1" ids) ds)))
-  (for ([p (in-list (core-fun-params fun))])
-    (unless (and (core-param? p)
-                 (exact-nonnegative-integer? (core-param-slot p))
-                 (< (core-param-slot p) (length slots)))
-      (set! ds (cons (diag "parameter slot does not exist" p) ds))))
-  ds)
+  (define ds
+    (if (vreg-id-list-dense? ids)
+        '()
+        (list (diag "slot ids are not dense 0..n-1" ids))))
+  (for/fold ([ds ds]) ([p (in-list (core-fun-params fun))])
+    (if (and (core-param? p)
+             (exact-nonnegative-integer? (core-param-slot p))
+             (< (core-param-slot p) (length slots)))
+        ds
+        (cons (diag "parameter slot does not exist" p) ds))))
+
+(define (block-target-labels t)
+  (case (core-instr-op t)
+    [(jump) (list (instr-arg t 0))]
+    [(brz brnz) (list (instr-arg t 1) (instr-arg t 2))]
+    [else '()]))
 
 (define (verify-fun-blocks fun)
-  (define ds '())
   (define blocks (core-fun-blocks fun))
   (define labels (map core-block-label blocks))
+  (define ds '())
+  (define (add! d) (set! ds (cons d ds)))
   (unless (pair? blocks)
-    (set! ds (cons (diag "function has no blocks" (core-fun-label fun)) ds)))
+    (add! (diag "function has no blocks" (core-fun-label fun))))
   (unless (member (core-fun-entry fun) labels)
-    (set! ds (cons (diag "entry label does not exist" (core-fun-entry fun)) ds)))
+    (add! (diag "entry label does not exist" (core-fun-entry fun))))
   (unless (= (length labels) (length (remove-duplicates labels)))
-    (set! ds (cons (diag "duplicate block labels" labels) ds)))
+    (add! (diag "duplicate block labels" labels)))
   (for ([b (in-list blocks)])
     (unless (core-block? b)
-      (set! ds (cons (diag "malformed block" b) ds)))
+      (add! (diag "malformed block" b)))
     (unless (core-term? (core-block-term b))
-      (set! ds (cons (diag "block terminator is missing or not a terminator"
-                           (core-block-label b))
-                     ds)))
+      (add! (diag "block terminator is missing or not a terminator"
+                  (core-block-label b))))
     (for ([i (in-list (core-block-instrs b))])
       (when (core-term? i)
-        (set! ds (cons (diag "terminator appears in instrs list"
-                             (core-block-label b))
-                       ds))))
-    ;; branch targets
+        (add! (diag "terminator appears in instrs list"
+                    (core-block-label b)))))
     (define t (core-block-term b))
     (when (core-term? t)
-      (for ([target (in-list
-                     (case (core-instr-op t)
-                       [(jump) (list (list-ref (core-instr-args t) 0))]
-                       [(brz brnz) (list (list-ref (core-instr-args t) 1)
-                                         (list-ref (core-instr-args t) 2))]
-                       [else '()]))])
+      (for ([target (in-list (block-target-labels t))])
         (unless (member target labels)
-          (set! ds (cons (diag "branch target does not exist" target) ds))))))
+          (add! (diag "branch target does not exist" target))))))
   ds)
 
 (define (verify-defs fun)
-  (define ds '())
   (define n (core-fun-nvregs fun))
   (define defs (make-vector n #f))
   (for ([instr (in-list (core-fun-instrs fun))])
     (for ([v (in-list (instr-writes instr))])
       (when (< v n) (vector-set! defs v #t))))
-  (for ([v (in-range n)])
-    (unless (vector-ref defs v)
-      (set! ds (cons (diag "vreg has no definition" v) ds))))
-  ds)
+  (for/fold ([ds '()]) ([v (in-range n)])
+    (if (vector-ref defs v)
+        ds
+        (cons (diag "vreg has no definition" v) ds))))
 
 (define (verify-fun fun final?)
   (define n (core-fun-nvregs fun))
