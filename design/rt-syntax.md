@@ -314,6 +314,8 @@ rt **没有** quote / quasiquote / unquote：
 (define-fun (f ((τ x) ...)) τ body ...)
 ```
 
+- 头部 `(f ((τ x) ...))` 同时给出函数名与参数表；旧 `(define-fun f ((τ x) ...) ...)`
+  形状已删除；
 - 参数表必须写成 `((τ x) ...)`；
 - 返回类型显式；
 - `body ...` 是一个 block（可含 block 级 `define-var`、表达式）；

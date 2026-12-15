@@ -344,6 +344,18 @@
                    (diag-msgs d-overlap)))
 
 ;; ---------------------------------------------------------------------------
+;; old `(define-fun f (formals) ret body)` shape is rejected
+
+(define-values (a-oldfun d-oldfun)
+  (analyze-src
+   "(module m rt
+      (define-fun f ((s64 x)) s64 (return x))
+      (provide f))"))
+(check-false a-oldfun)
+(check-true (ormap (lambda (s) (regexp-match? #rx"unsupported module-level form" s))
+                   (diag-msgs d-oldfun)))
+
+;; ---------------------------------------------------------------------------
 ;; non-static global initializers go through #%image-init (and keep their
 ;; literal const globals)
 
