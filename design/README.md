@@ -61,11 +61,8 @@
 
 尚未接入/未实现：
 
-- rt 前端尚未接入 driver/后端主流程（当前后端测试消费手写 core IR 或
-  `image-qemu-test.rkt` 中的 lower 端到端用例）；
-- lower 的聚合构造/赋值/读/传参/返回、hidden sret、vector literal 落地；
-- string/bytes 常量 global 的 data/rodata 发射；
-- 多模块 value/type `require` 自动投影、runtime graph、`layout-bind` /
+- 顶层 driver 已接入单模块（`compiler/driver.rkt` / `compiler/main.rkt`），
+  多模块 value/type `require` 自动投影、runtime graph、`layout-bind` /
   `bind-rt-entry` 的 driver/link 消费；
 - 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
 - hole/bss 正式段、code-map、正式 boot；

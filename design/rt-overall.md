@@ -83,10 +83,13 @@ QEMU / 硬件
 
 - 每个 pass 都是 `input -> (values output diagnostics)`；跨阶段数据全部是
   s-exp；算法内部状态另放 accumulator，不进入契约。
-- `rt-frontend-flow` 与 `backend-module-flow` 已经分别由 flow 引擎编排，
-  但**顶层 driver 尚未实现**：目前由测试手工组合
-  reader/expand -> `analyze-rt-module` -> `run-module-backend` ->
-  `boot/emit-module-data` -> `make-image`。
+- 顶层 driver 已实现单模块入口：`compiler/driver.rkt` 组合
+  reader -> expand -> `analyze-rt-module` -> `run-backend-module-flow` ->
+  `boot/emit-module-data` -> `make-image`；CLI 入口是
+  `compiler/main.rkt`（`racket compiler/main.rkt FILE.rt -o OUT.bin`）。
+- `racket compiler FILE.rt` 不能直接运行目录；必须显式指向 `main.rkt`（或包一层
+  shell 脚本）。顶层 driver 目前仍按函数顺序组合，没有把 reader/macro 阶段并入
+  同一个 `flow` 对象。
 - 多模块 value/type import 投影、`layout-bind`/`bind-rt-entry` 消费、正式
   code-map、hole/bss 段仍未接入；见 §11/§12。
 - 当前单模块切片已覆盖 lower -> core IR -> image -> QEMU；长跳转/分支松弛
@@ -600,6 +603,7 @@ compiler-rebuild/core/
 | 阶段 | 状态 |
 |---|---|
 | 宏前端（M1–M6） | 已完成：`macro-program`、`module-graph`、宏投影、命名 phase、宿主模块 |
+| 顶层 driver（单模块） | 已完成：`compiler/driver.rkt` + `compiler/main.rkt`；多模块投影未接入 |
 | rt 前端 `declare/parse/check/storage/lower` | 已完成单模块 v1；未接入项见 §11 |
 | 后端 B1–B9 | 已完成：core IR/verify/cfg/liveness/interference/allocate/spill/materialize/frame/emit/image/boot |
 | 表达式级 asm A1–A6 | 已完成并接入前端 lower |

@@ -3,8 +3,8 @@
 ;; rt language facade: data, types, reader/syntax, frontend passes, lowering.
 ;;
 ;; The frontend flow lives in frontend-flow.rkt; frontend.rkt keeps the
-;; `analyze-rt-module` / `compile-rt-module` convenience facade.  It is not
-;; wired into a top-level driver/image flow yet.
+;; `analyze-rt-module` / `compile-rt-module` convenience facade.  Top-level
+;; single-module orchestration lives in `compiler/driver.rkt`.
 
 (provide (all-from-out "datum.rkt")
          (all-from-out "names.rkt")

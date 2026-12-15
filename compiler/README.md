@@ -9,8 +9,9 @@ data between stages.
 当前工作范围是**宏前端 + rt 后端垂直片 + rt 前端 v1**。
 rt 前端 `declare / parse / check / storage / lower` 已实现为纯 s-exp pass
 （`lang/rt/frontend.rkt`），支持 `char/string/bytes` literal、顺序 `let`、
-block `define-var`、struct/place、asm；当前只跑到 core IR，**尚未接入
-driver/后端主流程**，详见 `../design-rebuild/rt-frontend.md`。
+block `define-var`、struct/place、asm；单模块竖切片已由顶层 driver 接入到
+flat image：`compiler/driver.rkt` / `compiler/main.rkt`。多模块 value/type
+import 投影仍未接入。
 
 ## Current slice
 
@@ -275,7 +276,15 @@ value/type/label 子图。
 ## 跑
 
 ```sh
-racket compiler-rebuild/tests/run.rkt
+# 单入口编译：.rt -> flat image（默认输出同名 .bin，可 -o 指定）
+racket compiler/main.rkt path.rt -o out.bin
+
+# 也可查看 core IR / asm s-exp
+racket compiler/main.rkt path.rt --core
+racket compiler/main.rkt path.rt --asm
+
+# 全量测试
+racket compiler/tests/run.rkt
 ```
 
 runner 自动发现 `tests/<category>/**/*.rkt`：
@@ -288,7 +297,7 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 
 ## 尚未实现
 
-- rt 前端与后端的最终接入、多模块 value/type import 投影
+- 多模块 value/type import 投影、顶层 driver 的多模块编排
 - lower 的聚合构造/赋值/返回、sret、vector literal、多模块路径
 - string/bytes 常量 global 的 data/rodata 发射
 - hole/bss 段、code-map、正式 boot
