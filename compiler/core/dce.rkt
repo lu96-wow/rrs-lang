@@ -23,7 +23,7 @@
   (cond
     [(null? dead-list) fun]
     [else
-     (define dead (list->set dead-list))
+     (define dead (for/hash ([pos (in-list dead-list)]) (values pos #t)))
      (define blocks
        (for/list ([b (in-list (core-fun-blocks fun))]
                   [id (in-naturals)])
@@ -31,7 +31,7 @@
          (define instrs
            (for/list ([instr (in-list (core-block-instrs b))]
                       [pos (in-naturals first)]
-                      #:unless (set-member? dead pos))
+                      #:unless (hash-has-key? dead pos))
              instr))
          (define term (core-block-term b))
          ;; Pure ops are never terminators, so the terminator is retained.
@@ -45,10 +45,3 @@
     (cond
       [(null? (live-info-dead-pure live)) f]
       [else (loop (remove-dead-pure f cfg live))])))
-
-;; Small local set helper to avoid depending on racket/set for one use.
-(define (list->set xs)
-  (let ([h (make-hash)])
-    (for ([x (in-list xs)]) (hash-set! h x #t))
-    h))
-(define (set-member? h x) (hash-has-key? h x))

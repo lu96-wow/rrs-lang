@@ -49,6 +49,9 @@
   (caddr b))
 
 (define (word-count n) (quotient (+ n (sub1 word-bits)) word-bits))
+(define (word-index i) (quotient i word-bits))
+(define (bit-offset i) (remainder i word-bits))
+(define (bit-mask i) (arithmetic-shift 1 (bit-offset i)))
 
 (define (make-bits n words)
   (unless (exact-nonnegative-integer? n)
@@ -78,15 +81,15 @@
     [(not (exact-nonnegative-integer? i)) #f]
     [(>= i n) #f]
     [else
-     (define w (list-ref (bits-words b) (quotient i word-bits)))
-     (not (zero? (bitwise-and w (arithmetic-shift 1 (remainder i word-bits)))))]))
+     (define w (list-ref (bits-words b) (word-index i)))
+     (not (zero? (bitwise-and w (bit-mask i))))]))
 
 (define (bits-add b i)
   (define n (bits-n b))
   (unless (and (exact-nonnegative-integer? i) (< i n))
     (raise-arguments-error 'bits-add "index out of range" "index" i "n" n))
-  (define wi (quotient i word-bits))
-  (define bit (arithmetic-shift 1 (remainder i word-bits)))
+  (define wi (word-index i))
+  (define bit (bit-mask i))
   (define ws (bits-words b))
   (define old (list-ref ws wi))
   (if (zero? (bitwise-and old bit))
@@ -97,8 +100,8 @@
   (define n (bits-n b))
   (unless (and (exact-nonnegative-integer? i) (< i n))
     (raise-arguments-error 'bits-remove "index out of range" "index" i "n" n))
-  (define wi (quotient i word-bits))
-  (define bit (arithmetic-shift 1 (remainder i word-bits)))
+  (define wi (word-index i))
+  (define bit (bit-mask i))
   (define ws (bits-words b))
   (define old (list-ref ws wi))
   (define new (bitwise-and old (bitwise-not bit) word-mask))
@@ -131,12 +134,15 @@
 (define (bits-empty? b)
   (for/and ([w (in-list (bits-words b))]) (zero? w)))
 
+(define (word-popcount w)
+  (for/fold ([count 0]) ([i (in-range word-bits)])
+    (if (zero? (bitwise-and w (arithmetic-shift 1 i)))
+        count
+        (add1 count))))
+
 (define (bits-count b)
   (for/fold ([n 0]) ([w (in-list (bits-words b))])
-    (+ n (for/fold ([c 0]) ([i (in-range word-bits)])
-           (if (zero? (bitwise-and w (arithmetic-shift 1 i)))
-               c
-               (add1 c))))))
+    (+ n (word-popcount w))))
 
 (define (bits->ids b)
   (define n (bits-n b))

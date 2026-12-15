@@ -77,71 +77,55 @@
 ;; ---------------------------------------------------------------------------
 ;; construction
 
-(define (build-cfg fun)
-  (define blocks (core-fun-blocks fun))
-  (define n (length blocks))
-  (define labels
-    (for/list ([b (in-list blocks)] [id (in-naturals)])
-      (list (core-block-label b) id)))
-  (define label->id (make-hash))
-  (for ([p (in-list labels)])
-    (hash-set! label->id (car p) (cadr p)))
-  (define (id-of label)
-    (or (hash-ref label->id label #f)
-        (raise-arguments-error 'cfg "unknown block label" "label" label)))
+(define (successors-by-id blocks id-of)
+  (for/vector ([b (in-list blocks)])
+    (define labels (term-targets (core-block-term b)))
+    (sort (remove-duplicates (for/list ([l (in-list labels)]) (id-of l)))
+          <)))
 
-  (define entry-label (core-fun-entry fun))
-  (define entry-id (id-of entry-label))
+(define (predecessors-by-id succs n)
+  (define preds-rev (make-vector n '()))
+  (for ([from (in-range n)])
+    (for ([to (in-list (vector-ref succs from))])
+      (vector-set! preds-rev to
+                   (cons from (vector-ref preds-rev to)))))
+  (for/vector ([xs (in-vector preds-rev)])
+    (sort (remove-duplicates xs) <)))
 
-  ;; Raw successors by block id.
-  (define succ-labels
-    (for/vector ([b (in-list blocks)])
-      (term-targets (core-block-term b))))
-  (define succs
-    (for/vector ([ls (in-vector succ-labels)])
-      (sort (remove-duplicates
-             (for/list ([l (in-list ls)]) (id-of l)))
-            <)))
-
-  ;; preds, reverse and canonical (ascending, no duplicates).
-  (define preds
-    (let ([v (make-vector n '())])
-      (for ([from (in-range n)])
-        (for ([to (in-list (vector-ref succs from))])
-          (vector-set! v to (cons from (vector-ref v to)))))
-      (for/vector ([xs (in-vector v)])
-        (sort (remove-duplicates xs) <))))
-
-  ;; reverse postorder from entry.
+;; reverse postorder from entry
+(define (compute-rpo entry-id succs n fun)
   (define seen (make-vector n #f))
-  (define post '())
+  (define post-rev '())
   (define (dfs v)
     (unless (vector-ref seen v)
       (vector-set! seen v #t)
-      (for ([s (in-list (vector-ref succs v))]) (dfs s))
-      (set! post (cons v post))))
+      (for ([s (in-list (vector-ref succs v))])
+        (dfs s))
+      (set! post-rev (cons v post-rev))))
   (dfs entry-id)
-  (define rpo (reverse post))
+  (define rpo (reverse post-rev))
   (unless (= (length rpo) n)
     (raise-arguments-error 'cfg "unreachable block in core function"
                            "fun" (core-fun-label fun)
                            "reachable" (length rpo)
                            "blocks" n))
+  rpo)
 
-  ;; natural loop depth
+;; natural loop depth (0 new, 1 on stack, 2 done)
+(define (compute-loop-depths entry-id succs preds n)
   (define depth (make-vector n 0))
-  (define state (make-vector n 0))       ; 0 new, 1 on stack, 2 done
-  (define back-edges '())
+  (define state (make-vector n 0))
+  (define back-edges-rev '())
   (define (loop-dfs v)
     (vector-set! state v 1)
     (for ([s (in-list (vector-ref succs v))])
       (case (vector-ref state s)
-        [(1) (set! back-edges (cons (cons v s) back-edges))]
+        [(1) (set! back-edges-rev (cons (cons v s) back-edges-rev))]
         [(2) (void)]
         [else (loop-dfs s)]))
     (vector-set! state v 2))
   (loop-dfs entry-id)
-  (for ([be (in-list (reverse back-edges))])
+  (for ([be (in-list (reverse back-edges-rev))])
     (define from (car be))
     (define header (cdr be))
     (define body (make-hash))
@@ -158,14 +142,36 @@
               (set! work (cons p work)))))))
     (for ([v (in-hash-keys body)])
       (vector-set! depth v (add1 (vector-ref depth v)))))
+  depth)
 
-  ;; positions
+(define (block-positions blocks)
   (define-values (positions-rev _next-pos)
     (for/fold ([ps '()] [next-pos 0])
               ([b (in-list blocks)] [id (in-naturals)])
       (define count (length (core-block-instrs+term b)))
       (values (cons (list id next-pos (+ next-pos count)) ps)
               (+ next-pos count))))
+  (reverse positions-rev))
+
+(define (build-cfg fun)
+  (define blocks (core-fun-blocks fun))
+  (define n (length blocks))
+  (define labels
+    (for/list ([b (in-list blocks)] [id (in-naturals)])
+      (list (core-block-label b) id)))
+  (define label->id (make-hash))
+  (for ([p (in-list labels)])
+    (hash-set! label->id (car p) (cadr p)))
+  (define (id-of label)
+    (or (hash-ref label->id label #f)
+        (raise-arguments-error 'cfg "unknown block label" "label" label)))
+
+  (define entry-id (id-of (core-fun-entry fun)))
+  (define succs (successors-by-id blocks id-of))
+  (define preds (predecessors-by-id succs n))
+  (define rpo (compute-rpo entry-id succs n fun))
+  (define depth (compute-loop-depths entry-id succs preds n))
+  (define positions (block-positions blocks))
 
   (make-cfg entry-id
             labels
@@ -175,4 +181,4 @@
                     (vector-ref preds id)
                     (vector-ref depth id)))
             rpo
-            (reverse positions-rev)))
+            positions))

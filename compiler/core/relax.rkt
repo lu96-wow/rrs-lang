@@ -35,6 +35,7 @@
          relax-code)
 
 (require racket/list
+         racket/match
          "../common/sexp.rkt"
          "asm.rkt"
          "asm-upstream.rkt"
@@ -82,60 +83,47 @@
 
 (define branch-short-mnemonics '(beq bne blt bge bltu bgeu))
 
-(define (all-registers? xs)
-  (andmap symbol? xs))
+(define (branch-short? x)
+  (and (memq x branch-short-mnemonics) #t))
 
 ;; Parse one asm item into a control site, or #f for non-control items.
 (define (parse-site it index)
   (and (asm-insn? it)
-       (let* ([op (asm-insn-mnemonic it)]
-              [ops (asm-insn-operands it)])
-         (cond
-           [(and (eq? op 'j)
-                 (= 1 (length ops))
-                 (asm-sym? (car ops)))
-            (define label (asm-sym-label (car ops)))
+       (let ([op (asm-insn-mnemonic it)]
+             [ops (asm-insn-operands it)])
+         (match (cons op ops)
+           [(list 'j (? asm-sym? target))
+            (define label (asm-sym-label target))
             (make-site index 'jump 'short #f #f #f
                        label (asm-label-chain label) it)]
 
-           [(and (memq op branch-short-mnemonics)
-                 (= 3 (length ops))
-                 (all-registers? (list (car ops) (cadr ops)))
-                 (asm-sym? (caddr ops)))
-            (define label (asm-sym-label (caddr ops)))
-            (make-site index 'branch 'short op (car ops) (cadr ops)
+           [(list (? branch-short? op) (? symbol? rs1) (? symbol? rs2)
+                  (? asm-sym? target))
+            (define label (asm-sym-label target))
+            (make-site index 'branch 'short op rs1 rs2
                        label (asm-label-chain label) it)]
 
-           [(and (eq? op 'branch-jal)
-                 (= 4 (length ops))
-                 (memq (car ops) branch-short-mnemonics)
-                 (all-registers? (list (cadr ops) (caddr ops)))
-                 (asm-sym? (cadddr ops)))
-            (define label (asm-sym-label (cadddr ops)))
+           [(list 'branch-jal (? branch-short? cond) (? symbol? rs1)
+                  (? symbol? rs2) (? asm-sym? target))
+            (define label (asm-sym-label target))
             (make-site index 'branch 'branch-jal
-                       (car ops) (cadr ops) (caddr ops)
+                       cond rs1 rs2
                        label (asm-label-chain label) it)]
 
-           [(and (eq? op 'branch-auipc-jalr)
-                 (= 5 (length ops))
-                 (symbol? (car ops))
-                 (memq (cadr ops) branch-short-mnemonics)
-                 (all-registers? (list (caddr ops) (cadddr ops)))
-                 (asm-sym? (car (cddddr ops))))
-            (define label (asm-sym-label (car (cddddr ops))))
+           [(list 'branch-auipc-jalr (? symbol? tmp) (? branch-short? cond)
+                  (? symbol? rs1) (? symbol? rs2) (? asm-sym? target))
+            (define label (asm-sym-label target))
             (make-site index 'branch 'branch-auipc-jalr
-                       (cadr ops) (caddr ops) (cadddr ops)
+                       cond rs1 rs2
                        label (asm-label-chain label) it)]
 
-           [(and (eq? op 'jump-auipc-jalr)
-                 (= 3 (length ops))
-                 (all-registers? (list (car ops) (cadr ops)))
-                 (asm-sym? (caddr ops)))
-            (define label (asm-sym-label (caddr ops)))
+           [(list 'jump-auipc-jalr (? symbol? link) (? symbol? base)
+                  (? asm-sym? target))
+            (define label (asm-sym-label target))
             (make-site index 'jump 'jump-auipc-jalr #f #f #f
                        label (asm-label-chain label) it)]
 
-           [else #f]))))
+           [_ #f]))))
 
 (define (collect-sites items)
   (let loop ([its items] [index 0] [acc '()])
