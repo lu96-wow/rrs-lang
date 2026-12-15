@@ -8,22 +8,22 @@
   (struct Line ((a Point) (b Point)))
 
   ;; 被调方修改自己的参数副本，不影响调用者。
-  (define-fun bump ((Point p)) Point
+  (define-fun (bump ((Point p))) Point
     (set! (field-ref p x) (+ (field-ref p x) 1))
     (return p))
 
-  (define-fun idp ((Point p)) Point
+  (define-fun (idp ((Point p))) Point
     (return p))
 
   ;; 聚合尾返回：转发 hidden sret 指针。
-  (define-fun tailp ((Point p)) Point
+  (define-fun (tailp ((Point p))) Point
     (return (idp p)))
 
-  (define-fun put ((s64 v)) void
+  (define-fun (put ((s64 v))) void
     (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
     (return))
 
-  (define-fun main () void
+  (define-fun (main ()) void
     (define-var (Point a) (make Point (x 65) (y 66)))
     (define-var (Point b) (bump a))
     (define-var (Point c) (make-zero Point))
@@ -37,7 +37,7 @@
     (put (field-ref (field-ref l b) x))      ; B：嵌套 struct 字段
     (return))
 
-  (define-fun boot () void
+  (define-fun (boot ()) void
     (main)
     (when #t (exit #x10000000))
     (return))

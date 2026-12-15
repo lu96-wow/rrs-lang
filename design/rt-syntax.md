@@ -311,7 +311,7 @@ rt **没有** quote / quasiquote / unquote：
 ### 5.2 `define-fun`
 
 ```scheme
-(define-fun f ((τ x) ...) τ body ...)
+(define-fun (f ((τ x) ...)) τ body ...)
 ```
 
 - 参数表必须写成 `((τ x) ...)`；

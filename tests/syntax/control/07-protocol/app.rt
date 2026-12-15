@@ -24,7 +24,7 @@ rt
 (define-syntax getpv
   (lambda (stx) (datum->syntax stx pv)))
 
-(define-fun main () void
+(define-fun (main ()) void
   ;; macro import + phase import
   (put (if (= (add41 24) 65) 65 33))            ; A
   (put (if (= (getpv) 42) 66 33))               ; B
@@ -50,9 +50,9 @@ rt
   (put 10)
   (return))
 
-(define-fun replfun () s64 (return 1))
-(replace (define-fun replfun () s64 (return 2)))
+(define-fun (replfun ()) s64 (return 1))
+(replace (define-fun (replfun ()) s64 (return 2)))
 
-(define-fun put ((s64 v)) void
+(define-fun (put ((s64 v))) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

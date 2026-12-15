@@ -107,11 +107,18 @@
     (list 'header name-id formals ret body))
   (case (syntax-head-symbol f)
     [(define-fun)
-     (if (and (>= (length e) 4) (identifier? (cadr e))
-              (list? (syntax-list-elements (caddr e)))
-              (andmap formal-shape? (syntax-list-elements (caddr e))))
-         (mk (cadr e) (syntax-list-elements (caddr e)) (cadddr e) (cddddr e))
-         #f)]
+     ;; (define-fun (name ((τ x) ...)) τ body ...)
+     (match e
+       [(list _ sig ret body ...)
+        (match (syntax-list-elements sig)
+          [(list name-id formals)
+           (define formals* (syntax-list-elements formals))
+           (and (identifier? name-id)
+                formals*
+                (andmap formal-shape? formals*)
+                (mk name-id formals* ret body))]
+          [_ #f])]
+       [_ #f])]
     [(define)
      (match e
        [(list _ target rest ...)

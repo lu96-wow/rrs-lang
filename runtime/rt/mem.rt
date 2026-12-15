@@ -4,14 +4,14 @@
 
   (provide memcpy memset memmove memcmp)
 
-  (define-fun memcpy ((addr dst) (addr src) (b64 n)) void
+  (define-fun (memcpy ((addr dst) (addr src) (b64 n))) void
     (let (((b64 i) 0))
       (while (< i n)
         (store b8 dst i (load b8 src i))
         (set! i (+ i 1)))
       (return)))
 
-  (define-fun memset ((addr p) (b8 v) (b64 n)) void
+  (define-fun (memset ((addr p) (b8 v) (b64 n))) void
     (let (((b64 i) 0))
       (while (< i n)
         (store b8 p i v)
@@ -19,7 +19,7 @@
       (return)))
 
   ;; 重叠安全：dst > src 且 dst-src < n 时反向复制，否则正向。
-  (define-fun memmove ((addr dst) (addr src) (b64 n)) void
+  (define-fun (memmove ((addr dst) (addr src) (b64 n))) void
     (let (((b64 d) (bitcast b64 (ptr-diff dst src))))
       (if (> d 0)
           (if (< d n)
@@ -33,7 +33,7 @@
       (return)))
 
   ;; 返回第一个不同字节的差值（0 表示相等）。
-  (define-fun memcmp ((addr a) (addr b) (b64 n)) s64
+  (define-fun (memcmp ((addr a) (addr b) (b64 n))) s64
     (let (((b64 i) 0)
           ((s64 r) 0)
           ((bool done) #f))

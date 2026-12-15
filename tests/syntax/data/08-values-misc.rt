@@ -8,7 +8,7 @@ rt
 (layout-bind layout_probe uart)
 (bind-rt-entry main)
 
-(define-fun main () void
+(define-fun (main ()) void
   ;; val / foreign pointer tagging and round-trip
   (let (((s64 target) 65))
     (let ((((ptr s64) p) (get-addr target)))
@@ -43,9 +43,9 @@ rt
   (put 10)
   (return))
 
-(define-fun idval ((val v)) val
+(define-fun (idval ((val v))) val
   (return v))
 
-(define-fun put ((s64 v)) void
+(define-fun (put ((s64 v))) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

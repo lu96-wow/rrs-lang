@@ -3,7 +3,7 @@ rt
 
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-fun main () void
+(define-fun (main ()) void
   ;; if as value
   (put (if #t 65 33))                         ; A
   (put (if #f 33 66))                         ; B
@@ -37,10 +37,10 @@ rt
   (put 10)
   (return))
 
-(define-fun choose ((bool b)) s64
+(define-fun (choose ((bool b))) s64
   (if b (return 77) (return 78)))
 
-(define-fun find ((s64 target)) s64
+(define-fun (find ((s64 target))) s64
   (let (((s64 i) 0)
         ((s64 r) 63)
         ((bool done) #f))
@@ -52,6 +52,6 @@ rt
           (set! i (+ i 1))))
     (return r)))
 
-(define-fun put ((s64 v)) void
+(define-fun (put ((s64 v))) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

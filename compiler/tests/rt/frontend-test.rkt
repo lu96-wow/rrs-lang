@@ -72,9 +72,9 @@
   "
 (module m rt
   (define-var (s64 g) 7)
-  (define-fun add ((s64 x) (s64 y)) s64
+  (define-fun (add ((s64 x) (s64 y))) s64
     (return (+ x y)))
-  (define-fun main () s64
+  (define-fun (main ()) s64
     (let (((s64 a) 1)
           ((s64 b) (+ a 2)))
       (set! g (add a b))
@@ -111,7 +111,7 @@
 (define-values (a-forward d-forward)
   (analyze-src
    "(module m rt
-      (define-fun main () s64
+      (define-fun (main ()) s64
         (let (((s64 a) b) ((s64 b) 1)) (return a)))
       (provide main))"))
 (check-false a-forward)
@@ -121,7 +121,7 @@
 (define-values (a-back d-back)
   (analyze-src
    "(module m rt
-      (define-fun main () s64
+      (define-fun (main ()) s64
         (let (((s64 a) 1) ((s64 b) a)) (return b)))
       (provide main))"))
 (check-equal? (diag-msgs d-back) '())
@@ -131,7 +131,7 @@
 (define-values (a-shadow d-shadow)
   (analyze-src
    "(module m rt
-      (define-fun main () s64
+      (define-fun (main ()) s64
         (let (((s64 x) 1) ((s64 x) (+ x 1))) (return x)))
       (provide main))"))
 (check-equal? (diag-msgs d-shadow) '())
@@ -146,7 +146,7 @@
 (define-values (a-block d-block)
   (analyze-src
    "(module m rt
-      (define-fun main () void
+      (define-fun (main ()) void
         (begin
           (set! x 65)
           (define-var (s64 x) 66)
@@ -161,9 +161,9 @@
 (define lit-src
   "
 (module m rt
-  (define-fun use ((char c) (string s) (bytes b)) void
+  (define-fun (use ((char c) (string s) (bytes b))) void
     (return))
-  (define-fun main () void
+  (define-fun (main ()) void
     (let (((char c) #\\A)
           ((char sp) #\\space)
           ((char hx) #\\x42)
@@ -221,7 +221,7 @@
 ;; vector literal is typed/storage-planned, lowering not wired yet
 (define vec-forms (read-program-string
                    "(module m rt
-                      (define-fun main () void
+                      (define-fun (main ()) void
                         (let (((s64 x) 1)) #(x 2) (return)))
                       (provide main))"))
 (define vec-sw (make-scope-world))
@@ -247,7 +247,7 @@
   "
 (module m rt
   (struct Point ((x s64) (y s64)))
-  (define-fun setp ((Point p)) void
+  (define-fun (setp ((Point p))) void
     (set! (field-ref p x) 1)
     (set! (field-ref p y) 2)
     (return))
@@ -263,7 +263,7 @@
 (define asm-src
   "
 (module m rt
-  (define-fun main () void
+  (define-fun (main ()) void
     (let (((s64 x) 0))
       (asm (bind ((out x t)))
            (effects)
@@ -281,7 +281,7 @@
 (define-values (a-cond d-cond)
   (analyze-src
    "(module m rt
-      (define-fun main () s64
+      (define-fun (main ()) s64
         (let (((bool b) #t))
           (return (cond [b 1] [else 2]))))
       (provide main))"))
@@ -295,9 +295,9 @@
 (define entry-src
   "
 (module m rt
-  (define-fun first () void
+  (define-fun (first ()) void
     (return))
-  (define-fun second ((s64 x)) s64
+  (define-fun (second ((s64 x))) s64
     (return x))
   (provide first second))")
 (define entry-sw (make-scope-world))
@@ -337,7 +337,7 @@
    "(module m rt
       (layout-struct Bad (size 8) (align 4)
         ((a s64 0) (b s64 0)))
-      (define-fun main () void (return))
+      (define-fun (main ()) void (return))
       (provide main))"))
 (check-false a-overlap)
 (check-true (ormap (lambda (s) (regexp-match? #rx"overlap" s))
@@ -354,7 +354,7 @@
     "(module m rt
        (define-var (s64 g) (+ 1 2))
        (define-var (string s) (if #t \"a\" \"b\"))
-       (define-fun main () s64 (return g))
+       (define-fun (main ()) s64 (return g))
        (provide main))"
     'm #:scope-world ginit-sw)
    #:entry-module (entry-module 'm)
@@ -398,7 +398,7 @@
   (analyze-src
    "(module m rt
       (struct S ((x s64)))
-      (define-fun f ((s64 x)) s64
+      (define-fun (f ((s64 x))) s64
         (return (cond [(= (sizeof S) 4) 1]
                       [(= (sizeof S) 8) 2]
                       [else x])))
@@ -414,7 +414,7 @@
 (define-values (a-cond-testonly d-cond-testonly)
   (analyze-src
    "(module m rt
-      (define-fun f () bool
+      (define-fun (f ()) bool
         (return (cond [#t] [else #f])))
       (provide f))"))
 (check-equal? (diag-msgs d-cond-testonly) '())
@@ -425,7 +425,7 @@
 (define-values (a-cond-runtime d-cond-runtime)
   (analyze-src
    "(module m rt
-      (define-fun f ((s64 x)) s64
+      (define-fun (f ((s64 x))) s64
         (return (cond [(< x 0) 0] [else x])))
       (provide f))"))
 (check-equal? (diag-msgs d-cond-runtime) '())
@@ -436,7 +436,7 @@
 (define-values (a-when-unless d-when-unless)
   (analyze-src
    "(module m rt
-      (define-fun f ((bool b) (s64 x)) s64
+      (define-fun (f ((bool b) (s64 x))) s64
         (when b (set! x 1))
         (unless b (set! x 2))
         (return x))

@@ -10,7 +10,7 @@ rt
                     [makept mkp])
          (prefix-in raw: "lib.rt"))
 
-(define-fun main () void
+(define-fun (main ()) void
   (put (if (= (next 65) 66) 65 33))          ; A
   (put (if (= origin 10) 66 33))             ; B
   (put (if (= (raw:inc 67) 68) 67 33))       ; C
@@ -21,6 +21,6 @@ rt
   (put 10)
   (return))
 
-(define-fun put ((s64 v)) void
+(define-fun (put ((s64 v))) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

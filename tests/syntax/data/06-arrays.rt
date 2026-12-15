@@ -4,7 +4,7 @@ rt
 (struct Cell ((v s64) (tag b32)))
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-fun main () void
+(define-fun (main ()) void
   ;; make-zero + dynamic b64 index loop
   (let ((((array s64 4) a) (make-zero (array s64 4)))
         ((b64 i) 0)
@@ -78,20 +78,20 @@ rt
   (put 10)
   (return))
 
-(define-fun bumpArray (((array s64 3) a)) (array s64 3)
+(define-fun (bumpArray (((array s64 3) a))) (array s64 3)
   (set! (index-ref a 0) (+ (index-ref a 0) 1))
   (return a))
 
-(define-fun idArray (((array s64 3) a)) (array s64 3)
+(define-fun (idArray (((array s64 3) a))) (array s64 3)
   (return a))
 
-(define-fun tailArray (((array s64 3) a)) (array s64 3)
+(define-fun (tailArray (((array s64 3) a))) (array s64 3)
   (return (idArray a)))
 
-(define-fun bumpVector (((vector s64 3) v)) (vector s64 3)
+(define-fun (bumpVector (((vector s64 3) v))) (vector s64 3)
   (set! (index-ref v 0) (+ (index-ref v 0) 1))
   (return v))
 
-(define-fun put ((s64 v)) void
+(define-fun (put ((s64 v))) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

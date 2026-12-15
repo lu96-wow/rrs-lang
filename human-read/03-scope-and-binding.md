@@ -410,14 +410,14 @@ O⁺ = 展开结果
 
 ```scheme
 (module lib rt
-  (define-fun helper () s64 (return 1))
+  (define-fun (helper ()) s64 (return 1))
   (define-syntax m (syntax-rules () ((_ ) (helper))))
   (provide (macro m)))
 
 (module app rt
   (require (only-in lib (macro m)))
-  (define-fun helper () s64 (return 2))
-  (define-fun main () s64 (return (m)))
+  (define-fun (helper ()) s64 (return 2))
+  (define-fun (main ()) s64 (return (m)))
   (provide main))
 ```
 
@@ -432,7 +432,7 @@ O⁺ = 展开结果
 ```scheme
 (module m rt
   (define-syntax wow (syntax-rules () ((_ ) (define (s64 a) 0))))
-  (define-fun fn () s64
+  (define-fun (fn ()) s64
     (define (s64 a) 1)
     (wow)
     (return a))

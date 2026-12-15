@@ -7,7 +7,7 @@ rt
 
 (define-var (s64 gv) 60)
 
-(define-fun main () void
+(define-fun (main ()) void
   ;; local variable place + address-taken slot
   (let (((s64 x) 65))
     (set! x 66)
@@ -93,22 +93,22 @@ rt
   (put 10)
   (return))
 
-(define-fun ptr-read (((ptr s64) p)) s64
+(define-fun (ptr-read (((ptr s64) p))) s64
   (return (deref p)))
 
-(define-fun ptr-inc (((ptr s64) p)) void
+(define-fun (ptr-inc (((ptr s64) p))) void
   (set! (deref p) (+ (deref p) 1))
   (return))
 
-(define-fun idp (((ptr s64) p)) (ptr s64)
+(define-fun (idp (((ptr s64) p))) (ptr s64)
   (return p))
 
-(define-fun readPair (((ptr Pair) p)) s64
+(define-fun (readPair (((ptr Pair) p))) s64
   (return (field-ref (deref p) x)))
 
-(define-fun arrPtrRead (((ptr (array s64 3)) p)) s64
+(define-fun (arrPtrRead (((ptr (array s64 3)) p))) s64
   (return (index-ref (deref p) 1)))
 
-(define-fun put ((s64 v)) void
+(define-fun (put ((s64 v))) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

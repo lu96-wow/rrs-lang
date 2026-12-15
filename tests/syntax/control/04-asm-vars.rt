@@ -8,7 +8,7 @@ rt
 (define-var (s64 lb) 66)
 (layout-bind lb uart)
 
-(define-fun main () void
+(define-fun (main ()) void
   ;; inout global
   (asm (bind ((inout gv a)))
        (effects)
@@ -33,6 +33,6 @@ rt
   (put 10)
   (return))
 
-(define-fun put ((s64 v)) void
+(define-fun (put ((s64 v))) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

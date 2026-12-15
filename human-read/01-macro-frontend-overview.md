@@ -456,7 +456,7 @@ prelude key 的超集，`resolve` 的最大子集规则会让模块定义遮蔽 
 ```scheme
 (module m rt
   (define-syntax cond (syntax-rules () ((_ x) 7)))
-  (define-fun f () s64 (return (cond 1)))
+  (define-fun (f ()) s64 (return (cond 1)))
   (provide f))
 ```
 
