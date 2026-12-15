@@ -27,7 +27,7 @@
 ;; phase items are projected here; syntax/meta phases belong to the macro
 ;; frontend.
 (define (collect-runtime-require-specs forms)
-  (define out '())
+  (define out-rev '())
   (define (walk f replace?)
     (define es (and (stx? f) (syntax-list-elements f)))
     (when es
@@ -42,10 +42,11 @@
            (define spec (parse-require-spec (stx->datum spec-syn)))
            (for ([item (in-list (require-spec-items spec phase-runtime))])
              (when (phase=? (car item) phase-runtime)
-               (set! out (append out (list (cons (cdr item) replace?)))))))]
+               (set! out-rev
+                     (cons (cons (cdr item) replace?) out-rev)))))]
         [else (void)])))
   (for ([f (in-list forms)]) (walk f #f))
-  out)
+  (reverse out-rev))
 
 ;; ---------------------------------------------------------------------------
 ;; provider declaration lookup
@@ -77,20 +78,16 @@
 ;;   macro-module x provider-decls-hash[path -> rt-declarations]
 ;;   -> (values rt-imports diagnostics)
 (define (project-rt-imports macro-module provider-decls)
-  (define diags '())
-  (define binding-order '())
+  (define diags-rev '())
+  (define binding-order-rev '())
   (define binding-table (make-hash))       ; (space . local) -> binding entry
   (define fun-table (make-hash))
-  (define fun-order '())
   (define global-table (make-hash))
-  (define global-order '())
   (define type-table (make-hash))
-  (define type-order '())
   (define struct-table (make-hash))
-  (define struct-order '())
 
   (define (add-diag! who msg form)
-    (set! diags (append diags (list (make-diagnostic who msg form)))))
+    (set! diags-rev (cons (make-diagnostic who msg form) diags-rev)))
 
   (define (record-binding! local space key payload
                            replace? source-path export-name)
@@ -100,7 +97,7 @@
     (cond
       [(not old)
        (hash-set! binding-table k entry)
-       (set! binding-order (append binding-order (list k)))]
+       (set! binding-order-rev (cons k binding-order-rev))]
       [(equal? (caddr old) key) (void)]
       [replace?
        (hash-set! binding-table k entry)]
@@ -109,10 +106,10 @@
                   (format "conflicting ~a imports for ~a" space local)
                   (list 'import local space key))]))
 
-  (define (record-decl! table order-box key decl)
+  (define (record-decl! table order-rev-box key decl)
     (unless (hash-has-key? table key)
       (hash-set! table key decl)
-      (set-box! order-box (append (unbox order-box) (list key)))))
+      (set-box! order-rev-box (cons key (unbox order-rev-box)))))
 
   (define fun-order-box (box '()))
   (define global-order-box (box '()))
@@ -202,17 +199,16 @@
         (project-spec! spec replace? provider))))
 
   ;; Keep declaration order matching first import order.
-  (define funs (for/list ([k (in-list (unbox fun-order-box))])
-                 (hash-ref fun-table k)))
-  (define globals (for/list ([k (in-list (unbox global-order-box))])
-                    (hash-ref global-table k)))
-  (define types (for/list ([k (in-list (unbox type-order-box))])
-                  (hash-ref type-table k)))
-  (define structs (for/list ([k (in-list (unbox struct-order-box))])
-                    (hash-ref struct-table k)))
+  (define (ordered-decls table order-rev-box)
+    (for/list ([k (in-list (reverse (unbox order-rev-box)))])
+      (hash-ref table k)))
+  (define funs (ordered-decls fun-table fun-order-box))
+  (define globals (ordered-decls global-table global-order-box))
+  (define types (ordered-decls type-table type-order-box))
+  (define structs (ordered-decls struct-table struct-order-box))
   (define bindings
-    (for/list ([k (in-list binding-order)])
+    (for/list ([k (in-list (reverse binding-order-rev))])
       (hash-ref binding-table k)))
 
   (values (make-rt-imports bindings funs globals types structs)
-          diags))
+          (reverse diags-rev)))

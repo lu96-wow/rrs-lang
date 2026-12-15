@@ -68,9 +68,6 @@
 (define (rt-program-analysis-core-module a) (tagged-field a 'core-module))
 (define (rt-program-analysis-entry-function a) (tagged-field a 'entry-function))
 
-(define (analysis-field analysis key)
-  (cadr (assq key (cdr analysis))))
-
 (define (make-module-result path analysis)
   (list 'module-result
         (list 'path path)
@@ -136,13 +133,11 @@
 (define (analyze-in-order program order entry-path image-init?)
   (let loop ([paths order]
              [decls (make-hash)]
-             [results '()]
-             [diags '()])
+             [results-rev '()])
     (cond
-      [(or (null? paths) (pair? diags))
-       (if (pair? diags)
-           (values #f diags)
-           (finish-program order entry-path (reverse results)))]
+      [(null? paths)
+       ;; Preserve the existing reverse-traversal module merge order.
+       (finish-program order entry-path results-rev)]
       [else
        (define path (car paths))
        (define mm (program-module program path))
@@ -154,7 +149,7 @@
            (project-rt-imports mm decls)))
        (cond
          [(pair? import-diags)
-          (loop (cdr paths) decls results import-diags)]
+          (values #f import-diags)]
          [else
           (define-values (analysis analysis-diags)
             (analyze-rt-module
@@ -165,18 +160,16 @@
              #:image-init? image-init?))
           (cond
             [(pair? analysis-diags)
-             (loop (cdr paths) decls results analysis-diags)]
+             (values #f analysis-diags)]
             [else
-             (hash-set! decls path (analysis-field analysis 'declarations))
+             (hash-set! decls path (tagged-field analysis 'declarations))
              (loop (cdr paths) decls
-                   (append results
-                           (list (make-module-result path analysis)))
-                   diags)])])])))
+                   (cons (make-module-result path analysis) results-rev))])])])))
 
 (define (finish-program order entry-path results)
   (define core-modules
     (for/list ([r (in-list results)])
-      (analysis-field (module-result-analysis r) 'core-module)))
+      (tagged-field (module-result-analysis r) 'core-module)))
   (define globals
     (append* (for/list ([c (in-list core-modules)])
                (core-module-globals c))))
@@ -190,7 +183,7 @@
   (define entry-analysis
     (and entry-result (module-result-analysis entry-result)))
   (define entry-function
-    (and entry-analysis (analysis-field entry-analysis 'entry-function)))
+    (and entry-analysis (tagged-field entry-analysis 'entry-function)))
   (if (not entry-function)
       (values #f
               (list (make-diagnostic
