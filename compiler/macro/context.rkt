@@ -16,6 +16,7 @@
          make-introduced-form
          introduced-form
          empty-scope-form
+         fresh-syntax-symbol
          make-form-syntax
          make-syntax-list)
 
@@ -77,3 +78,11 @@
 ;; additional scopes.
 (define (empty-scope-form head args loc)
   (make-form-syntax head loc empty-scope-set args))
+
+;; Deterministic fresh symbol for macro-generated temporaries.
+(define fresh-symbol-counter 0)
+(define (fresh-syntax-symbol base)
+  (define sym
+    (string->symbol (format "~a~a" base fresh-symbol-counter)))
+  (set! fresh-symbol-counter (add1 fresh-symbol-counter))
+  (datum->syntax #f sym))

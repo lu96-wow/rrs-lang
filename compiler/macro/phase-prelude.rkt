@@ -153,7 +153,7 @@
       [(null? xs) (make-stx #f loc)]
       [(null? (cdr xs)) (car xs)]
       [else
-       (define t (fresh-id 'or-tmp loc))
+       (define t (fresh-syntax-symbol 'or-tmp))
        (empty-scope-form (make-introduced-id 'let loc)
              (list (make-syntax-list
                     (list (make-syntax-list (list t (car xs)) loc empty-scope-set))
@@ -165,11 +165,6 @@
 
 (define (make-stx d loc) (stx d empty-scope-set loc (hash)))
 
-(define case-counter 0)
-(define (fresh-id base loc)
-  (begin0 (datum->syntax #f (string->symbol (format "~a~a" base case-counter)))
-          (set! case-counter (add1 case-counter))))
-
 (define (transformer-begin0 stx)
   (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 2))
@@ -177,7 +172,7 @@
   (define loc (stx-srcloc stx))
   (define first (cadr e))
   (define rest (cddr e))
-  (define tmp (fresh-id 'begin0-tmp loc))
+  (define tmp (fresh-syntax-symbol 'begin0-tmp))
   (empty-scope-form (make-introduced-id 'let loc)
         (list (make-syntax-list (list (make-syntax-list (list tmp first) loc empty-scope-set))
                                 loc empty-scope-set)
@@ -191,7 +186,7 @@
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'case "expected (case key clause ...)" stx))
   (define loc (stx-srcloc stx))
-  (define tmp (fresh-id 'case-key loc))
+  (define tmp (fresh-syntax-symbol 'case-key))
   (define (compile clauses)
     (cond
       [(null? clauses) (void-form loc)]

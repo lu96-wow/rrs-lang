@@ -30,11 +30,6 @@
 
 (struct clause (pattern pvars fender body) #:transparent)
 
-(define case-counter 0)
-(define (fresh-id base)
-  (begin0 (datum->syntax #f (string->symbol (format "~a~a" base case-counter)))
-          (set! case-counter (add1 case-counter))))
-
 (define (bindings-id)
   (datum->syntax #f '#%syntax-case-bindings))
 
@@ -94,7 +89,7 @@
            loc)]
     [else
      (define cl (car clauses))
-     (define b (fresh-id 'sc-b))
+     (define b (fresh-syntax-symbol 'sc-b))
      (define match-call
        (introduced-form 'syntax-case-match
              (list (quote-syntax-form (clause-pattern cl) loc)
@@ -116,8 +111,8 @@
                            (introduced-form 'syntax-case-ref
                                  (list b (quote-form (stx-e pv) loc))
                                  loc)))]
-                  [old (fresh-id 'sc-old)]
-                  [result (fresh-id 'sc-result)]
+                  [old (fresh-syntax-symbol 'sc-old)]
+                  [result (fresh-syntax-symbol 'sc-result)]
                   [merged
                    (introduced-form 'append
                          (list (make-bindings-alist pvars loc) old)
@@ -172,7 +167,7 @@
   (define clauses
     (for/list ([cl (in-list (cdddr els))])
       (parse-clause cl lit-syms loc)))
-  (define tmp (fresh-id 'sc-stx))
+  (define tmp (fresh-syntax-symbol 'sc-stx))
   (let-form
    (list (list tmp stx-expr))
    (list (compile-clauses clauses tmp lits loc))
