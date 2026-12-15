@@ -10,8 +10,10 @@
          verify-core!
          known-op?)
 
-(require racket/list
+(require (for-syntax racket/base "../common/compiler-site.rkt")
+         racket/list
          "../common/diagnostic.rkt"
+         "../common/compiler-site.rkt"
          "ir.rkt"
          "schema.rkt"
          "asm-analysis.rkt"
@@ -24,8 +26,13 @@
     [(core-fun? form) (src->srcloc (core-fun-src form))]
     [else (src->srcloc form)]))
 
-(define (diag msg form)
-  (make-diagnostic 'core-verify msg form #:srcloc (form-loc form)))
+(define (diag* msg form site)
+  (make-diagnostic* 'core-verify msg form (form-loc form) #f site))
+
+(define-syntax (diag stx)
+  (syntax-case stx ()
+    [(_ msg form)
+     #`(diag* msg form (quote #,(syntax->compiler-site stx)))]))
 
 (define (known-op? op)
   (or (memq op '(call tailcall)) (eq? op 'asm) (and (assq op op-schema) #t)))

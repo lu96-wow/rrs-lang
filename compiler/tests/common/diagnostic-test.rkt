@@ -34,15 +34,19 @@
 (check-equal? (diagnostic-srcloc d) loc)
 (check-equal? (diagnostic->string d)
               "demo.rt:12-19: error[parse]: unbound variable: x")
-(check-equal? (diagnostic->string d 'debug)
-              (string-append
-               "demo.rt:12-19: error[parse]: unbound variable: x\n"
-               "  compiler-source: rt-parse\n"
-               "  compiler-form: x"))
+(check-true (compiler-site? (diagnostic-site d)))
+(check-true (string-contains? (compiler-site-source (diagnostic-site d))
+                              "diagnostic-test.rkt"))
+(check-true (> (compiler-site-line (diagnostic-site d)) 0))
 (check-true (string-contains? (diagnostic->string d) "demo.rt:12-19"))
 (check-false (string-contains? (diagnostic->string d) "compiler-source"))
-(check-true (string-contains? (diagnostic->string d 'debug) "compiler-source"))
-(check-true (string-contains? (diagnostic->string d 'debug) "rt-parse"))
+(check-false (string-contains? (diagnostic->string d) "compiler-location"))
+(define d-debug (diagnostic->string d 'debug))
+(check-true (string-contains? d-debug "demo.rt:12-19: error[parse]:"))
+(check-true (string-contains? d-debug "compiler-location: "))
+(check-true (string-contains? d-debug "diagnostic-test.rkt:"))
+(check-true (string-contains? d-debug "compiler-source: rt-parse"))
+(check-true (string-contains? d-debug "compiler-form: x"))
 
 (define no-loc (make-diagnostic 'core-verify "bad shape" 'x))
 (check-equal? (diagnostic->string no-loc)
@@ -87,8 +91,10 @@
 (check-equal? (srcloc-source (diagnostic-srcloc reader-diag)) 'diag-reader.rt)
 (check-true
  (string-contains? (diagnostic->string reader-diag) "diag-reader.rt:"))
-(check-true
- (string-contains? (diagnostic->string reader-diag 'debug) "compiler-source: reader"))
+(define reader-debug (diagnostic->string reader-diag 'debug))
+(check-true (string-contains? reader-debug "compiler-source: reader"))
+(check-true (string-contains? reader-debug "compiler-location: "))
+(check-true (string-contains? reader-debug "reader.rkt:"))
 
 ;; Parse/check diagnostics retain kind, source, and source position.
 (define parse-exn
@@ -100,5 +106,8 @@
 (check-equal? (diagnostic-kind parse-diag) 'parse)
 (check-equal? (diagnostic-who parse-diag) 'rt-parse)
 (check-true (srcloc? (diagnostic-srcloc parse-diag)))
+(define parse-debug (diagnostic->string parse-diag 'debug))
+(check-true (string-contains? parse-debug "compiler-location: "))
+(check-true (string-contains? parse-debug "parse.rkt:"))
 
 (printf "tests/common/diagnostic: ok\n")
