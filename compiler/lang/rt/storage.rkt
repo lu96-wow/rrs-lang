@@ -22,6 +22,7 @@
 
 (require racket/list
          racket/match
+         "../../common/sexp.rkt"
          "datum.rkt"
          "types.rkt"
          "errors.rkt")
@@ -53,11 +54,11 @@
 
 (define (address-taken-keys fun)
   (define seen (make-hash))
-  (define out '())
+  (define out-rev '())
   (define (collect-var k)
     (unless (hash-has-key? seen k)
       (hash-set! seen k #t)
-      (set! out (append out (list k)))))
+      (set! out-rev (cons k out-rev))))
   (define (walk e)
     (when (and (ast? e) (eq? (ast-tag e) 'addr-of))
       (for ([k (in-list (place-root-vars (ast-ref e 0)))])
@@ -66,18 +67,18 @@
       (walk-place p walk (lambda (_k) (void))))
     (for ([c (in-list (ast-children e))]) (walk c)))
   (walk (typed-fun-body fun))
-  out)
+  (reverse out-rev))
 
 ;; Collect local bindings in source order: (list (key type hint src)).
 (define (collect-locals fun)
   (define seen (make-hash))
-  (define out '())
+  (define out-rev '())
   (for ([f (in-list (typed-fun-formals fun))])
     (hash-set! seen (typed-formal-key f) #t))
   (define (add! key type hint src)
     (unless (hash-has-key? seen key)
       (hash-set! seen key #t)
-      (set! out (append out (list (list key type hint src))))))
+      (set! out-rev (cons (list key type hint src) out-rev))))
   (define (walk e)
     (when (and (ast? e) (eq? (ast-tag e) 'let))
       (for ([b (in-list (ast-ref e 0))])
@@ -92,7 +93,7 @@
         (walk-place p walk (lambda (_k) (void))))
       (for ([c (in-list (ast-children e))]) (walk c))))
   (walk (typed-fun-body fun))
-  out)
+  (reverse out-rev))
 
 ;; ---------------------------------------------------------------------------
 ;; plan
@@ -106,20 +107,20 @@
   (for ([k (in-list addr-taken)]) (hash-set! addr-set k #t))
   (define next-vreg 0)
   (define next-slot 0)
-  (define vregs '())
-  (define slots '())
-  (define params '())
-  (define sret '())
+  (define vregs-rev '())
+  (define slots-rev '())
+  (define params-rev '())
+  (define sret-rev '())
 
   (define (new-vreg! key type kind name)
     (define id next-vreg)
     (set! next-vreg (add1 next-vreg))
-    (set! vregs (append vregs (list (make-plan-vreg id key type kind name))))
+    (set! vregs-rev (cons (make-plan-vreg id key type kind name) vregs-rev))
     id)
   (define (new-slot! key type kind name)
     (define id next-slot)
     (set! next-slot (add1 next-slot))
-    (set! slots (append slots (list (make-plan-slot id key kind type name))))
+    (set! slots-rev (cons (make-plan-slot id key kind type name) slots-rev))
     id)
 
   ;; parameters: always get a param slot
@@ -128,7 +129,7 @@
     (define type (typed-formal-type f))
     (define name (typed-formal-name f))
     (define slot-id (new-slot! key type 'param name))
-    (set! params (append params (list (make-plan-param i key slot-id))))
+    (set! params-rev (cons (make-plan-param i key slot-id) params-rev))
     (cond
       [(slot-needed? type (hash-has-key? addr-set key)) (void)]
       [(type-register-allocatable? type)
@@ -154,14 +155,17 @@
   (when (type-aggregate? (typed-fun-ret fun))
     (define sret-type (make-ptr (typed-fun-ret fun)))
     (define id (new-slot! 'sret sret-type 'sret "sret"))
-    (set! sret (append sret (list id))))
+    (set! sret-rev (cons id sret-rev)))
 
-  (make-storage-plan vregs slots params sret))
+  (make-storage-plan (reverse vregs-rev)
+                     (reverse slots-rev)
+                     (reverse params-rev)
+                     (reverse sret-rev)))
 
 (define (key-display-name k)
   (cond
-    [(and (pair? k) (eq? (car k) 'local-ref)) (cadr k)]
-    [(and (pair? k) (eq? (car k) 'module-ref)) (list-ref k 3)]
+    [(tagged-list? k 'local-ref) (cadr k)]
+    [(tagged-list? k 'module-ref) (list-ref k 3)]
     [(symbol? k) k]
     [else 'tmp]))
 
