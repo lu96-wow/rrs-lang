@@ -77,23 +77,45 @@
   (call-with-output-file path
     #:exists 'replace
     (lambda (out) (write-bytes (image->bytes image) out)))
-  (define timeout-exe (or (find-executable-path "timeout")
-                          (error 'image-qemu "timeout not found")))
   (define qemu-exe (or (find-executable-path "qemu-system-riscv64")
                        (error 'image-qemu "qemu-system-riscv64 not found")))
   (define-values (proc stdout stdin stderr)
-    (subprocess #f #f #f
-                timeout-exe "-k" "1" "2"
-                qemu-exe
-                "-machine" "virt"
-                "-nographic"
-                "-bios" "none"
-                "-kernel" (path->string path)))
+    (parameterize ([subprocess-group-enabled #t])
+      (subprocess #f #f #f
+                  qemu-exe
+                  "-machine" "virt"
+                  "-nographic"
+                  "-bios" "none"
+                  "-kernel" (path->string path))))
   (close-output-port stdin)
-  (define out (port->string stdout))
-  (define err (port->string stderr))
-  (subprocess-wait proc)
-  (string-append out err))
+
+  ;; Read both ports while the process runs; QEMU never exits on its own, so
+  ;; stop it after the boot window and kill the whole process group.
+  (define (spawn-reader port)
+    (define result (box ""))
+    (define done (make-semaphore))
+    (thread (lambda ()
+              (set-box! result
+                        (with-handlers ([exn? (lambda (_e) "")])
+                          (port->string port)))
+              (semaphore-post done)))
+    (cons result done))
+  (define out-reader (spawn-reader stdout))
+  (define err-reader (spawn-reader stderr))
+  (define exited (make-semaphore))
+  (thread (lambda ()
+            (subprocess-wait proc)
+            (semaphore-post exited)))
+  (unless (sync/timeout 2 (semaphore-peek-evt exited))
+    (when (eq? 'running (subprocess-status proc))
+      (subprocess-kill proc #t))
+    (subprocess-wait proc))
+  (define (drain reader)
+    (define result (car reader))
+    (define done (cdr reader))
+    (sync/timeout 5 (semaphore-peek-evt done))
+    (unbox result))
+  (string-append (drain out-reader) (drain err-reader)))
 
 ;; ---------------------------------------------------------------------------
 ;; main returns a constant: boot setup + return sequence
