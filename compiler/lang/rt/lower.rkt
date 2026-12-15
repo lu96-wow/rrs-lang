@@ -733,7 +733,7 @@
         (define-values (base-addr st1) (lower-place-address ctx env st base))
         (define-values (idx st2) (lower-expr ctx env st1 idx-e))
         (define stride (array-stride elem (lctx-decls ctx)))
-        (define-values (off st3) (new-vreg st2 '(bnum 64 #t) 'temp "idx"))
+        (define-values (off st3) (new-vreg st2 '(bnum 64 #f) 'temp "idx"))
         (define st4 (emit-binop st3 src 'mul (core-v off) idx (core-i stride)))
         (define-values (id st5) (new-vreg st4 (rt:make-ptr type) 'temp "iaddr"))
         (values (core-v id)

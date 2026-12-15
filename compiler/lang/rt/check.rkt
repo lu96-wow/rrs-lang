@@ -474,7 +474,7 @@
                              (type->string bt))
                      p src)]))
      (define idx (check-expr c (place-ref p 1)))
-     (unify! (make-bnum 64 #t) (expr-type idx) (cctx-st c) 'rt-check 'index-ref src)
+     (unify! (make-bnum 64 #f) (expr-type idx) (cctx-st c) 'rt-check 'index-ref src)
      (place-index src elem base idx)]
     [(deref)
      (define base (check-expr c (place-ref p 0)))
@@ -581,7 +581,7 @@
         (define p* (check-expr c p))
         (expect-address! (expr-type p*) st e src)
         (define off* (check-expr c off))
-        (unify! (make-bnum 64 #t) (expr-type off*) st 'rt-check 'load src)
+        (unify! (make-bnum 64 #f) (expr-type off*) st 'rt-check 'load src)
         (ast-prim src target 'load (list target p* off*))]
        [_ (fail 'rt-check "bad load" e src)])]
     [(store)
@@ -592,7 +592,7 @@
         (define p* (check-expr c p))
         (expect-address! (expr-type p*) st e src)
         (define off* (check-expr c off))
-        (unify! (make-bnum 64 #t) (expr-type off*) st 'rt-check 'store src)
+        (unify! (make-bnum 64 #f) (expr-type off*) st 'rt-check 'store src)
         (define v* (check-expr c v))
         (unify! target (expr-type v*) st 'rt-check 'store src)
         (ast-prim src void-type 'store (list target p* off* v*))]

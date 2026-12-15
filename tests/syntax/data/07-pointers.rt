@@ -2,6 +2,7 @@ rt
 ;; rt-syntax §6.4-6.5, §6.9, §6.10: places, addresses, load/store, pointer ops.
 
 (struct Pair ((x s64) (y b8)))
+(struct Box ((pair Pair) (n s64)))
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
 (define-var (s64 gv) 60)
@@ -54,8 +55,59 @@ rt
   (let ((((ptr s64) gp) (get-addr gv)))
     (set! (deref gp) 88)
     (put gv))                               ; X
+  ;; pointer parameter / return / mutation
+  (let (((s64 y) 89))
+    (ptr-inc (get-addr y))
+    (put (if (= (ptr-read (idp (get-addr y))) 90) 65 33))) ; A
+  ;; pointers into nested aggregate fields
+  (let (((Box b) (make Box (pair (make Pair (x 91) (y 92))) (n 93))))
+    (let ((((ptr Pair) p) (get-addr (field-ref b pair)))
+          (((ptr s64) px) (get-addr (field-ref (field-ref b pair) x))))
+      (set! (deref px) 94)
+      (put (if (= (field-ref (field-ref b pair) x) 94) 66 33)) ; B
+      (put (if (= (readPair p) 94) 66 33))                    ; B
+      (set! (field-ref (deref p) y) 95)
+      (put (if (= (zext s64 (field-ref (field-ref b pair) y)) 95) 67 33)))) ; C
+  ;; dynamic load/store offset through typed pointer
+  (let ((((array s64 2) ar2) (array-of s64 96 97)))
+    (let ((((ptr s64) bp) (get-addr (index-ref ar2 0)))
+          ((b64 off) 8))
+      (put (if (= (load s64 bp off) 97) 68 33))               ; D
+      (store s64 bp off 98)
+      (put (if (= (index-ref ar2 1) 98) 69 33))))             ; E
+  ;; dynamic element address, ptr-sub, pointer-to-array parameter
+  (let ((((array s64 3) ar3) (array-of s64 99 100 101))
+        ((b64 idx) 2))
+    (let ((((ptr s64) e) (get-addr (index-ref ar3 idx))))
+      (put (if (= (deref e) 101) 70 33))                      ; F
+      (let ((((ptr s64) back) (ptr-sub e 8)))
+        (put (if (= (deref back) 100) 71 33))))               ; G
+    (put (if (= (arrPtrRead (get-addr ar3)) 100) 73 33)))     ; I
+  ;; bitcast pointer -> b64 -> pointer and write through reconstructed ptr
+  (let (((s64 bv) 102))
+    (let ((((ptr s64) p) (get-addr bv)))
+      (let (((b64 bits) (bitcast b64 p)))
+        (let ((((ptr s64) q) (bitcast (ptr s64) bits)))
+          (set! (deref q) 103)
+          (put (if (= bv 103) 72 33))))))                     ; H
   (put 10)
   (return))
+
+(define-fun ptr-read (((ptr s64) p)) s64
+  (return (deref p)))
+
+(define-fun ptr-inc (((ptr s64) p)) void
+  (set! (deref p) (+ (deref p) 1))
+  (return))
+
+(define-fun idp (((ptr s64) p)) (ptr s64)
+  (return p))
+
+(define-fun readPair (((ptr Pair) p)) s64
+  (return (field-ref (deref p) x)))
+
+(define-fun arrPtrRead (((ptr (array s64 3)) p)) s64
+  (return (index-ref (deref p) 1)))
 
 (define-fun put ((s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
