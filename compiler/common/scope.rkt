@@ -237,14 +237,13 @@
 (define (make-module-hname space path phase defined-sym spelling)
   (hname space (make-module-id path phase defined-sym) spelling))
 
-;; Racket-style defined-symbol selection.  `base-stx` must carry all of the
-;; module's base scopes.  `defined-table` maps already chosen defined symbols
-;; to their declaration identifiers.
-;; Pure defined-symbol allocation over explicit scope-id lists.  This is the
-;; same rule as `choose-defined-sym`, but callers that already have descending
-;; scope-id lists (and a printable defined-table) can use it without syntax
-;; objects.  Macro and language producers share this rule; they do not share
-;; each other's binding-event structs.
+;; Defined-symbol allocation has two entry points:
+;;   - `allocate-defined-sym` works on descending scope-id lists and printable
+;;     tables, without syntax objects;
+;;   - `choose-defined-sym` works on identifiers and the expander's syntax
+;;     table.
+;; Both implement the same Racket-style rule and are shared by macro and
+;; language producers.
 ;;
 ;; defined-table : immutable hash[defined-sym -> (source-symbol . scope-ids)]
 (define (allocate-defined-sym sym ids base-ids table)
@@ -288,7 +287,6 @@
        (hname? b)
        (eq? (hname-space a) (hname-space b))
        (equal? (hname-id a) (hname-id b))))
-
 
 (define (hname->datum hn)
   (define id (hname-id hn))
