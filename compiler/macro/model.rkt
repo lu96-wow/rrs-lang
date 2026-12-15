@@ -9,7 +9,8 @@
 
 (provide
  macro-program? make-macro-program macro-program
- macro-program-source-order macro-program-modules macro-program-module-graph
+ macro-program-source-order macro-program-expansion-order
+ macro-program-modules macro-program-module-graph
  macro-program-macro-graph macro-program-phase-store
  macro-module? make-macro-module macro-module
  macro-module-path macro-module-lang macro-module-scope macro-module-syntax
@@ -60,15 +61,18 @@
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
 (define (macro-program? x) (tagged? x 'macro-program))
-(define (make-macro-program source-order modules module-graph macro-graph phase-store)
+(define (make-macro-program source-order expansion-order modules
+                            module-graph macro-graph phase-store)
   (list 'macro-program
         (list 'source-order source-order)
+        (list 'expansion-order expansion-order)
         (list 'modules modules)
         (list 'module-graph module-graph)
         (list 'macro-graph macro-graph)
         (list 'phase-store phase-store)))
 (define (field x key) (cadr (assq key (cdr x))))
 (define (macro-program-source-order p) (field p 'source-order))
+(define (macro-program-expansion-order p) (field p 'expansion-order))
 (define (macro-program-modules p) (field p 'modules))
 (define (macro-program-module-graph p) (field p 'module-graph))
 (define (macro-program-macro-graph p) (field p 'macro-graph))
@@ -261,6 +265,7 @@
 (define (macro-program->datum p)
   (list 'macro-program
         (macro-program-source-order p)
+        (macro-program-expansion-order p)
         (for/list ([path (in-list (macro-program-source-order p))])
           (cons path
                 (macro-module->datum

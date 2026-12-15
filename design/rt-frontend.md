@@ -244,7 +244,7 @@ bytes              (ptr (bnum 8 #f))
 
 ### 2.1 reader 规范化
 
-rt reader 是独立 reader，不调用默认 reader。它把 surface datum 直接变成核心 s-exp：
+rt reader 是独立 reader，不依赖其他 reader。它把 surface datum 直接变成核心 s-exp：
 
 ```text
 "abc"      -> (#%string 97 98 99)

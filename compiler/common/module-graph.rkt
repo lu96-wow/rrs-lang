@@ -35,12 +35,20 @@
  module-graph-order
  module-graph->datum
  module-node->datum
- require-edge->datum)
+ require-edge->datum
+ ;; mutable builder used while expanding; frozen to a module-graph at the end
+ make-module-graph-builder
+ module-graph-builder-add-node!
+ module-graph-builder-add-require-form!
+ module-graph-builder-add-provide-form!
+ module-graph-builder-add-require-edge!
+ module-graph-builder->graph)
 
 (require racket/list
          "syntax.rkt"
          "module-spec.rkt"
-         "phase.rkt")
+         "phase.rkt"
+         "topo.rkt")
 
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
@@ -160,6 +168,10 @@
                   (append (module-node-provide-forms n) (list form))))))
 
 (define (module-graph-add-require-edge g from to form spec phase origin replace? form-index)
+  (unless (module-graph-has-node? g from)
+    (error 'module-graph "unknown module: ~a" from))
+  (unless (module-graph-has-node? g to)
+    (error 'module-graph "unknown module: ~a" to))
   (define e (make-require-edge from to form spec phase origin replace? form-index))
   (if (member e (module-graph-require-edges g))
       g
@@ -169,47 +181,79 @@
        (append (module-graph-require-edges g) (list e)))))
 
 ;; ---------------------------------------------------------------------------
+;; mutable builder
+
+;; Used by expand-program so graph construction stays linear in the number of
+;; modules/edges instead of rebuilding the immutable tagged list on each add.
+;; The frozen result has exactly the same shape as the immutable API.
+(struct module-graph-builder (source-order-rev nodes edges-rev edge-set)
+  #:mutable)
+;; nodes : hash[path -> (list lang require-forms-rev provide-forms-rev)]
+
+(define (make-module-graph-builder)
+  (module-graph-builder '() (make-hash) '() (make-hash)))
+
+(define (builder-require-node! b path)
+  (define nodes (module-graph-builder-nodes b))
+  (unless (hash-has-key? nodes path)
+    (error 'module-graph "unknown module: ~a" path))
+  (hash-ref nodes path))
+
+(define (module-graph-builder-add-node! b path lang)
+  (define nodes (module-graph-builder-nodes b))
+  (unless (hash-has-key? nodes path)
+    (hash-set! nodes path (list lang '() '()))
+    (set-module-graph-builder-source-order-rev!
+     b (cons path (module-graph-builder-source-order-rev b))))
+  (void))
+
+(define (module-graph-builder-add-require-form! b path form)
+  (define rec (builder-require-node! b path))
+  (hash-set! (module-graph-builder-nodes b) path
+             (list (car rec) (cons form (cadr rec)) (caddr rec))))
+
+(define (module-graph-builder-add-provide-form! b path form)
+  (define rec (builder-require-node! b path))
+  (hash-set! (module-graph-builder-nodes b) path
+             (list (car rec) (cadr rec) (cons form (caddr rec)))))
+
+(define (module-graph-builder-add-require-edge! b from to form spec phase
+                                               origin replace? form-index)
+  (builder-require-node! b from)
+  (builder-require-node! b to)
+  (define e (make-require-edge from to form spec phase origin replace? form-index))
+  (define edge-set (module-graph-builder-edge-set b))
+  (unless (hash-has-key? edge-set e)
+    (hash-set! edge-set e #t)
+    (set-module-graph-builder-edges-rev!
+     b (cons e (module-graph-builder-edges-rev b))))
+  (void))
+
+(define (module-graph-builder->graph b)
+  (define paths (reverse (module-graph-builder-source-order-rev b)))
+  (define nodes (module-graph-builder-nodes b))
+  (make-module-graph
+   paths
+   (for/list ([p (in-list paths)])
+     (define rec (hash-ref nodes p))
+     (list p (make-module-node p (car rec)
+                               (reverse (cadr rec))
+                               (reverse (caddr rec)))))
+   (reverse (module-graph-builder-edges-rev b))))
+
+;; ---------------------------------------------------------------------------
 ;; deterministic dependency order
 
 (define (module-graph-order g
                            [source-order (module-graph-source-order g)]
                            #:edge-filter [edge-filter (lambda (e) #t)])
-  (define nodes (remove-duplicates source-order))
-  (define (known? path) (member path nodes))
   (define edges
     (for/list ([e (in-list (module-graph-require-edges g))]
-               #:when (let ([from (require-edge-from e)]
-                            [to (require-edge-to e)])
-                        (and (edge-filter e)
-                             (known? from)
-                             (known? to)
-                             (not (equal? from to)))))
-      e))
-  (define pending (make-hash))
-  (define dependents (make-hash))
-  (for ([n (in-list nodes)])
-    (hash-set! pending n 0)
-    (hash-set! dependents n '()))
-  (for ([e (in-list edges)])
-    (define from (require-edge-from e))
-    (define to (require-edge-to e))
-    (hash-set! pending from (add1 (hash-ref pending from 0)))
-    (hash-set! dependents to (cons from (hash-ref dependents to '()))))
-  (let loop ([remaining nodes] [result '()])
-    (define ready
-      (for/list ([n (in-list remaining)]
-                 #:when (zero? (hash-ref pending n 0)))
-        n))
-    (cond
-      [(null? ready)
-       (if (null? remaining)
-           (reverse result)
-           (error 'module-graph "module dependency cycle: ~a" remaining))]
-      [else
-       (define n (car ready))
-       (for ([from (in-list (hash-ref dependents n '()))])
-         (hash-set! pending from (sub1 (hash-ref pending from 0))))
-       (loop (remove n remaining) (cons n result))])))
+               #:when (edge-filter e))
+      (cons (require-edge-from e) (require-edge-to e))))
+  (topological-order source-order edges
+                     #:error-name 'module-graph
+                     #:cycle-label "module dependency"))
 
 ;; ---------------------------------------------------------------------------
 ;; datum views

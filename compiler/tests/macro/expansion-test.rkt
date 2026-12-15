@@ -11,6 +11,10 @@
 ;; Make any rackunit failure abort the test process.
 (current-check-handler (lambda (ci) (raise ci)))
 
+;; Macro-frontend tests read rt syntax without the default syntax modules.
+(define (read-syntax-string str [name '<rt>])
+  (read-program-string str name #:default-module-paths '()))
+
 ;; Tests focus on the language-facing body.  Module protocol forms are kept in
 ;; the macro program for the language core, but are not part of these macro
 ;; expansion assertions.
@@ -32,7 +36,7 @@
 
 (check-equal?
  (map stx->datum (read-syntax-string "(a (b . c) #(1 2) #u8(1 2) #\\a #t 12 \"x\")"))
- '((a (b . c) #(1 2) #"\1\2" #\a #t 12 "x")))
+ '((a (b . c) (#%vector 1 2) (#%bytes 1 2) (#%utf8 a) #t 12 (#%string 120))))
 
 (check-true
  (srcloc? (stx-srcloc (car (read-syntax-string "(x)")))))
@@ -189,6 +193,80 @@
              (expand-src
               "(module a rt (require b) (provide x))
                (module b rt (require a) (provide y))")))
+
+;; Actual DFS expansion order is recorded, not recomputed by a post-hoc sort.
+(define pe-order
+  (expand-src
+   "(module app rt (require lib) (provide x))
+    (module util rt (provide y))
+    (module lib rt
+      (define-syntax m (syntax-rules () ((_ ) 1)))
+      (provide m))"))
+(check-equal? (macro-program-source-order pe-order) '(app util lib))
+(check-equal? (macro-program-expansion-order pe-order) '(lib app util))
+(check-equal? (program-expand-order pe-order) '(lib app util))
+
+;; Every require target, including a value-only one, must resolve to a
+;; module-graph node.  On-demand loading registers it and expands it later.
+(check-exn exn:fail?
+           (lambda ()
+             (expand-src
+              "(module a rt
+                 (require (only-in missing (value x)))
+                 (provide y))")))
+
+(define value-load-log '())
+(define pe-value-load
+  (expand-program
+   (read-syntax-string
+    "(module app rt
+       (require (only-in lib (value x)))
+       (provide y))")
+   #:load-module
+   (lambda (p)
+     (set! value-load-log (cons p value-load-log))
+     (datum->syntax #f
+                    '(module lib rt
+                       (define-var (s64 x) 1)
+                       (provide x))))))
+(check-equal? value-load-log '(lib))
+(check-equal? (program-expand-order pe-value-load) '(app lib))
+(check-true (and (program-module pe-value-load 'lib) #t))
+(check-true (module-graph-has-node? (program-module-graph pe-value-load) 'lib))
+(check-equal?
+ (map require-edge->datum
+      (module-graph-require-edges (program-module-graph pe-value-load)))
+ '((require-edge app lib (require (only-in lib (value x)))
+                 (only-in lib (value x)) runtime source #f 0)))
+
+;; Host modules are graph nodes even though they are not program roots.
+(define pe-host
+  (expand-program
+   (read-syntax-string
+    "(module m rt
+       (require rt-syntax)
+       (define-var (s64 x) (cond [#t 1] [else 2]))
+       (provide x))")
+   #:host-modules (hash 'rt-syntax rt-syntax-host-module)))
+(check-true (module-graph-has-node? (program-module-graph pe-host) 'rt-syntax))
+(check-equal? (program-expand-order pe-host) '(m))
+(check-equal? (module-graph-order (program-module-graph pe-host)) '(rt-syntax m))
+
+;; Require form indices are per importer, not one global counter.
+(define pe-local-index
+  (expand-src
+   "(module lib rt (require util) (provide m))
+    (module util rt (provide y))
+    (module app rt (require lib) (provide x))"))
+(define local-index-graph (program-module-graph pe-local-index))
+(check-equal?
+ (map require-edge-form-index
+      (module-graph-require-edges/from local-index-graph 'lib))
+ '(0))
+(check-equal?
+ (map require-edge-form-index
+      (module-graph-require-edges/from local-index-graph 'app))
+ '(0))
 
 ;; syntax-rules ellipsis and literal matching.
 (define pe4
@@ -763,7 +841,7 @@
       (provide a b c))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe18 'm)))
               '((define-var (s64 a) (1 2 3 4))
-                (define-var (s64 b) #(1 2 3 4))
+                (define-var (s64 b) (#%vector 1 2 3 4))
                 (define-var (s64 c) (a . b))))
 
 ;; Nested quasiquote preserves the inner form and lowers one unquote level.
@@ -1160,8 +1238,10 @@
 (check-true (syntax-nil? (datum->syntax #f '())))
 (check-equal? (stx->datum (datum->syntax #f '())) 'nil)
 
-;; '() reads as nil, not (#%quote nil)
-(check-equal? (stx->datum (car (read-syntax-string "'()"))) '(quote nil))
+;; () reads as nil; quote syntax is rejected by the rt reader
+(check-equal? (stx->datum (car (read-syntax-string "()"))) 'nil)
+(check-exn #rx"quote/quasiquote"
+           (lambda () (read-syntax-string "'()")))
 
 ;; a pattern of () matches the empty list
 (define pe34

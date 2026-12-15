@@ -1,6 +1,11 @@
 #lang racket/base
 
-;; Macro relevance graph and deterministic dependency order.
+;; Macro expansion-relevance graph and deterministic dependency order.
+;;
+;; An edge means the source module's require *may* import a macro (or phase
+;; value), so the provider must be expanded before the importer.  This is a
+;; conservative syntactic projection used for expansion scheduling; the exact
+;; macro imports are recorded in each macro-module's protocol/interface.
 ;; Graph and edges are printable tagged lists.
 
 (provide
@@ -19,7 +24,8 @@
  macro-graph-order)
 
 (require racket/list
-         "../common/api.rkt")
+         "../common/api.rkt"
+         "../common/topo.rkt")
 
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
@@ -94,35 +100,9 @@
   (list 'macro-graph (map macro-edge->datum (macro-graph-edges g))))
 
 (define (macro-graph-order g source-order)
-  (define nodes (remove-duplicates source-order))
   (define edges
-    (for/list ([e (in-list (macro-graph-edges g))]
-               #:when (and (member (macro-edge-from e) nodes)
-                           (member (macro-edge-to e) nodes)))
-      e))
-  (define pending (make-hash))
-  (define dependents (make-hash))
-  (for ([n (in-list nodes)])
-    (hash-set! pending n 0)
-    (hash-set! dependents n '()))
-  (for ([e (in-list edges)])
-    (define from (macro-edge-from e))
-    (define to (macro-edge-to e))
-    (unless (equal? from to)
-      (hash-set! pending from (add1 (hash-ref pending from 0)))
-      (hash-set! dependents to (cons from (hash-ref dependents to '())))))
-  (let loop ([remaining nodes] [result '()])
-    (define ready
-      (for/list ([n (in-list remaining)]
-                 #:when (zero? (hash-ref pending n 0)))
-        n))
-    (cond
-      [(null? ready)
-       (if (null? remaining)
-           (reverse result)
-           (error 'macro-graph "macro dependency cycle: ~a" remaining))]
-      [else
-       (define n (car ready))
-       (for ([from (in-list (hash-ref dependents n '()))])
-         (hash-set! pending from (sub1 (hash-ref pending from 0))))
-       (loop (remove n remaining) (cons n result))])))
+    (for/list ([e (in-list (macro-graph-edges g))])
+      (cons (macro-edge-from e) (macro-edge-to e))))
+  (topological-order source-order edges
+                     #:error-name 'macro-graph
+                     #:cycle-label "macro dependency"))

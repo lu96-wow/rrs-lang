@@ -22,11 +22,9 @@
     (lambda (out) (display text out))))
 
 (define default-module-path '#%rt-default-syntax)
-(define default-file-mp
-  (file-path->module-path
-   (simplify-path (path->complete-path (car default-module-file-paths)) #f)))
-(define-values (default-module-stx _default-deps _default-entry)
+(define-values (default-module-stx default-deps _default-entry)
   (read-module-file (car default-module-file-paths)))
+(check-equal? default-deps '())
 
 (define (find-module-stx forms mp)
   (findf (lambda (s)
@@ -138,7 +136,7 @@
 (define lib-mp (file-path->module-path abs-lib))
 
 (define-values (app-stx deps app-entry) (read-module-file app-path))
-(check-equal? deps (list default-file-mp lib-mp))
+(check-equal? deps (list default-module-path lib-mp))
 (check-equal? app-entry (entry-module app-mp))
 
 (define app-datum (stx->datum app-stx))
@@ -184,7 +182,7 @@
    (simplify-path (path->complete-path macro-app-path) #f)))
 (define-values (macro-entry macro-deps macro-entry-module)
   (read-module-file macro-app-path))
-(check-equal? macro-deps (list default-file-mp))
+(check-equal? macro-deps (list default-module-path))
 (check-equal? macro-entry-module (entry-module macro-app-mp))
 
 (define loaded '())
@@ -223,7 +221,7 @@
    (simplify-path (path->complete-path entry-path) #f)))
 (define-values (entry-stx entry-deps entry-module-id)
   (read-module-file entry-path))
-(check-equal? entry-deps (list default-file-mp))
+(check-equal? entry-deps (list default-module-path))
 (check-true (entry-module? entry-module-id))
 (check-equal? entry-module-id (entry-module entry-mp))
 (check-equal? (entry-module-path entry-module-id) entry-mp)
@@ -247,7 +245,7 @@
    (simplify-path (path->complete-path replace-app-path) #f)))
 (define-values (replace-app-stx replace-app-deps replace-app-module)
   (read-module-file replace-app-path))
-(check-equal? replace-app-deps (list default-file-mp lib-mp))
+(check-equal? replace-app-deps (list default-module-path lib-mp))
 (check-equal? replace-app-module (entry-module replace-app-mp))
 (define replace-app-datum (stx->datum replace-app-stx))
 (check-true
@@ -272,7 +270,7 @@
 ")
 (define-values (macro-replace-stx macro-replace-deps _entry)
   (read-module-file macro-replace-path))
-(check-equal? macro-replace-deps (list default-file-mp))
+(check-equal? macro-replace-deps (list default-module-path))
 (define macro-replace-loaded '())
 (define macro-replace-pe
   (expand-program
@@ -300,9 +298,57 @@
 
 
 ;; ---------------------------------------------------------------------------
-;; multiple default syntax modules: reader knows file paths, parses module
-;; paths from full module forms, and injects those module paths into ordinary
-;; modules; default modules themselves are never self-injected.
+;; default syntax modules accept both the leading-`rt` shorthand and a full
+;; `(module ... rt ...)` form.  The shorthand's module path is its absolute
+;; file path, so dependency and injected require use the same path.
+
+(define short-dir (make-temporary-file "rt-short-def-~a" 'directory))
+(define short-def-path (build-path short-dir "short-def.rt"))
+(write-source short-def-path
+ "rt
+(define-syntax triple (syntax-rules () ((_ x) (* x 3))))
+(provide triple)\n")
+(define short-def-mp
+  (file-path->module-path
+   (simplify-path (path->complete-path short-def-path) #f)))
+(define short-forms
+  (read-program-string
+   "(module m rt (define-var (s64 a) (triple 2)) (provide a))"
+   #:default-module-paths (list short-def-path)))
+(define short-datums (map stx->datum short-forms))
+(check-equal? (map cadr short-datums) (list short-def-mp 'm))
+(check-equal?
+ (findf (lambda (d) (and (pair? d) (eq? (car d) 'module) (equal? (cadr d) 'm)))
+        short-datums)
+ (list 'module 'm 'rt
+       (list 'require short-def-mp)
+       '(define-var (s64 a) (triple 2))
+       '(provide a)))
+(check-equal?
+ (map stx->datum (module-syntax (program-module (expand-program short-forms) 'm)))
+ (list (list 'require short-def-mp)
+       '(define-var (s64 a) (* 2 3))
+       '(provide a)))
+(define short-app-path (build-path short-dir "short-app.rt"))
+(write-source short-app-path
+ "rt
+(define-var (s64 a) (triple 2))
+(provide a)\n")
+(define short-app-mp
+  (file-path->module-path
+   (simplify-path (path->complete-path short-app-path) #f)))
+(define-values (short-program short-entry)
+  (read-program-file short-app-path
+                     #:default-module-paths (list short-def-path)))
+(check-equal? (map (lambda (s) (cadr (stx->datum s))) short-program)
+              (list short-def-mp short-app-mp))
+(check-equal? short-entry (entry-module short-app-mp))
+(delete-directory/files short-dir)
+
+;; ---------------------------------------------------------------------------
+;; multiple default syntax modules: reader knows file paths, normalizes each
+;; default module (shorthand or full module), and injects those module paths
+;; into ordinary modules; default modules themselves are never self-injected.
 
 (define defs-dir (make-temporary-file "rt-defs-~a" 'directory))
 (define def1-path (build-path defs-dir "def1.rt"))

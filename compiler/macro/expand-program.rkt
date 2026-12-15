@@ -1,10 +1,17 @@
 #lang racket/base
 
-;; Program expansion: discover the macro dependency graph while expanding.
+;; Program expansion: discover the macro expansion dependency graph while
+;; expanding, and record both the graph and the actual DFS completion order.
 ;;
 ;; A module is expanded on demand when a macro-relevant require is encountered.
+;; Every required module is still registered as a module-graph node (including
+;; host modules and value-only dependencies loaded on demand); only modules
+;; whose require may import macros are expanded recursively while resolving an
+;; importer.  Remaining registered modules are expanded afterwards.
+;;
 ;; The output is a `macro-program`: expanded syntax, macro bindings, macro
-;; interfaces, macro graph, and the explicit phase-store.
+;; interfaces, the shared module graph, its macro-relevance projection, the
+;; actual expansion order, and the explicit phase-store.
 
 (provide expand-program
          program-expand-order)
@@ -43,7 +50,7 @@
                        #:load-module [load-module #f])
   (define module-forms (make-hash))
   (define source-order '())
-  (define mgraph empty-module-graph)
+  (define mgraph-builder (make-module-graph-builder))
 
   (define (register-form! form)
     (define p (module-form-path form))
@@ -53,7 +60,7 @@
       (error 'modules "module path collides with a host module: ~a" p))
     (hash-set! module-forms p form)
     (set! source-order (append source-order (list p)))
-    (set! mgraph (module-graph-add-node mgraph p (module-form-lang form)))
+    (module-graph-builder-add-node! mgraph-builder p (module-form-lang form))
     p)
 
   (for ([form (in-list forms)]) (register-form! form))
@@ -75,37 +82,63 @@
 
   (define states (make-hash))
   (define expanded (make-hash))
-  (define require-counter 0)
-  (define (next-require-index!)
-    (begin0 require-counter (set! require-counter (add1 require-counter))))
+  (define require-counters (make-hash))
+  (define (next-require-index! importer)
+    (define n (hash-ref require-counters importer 0))
+    (hash-set! require-counters importer (add1 n))
+    n)
   (define stack '())
+  (define order-rev '())
 
   (define (state p) (hash-ref states p 'unstarted))
 
   (define (handle-require! importer req-form replace? store importer-defs)
     (define origin (if (stx-property req-form 'origin) 'macro 'source))
-    (define form-index (next-require-index!))
+    (define form-index (next-require-index! importer))
     (define request
       (parse-macro-require-form req-form phase-runtime origin replace? form-index))
     (define specs (macro-require-request-specs request))
 
-    ;; Record the full require graph first.  Projections decide what each
-    ;; consumer owns; the graph itself is not filtered here.
+    ;; Flatten explicit phases once.  These items drive both the full graph and
+    ;; the macro-relevance projection.
     (define spec-items
       (append*
        (for/list ([spec (in-list specs)])
          (require-spec-items spec (macro-require-request-phase request)))))
 
-    (set! mgraph (module-graph-add-require-form mgraph importer req-form))
+    (define all-paths
+      (remove-duplicates
+       (append*
+        (for/list ([item (in-list spec-items)])
+          (require-spec-paths (cdr item))))))
+
+    ;; Every require target must have a module-graph node before any edge is
+    ;; recorded.  Loading here only reads/registers the form; macro expansion
+    ;; of the dependency happens below only when the edge may import a macro.
+    (for ([dep (in-list all-paths)])
+      (define host (hash-ref host-modules dep #f))
+      (cond
+        [host
+         (module-graph-builder-add-node! mgraph-builder dep
+                                         (host-module-lang host))]
+        [(equal? dep importer)
+         (error 'modules "module ~a requires itself" importer)]
+        [else
+         (ensure-module-loaded! dep importer)
+         (unless (hash-has-key? module-forms dep)
+           (error 'modules "module ~a requires unknown module ~a"
+                  importer dep))]))
+
+    ;; Record the full require graph.  Projections decide what each consumer
+    ;; owns; the graph itself is not filtered here.
+    (module-graph-builder-add-require-form! mgraph-builder importer req-form)
     (for ([item (in-list spec-items)])
       (define phase (car item))
       (define spec (cdr item))
       (for ([dep (in-list (require-spec-paths spec))])
-        (set! mgraph
-              (module-graph-add-require-edge
-               mgraph importer dep req-form spec
-               phase
-               origin replace? form-index))))
+        (module-graph-builder-add-require-edge!
+         mgraph-builder importer dep req-form spec
+         phase origin replace? form-index)))
 
     (define relevant-paths
       (remove-duplicates
@@ -122,18 +155,10 @@
          (set! store (phase-store-merge store (host-module-transformers host)))
          (hash-set! ifaces dep (host-module-interface host))]
         [else
-         (when (equal? dep importer)
-           (error 'modules "module ~a requires itself" importer))
-         (ensure-module-loaded! dep importer)
-         (cond
-           [(hash-has-key? module-forms dep)
-            (define-values (dep-mod store*)
-              (expand-one! dep store))
-            (set! store store*)
-            (hash-set! ifaces dep (macro-module-interface dep-mod))]
-           [else
-            (error 'modules "module ~a requires unknown module ~a"
-                   importer dep)])]))
+         (define-values (dep-mod store*)
+           (expand-one! dep store))
+         (set! store store*)
+         (hash-set! ifaces dep (macro-module-interface dep-mod))]))
 
     (define filtered-request
       (struct-copy macro-require-request request [paths relevant-paths]))
@@ -160,28 +185,37 @@
                           (handle-require! path req-form replace? store defs))
                         #:provide-handler
                         (lambda (provide-form)
-                          (set! mgraph
-                                (module-graph-add-provide-form
-                                 mgraph path provide-form)))
+                          (module-graph-builder-add-provide-form!
+                           mgraph-builder path provide-form))
                         #:phase-store store))
        (hash-set! expanded path mod)
        (hash-set! states path 'expanded)
        (set! stack (cdr stack))
+       (set! order-rev (cons path order-rev))
        (values mod store*)]))
 
   (define store empty-phase-store)
-  (for ([p (in-list source-order)])
-    (define-values (_mod store*) (expand-one! p store))
-    (set! store store*))
+  ;; Expand each registered module in source order.  Modules recursively pulled
+  ;; in by macro requires are already marked expanded and skipped here; modules
+  ;; loaded on demand for value-only requires are picked up on later iterations.
+  (let loop ()
+    (define next
+      (for/first ([p (in-list source-order)]
+                  #:unless (eq? (state p) 'expanded))
+        p))
+    (when next
+      (define-values (_mod store*) (expand-one! next store))
+      (set! store store*)
+      (loop)))
 
+  (define mgraph (module-graph-builder->graph mgraph-builder))
   (define modules
     (for/list ([p (in-list source-order)])
       (list p (hash-ref expanded p))))
 
-  (macro-program source-order modules mgraph
+  (macro-program source-order (reverse order-rev) modules mgraph
                  (module-graph->macro-graph mgraph)
                  store))
 
 (define (program-expand-order program)
-  (macro-graph-order (macro-program-macro-graph program)
-                     (macro-program-source-order program)))
+  (macro-program-expansion-order program))

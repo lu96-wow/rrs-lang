@@ -1,11 +1,10 @@
 #lang racket/base
 
-;; Macro-frontend facade: reader/syntax/scope/hygiene, macro expansion, macro
+;; Macro-frontend facade: syntax/scope/hygiene, macro expansion, macro
 ;; protocol projections, and the shared module graph.  Language value/type
 ;; semantics are not exported here.
 
-(provide (all-from-out "../common/reader.rkt")
-         (all-from-out "../common/diagnostic.rkt")
+(provide (all-from-out "../common/diagnostic.rkt")
          (all-from-out "head.rkt")
          (all-from-out "context.rkt")
          (all-from-out "phase-store.rkt")
@@ -21,8 +20,7 @@
          (all-from-out "binding.rkt")
          (all-from-out "interface.rkt"))
 
-(require "../common/reader.rkt"
-         "../common/diagnostic.rkt"
+(require "../common/diagnostic.rkt"
          "head.rkt"
          "context.rkt"
          "phase-store.rkt"

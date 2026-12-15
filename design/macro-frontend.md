@@ -46,7 +46,7 @@ text
             syntax       完整展开后的 language-facing syntax
             macro-env    只有宏/phase 绑定
             macro-iface  只有宏导出
-            macro-graph  只有宏依赖
+            macro-graph  宏展开相关性投影
   -> 语言核心 rt
        自己建立 value/type/label 环境、接口、运行时图、类型、属性
 ```
@@ -79,10 +79,11 @@ text
 
 ```scheme
 (macro-program
-  (source-order (app lib ...))
+  (source-order (app lib ...))       ; input/registration order
+  (expansion-order (lib app ...))    ; actual DFS completion order
   (modules ((app . <macro-module>) ...))
-  (module-graph <module-graph>)   ; full syntax-level require/provide graph
-  (macro-graph <macro-graph>)     ; macro-relevance projection
+  (module-graph <module-graph>)      ; full syntax-level require/provide graph
+  (macro-graph <macro-graph>)        ; conservative expansion-relevance projection
   (phase-store <phase-store>))
 ```
 
@@ -235,7 +236,9 @@ module-graph -> macro-relevance subgraph
 module-graph -> future value/type/label subgraph
 ```
 
-不删除整图里的宏信息；宏子图是只读投影。
+不删除整图里的宏信息；宏子图是只读投影。图的不变量是边两端都必须是节点：
+program module、按需加载的 value-only 依赖、host module 都会在加边前登记为
+`module-node`（host module 不属于 `macro-program` 的 `source-order`）。
 
 ### 2.9 `macro-graph`
 
@@ -244,8 +247,12 @@ module-graph -> future value/type/label subgraph
   ((macro-edge (from app) (to lib) (phase runtime) (form-index 3)) ...))
 ```
 
-`macro-graph` 是 `module-graph` 的宏相关投影。只有可能引入宏的
-require-edge 才进入这个子图。语言核心的 value/type 依赖图不在宏前端。
+`macro-graph` 是 `module-graph` 的**展开相关性**投影：只有语法上“可能引入宏”
+的 require-edge 才进入这个子图（例如裸 `require` 和 `except-in` 保守地算可能，
+显式 `(only-in lib (value x))` 不算）。它用于决定 provider 是否必须先展开以及
+排展开依赖；**精确的实际宏导入**记录在各 `macro-module` 的 protocol/interface
+中。`expansion-order` 记录实际按需 DFS 的完成顺序，不等同于对 `macro-graph`
+事后重排的结果。语言核心的 value/type 依赖图不在宏前端。
 
 ### 2.9 `phase-store`
 
@@ -287,12 +294,16 @@ surface require/provide
 
 ### 3.2 宏投影是精确的
 
-宏前端已经有 provider 的 `macro-interface`，所以它不需要猜：
+宏前端在解析 require/provide 投影时已经有 provider 的 `macro-interface`，
+所以绑定投影不需要猜：
 
 ```text
 某个名字在 provider 的 macro-interface 里 -> 是宏
 不在                                      -> 不是宏
 ```
+
+注意：`macro-graph` 作为展开调度图是语法保守近似；精确性体现在解析后的
+`macro-import` / `macro-export` 数据里，而不是用于排序的 edge 集合里。
 
 `require` 的宏投影规则：
 
@@ -521,6 +532,8 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
 | MF8 | `layout-bind` / `bind-rt-entry` 对宏前端是 opaque syntax |
 | MF9 | syntax-property 对宏前端 opaque；语言属性由 rt 定义 |
 | MF10 | 宏前端不安装 module-level value binding；value hname 由 rt 分配 |
+| MF11 | `module-graph` 的每条 require-edge 两端都有 node；host / 按需加载模块也登记为 node |
+| MF12 | `macro-program.expansion-order` 是实际 DFS 完成顺序；`macro-graph` 只是展开相关性投影 |
 
 ---
 
@@ -572,7 +585,6 @@ compiler-rebuild/
     syntax.rkt           syntax object / srcloc / nil spine
     scope.rkt            scope / hname / key / module-id
     phase.rkt            named phase symbols / phase-name? / phase=?
-    reader.rkt           默认 reader（语言 reader 独立）
     diagnostic.rkt       diagnostic 数据
     error.rkt            syntax-exn / raise-diagnostics!
     module-spec.rkt      require/provide 语法解析

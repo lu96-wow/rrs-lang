@@ -2,9 +2,8 @@
 
 ;; rt language reader.
 ;;
-;; This is an independent reader: it has its own tokenizer and does not call
-;; the compiler's default reader.  It normalizes every surface datum directly
-;; into core s-exp:
+;; This is the rt language reader: it owns its tokenizer and normalizes every
+;; surface datum directly into core s-exp:
 ;;
 ;;   core-datum := nil | symbol | integer | boolean | pair
 ;;
@@ -30,8 +29,9 @@
 ;; remaining forms as `(module <absolute-file-path> rt body ...)` and injects
 ;; `(require <default-syntax-module> ...)` into ordinary modules.  Default
 ;; syntax modules are configured by file path under `lang-lib/`; the reader
-;; reads each default module, extracts the module path declared by its full
-;; `(module ...)` form, and injects that declared path into ordinary modules.
+;; reads each default module with the same normalization rules (either the
+;; leading-`rt` shorthand or a full `(module ... rt ...)` form), extracts its
+;; module path, and injects that path into ordinary modules.
 ;; The file reader also resolves relative require paths to canonical s-exp
 ;; path identifiers, loads the dependency file list, and identifies the entry
 ;; module as `(entry-module <module>)`; the language core derives the entry
@@ -71,9 +71,10 @@
 
 (define empty-props (hash))
 
-;; Default syntax modules are ordinary full rt modules living outside the
-;; compiler.  The reader only knows their file paths; the module path injected
-;; into user modules is parsed from each default module's `(module ...)` form.
+;; Default syntax modules are ordinary rt modules living outside the compiler.
+;; The reader only knows their file paths; their module paths come from the
+;; same normalization as ordinary modules (shorthand `rt` uses the absolute
+;; file path, a full `(module ... rt ...)` uses its declared path).
 (define-runtime-path lang-lib-dir "../../../lang-lib")
 (define default-module-file-paths
   (list (build-path lang-lib-dir "rt-default-syntax.rt")))
@@ -533,9 +534,11 @@
         (reverse acc)
         (loop (cons (read-datum st) acc)))))
 
-;; Each default module must be a full `(module <path> <lang> ...)` form.  We
-;; parse it with the same reader, but without injecting default requires (it is
-;; itself a default module).
+;; Each default module is normalized exactly like an ordinary module, except
+;; that no default requires are injected into it (it is itself a default
+;; module).  Both the leading-`rt` shorthand and a full `(module ... rt ...)`
+;; form are accepted.  For the shorthand, the module path is the absolute file
+;; path; for a full module, it is the declared module path.
 (define (read-default-module-info path)
   (define abs (absolute-file-path path))
   (define name (path->string abs))
@@ -546,16 +549,15 @@
   (define forms
     (call-with-input-file abs
       (lambda (in) (read-datum-forms in name))))
-  (unless (and (= (length forms) 1) (module-form-syntax? (car forms)))
+  (define-values (modules _deps)
+    (normalize-program-forms forms name (file-path->module-path abs) '()))
+  (unless (and (= (length modules) 1) (module-form-syntax? (car modules)))
     (raise (reader-error
-            "default syntax module file must contain exactly one full (module ...) form"
+            "default syntax module file must contain exactly one rt module (module ... or rt shorthand)"
             (current-continuation-marks)
             (srcloc name 0 0))))
-  (define form (car forms))
-  (define mp (module-form-path-datum form))
-  (define deps-box (box '()))
-  (define module-stx
-    (normalize-module-stx form (module-source-directory mp) deps-box))
+  (define module-stx (car modules))
+  (define mp (module-form-path-datum module-stx))
   (list abs mp module-stx))
 
 (define (load-default-module-infos paths)
@@ -599,15 +601,11 @@
                        #:module-path module-path
                        #:default-module-paths default-paths))
 
-(define (read-module-file path
-                          #:default-module-paths
-                          [default-paths default-module-file-paths])
-  (define abs (absolute-file-path path))
+(define (read-module-file* abs infos)
   (define name (path->string abs))
   (define forms
     (call-with-input-file abs
       (lambda (in) (read-datum-forms in name))))
-  (define infos (load-default-module-infos default-paths))
   (define-values (modules source-deps)
     (normalize-program-forms forms name (file-path->module-path abs) infos))
   (unless (= (length modules) 1)
@@ -616,19 +614,31 @@
                          (srcloc name 0 0))))
   (define module-stx (car modules))
   (define default-file-abs (map car infos))
-  (define default-file-mps
-    (for/list ([info (in-list infos)])
-      (file-path->module-path (car info))))
+  (define default-mpaths (map cadr infos))
   (define deps
     (if (member abs default-file-abs)
         source-deps
-        (remove-duplicates (append default-file-mps source-deps))))
+        (remove-duplicates (append default-mpaths source-deps))))
   (values module-stx deps
           (entry-module (module-form-path-datum module-stx))))
+
+(define (read-module-file path
+                          #:default-module-paths
+                          [default-paths default-module-file-paths])
+  (define abs (absolute-file-path path))
+  (read-module-file* abs (load-default-module-infos default-paths)))
 
 (define (read-program-file path
                            #:default-module-paths
                            [default-paths default-module-file-paths])
+  (define infos (load-default-module-infos default-paths))
+  ;; Default modules are identified by their normalized module path in
+  ;; dependencies; remember how to map those paths back to their source files.
+  (define default-file-map
+    (for/hash ([info (in-list infos)])
+      (values (cadr info) (car info))))
+  (define (dep-file dep)
+    (hash-ref default-file-map dep (lambda () (module-path->file-path dep))))
   (define seen (make-hash))
   (define modules-rev '())
   (define root-entry-module #f)
@@ -639,10 +649,10 @@
       [else
        (hash-set! seen abs 'visiting)
        (define-values (module-stx deps entry-mod)
-         (read-module-file abs #:default-module-paths default-paths))
+         (read-module-file* abs infos))
        (when root? (set! root-entry-module entry-mod))
        (for ([dep (in-list deps)])
-         (visit (module-path->file-path dep) #f))
+         (visit (dep-file dep) #f))
        (hash-set! seen abs module-stx)
        (set! modules-rev (cons module-stx modules-rev))]))
   (visit path #t)

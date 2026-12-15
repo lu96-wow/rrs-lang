@@ -2,9 +2,9 @@
 
 ;; spec/reader.rkt — language reader normalization to core s-exp.
 ;;
-;; REFERENCE MODEL, not a shared library.  The compiler's default reader is
-;; independent (`common/reader.rkt`); a language reader is also written
-;; independently and does not have to call anything here.  This file fixes the
+;; REFERENCE MODEL, not a shared library.  The compiler ships no shared
+;; default reader; each language reader is written independently and does not
+;; have to call anything here.  This file fixes the
 ;; target shape and the normalization table so different languages agree on
 ;; what "core s-exp" means.
 ;;

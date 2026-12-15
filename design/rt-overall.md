@@ -46,7 +46,7 @@ syntax 来自宏前端，image 是后端产物；中途的分析数据（`cfg`�
 syntax modules
   │  macro frontend：expand-program
   │    宏展开、宏 require/provide 投影、phase-store
-  │    产出：macro-program { syntax, module-graph, macro-graph, phase-store }
+  │    产出：macro-program { syntax, module-graph, macro-graph, expansion-order, phase-store }
   ▼
 macro-module
   │  flow/flow.rkt + lang/rt/frontend-flow.rkt（按数据 key 编排）
@@ -113,6 +113,7 @@ QEMU / 硬件
 ```scheme
 (macro-program
   (source-order ...)
+  (expansion-order ...)
   (modules
     ((path . (macro-module path lang syntax macro-bindings macro-protocol macro-interface)) ...))
   (module-graph ...)   ; shared syntax-level require/provide graph
@@ -584,7 +585,7 @@ core IR
 ## 11. 文件布局与当前进度
 
 ```text
-compiler-rebuild/common/        ; syntax/scope/reader/module-spec/module-graph
+compiler-rebuild/common/        ; syntax/scope/module-spec/module-graph/protocol-path
 compiler-rebuild/macro/         ; 宏前端：model/binding/interface/expand/host-module
 
 compiler-rebuild/lang/rt/

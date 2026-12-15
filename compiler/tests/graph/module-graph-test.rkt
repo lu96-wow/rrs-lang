@@ -106,11 +106,26 @@
     g))
 (check-exn exn:fail? (lambda () (module-graph-order cycle-g)))
 
+;; Edges must connect known nodes.
+(check-exn exn:fail?
+           (lambda ()
+             (module-graph-add-require-edge
+              g1 'app 'missing (datum->syntax #f '(require missing))
+              (parse-require-spec 'missing) phase-runtime 'source #f 0)))
+
 (define mg9 (module-graph->macro-graph g9))
 (check-equal? (macro-graph-dependencies mg9 'app) '(lib util))
 (check-equal? (macro-graph-providers mg9 'util) '(app))
 (check-equal? (length (macro-graph-edges/from mg9 'app)) 2)
 (check-equal? (length (macro-graph-edges/phase mg9 phase-runtime)) 2)
+(check-equal? (macro-graph-order mg9 '(app lib util)) '(lib util app))
+
+(define macro-cycle
+  (make-macro-graph
+   (list (make-macro-edge 'a 'b phase-runtime 0)
+         (make-macro-edge 'b 'a phase-runtime 1))))
+(check-exn #rx"macro dependency cycle: \\(a b a\\)"
+           (lambda () (macro-graph-order macro-cycle '(a b))))
 
 ;; provide is node data, not an edge.
 (check-equal?

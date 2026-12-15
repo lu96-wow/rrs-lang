@@ -13,6 +13,7 @@
 | 文件 | 状态 | 内容 |
 |---|---|---|
 | `rt-syntax.md` | v1 已实现 | **rt 表面语法唯一真源**：reader/literal、类型、模块协议、声明、表达式、place、顺序 `let`、asm、`cond`、类型检查/语义摘要 |
+| `rt-reader.md` | 已实现 | **rt reader 设计整理稿**：分层与边界、词法/datum 规范化、syntax/srcloc、模块路径、默认语法模块注入、依赖加载、评估与改进点 |
 | `rt-frontend.md` | v1 已实现 | rt 前端每步数据契约与算法：`declare` / `parse` / `check` / `storage` / `lower`；当前只做单模块并停在 core IR |
 | `rt-lower.md` | v1 已实现（聚合待补） | typed AST + storage-plan → core IR 的边界、状态、控制流、place、call、asm 与当前切面 |
 | `rt-overall.md` | 总入口（与实现同步） | 宏前端 → rt 前端 → core IR → 后端的总流水线、数据契约和设计原则 |

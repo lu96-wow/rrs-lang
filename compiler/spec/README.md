@@ -72,6 +72,7 @@ Legacy 页不再是生产 API；新代码不要 require `spec/legacy/`。
 
 (macro-program
   (source-order (app lib util))
+  (expansion-order (lib app util))
   (modules ((app . <macro-module>) ...))
   (module-graph <module-graph>)
   (macro-graph <macro-graph>)

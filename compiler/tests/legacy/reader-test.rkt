@@ -19,7 +19,7 @@
 (check-equal? (core-datum-of rt-quote-list) '(#%quote (1 2)))
 (check-equal? (core-datum-of rt-char-A) '(#%utf8 A))
 (check-equal? (core-datum-of rt-char-wow) '(#%utf8 wow))
-(check-equal? (core-datum-of rt-string-abc) '(#%bytes 97 98 99))
+(check-equal? (core-datum-of rt-string-abc) '(#%string 97 98 99))
 (check-equal? (core-datum-of rt-vector-12) '(#%vector 1 2))
 (check-equal? (core-datum-of rt-bytes-12) '(#%bytes 1 2))
 
@@ -68,7 +68,7 @@
 (check-equal? (reader-spec->datum rt-reader-spec)
               '(reader-spec rt
                  (heads #%quote #%quasiquote #%unquote #%unquote-splicing
-                        #%utf8 #%bytes #%bytes #%vector)
+                        #%utf8 #%string #%bytes #%vector)
                  (inject-requires (rt-syntax))))
 (check-equal? (reader-spec-inject-requires rt-reader-spec) '(rt-syntax))
 (check-equal? (reader-spec-inject-requires scheme-reader-spec) '(scheme-syntax))

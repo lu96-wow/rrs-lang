@@ -17,7 +17,7 @@ import 投影仍未接入。
 
 ```text
 text
-  -> common/reader.rkt          default reader: syntax objects + srcloc
+  -> lang/rt/reader.rkt         rt reader: surface -> core s-exp syntax + module paths
   -> macro/expand-basic.rkt     generic macro expansion
   -> macro/module-expand.rkt    module macro environment
   -> macro/phase-expand.rkt    phase-language expansion / evaluation
@@ -25,7 +25,7 @@ text
   -> macro-program
        syntax                    language-facing expanded syntax
        module-graph              full syntax-level require/provide graph
-       macro-graph               macro-relevance projection
+       macro-graph               macro expansion-relevance projection
        phase-store              opaque transformer / phase-language values
 ```
 
@@ -64,7 +64,7 @@ inline asm 切面：
 ```text
 require forms
   -> module-graph                完整 require 边，带 form/spec/phase
-       -> macro-graph            宏相关投影
+       -> macro-graph            宏展开相关性投影
        -> (future) value/type/label subgraph
 
 provide forms
@@ -84,7 +84,6 @@ compiler-rebuild/
     syntax.rkt           syntax object / srcloc / nil spine
     scope.rkt            scope / hname / key / module-id
     phase.rkt            named phase symbols / phase-name? / phase=?
-    reader.rkt           默认 reader（语言 reader 独立）
     module-path.rkt      核心模块路径 s-exp 表示与判定
     protocol-path.rkt    reader / 宏展开边界：协议形式路径规范化与文件路径转换
     diagnostic.rkt       diagnostic 数据
@@ -159,10 +158,9 @@ compiler-rebuild/
 
   lang/rt/
     api.rkt               rt 前端门面
-    reader.rkt            rt 独立 reader；文件首词 rt 自动包 module、相对 require 解析、依赖文件加载、入口模块标识
+    reader.rkt            rt 独立 reader；surface -> core s-exp、首词 rt/module 形式、默认语法模块、相对 require 解析、依赖文件加载、入口模块标识
     frontend-flow.rkt     rt 前端 flow：declare/parse/check/optimize/storage/lower 的数据依赖编排；declare 产出 entry-function
     optimize.rkt          纯常量原语折叠与不可变 let 常量传播
-    reader.rkt            独立 rt reader；按文件路径读默认语法模块并注入其 module path
     syntax.rkt            legacy rt-syntax host module（兼容测试）
     datum.rkt             typed AST / storage-plan / declarations s-exp
     lower.rkt             typed AST + storage-plan -> core IR（常量 if -> jump + 死块/vreg 裁剪）
@@ -234,15 +232,22 @@ phase-language value 导入后进入 importer 的 phase frame，并通过 `phase
      ...)))
 ```
 
-宏投影：
+宏展开相关性投影：
 
 ```scheme
 (macro-graph
   ((macro-edge app lib runtime 3) ...))
 ```
 
-图不删除、不改写。语言核心以后从同一张 `module-graph` 投影自己的
-value/type/label 子图。
+`macro-graph` 只表示“该 require 语法上可能引入宏”，用于决定 provider 是否
+需要先展开和生成展开依赖顺序；实际解析出的宏导入/导出在各 `macro-module`
+的 protocol/interface 中。`module-graph` 的边两端一定是节点：按需加载的
+value-only 依赖和 host module 都会登记 node；host module 不进
+`macro-program.source-order`。
+
+`macro-program` 同时记录实际按需 DFS 的 `expansion-order`；`program-expand-order`
+返回它就是实际展开完成顺序。`module-graph-order` / `macro-graph-order` 共用
+`common/topo.rkt` 的稳定 DFS 后序拓扑排序（provider 在前，环报完整路径）。
 
 共享查询包括：
 
@@ -257,8 +262,9 @@ value/type/label 子图。
 (module-graph-order g [source-order] #:edge-filter filter)
 ```
 
-`module-graph-order` 是通用拓扑排序：provider 在前，`source-order` 用于
-稳定 tie-break，`edge-filter` 由 value/type/label consumer 自己提供。
+`module-graph-order` 是通用拓扑排序：provider 在前，`source-order` 决定
+遍历起点、edge 插入顺序决定相邻依赖顺序，`edge-filter` 由 value/type/label
+consumer 自己提供。
 
 ## 设计不变量
 

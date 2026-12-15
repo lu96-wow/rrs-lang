@@ -38,8 +38,8 @@
 ;; code point; that is language-specific.
 (define raw-char-A (raw 'char 'A loc-char))
 (define raw-char-wow (raw 'char 'wow loc-char-wow))
-;; "abc" is already encoded by the tokenizer: rt uses UTF-8/Fixnum bytes,
-;; scheme may use codepoints; the spec only sees the resulting list.
+;; "abc" is already encoded by the tokenizer: rt uses UTF-8 byte payloads
+;; under #%string, distinct from numeric #%bytes; scheme may use codepoints.
 (define raw-string-abc (raw 'string (list 97 98 99) loc-string))
 (define raw-vector-12 (raw 'vector (list (raw 'integer 1 loc-vector)
                                          (raw 'integer 2 loc-vector))
@@ -52,7 +52,7 @@
 (define rt-reader-spec
   (reader-spec 'rt
                '#%quote '#%quasiquote '#%unquote '#%unquote-splicing
-               '#%utf8 '#%bytes '#%bytes '#%vector
+               '#%utf8 '#%string '#%bytes '#%vector
                '(rt-syntax)))
 
 (define scheme-reader-spec
