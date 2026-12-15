@@ -195,10 +195,11 @@
                                           (macro-binding-name e))))
 
     (define new-imports
-      (for/fold ([acc '()]) ([be (in-list (macro-require-result-bindings result))])
-        (if (for/or ([old (in-list acc)]) (same-identity? old be))
-            acc
-            (append acc (list be)))))
+      (reverse
+       (for/fold ([acc-rev '()]) ([be (in-list (macro-require-result-bindings result))])
+         (if (for/or ([old (in-list acc-rev)]) (same-identity? old be))
+             acc-rev
+             (cons be acc-rev)))))
     (define old-imports (reverse import-bindings-rev))
 
     (define (old-import-for be)
@@ -278,29 +279,18 @@
                 provide-requests-rev))
     form*)
 
-  (define (define-values-parts h)
+  (define (define-parts h who)
     (define e (syntax-list-elements h))
     (unless (and e (= (length e) 3))
-      (raise-syntax-error '#%define-values
-                          "expected (#%define-values (id ...) rhs)" h))
+      (raise-syntax-error who (format "expected (~a (id ...) rhs)" who) h))
     (define ids (syntax-list-elements (cadr e)))
     (unless (and ids (andmap identifier? ids))
-      (raise-syntax-error '#%define-values "expected a list of identifiers" h))
-    (values ids (caddr e)))
-
-  (define (define-syntaxes-parts h)
-    (define e (syntax-list-elements h))
-    (unless (and e (= (length e) 3))
-      (raise-syntax-error '#%define-syntaxes
-                          "expected (#%define-syntaxes (id ...) rhs)" h))
-    (define ids (syntax-list-elements (cadr e)))
-    (unless (and ids (andmap identifier? ids))
-      (raise-syntax-error '#%define-syntaxes "expected a list of identifiers" h))
+      (raise-syntax-error who "expected a list of identifiers" h))
     (values ids (caddr e)))
 
   (define (expand-define-values! h _replace?)
     (define e (syntax-list-elements h))
-    (define-values (ids rhs) (define-values-parts h))
+    (define-values (ids rhs) (define-parts h '#%define-values))
     ;; Value definitions belong to the language core.  The macro frontend only
     ;; expands macros in the RHS and preserves the form; it does not allocate a
     ;; value binding or insert a value definition.
@@ -314,7 +304,7 @@
                 syntax-rev)))
 
   (define (expand-define-syntaxes! h replace?)
-    (define-values (ids rhs) (define-syntaxes-parts h))
+    (define-values (ids rhs) (define-parts h '#%define-syntaxes))
     (define prepared
       (for/list ([id (in-list ids)])
         (hash-ref prepared-macros (id-key phase-runtime 'macro id) #f)))
@@ -457,14 +447,10 @@
   ;; -------------------------------------------------------------------------
   ;; module environment pass (letrec bindings)
 
-  (define (raw-head-name f)
-    (define e (syntax-list-elements f))
-    (and e (pair? e) (identifier? (car e)) (stx-e (car e))))
-
   (define (mark-handled! f [mode #t]) (hash-set! handled-forms f mode))
 
   (define (env-prepare-syntaxes! h replace?)
-    (define-values (ids rhs) (define-syntaxes-parts h))
+    (define-values (ids rhs) (define-parts h '#%define-syntaxes))
     (when replace?
       (for ([id (in-list ids)])
         (remove-name-kind-phase! 'transformer phase-runtime (stx-e id))))
@@ -542,7 +528,7 @@
       (force-prepared-macro! rec)))
 
   (define (env-handle-form! f replace?)
-    (define head (raw-head-name f))
+    (define head (syntax-head-symbol f))
     (case head
       [(begin)
        (define e (syntax-list-elements f))
@@ -557,7 +543,7 @@
        ;; children, so leave it for the body pass.  A replace around such a
        ;; begin is also left unhandled so the body pass sees the same shape.
        (define inner-mode (hash-ref handled-forms inner #f))
-       (define inner-head (raw-head-name inner))
+       (define inner-head (syntax-head-symbol inner))
        (define inner*
          (hash-ref normalized-forms inner inner))
        (unless (eq? inner* inner)
