@@ -1,7 +1,7 @@
 # 阅读笔记
 
 `01`–`04` 解释 `compiler/` 的**宏前端**（reader + 宏展开 + 模块协议 + program-expansion）；
-`05` 是 `compiler-rebuild/`（rt 前端 + core 后端 + inline asm）的当前 s-exp 数据形状参考；
+`05` 是 `compiler/`（rt 前端 + core 后端 + inline asm）的当前 s-exp 数据形状参考；
 `06` 是 `refs/racket` 中 `racket/match` 的源码设计笔记。
 宏前端部分的重点是三件事：
 
@@ -57,7 +57,7 @@ lang/rt（或其他语言消费者）
 4. [`04-walkthrough-and-invariants.md`](04-walkthrough-and-invariants.md)
    —— 用例子走一遍，列不变量、当前实现缺口和调试入口。
 5. [`05-compiler-rebuild-sexp.md`](05-compiler-rebuild-sexp.md)
-   —— `compiler-rebuild` 当前 s-exp 数据形状参考：typed AST / storage-plan /
+   —— 当前 `compiler` s-exp 数据形状参考：typed AST / storage-plan /
    core IR / 后端中间数据 / inline asm / asm / image，含全链路实例。
 6. [`06-racket-match-design.md`](06-racket-match-design.md)
    —— Racket `match` 源码设计：surface syntax → `Pat` IR → `Row` 矩阵 →
@@ -65,6 +65,9 @@ lang/rt（或其他语言消费者）
    match-expander。
 
 ## 代码地图
+
+> 下表 `01`–`04` 中提到的 `compiler/frontend/` 路径是历史实现；当前宏前端文件在
+> `compiler/macro/`，当前 rt 前端在 `compiler/lang/rt/`。
 
 | 位置 | 内容 |
 |---|---|
@@ -98,9 +101,9 @@ racket compiler/tests/expand-program-test.rkt
 racket compiler/tests/hygiene-test.rkt
 ```
 
-## compiler-rebuild 后端数据形状
+## 当前后端数据形状
 
-`compiler-rebuild/` 是重建后的实现，数据契约与旧 `compiler/` 不同。
+`compiler/` 是重建后的实现，数据契约与旧 `compiler/` 不同。
 [`05-compiler-rebuild-sexp.md`](05-compiler-rebuild-sexp.md) 按当前代码列出：
 
 - `macro-program` 顶层形状；

@@ -1,6 +1,6 @@
 # 编译流管理层（flow）
 
-> 状态：已实现 `compiler-rebuild/flow/`；rt 前端与 core 后端已经由其组织。
+> 状态：已实现 `compiler/flow/`；rt 前端与 core 后端已经由其组织。
 > 各 pass 仍是独立纯函数，不感知 flow，也不承担流程数据透传。
 
 ## 1. 职责

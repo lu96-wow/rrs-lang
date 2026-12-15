@@ -1,7 +1,7 @@
 # rt lower：typed AST + storage-plan → core IR
 
-> 状态：v1 已实现并测试（核心 AST/区域 lowering 协议已按 `rt-core-forms.md` 更新）；代码在 `compiler-rebuild/lang/rt/lower.rkt`，测试在
-> `compiler-rebuild/tests/rt/lower-test.rkt`、`tests/rt/frontend-test.rkt`
+> 状态：v1 已实现并测试（核心 AST/区域 lowering 协议已按 `rt-core-forms.md` 更新）；代码在 `compiler/lang/rt/lower.rkt`，测试在
+> `compiler/tests/rt/lower-test.rkt`、`tests/rt/frontend-test.rkt`
 > 与 `tests/core/image-qemu-test.rkt`。
 > `declare/parse/check/storage` 已在 `lang/rt/` 实现，`frontend.rkt` 把它们与 lower
 > 串成单模块分析；当前尚未接入 driver/后端主流程。
@@ -289,9 +289,9 @@ deref:
 ## 6. 测试
 
 ```text
-compiler-rebuild/tests/rt/lower-test.rkt
-compiler-rebuild/tests/rt/frontend-test.rkt
-compiler-rebuild/tests/core/image-qemu-test.rkt   ; typed AST -> lower -> image -> QEMU
+compiler/tests/rt/lower-test.rkt
+compiler/tests/rt/frontend-test.rkt
+compiler/tests/core/image-qemu-test.rkt   ; typed AST -> lower -> image -> QEMU
 ```
 
 `lower-test.rkt` 覆盖：常量 main、标量参数 entry load、binop + norm、

@@ -1,4 +1,4 @@
-# rt 后端主干流（compiler-rebuild/core）
+# rt 后端主干流（core）
 
 所有阶段之间只传递可打印 s-exp 数据；每个 pass 都是纯函数，没有跨运行的隐藏状态。
 主干只有一条流水线：

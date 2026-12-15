@@ -3,7 +3,7 @@
 ;; Single import point for the RISC-V backend under refs/.
 ;;
 ;; Our code must not require refs/... directly.  This file is the file-managed
-;; interface between compiler-rebuild and the external backend.
+;; interface between the compiler and the external backend.
 
 (provide riscv-api-commit
          riscv-target

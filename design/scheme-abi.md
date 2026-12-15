@@ -1,6 +1,6 @@
 # scheme ABI：纯 Scheme 调用约定、帧与栈
 
-> 状态：设计稿，尚未实现。目标位置是 `compiler-rebuild/` 的 scheme consumer。
+> 状态：设计稿，尚未实现。目标位置是 `compiler/` 的 scheme consumer。
 > 本文只定义 **纯 Scheme ABI**：不继承 C ABI、FFI ABI、C 栈或 C callee-save 约定。
 > rt 与 scheme 共用同一套帧/调用/段协议；scheme 额外拥有 closure、safepoint、
 > GC、continuation 与 prompt。物理寄存器与展开序列以 `rt-abi.md` 为准，
@@ -747,4 +747,4 @@ jalr x0, x30, 0
 | S7 | 尾调用优化 | 尾递归 O(1) 栈测试 |
 | S8 | 独立 C adapter（可选，非本 ABI 一部分） | FFI 样例不改变 Scheme ABI |
 
-当前 `compiler-rebuild/` 只有 rt 实现；scheme ABI 是设计目标，尚未有对应代码。
+当前 `compiler/` 只有 rt 实现；scheme ABI 是设计目标，尚未有对应代码。

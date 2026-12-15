@@ -1,6 +1,6 @@
 # rt inline asm：分析边界，不是分配边界
 
-> 状态：A1–A6 已在 `compiler-rebuild/` 落地（`core/asm-analysis.rkt`、
+> 状态：A1–A6 已在 `compiler/` 落地（`core/asm-analysis.rkt`、
 > `core/ir.rkt`、`core/verify.rkt`、`core/interference.rkt`、`core/allocate.rkt`、
 > `core/materialize.rkt`、`core/emit.rkt`、`core/image.rkt`、`lang/rt/lower.rkt`）；
 > rt 前端 `parse`/`check`/`storage`/`lower` 已接入 inline asm，

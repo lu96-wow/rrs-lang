@@ -1,7 +1,7 @@
-# design-rebuild
+# design
 
-`compiler-rebuild/` 的设计记录。原 `compiler/` 的规范与笔记仍在 `design/`；
-这里不放旧实现文档，避免两套设计混在一起。
+`compiler/` 的设计记录。旧实现文档归档在 `history-log/`；这里只保留当前设计、
+未来方案和明确标注的历史草案。
 
 本目录同时包含**已落地方案的契约**、**尚未实现的 scheme/GC 设计稿**和**历史草案**。
 阅读和修改时先看下表的状态列；历史文件只作背景记录，不作为实现依据。
@@ -45,7 +45,7 @@
 
 ## 当前状态速览
 
-已落地（`compiler-rebuild/`）：
+已落地（`compiler/`）：
 
 - 宏前端：reader / syntax / scope / hygiene、宏展开、命名 phase、`macro-program` +
   共享 `module-graph`，只产出宏投影。
@@ -62,7 +62,7 @@
 - ABI/后端切面：3 字帧头、`ptr/raw/value` 分区、call 展开、固定返回序列、
   分段栈 stack check / overflow / underflow、tailcall 原地重建与重叠 fallback、
   inline asm（fixed precolor/clique/spill scratch/raw item）。
-- 测试：`compiler-rebuild/tests/` 下 macro / graph / rt / core / legacy。
+- 测试：`compiler/tests/` 下 macro / graph / rt / core / legacy。
 
 尚未接入/未实现：
 
@@ -78,7 +78,7 @@
 - **唯一真源**：语法看 `rt-syntax.md`；前端数据看 `rt-frontend.md`；后端数据看
   `rt-liveness-regalloc.md` + `rt-spill-plan.md`；ABI 看 `rt-abi.md`；
   inline asm 看 `rt-asm.md`。
-- **状态标注**：`已实现` 表示当前 `compiler-rebuild/` 有对应代码和测试；
+- **状态标注**：`已实现` 表示当前 `compiler/` 有对应代码和测试；
   `设计稿` 表示尚未实现；`历史` 表示只作背景参考。
 - **待办不混入规范**：尚未实现的行为在"尚未完成/后续"中列出，不在规范描述里
   写成既成事实。

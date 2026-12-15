@@ -1,11 +1,11 @@
 # rt 后端：barrier 活跃性、权重与 spill-plan
 
-> 状态：已实现。代码在 `compiler-rebuild/core/`：
+> 状态：已实现。代码在 `compiler/core/`：
 > `dce.rkt`、`liveness.rkt`（barrier-sites/dead-pure）、`weights.rkt`、
 > `spill.rkt`（槽复用/参数 home/remat）、`spill-plan.rkt`、`materialize.rkt`
 > （planned 物化）、`tailcall`/`emit.rkt`（栈检查/overflow/underflow）、
 > `pipeline.rkt`。
-> 测试在 `compiler-rebuild/tests/core/spill-plan-test.rkt`、
+> 测试在 `compiler/tests/core/spill-plan-test.rkt`、
 > `dce-test.rkt`、`tailcall-test.rkt` 与 `image-qemu-test.rkt`。
 >
 > 参考 `refs/chez/s/cpnanopass.ss` 的 `np-allocate-registers` /

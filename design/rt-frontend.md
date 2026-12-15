@@ -1,7 +1,7 @@
 # rt frontend：literal、顺序 `let`、每步 s-exp 数据与算法约束
 
-> 状态：v1 已实现并测试；代码在 `compiler-rebuild/lang/rt/`，
-> 测试在 `compiler-rebuild/tests/rt/frontend-test.rkt`。
+> 状态：v1 已实现并测试；代码在 `compiler/lang/rt/`，
+> 测试在 `compiler/tests/rt/frontend-test.rkt`。
 > 本阶段**不接 driver/后端主流程**；`frontend.rkt` 只在单模块内跑到 core IR，
 > 后端配合和最终接入方式待评估。
 
@@ -418,7 +418,7 @@ lstate:
 ## 6. 当前实现文件
 
 ```text
-compiler-rebuild/lang/rt/
+compiler/lang/rt/
   reader.rkt        rt 独立 reader；#%string / #%bytes / #%utf8 / #%vector
   syntax.rkt        legacy rt-syntax host module（显式 host-module 测试兼容）
   literal.rkt       #%... literal 求值（char/string/bytes；无 quote 形式）
@@ -441,7 +441,7 @@ compiler-rebuild/lang/rt/
 测试：
 
 ```text
-compiler-rebuild/tests/rt/frontend-test.rkt
+compiler/tests/rt/frontend-test.rkt
 ```
 
 ---

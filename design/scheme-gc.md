@@ -1,6 +1,6 @@
 # scheme GC：Chez 参考、精确指针判定与移动 GC 设计
 
-> 状态：设计稿，尚未实现。目标位置是 `compiler-rebuild/` 的 scheme consumer。
+> 状态：设计稿，尚未实现。目标位置是 `compiler/` 的 scheme consumer。
 > 本文分两部分：
 > 1. 记录 Chez Scheme 的 GC 工作方式与指针判定机制（源码依据）；
 > 2. 给出本项目纯 Scheme ABI 下的 GC 设计：精确、stop-the-world、单线程、

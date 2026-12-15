@@ -2,8 +2,8 @@
 
 > 状态：B1–B9 已实现，并已追加 spill 槽复用、const remat、加权 move hint、
 > barrier 权重、dead-pure DCE、spill-plan 寄存器段、栈 overflow/underflow、
-> tailcall 与 inline asm。代码在 `compiler-rebuild/core/`，测试在
-> `compiler-rebuild/tests/core/backend-test.rkt`、
+> tailcall 与 inline asm。代码在 `compiler/core/`，测试在
+> `compiler/tests/core/backend-test.rkt`、
 > `tests/core/frame-emit-test.rkt`、`tests/core/image-qemu-test.rkt`、
 > `tests/core/spill-plan-test.rkt`、`tests/core/tailcall-test.rkt`、
 > `tests/core/asm-test.rkt`。
@@ -49,7 +49,7 @@ Racket 对象身份 + eq? hash + set! 累积
 
 ## 1. 旧实现哪些结论保留，哪些结构丢掉
 
-| 维度 | 旧 `compiler/` | 新 `compiler-rebuild/` |
+| 维度 | 旧实现 | 当前实现 |
 |---|---|---|
 | 身份 | `mir-vreg` 对象 + `eq?` hash + 字符串 key | 整数 vreg id |
 | 活集 | 每位置一个 `eq?` hash | 块级 bitset；逐位置活集是派生算法 |
@@ -870,7 +870,7 @@ B1–B9 不依赖 rt 前端。先用手写 core IR 把后端稳定下来，再�
 手写 core IR 的端到端测试：
 
 ```text
-compiler-rebuild/tests/core/backend-test.rkt
+compiler/tests/core/backend-test.rkt
 ```
 
 覆盖：bitset、循环 CFG/自然循环深度、块级活集、`mov` 同色、`call-live`
@@ -978,7 +978,7 @@ dst <- x10            ; scalar return；dst 是槽时直接 store
 ### 15.1 RISC-V backend 接口（refs）
 
 - 不复制 RISC-V 后端；直接从 `refs/racket-s-compiler/riscv/` 调用；
-- 唯一导入点：`compiler-rebuild/core/riscv-api.rkt`；
+- 唯一导入点：`compiler/core/riscv-api.rkt`；
 - 它接回三类接口：
   - 编译：`compile` / `run-flow` / `core-flow` / `flow-value`；
   - 指令读写分析：`instruction-effect` / `instruction-read-registers` /

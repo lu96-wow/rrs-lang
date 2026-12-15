@@ -73,7 +73,7 @@
 
 (define (run-qemu image)
   (define path
-    (build-path (find-system-path 'temp-dir) "compiler-rebuild-core-qemu.bin"))
+    (build-path (find-system-path 'temp-dir) "rt-compiler-core-qemu.bin"))
   (call-with-output-file path
     #:exists 'replace
     (lambda (out) (write-bytes (image->bytes image) out)))

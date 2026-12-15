@@ -1,6 +1,6 @@
 # 模块名字：space 内部化、显式 replace、冲突即错误
 
-> 状态：设计约束，贯穿 `compiler-rebuild/`。
+> 状态：设计约束，贯穿 `compiler/`。
 > 适用于 value / type / macro / label 所有空间，不只宏。
 > 当前落地：宏投影的冲突检测/`replace` 已实现；rt declare 已实现裸名字
 > require/provide 投影与冲突报错，value/type/label 的 `replace` 覆盖语义

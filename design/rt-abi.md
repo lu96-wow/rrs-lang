@@ -5,7 +5,7 @@
 > backend 已接入调用/返回、栈检查、分段栈 overflow/underflow、tailcall、
 > inline asm。聚合参数/返回（hidden sret、按值字节复制）已 lower/emit；
 > 聚合 tailcall 暂保守 fallback 普通 call+return（仍转发 sret）；完整 scheme↔rt
-> 边界包装尚未实现。实现位置：`compiler-rebuild/core/`。
+> 边界包装尚未实现。实现位置：`compiler/core/`。
 >
 > 与 `rt-overall.md` 的关系：`rt-overall.md` 描述 rt 编译器整体流水线；
 > 本文定义 rt 后端的机器层 ABI。冲突时以本文为准，再回写 `rt-overall.md`。

@@ -1,6 +1,6 @@
 # 宏前端边界：只做宏、卫生性与模块宏协议
 
-> 状态：M1–M6.6 已实现（`compiler-rebuild/macro/`，原 `frontend/`），
+> 状态：M1–M6.6 已实现（`compiler/macro/`，原 `frontend/`），
 > M7 部分完成：rt `declare` 已消费 `macro-module` 建立 value/type/label 环境；
 > `module-graph` 的自动 value/type 投影与多模块 runtime graph 尚未接入。
 > 语言核心（rt）的数据形状见 `rt-overall.md` 与 `rt-frontend.md`。
@@ -9,7 +9,7 @@
 
 ## 0. 结论
 
-原有 `compiler-rebuild/frontend/` 同时承担了：
+原有 `compiler/frontend/` 同时承担了：
 
 - reader / syntax / scope / hygiene；
 - 宏展开、phase store；
@@ -547,8 +547,8 @@ M1–M3 可以先加新形状、旧路径保留；M4–M6 再做硬切换。
    实际存在的宏（已实现）。
 3. **`common/module-spec.rkt`**：采用为通用 require/provide 语法解析，不决定
    value/type 语义（已实现）。
-4. **目录名**：生产目录是 `compiler-rebuild/macro/`；旧 binding/interface/spec
-   移到 `compiler-rebuild/spec/legacy/`（已实现）。
+4. **目录名**：生产目录是 `compiler/macro/`；旧 binding/interface/spec
+   移到 `compiler/spec/legacy/`（已实现）。
 
 ---
 
@@ -579,7 +579,7 @@ require/provide、macro graph、host module 都使用 `macro-binding` /
 ## 9. 当前文件结构
 
 ```text
-compiler-rebuild/
+compiler/
   common/
     api.rkt              syntax + scope 基础门面
     syntax.rkt           syntax object / srcloc / nil spine

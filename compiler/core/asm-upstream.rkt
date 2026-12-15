@@ -2,7 +2,7 @@
 
 ;; Our asm s-exp -> riscv-compiler program items + item sizes.
 ;;
-;; This is the single conversion boundary between compiler-rebuild's asm data
+;; This is the single conversion boundary between the compiler's asm data
 ;; and the upstream RISC-V compiler input shapes.  It knows both the short
 ;; forms emitted by `emit.rkt` and the explicit long forms selected by
 ;; `relax.rkt`:

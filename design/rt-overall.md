@@ -100,7 +100,7 @@ QEMU / 硬件
 
 ### 0.3 宏前端只做宏
 
-`compiler-rebuild/macro/` 是**宏前端**（原 `frontend/`），职责严格限定在语法层：
+`compiler/macro/` 是**宏前端**（原 `frontend/`），职责严格限定在语法层：
 
 | 宏前端拥有 | 宏前端不拥有 |
 |---|---|
@@ -460,7 +460,7 @@ module global              -> global label
 ## 8. 后端
 
 > 实现细节以 `rt-liveness-regalloc.md`、`rt-spill-plan.md` 和
-> `compiler-rebuild/core/README.md` 为准。
+> `compiler/core/README.md` 为准。
 
 ### 8.1 流水线
 
@@ -479,9 +479,9 @@ core IR
   -> emit-module               asm（含 call/tailcall/栈检查/overflow/underflow）
 ```
 
-`compiler-rebuild/core/backend-flow.rkt` 通过编译流管理层组织各 stage；
-`compiler-rebuild/core/pipeline.rkt` 保留 `run-backend` / `run-module-backend` 结果
-视图。编译流管理层（`flow/flow.rkt`、`design-rebuild/compile-flow.md`）只负责
+`compiler/core/backend-flow.rkt` 通过编译流管理层组织各 stage；
+`compiler/core/pipeline.rkt` 保留 `run-backend` / `run-module-backend` 结果
+视图。编译流管理层（`flow/flow.rkt`、`design/compile-flow.md`）只负责
 数据 alist 与 stage 依赖/产出编排，pass 不接收 flow context、也不透传无关数据。
 
 ### 8.2 liveness 与寄存器分配
@@ -587,14 +587,14 @@ core IR
 ## 11. 文件布局与当前进度
 
 ```text
-compiler-rebuild/common/        ; syntax/scope/module-spec/module-graph/protocol-path
-compiler-rebuild/macro/         ; 宏前端：model/binding/interface/expand/host-module
+compiler/common/        ; syntax/scope/module-spec/module-graph/protocol-path
+compiler/macro/         ; 宏前端：model/binding/interface/expand/host-module
 
-compiler-rebuild/lang/rt/
+compiler/lang/rt/
   reader.rkt syntax.rkt literal.rkt names.rkt errors.rkt datum.rkt
   types.rkt declare.rkt parse.rkt check.rkt storage.rkt lower.rkt frontend.rkt api.rkt
 
-compiler-rebuild/core/
+compiler/core/
   api.rkt bitset.rkt types.rkt ir.rkt schema.rkt registers.rkt
   cfg.rkt liveness.rkt dce.rkt weights.rkt interference.rkt
   allocate.rkt spill.rkt spill-plan.rkt materialize.rkt

@@ -84,7 +84,7 @@ Legacy 页不再是生产 API；新代码不要 require `spec/legacy/`。
 ## 跑
 
 ```sh
-racket compiler-rebuild/tests/run.rkt
+racket compiler/tests/run.rkt
 ```
 
 `tests/run.rkt` 自动发现 `tests/<category>/**/*.rkt`，默认最大线程、每测试

@@ -1,6 +1,6 @@
 # rt 语法设计（唯一表面语法真源）
 
-> 状态：v1 已实现（`compiler-rebuild/lang/rt/`），本文是 rt **表面语法**的
+> 状态：v1 已实现（`compiler/lang/rt/`），本文是 rt **表面语法**的
 > 唯一规范入口；literal/reader 细节见 `rt-syntax-and-literals.md`，前端数据与
 > 算法约束见 `rt-frontend.md`，inline asm 语义见 `rt-asm.md`。
 >
@@ -706,7 +706,7 @@ object-as-layout layout-as-object
 
 ## 10. 当前实现状态与后续
 
-已实现（`compiler-rebuild/lang/rt/`）：
+已实现（`compiler/lang/rt/`）：
 
 - reader：`#%utf8` / `#%string` / `#%bytes` / `#%vector`；quote 语法错误；
 - `declare`：类型/struct/layout-struct/函数签名/全局、provide 解析、模块 letrec scope；
@@ -716,7 +716,7 @@ object-as-layout layout-as-object
 - `storage`：vreg/slot 分类、address-taken、param/sret、确定性 id；
 - `lower`：标量/控制/调用/global/place/asm、顺序 let、block define-var、
   tailcall、char/string/bytes 投影与常量 global；
-- 测试：`compiler-rebuild/tests/rt/frontend-test.rkt`。
+- 测试：`compiler/tests/rt/frontend-test.rkt`。
 
 尚未完成/待接入：
 

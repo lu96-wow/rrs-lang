@@ -1,11 +1,11 @@
-# 05 · compiler-rebuild 数据形状（s-exp 参考）
+# 05 · compiler 数据形状（s-exp 参考）
 
-> 范围：`compiler-rebuild/` 当前实现的所有主要阶段数据，重点是
+> 范围：`compiler/` 当前实现的所有主要阶段数据，重点是
 > `lang/rt` typed AST / storage-plan → core IR → 后端中间数据 → asm / image，
 > 以及刚落地的 inline asm 切片。
 >
 > 这是一份“按当前代码抄下来”的参考，不是新设计。字段顺序就是代码里的位置顺序。
-> 设计意图以 `design-rebuild/` 为准；实现状态以本文和源码为准。
+> 设计意图以 `design/` 为准；实现状态以本文和源码为准。
 
 ---
 
@@ -101,7 +101,7 @@ text
 `stx->datum` 会丢掉 scope / srcloc / props，只保留 datum；空表在 syntax 里是
 `'nil`，转 datum 后也保留为 `'nil`。
 
-细节见 `01`–`04` 与 `design-rebuild/macro-frontend.md`。
+细节见 `01`–`04` 与 `design/macro-frontend.md`。
 
 ---
 
@@ -745,24 +745,24 @@ frame-map 与 emitted asm：
 
 | 位置 | 内容 |
 |---|---|
-| `compiler-rebuild/lang/rt/datum.rkt` | typed AST / place / storage-plan / declarations |
-| `compiler-rebuild/lang/rt/lower.rkt` | typed AST + plan → core IR，含 asm lower |
-| `compiler-rebuild/core/types.rkt` | 类型 s-exp + size/align |
-| `compiler-rebuild/core/ir.rkt` | core IR / operand / asm 访问器 |
-| `compiler-rebuild/core/schema.rkt` | 指令操作数角色表、instr reads/writes |
-| `compiler-rebuild/core/asm-analysis.rkt` | inline asm 的 instruction-effects / 校验 |
-| `compiler-rebuild/core/cfg.rkt` | cfg |
-| `compiler-rebuild/core/bitset.rkt` | bitset |
-| `compiler-rebuild/core/liveness.rkt` | live-info + fold-block-live |
-| `compiler-rebuild/core/interference.rkt` | ra-problem（含 asm clique / fixed） |
-| `compiler-rebuild/core/allocate.rkt` | allocation |
-| `compiler-rebuild/core/spill.rkt` | spill-map / 槽复用 / const remat |
-| `compiler-rebuild/core/materialize.rkt` | final core IR |
-| `compiler-rebuild/core/frame.rkt` | frame-layout / frame-map / layout 投影 |
-| `compiler-rebuild/core/asm.rkt` | asm item（label / insn / raw / sym） |
-| `compiler-rebuild/core/emit.rkt` | final IR → asm |
-| `compiler-rebuild/core/image.rkt` | asm/data → core-flow → image |
-| `compiler-rebuild/core/pipeline.rkt` | backend-result / module-backend-result |
-| `compiler-rebuild/macro/model.rkt` | macro-program 顶层 datum |
-| `compiler-rebuild/common/module-graph.rkt` | module-graph datum |
-| `compiler-rebuild/common/diagnostic.rkt` | diagnostic datum |
+| `compiler/lang/rt/datum.rkt` | typed AST / place / storage-plan / declarations |
+| `compiler/lang/rt/lower.rkt` | typed AST + plan → core IR，含 asm lower |
+| `compiler/core/types.rkt` | 类型 s-exp + size/align |
+| `compiler/core/ir.rkt` | core IR / operand / asm 访问器 |
+| `compiler/core/schema.rkt` | 指令操作数角色表、instr reads/writes |
+| `compiler/core/asm-analysis.rkt` | inline asm 的 instruction-effects / 校验 |
+| `compiler/core/cfg.rkt` | cfg |
+| `compiler/core/bitset.rkt` | bitset |
+| `compiler/core/liveness.rkt` | live-info + fold-block-live |
+| `compiler/core/interference.rkt` | ra-problem（含 asm clique / fixed） |
+| `compiler/core/allocate.rkt` | allocation |
+| `compiler/core/spill.rkt` | spill-map / 槽复用 / const remat |
+| `compiler/core/materialize.rkt` | final core IR |
+| `compiler/core/frame.rkt` | frame-layout / frame-map / layout 投影 |
+| `compiler/core/asm.rkt` | asm item（label / insn / raw / sym） |
+| `compiler/core/emit.rkt` | final IR → asm |
+| `compiler/core/image.rkt` | asm/data → core-flow → image |
+| `compiler/core/pipeline.rkt` | backend-result / module-backend-result |
+| `compiler/macro/model.rkt` | macro-program 顶层 datum |
+| `compiler/common/module-graph.rkt` | module-graph datum |
+| `compiler/common/diagnostic.rkt` | diagnostic datum |
