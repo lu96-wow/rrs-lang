@@ -66,39 +66,45 @@ lang/rt（或其他语言消费者）
 
 ## 代码地图
 
-> 下表 `01`–`04` 中提到的 `compiler/frontend/` 路径是历史实现；当前宏前端文件在
-> `compiler/macro/`，当前 rt 前端在 `compiler/lang/rt/`。
+> `01`–`04` 解释宏前端机制时使用旧目录名 `compiler/frontend/`；当前宏前端文件在
+> `compiler/macro/`，rt 前端在 `compiler/lang/rt/`，公共底座在 `compiler/common/`。
 
 | 位置 | 内容 |
 |---|---|
-| `compiler/common/syntax.rkt` | `stx`、srcloc、属性、语法树遍历 |
-| `compiler/common/scope.rkt` | scope set、binding table、`resolve`、`datum->syntax` |
-| `compiler/common/hname.rkt` | 通用卫生名身份 |
-| `compiler/common/key.rkt` | 局部绑定 key |
-| `compiler/common/graph.rkt` | 无向图容器 + 可达性（**不是**模块图） |
-| `compiler/frontend/reader.rkt` | 文本 → syntax |
-| `compiler/frontend/expand.rkt` | 通用展开器、双重 flip、模块 walker、phase 1 |
-| `compiler/frontend/initial-env.rkt` | phase 0/1 初始环境、core form 表 |
-| `compiler/frontend/boot-prelude.rkt` | 宿主 bootstrap 宏 |
-| `compiler/frontend/phase1-eval.rkt` | phase-1 解释器 |
-| `compiler/frontend/phase1-prims.rkt` | phase-1 原语表 |
-| `compiler/frontend/syntax-rules.rkt` | `syntax-rules` 宿主实现 |
-| `compiler/frontend/syntax-case.rkt` | `syntax-case` / `with-syntax` / `syntax` 宿主实现 |
-| `compiler/frontend/expand-program.rkt` | 模块 DFS、宏接口、program-expansion |
-| `compiler/frontend/modules/interface.rkt` | provide 解析、宏导出 |
-| `compiler/frontend/modules/require-spec.rkt` | require 解析、宏导入 |
-| `compiler/frontend/modules/link-protocol.rkt` | layout-bind / bind-rt-entry 协议流 |
+| `compiler/common/sexp.rkt` | tagged-list / alist 访问小工具 |
+| `compiler/common/syntax.rkt` | `stx`、srcloc、属性、语法树遍历、syntax 构造辅助 |
+| `compiler/common/scope.rkt` | scope set、binding table、`resolve`、`datum->syntax`、hname/key |
+| `compiler/common/phase.rkt` | 命名 phase 常量与判定 |
+| `compiler/common/module-path.rkt` | core 模块路径 s-exp 与 entry-module |
+| `compiler/common/protocol-path.rkt` | reader / 宏展开边界的路径规范化 |
+| `compiler/common/module-spec.rkt` | require/provide 语法解析与投影 |
+| `compiler/common/module-graph.rkt` | 共享 syntax-level require/provide 图 |
+| `compiler/common/topo.rkt` | 稳定 provider-first 拓扑排序 |
+| `compiler/macro/model.rkt` | `macro-program` / `macro-module` 等数据形状 |
+| `compiler/macro/context.rkt` | expansion context、introduction scope、语法构造器 |
+| `compiler/macro/expand-basic.rkt` | 通用宏展开、head 分派、transformer 应用 |
+| `compiler/macro/module-expand.rkt` | 模块宏环境编排：letrec / require / provide |
+| `compiler/macro/expand-program.rkt` | 按需模块 DFS 展开与 `macro-program` 装配 |
+| `compiler/macro/phase-*.rkt` | phase 词法环境、求值、展开、prelude、primitives、store |
+| `compiler/macro/syntax-pattern.rkt` / `syntax-rules.rkt` / `syntax-case.rkt` / `quasiquote.rkt` | 宏语言 transformer 实现 |
+| `compiler/macro/interface.rkt` / `protocol-projection.rkt` | 宏 require/provide 解析与投影 |
+| `compiler/lang/rt/reader.rkt` | rt reader 门面（实现在 `reader/`） |
+| `compiler/lang/rt/frontend-flow.rkt` | rt 前端 flow：declare/parse/check/optimize/storage/lower |
+| `compiler/lang/rt/datum.rkt` | typed AST / place / storage-plan / declarations 门面 |
+| `compiler/lang/rt/lower.rkt` | typed AST + storage-plan -> core IR 门面（实现在 `lower/`） |
 
 ## 跑测试
 
 ```sh
-racket compiler/tests/run.rkt -c syntax
-racket compiler/tests/run.rkt -c syntax -j 4
+racket compiler/tests/run.rkt
+racket compiler/tests/run.rkt --list
+racket compiler/tests/run.rkt -c macro,graph,rt -j 4
 
 # 单独看前端测试
-racket compiler/tests/generic-expand-test.rkt
-racket compiler/tests/expand-program-test.rkt
-racket compiler/tests/hygiene-test.rkt
+racket compiler/tests/macro/expansion-test.rkt
+racket compiler/tests/macro/projection-test.rkt
+racket compiler/tests/graph/module-graph-test.rkt
+racket compiler/tests/rt/frontend-test.rkt
 ```
 
 ## 当前后端数据形状
@@ -115,8 +121,9 @@ racket compiler/tests/hygiene-test.rkt
 
 ---
 
-三份前端测试分别覆盖：
+前端相关测试分别覆盖：
 
-- `generic-expand-test.rkt`：宏在任意语言形式中展开、宏生成 require/provide、协议形式不泄漏；
-- `expand-program-test.rkt`：provider 先展开、宏生成的 require、only-in/rename/prefix、宏环；
-- `hygiene-test.rkt`：宏引入绑定与用户同名绑定不串、跨模块宏保持定义点绑定、字段/类型身份。
+- `macro/expansion-test.rkt`：宏在任意语言形式中展开、phase-language 求值、卫生性、协议形式不泄漏；
+- `macro/projection-test.rkt`：provider 先展开、宏生成的 require、only-in/rename/prefix、宏环；
+- `graph/module-graph-test.rkt`：共享 module graph、拓扑顺序、宏图投影；
+- `rt/frontend-test.rkt`：rt declare/parse/check/storage/lower 与类型、place、asm、聚合。

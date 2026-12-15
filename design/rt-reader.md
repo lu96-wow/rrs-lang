@@ -300,9 +300,8 @@ reader 自动包成：
    没有针对运行时 require 环的显式诊断；宏层的 require 环由 `expand-program`
    检测。后续可把文件依赖环作为单独诊断，或明确由模块图阶段负责。
 3. **参考文档/旧 spec 漂移**：`compiler/spec/reader/example.rkt` 是旧参考模型，
-   rt 的 string/bytes head 已按 `#%string` / `#%bytes` 区分；`human-read/README.md`
-   中的 `compiler/frontend/reader.rkt` 等路径仍是旧目录结构。整理文档时应以
-   `compiler/lang/rt/reader.rkt` 与 `design/rt-syntax.md` 为准。
+   rt 的 string/bytes head 已按 `#%string` / `#%bytes` 区分；当前实现路径以
+   `compiler/lang/rt/reader/` 与 `design/rt-syntax.md` 为准。
 4. **reader 未纳入统一 flow**：目前 driver 顺序调用 reader / expand / flow；
    若后续希望统一依赖声明和短路，可把 reader/loader 暴露为接受文件路径、
    产出 `modules / deps / entry-module` 的 stage，但这不影响当前数据契约。
