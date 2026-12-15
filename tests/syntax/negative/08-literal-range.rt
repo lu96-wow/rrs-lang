@@ -1,0 +1,4 @@
+rt
+(define-fun main () void
+  (let (((b8 x) 300))
+    (return)))

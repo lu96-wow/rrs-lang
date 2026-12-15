@@ -127,14 +127,11 @@
   (define-syntax cond
     (lambda (stx) (rt-cond stx)))
 
-  (define-syntax when
-    (syntax-rules ()
-      [(_ test body ...)
-       (if test (begin body ... (begin)) (begin))]))
-
+  ;; `when` is a core rt form (single-arm guard region).  `unless` desugars to
+  ;; core `when` with the boolean test inverted.
   (define-syntax unless
     (syntax-rules ()
       [(_ test body ...)
-       (if test (begin) (begin body ... (begin)))]))
+       (when (lnot test) body ...)]))
 
-  (provide cond when unless))
+  (provide cond unless))

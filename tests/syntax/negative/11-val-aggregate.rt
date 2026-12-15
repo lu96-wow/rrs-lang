@@ -1,0 +1,3 @@
+rt
+(struct S ((v val)))
+(define-fun main () void (return))

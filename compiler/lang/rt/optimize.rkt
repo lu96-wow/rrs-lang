@@ -64,7 +64,7 @@
 ;; ---------------------------------------------------------------------------
 ;; constant folding
 
-(define (fold-binop prim a b t src)
+(define (fold-int-binop-value prim a b t)
   (cond
     [(not (and (exact-integer? a) (exact-integer? b))) #f]
     [else
@@ -79,7 +79,11 @@
          [(bor) (bitwise-ior a b)]
          [(bxor) (bitwise-xor a b)]
          [else #f]))
-     (and v (make-int-literal src t v))]))
+     (and v (normalize-int v t))]))
+
+(define (fold-binop prim a b t src)
+  (define v (fold-int-binop-value prim a b t))
+  (and v (make-int-literal src t v)))
 
 (define (fold-shift prim a b t src)
   (define w (and (type-bnum? t) (cadr t)))
@@ -120,15 +124,43 @@
          (let ([a (int-literal-value (car es))]
                [b (int-literal-value (cadr es))])
            (and a b (cons a b)))))
-  (define (bool-lits)
-    (and (= (length es) 2)
-         (let ([a (bool-literal-value (car es))]
-               [b (bool-literal-value (cadr es))])
-           (and a b (cons (car a) (car b))))))
+  (define (all-ints)
+    (define vs (map int-literal-value es))
+    (and (andmap (lambda (x) x) vs) vs))
+  (define (all-bools)
+    (define vs (map bool-literal-value es))
+    (and (andmap (lambda (x) x) vs) (map car vs)))
+  (define (fold-int-fold prim*)
+    (define vs (all-ints))
+    (and vs
+         (>= (length vs) 2)
+         (let loop ([rest (cdr vs)] [acc (car vs)])
+           (cond
+             [(null? rest) (make-int-literal src t acc)]
+             [else
+              (define next (fold-int-binop-value prim* acc (car rest) t))
+              (and next (loop (cdr rest) next))]))))
+  (define (fold-cmp-chain prim*)
+    (define vs (all-ints))
+    (and vs
+         (>= (length vs) 2)
+         (let loop ([rest (cdr vs)] [prev (car vs)] [ok #t])
+           (cond
+             [(null? rest) (make-bool-literal src ok)]
+             [else
+              (define cur (car rest))
+              (define step
+                (case prim*
+                  [(=) (= prev cur)]
+                  [(<) (< prev cur)]
+                  [(<=) (<= prev cur)]
+                  [(>) (> prev cur)]
+                  [(>=) (>= prev cur)]
+                  [else #f]))
+              (loop (cdr rest) cur (and ok step))]))))
   (case prim
     [(+ - * / rem band bor bxor)
-     (define ab (ints))
-     (and ab (fold-binop prim (car ab) (cdr ab) t src))]
+     (fold-int-fold prim)]
     [(neg)
      (define a (and (= 1 (length es)) (int-literal-value (car es))))
      (and a (make-int-literal src t (- a)))]
@@ -138,22 +170,26 @@
     [(shl shr sar)
      (define ab (ints))
      (and ab (fold-shift prim (car ab) (cdr ab) t src))]
-    [(= != < <= > >=)
+    [(= < <= > >=)
+     (fold-cmp-chain prim)]
+    [(!=)
      (define ab (ints))
      (and ab (fold-cmp prim (car ab) (cdr ab) src))]
     [(land lor)
-     (define ab (bool-lits))
-     (and ab
+     (define vs (all-bools))
+     (and vs
+          (>= (length vs) 2)
           (make-bool-literal src
                              (if (eq? prim 'land)
-                                 (and (car ab) (cdr ab))
-                                 (or (car ab) (cdr ab)))))]
+                                 (andmap (lambda (x) x) vs)
+                                 (ormap (lambda (x) x) vs))))]
     [(lnot)
      (and (= 1 (length es))
           (let ([a (bool-literal-value (car es))])
             (and a (make-bool-literal src (not (car a))))))]
     [(sizeof alignof array-bytes)
-     (define typ (and (= 1 (length rands)) (car rands)))
+     (define tops (and (= 1 (length rands)) (car rands)))
+     (define typ (and (prim-type? tops) (prim-type-value tops)))
      (define n (and (type? typ)
                     (if (eq? prim 'alignof)
                         (type-align typ structs)
@@ -161,13 +197,16 @@
      (and (exact-nonnegative-integer? n)
           (make-int-literal src t n))]
     [(offsetof)
-     (define typ (and (= 2 (length rands)) (car rands)))
-     (define fk (and (= 2 (length rands)) (cadr rands)))
+     (define tops (and (= 2 (length rands)) (car rands)))
+     (define fops (and (= 2 (length rands)) (cadr rands)))
+     (define typ (and (prim-type? tops) (prim-type-value tops)))
+     (define fk (and (prim-field? fops) (prim-field-value fops)))
      (define off (and (type? typ) fk
                       (type-field-offset typ fk structs)))
      (and off (make-int-literal src t off))]
     [(truncate zext sext bitcast)
-     (define target (and (= 2 (length rands)) (car rands)))
+     (define tops (and (= 2 (length rands)) (car rands)))
+     (define target (and (prim-type? tops) (prim-type-value tops)))
      (define x (and (= 2 (length rands)) (int-literal-value (cadr rands))))
      ;; Only integer targets are folded here; char/pointer bitcasts stay in
      ;; lower so their language projection is preserved.
@@ -190,9 +229,9 @@
        e))
 
 (define (place-root-var-keys p)
-  (case (place-tag p)
-    [(var) (list (place-ref p 0))]
-    [(field index) (place-root-var-keys (place-ref p 0))]
+  (cond
+    [(eq? (place-tag p) 'var) (list (place-ref p 0))]
+    [(place-base-place p) (place-root-var-keys (place-base-place p))]
     [else '()]))
 
 ;; Keys that may be changed through mutation/aliasing are never propagated.
@@ -200,16 +239,12 @@
   (define seen (make-hash))
   (define (add! k) (hash-set! seen k #t))
   (define (walk-place p)
-    (case (place-tag p)
-      [(var) (void)]
-      [(field) (walk-place (place-ref p 0))]
-      [(index) (walk-place (place-ref p 0)) (walk (place-ref p 1))]
-      [(deref) (walk (place-ref p 0))]
-      [else (void)]))
+    (when (place? p)
+      (when (place-base-place p) (walk-place (place-base-place p)))
+      (for ([x (in-list (place-child-exprs p))]) (walk x))))
   (define (walk x)
     (when (ast? x)
       (case (ast-tag x)
-        [(literal void var lambda-ptr) (void)]
         [(asm)
          ;; out/inout bindings write back to their rt variables; those keys
          ;; must not be propagated as immutable constants.
@@ -218,31 +253,13 @@
            (define mode (and (pair? b) (cadr b)))
            (define key (and (pair? b) (caddr b)))
            (when (and key (memq mode '(out inout))) (add! key)))]
-        [(define-var) (when (ast-ref x 1) (walk (ast-ref x 1)))]
-        [(set)
-         (for ([k (in-list (place-root-var-keys (ast-ref x 0)))]) (add! k))
-         (walk-place (ast-ref x 0))
-         (walk (ast-ref x 1))]
-        [(if) (walk (ast-ref x 0)) (walk (ast-ref x 1)) (walk (ast-ref x 2))]
-        [(when while)
-         (walk (ast-ref x 0))
-         (for-each walk (ast-ref x 1))]
-        [(return) (when (ast-ref x 0) (walk (ast-ref x 0)))]
-        [(begin) (for-each walk (ast-ref x 0))]
-        [(let)
-         (for ([b (in-list (ast-ref x 0))]) (walk (binding-init b)))
-         (walk (ast-ref x 1))]
-        [(call) (for-each walk (ast-ref x 1))]
-        [(call-ptr) (walk (ast-ref x 0)) (for-each walk (ast-ref x 1))]
-        [(prim)
-         (for ([r (in-list (ast-ref x 1))]) (when (ast? r) (walk r)))]
-        [(addr-of)
-         (for ([k (in-list (place-root-var-keys (ast-ref x 0)))]) (add! k))
-         (walk-place (ast-ref x 0))]
-        [(read) (walk-place (ast-ref x 0))]
-        [(make) (for-each (lambda (p) (walk (cdr p))) (ast-ref x 1))]
-        [(array-of vector-literal) (for-each walk (ast-ref x 1))]
-        [else (void)])))
+        [(set addr-of)
+         (for ([k (in-list (place-root-var-keys (ast-ref x 0)))]) (add! k))]
+        [else (void)])
+      (for ([p (in-list (ast-child-places x))])
+        (walk-place p))
+      (for ([c (in-list (ast-child-exprs x))])
+        (walk c))))
   (walk e)
   (hash-keys seen))
 
@@ -269,14 +286,14 @@
      (place-deref src type
                   (optimize-expr (place-ref p 0) structs env unsafe)
                   (place-deref-explicit p))]
-    [else p]))
+    [else (error 'rt-optimize "unknown place tag: ~a" (place-tag p))]))
 
 (define (optimize-ast-expr e structs env unsafe)
   (define unsafe* (or unsafe (collect-unsafe-keys e)))
   (define src (ast-src e))
   (define type (ast-type e))
   (case (ast-tag e)
-    [(literal void lambda-ptr asm) e]
+    [(literal lambda-ptr asm) e]
     [(var)
      (define key (ast-ref e 0))
      (define hit (const-env-entry env key))
@@ -284,8 +301,8 @@
          (ast-literal src type (cdr hit))
          e)]
     [(define-var)
-     (define init (ast-ref e 1))
-     (ast-define-var src type (ast-ref e 0)
+     (define init (ast-ref e 2))
+     (ast-define-var src (ast-ref e 0) (ast-ref e 1)
                      (and init (optimize-expr init structs env unsafe*)))]
     [(set)
      (ast-set src type
@@ -299,19 +316,17 @@
     [(when)
      (ast-when src type
                (optimize-expr (ast-ref e 0) structs env unsafe*)
-               (for/list ([x (in-list (ast-ref e 1))])
-                 (optimize-expr x structs env unsafe*)))]
+               (optimize-expr (ast-ref e 1) structs env unsafe*))]
     [(while)
      (ast-while src type
                 (optimize-expr (ast-ref e 0) structs env unsafe*)
-                (for/list ([x (in-list (ast-ref e 1))])
-                  (optimize-expr x structs env unsafe*)))]
+                (optimize-expr (ast-ref e 1) structs env unsafe*))]
     [(return)
      (define v (ast-ref e 0))
      (ast-return src type
                  (and v (optimize-expr v structs env unsafe*)))]
-    [(begin)
-     (ast-begin src type
+    [(block)
+     (ast-block src type
                 (for/list ([x (in-list (ast-ref e 0))])
                   (optimize-expr x structs env unsafe*)))]
     [(let)
@@ -334,11 +349,6 @@
      (ast-call src type (ast-ref e 0)
                (for/list ([x (in-list (ast-ref e 1))])
                  (optimize-expr x structs env unsafe*)))]
-    [(call-ptr)
-     (ast-call-ptr src type
-                   (optimize-expr (ast-ref e 0) structs env unsafe*)
-                   (for/list ([x (in-list (ast-ref e 1))])
-                     (optimize-expr x structs env unsafe*)))]
     [(prim)
      (define rands
        (for/list ([r (in-list (ast-ref e 1))])
@@ -367,7 +377,7 @@
      (ast-vector-literal src type (ast-ref e 0)
                          (for/list ([x (in-list (ast-ref e 1))])
                            (optimize-expr x structs env unsafe*)))]
-    [else e]))
+    [else (error 'rt-optimize "unknown ast tag: ~a" (ast-tag e))]))
 
 (define (optimize-expr e [structs '()] [env '()] [unsafe #f])
   (if (ast? e)

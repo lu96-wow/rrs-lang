@@ -1,0 +1,5 @@
+rt
+(define-fun main () void
+  (put (cond [else 1] [#t 2]))
+  (return))
+(define-fun put ((s64 v)) void (return))

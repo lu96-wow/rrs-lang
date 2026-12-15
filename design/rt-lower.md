@@ -1,6 +1,6 @@
 # rt lower：typed AST + storage-plan → core IR
 
-> 状态：v1 已实现并测试；代码在 `compiler-rebuild/lang/rt/lower.rkt`，测试在
+> 状态：v1 已实现并测试（核心 AST/区域 lowering 协议已按 `rt-core-forms.md` 更新）；代码在 `compiler-rebuild/lang/rt/lower.rkt`，测试在
 > `compiler-rebuild/tests/rt/lower-test.rkt`、`tests/rt/frontend-test.rkt`
 > 与 `tests/core/image-qemu-test.rkt`。
 > `declare/parse/check/storage` 已在 `lang/rt/` 实现，`frontend.rkt` 把它们与 lower
@@ -45,16 +45,16 @@ lower 不做：
 (ast tag src type field ...)
 ```
 
-lower 处理的 tag：
+lower 处理的 tag（typed 核心 AST 以 `rt-core-forms.md` 为准）：
 
 ```text
-literal var define-var set if when while return begin let
-call lambda-ptr call-ptr prim void addr-of read
-asm
+literal var define-var set if when while return block let
+call lambda-ptr prim addr-of read make zero array-of vector-literal asm
 ```
 
-聚合相关标签 `make` / `zero` / `array-of` / `vector-literal` 已能由
-parse/check/storage 产生，但 lower 当前返回 diagnostic（见 §5）。
+typed AST 中 `begin`/`void`/`call-ptr` 已分别归一成 `block`/空 `block`/`call`。
+lower 入口使用 `lower-expr` / `lower-discard` / `lower-tail` / `lower-place`
+四上下文 continuation 协议；环境是函数入口一次构建的扁平 `key -> location` 映射。
 
 ### place
 

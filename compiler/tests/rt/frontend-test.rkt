@@ -35,17 +35,17 @@
       [(ast? x)
        (unless (ast-type x) (set! ok #f))
        (case (ast-tag x)
-         [(define-var) (when (ast-ref x 1) (walk (ast-ref x 1)))]
+         [(define-var) (when (ast-ref x 2) (walk (ast-ref x 2)))]
          [(set) (walk (ast-ref x 0)) (walk (ast-ref x 1))]
          [(if) (walk (ast-ref x 0)) (walk (ast-ref x 1)) (walk (ast-ref x 2))]
-         [(when while) (walk (ast-ref x 0)) (for-each walk (ast-ref x 1))]
+         [(when while) (walk (ast-ref x 0)) (walk (ast-ref x 1))]
          [(return) (when (ast-ref x 0) (walk (ast-ref x 0)))]
-         [(begin) (for-each walk (ast-ref x 0))]
+         [(block) (for-each walk (ast-ref x 0))]
          [(let) (for-each (lambda (b)
                            (unless (binding-type b) (set! ok #f))
                            (walk (binding-init b))) (ast-ref x 0))
           (walk (ast-ref x 1))]
-         [(call call-ptr) (for-each walk (ast-ref x 1))]
+         [(call) (for-each walk (ast-ref x 1))]
          [(prim) (for-each (lambda (r) (when (ast? r) (walk r))) (ast-ref x 1))]
          [(addr-of read) (walk (ast-ref x 0))]
          [(make) (for-each (lambda (p) (walk (cdr p))) (ast-ref x 1))]

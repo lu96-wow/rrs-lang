@@ -27,38 +27,10 @@
          "names.rkt"
          "declare.rkt"
          "literal.rkt"
+         "prim.rkt"
          "errors.rkt")
 
-;; ---------------------------------------------------------------------------
-;; primitive table
-
-(define prim-arity-table
-  (hash
-   '+ '(2 . 2) '- '(2 . 2) '* '(2 . 2) '/ '(2 . 2) 'rem '(2 . 2) 'neg '(1 . 1)
-   'band '(2 . 2) 'bor '(2 . 2) 'bxor '(2 . 2) 'bnot '(1 . 1)
-   'shl '(2 . 2) 'shr '(2 . 2) 'sar '(2 . 2)
-   '= '(2 . 2) '!= '(2 . 2) '< '(2 . 2) '<= '(2 . 2) '> '(2 . 2) '>= '(2 . 2)
-   'land '(2 . 2) 'lor '(2 . 2) 'lnot '(1 . 1)
-   'ptr-add '(2 . 2) 'ptr-sub '(2 . 2) 'ptr-diff '(2 . 2)
-   'ptr-null '(0 . 0) 'ptr-null? '(1 . 1)
-   'make-foreign '(1 . 1) 'foreign? '(1 . 1) 'foreign-ptr '(1 . 1)
-   'value-tag '(1 . 1) 'unsafe-borrow '(1 . 1)
-   'load '(3 . 3) 'store '(4 . 4)
-   'sizeof '(1 . 1) 'alignof '(1 . 1) 'offsetof '(2 . 2)
-   'array-bytes '(1 . 1)))
-
 (define place-prims '(field-ref index-ref deref))
-
-(define (prim-name? n)
-  (memq n '(+ - * / rem neg band bor bxor bnot shl shr sar
-             = != < <= > >= land lor lnot
-             ptr-add ptr-sub ptr-diff ptr-null ptr-null?
-             make-foreign foreign? foreign-ptr value-tag unsafe-borrow
-             load store sizeof alignof offsetof array-bytes
-             get-addr field-ref index-ref deref
-             truncate zext sext bitcast object-as-layout layout-as-object)))
-
-(define (prim-arity n) (hash-ref prim-arity-table n #f))
 
 ;; ---------------------------------------------------------------------------
 ;; parse context
@@ -116,6 +88,11 @@
 
 (define (install-local-binding! id type src)
   ;; id already carries its local scope.
+  (when (and (identifier? id)
+             (string-prefix? (symbol->string (stx-e id)) "#%"))
+    (rt-fail 'rt-parse
+             (format "reserved #% identifier cannot be bound: ~a" (stx-e id))
+             (stx->datum id) src))
   (define key (make-key (stx-e id)))
   (define key-datum (local-key-datum key))
   (with-handlers ([exn:fail?
@@ -182,7 +159,7 @@
    (lambda ()
      (define path (macro-module-path macro-module))
      (define module-scope (macro-module-scope macro-module))
-     (define forms (normalize-rt-module-forms (macro-module-syntax macro-module)))
+     (define forms (effective-module-forms (macro-module-syntax macro-module)))
      (define c (build-pctx decls path module-scope))
      (define funs-rev '())
      (define globals-rev '())
@@ -277,7 +254,7 @@
        (match-define (list 'var name-id type-syn init-syn) v)
        (define-values (key type) (resolve-value name-id c))
        (define init (and init-syn (parse-expr c init-syn (src-of f))))
-       (ast-define-var (src-of f) type key init)]
+       (ast-define-var (src-of f) key type init)]
       [(eq? head 'define-fun)
        (rt-fail 'rt-parse "define-fun is only allowed at module top level"
                 (stx->datum f) (src-of f))]
@@ -287,7 +264,7 @@
 
 ;; parse-block : ctx x (listof stx) x parent-src -> raw ast (begin)
 (define (parse-block c forms parent-src form-src)
-  (ast-begin (or form-src parent-src) #f
+  (ast-block (or form-src parent-src) #f
              (parse-block-exprs c forms parent-src form-src)))
 
 (define (parse-let c s e)
@@ -373,14 +350,14 @@
        [(list _ test body ...)
         (ast-when src #f
                   (parse-expr c test src)
-                  (parse-block-exprs c body src src))]
+                  (parse-block c body src src))]
        [_ (bad "bad when")])]
     [(while)
      (match e
        [(list _ test body ...)
         (ast-while src #f
                    (parse-expr c test src)
-                   (parse-block-exprs c body src src))]
+                   (parse-block c body src src))]
        [_ (bad "bad while")])]
     [(begin)
      (parse-block c (cdr e) src src)]
@@ -446,14 +423,16 @@
     [(sizeof alignof array-bytes)
      (match e
        [(list _ tname)
-        (ast-prim src #f head (list (parse-type-in c tname)))]
+        (ast-prim src #f head
+                  (list (make-prim-type (parse-type-in c tname))))]
        [_ (bad (format "bad ~a" head))])]
     [(offsetof)
      (match e
        [(list _ tname fld)
         (unless (identifier? fld) (bad "offsetof field must be identifier"))
         (ast-prim src #f 'offsetof
-                  (list (parse-type-in c tname) (make-field-key fld)))]
+                  (list (make-prim-type (parse-type-in c tname))
+                        (make-prim-field (make-field-key fld))))]
        [_ (bad "bad offsetof")])]
     [(layout-addr layout-end layout-size layout-align)
      (match e
@@ -465,26 +444,30 @@
      (match e
        [(list _ tname p off)
         (ast-prim src #f 'load
-                  (list (parse-type-in c tname)
+                  (list (make-prim-type (parse-type-in c tname))
                         (parse-expr c p src) (parse-expr c off src)))]
        [_ (bad "bad load")])]
     [(store)
      (match e
        [(list _ tname p off val)
         (ast-prim src #f 'store
-                  (list (parse-type-in c tname)
+                  (list (make-prim-type (parse-type-in c tname))
                         (parse-expr c p src) (parse-expr c off src)
                         (parse-expr c val src)))]
        [_ (bad "bad store")])]
     [(truncate zext sext bitcast)
      (match e
        [(list _ tname x)
-        (ast-prim src #f head (list (parse-type-in c tname) (parse-expr c x src)))]
+        (ast-prim src #f head
+                  (list (make-prim-type (parse-type-in c tname))
+                        (parse-expr c x src)))]
        [_ (bad (format "bad ~a" head))])]
     [(object-as-layout layout-as-object)
      (match e
        [(list _ x tname)
-        (ast-prim src #f head (list (parse-expr c x src) (parse-type-in c tname)))]
+        (ast-prim src #f head
+                  (list (parse-expr c x src)
+                        (make-prim-type (parse-type-in c tname))))]
        [_ (bad (format "bad ~a" head))])]
     [(asm) (parse-asm c s src)]
     [(define-var define-fun lambda)
@@ -499,9 +482,9 @@
        [(prim-name? head)
         (define ar (prim-arity head))
         (when ar
-          (unless (= (length (cdr e)) (car ar))
+          (unless (prim-arity-ok? (length (cdr e)) ar)
             (bad (format "~a expects ~a argument(s), got ~a"
-                         head (car ar) (length (cdr e))))))
+                         head (prim-arity-label ar) (length (cdr e))))))
         (ast-prim src #f head
                   (for/list ([a (in-list (cdr e))]) (parse-expr c a src)))]
        [else (bad (format "unknown function or primitive: ~a" head))])]))

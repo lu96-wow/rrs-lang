@@ -17,6 +17,7 @@
 | `rt-frontend.md` | v1 已实现 | rt 前端每步数据契约与算法：`declare` / `parse` / `check` / `storage` / `lower` + 多模块 value/type 投影与 core 合并 |
 | `rt-lower.md` | v1 已实现（聚合待补） | typed AST + storage-plan → core IR 的边界、状态、控制流、place、call、asm 与当前切面 |
 | `rt-overall.md` | 总入口（与实现同步） | 宏前端 → rt 前端 → core IR → 后端的总流水线、数据契约和设计原则 |
+| `rt-core-forms.md` | 主体已实现（v1） | rt 结构化核心 AST 节点字段、`block`/`let`/`if`/`when`/`while`/`return`/`set!`/place 的区域 lowering 协议、lower 状态与上下文 |
 | `rt-liveness-regalloc.md` | 已实现 | 后端细化：dense id + bitset、块级 liveness、`ra-problem`/`allocation`/`spill-map`、materialize、frame/emit |
 | `rt-spill-plan.md` | 已实现 | barrier 活跃性、权重、dead-pure DCE、spill 槽复用、spill-plan 寄存器段、栈检查/overflow/tailcall |
 | `rt-asm.md` | A1–A6 已实现 | inline asm：分析边界、in/out/inout 复用变量 vreg、temp 新 vreg、fixed 只钉 temp、asm clique |

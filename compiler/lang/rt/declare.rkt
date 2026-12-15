@@ -18,11 +18,13 @@
  module-entry-function
  parse-type-syntax
  normalize-rt-module-forms
+ effective-module-forms
  form-function-header
  form-variable-decl)
 
 (require racket/list
          racket/match
+         racket/string
          "../../common/api.rkt"
          "../../common/module-spec.rkt"
          "../../macro/model.rkt"
@@ -35,6 +37,10 @@
 ;; syntax utilities
 
 (define (els s) (and (stx? s) (syntax-list-elements s)))
+
+(define (reserved-user-name? id)
+  (and (identifier? id)
+       (string-prefix? (symbol->string (stx-e id)) "#%")))
 
 (define (head-name s)
   (define e (els s))
@@ -67,6 +73,49 @@
 
 (define (normalize-rt-module-forms forms)
   (for/list ([f (in-list forms)]) (normalize-lambda-ptr-form (strip-replace f))))
+
+;; Module-level effective definitions: `(replace form)` removes previously
+;; collected local definitions in the same namespace/spelling before adding the
+;; replacement.  Protocol forms keep their original projection in the macro
+;; module; this pass only needs the effective language declarations.
+(define (effective-module-forms raw-forms)
+  (define (form-key f)
+    (cond
+      [(type-form? f)
+       (define te (els f))
+       (and te (pair? (cdr te)) (identifier? (cadr te))
+            (cons 'type (stx-e (cadr te))))]
+      [else
+       (define h (form-function-header f))
+       (cond
+         [h (and (identifier? (cadr h))
+                 (cons 'value (stx-e (cadr h))))]
+         [else
+          (define v (form-variable-decl f))
+          (and v (identifier? (cadr v))
+               (cons 'value (stx-e (cadr v))))])]))
+  (define (walk f replace?)
+    (define e (els f))
+    (cond
+      [(and e (eq? (stx-e (car e)) 'replace) (= (length e) 2))
+       (walk (cadr e) #t)]
+      [(and e (eq? (stx-e (car e)) 'begin))
+       (append* (for/list ([x (in-list (cdr e))]) (walk x replace?)))]
+      [else
+       (define f* (normalize-lambda-ptr-form (strip-replace f)))
+       (list (list f* replace? (form-key f*)))]))
+  (define entries
+    (for/fold ([acc '()]) ([f (in-list raw-forms)])
+      (for/fold ([acc acc]) ([ent (in-list (walk f #f))])
+        (define replace? (cadr ent))
+        (define key (caddr ent))
+        (if (and replace? key)
+            (append (filter (lambda (old)
+                              (not (equal? (caddr old) key)))
+                            acc)
+                    (list ent))
+            (append acc (list ent))))))
+  (map car entries))
 
 ;; ---------------------------------------------------------------------------
 ;; form classification
@@ -225,7 +274,7 @@
      (define path (macro-module-path macro-module))
      (define module-scope (macro-module-scope macro-module))
      (define raw-forms (macro-module-syntax macro-module))
-     (define forms (normalize-rt-module-forms raw-forms))
+     (define forms (effective-module-forms raw-forms))
      (define src-of (lambda (f) (syntax-src f)))
 
      (define bundle? (rt-imports? imports))
@@ -279,6 +328,10 @@
          (define form (cdr pair))
          (match-define (list 'header name-id formals ret body) h)
          (define name (stx-e name-id))
+         (when (reserved-user-name? name-id)
+           (rt-fail 'rt-declare
+                    (format "reserved #% identifier cannot be bound: ~a" name)
+                    (stx->datum form) (src-of form)))
          (define hn (new-module-hname 'value path name name-id module-scope
                                       value-defined-table))
          (define key (hname->datum hn))
@@ -304,6 +357,10 @@
            (rt-fail 'rt-declare "type name must be an identifier"
                     (stx->datum f) (src-of f)))
          (define name (stx-e name-id))
+         (when (reserved-user-name? name-id)
+           (rt-fail 'rt-declare
+                    (format "reserved #% identifier cannot be bound: ~a" name)
+                    (stx->datum f) (src-of f)))
          (define hn (new-module-hname 'type path name name-id module-scope
                                       type-defined-table))
          (define key (hname->datum hn))
@@ -391,6 +448,10 @@
          (define form (cdr pair))
          (match-define (list 'var name-id type-syn init-syn) v)
          (define name (stx-e name-id))
+         (when (reserved-user-name? name-id)
+           (rt-fail 'rt-declare
+                    (format "reserved #% identifier cannot be bound: ~a" name)
+                    (stx->datum form) (src-of form)))
          (define t (parse-type-expr-syntax type-syn))
          (define hn (new-module-hname 'value path name name-id module-scope
                                       value-defined-table))
@@ -424,6 +485,18 @@
 ;; ---------------------------------------------------------------------------
 ;; type expression parser
 
+(define (type-contains-val? t)
+  (or (eq? t 'val)
+      (and (pair? t)
+           (memq (car t) '(array vector))
+           (type-contains-val? (cadr t)))))
+
+(define (check-no-val-aggregate! t form src)
+  (when (type-contains-val? t)
+    (rt-fail 'rt-declare
+             "val cannot be a struct field or array/vector element"
+             (stx->datum form) src)))
+
 (define (parse-type-syntax form lookup-type-key type-env fun-by-key)
   (define src (syntax-src form))
   (cond
@@ -451,6 +524,7 @@
                       (format "~a length must be a literal nonnegative integer" head)
                       (stx->datum n) (syntax-src n)))
            (define elem* (parse-type-syntax elem lookup-type-key type-env fun-by-key))
+           (check-no-val-aggregate! elem* elem (syntax-src elem))
            (if (eq? head 'vector)
                (make-vector elem* n*)
                (make-array elem* n*))]
@@ -502,8 +576,9 @@
             (unless (identifier? fname)
               (rt-fail 'rt-declare "field name must be an identifier"
                        (stx->datum fname) (syntax-src fname)))
-            (list (make-field-key fname)
-                  (parse-type-syntax ftype lookup-type-key type-env fun-by-key))]
+            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key))
+            (check-no-val-aggregate! ft fld (syntax-src ftype))
+            (list (make-field-key fname) ft)]
            [_ (rt-fail 'rt-declare "struct field must be (name type)"
                        (stx->datum fld) (syntax-src fld) )])))
      (check-duplicate-fields! fields f src)
@@ -532,9 +607,9 @@
             (unless (and (identifier? fname) (exact-nonnegative-integer? (stx-e off)))
               (rt-fail 'rt-declare "layout field must be (name type offset)"
                        (stx->datum fld) (syntax-src fld)))
-            (list (make-field-key fname)
-                  (parse-type-syntax ftype lookup-type-key type-env fun-by-key)
-                  (stx-e off))]
+            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key))
+            (check-no-val-aggregate! ft fld (syntax-src ftype))
+            (list (make-field-key fname) ft (stx-e off))]
            [_ (rt-fail 'rt-declare "layout field must be (name type offset)"
                        (stx->datum fld) (syntax-src fld))])))
      (check-duplicate-fields! fields f src)

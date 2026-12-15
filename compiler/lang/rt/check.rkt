@@ -24,6 +24,7 @@
          "datum.rkt"
          "types.rkt"
          "names.rkt"
+         "prim.rkt"
          "errors.rkt")
 
 (define (expr-type e) (ast-type e))
@@ -81,6 +82,9 @@
   (define a* (deref a st))
   (define b* (deref b st))
   (cond
+    ;; `never` is the bottom type: it never constrains the other side.
+    [(type-never? a*) b*]
+    [(type-never? b*) a*]
     [(and (ivar? a*) (ivar? b*))
      (if (= (ivar-id a*) (ivar-id b*))
          a*
@@ -99,7 +103,11 @@
   (define t* (deref t st))
   (cond
     [(type-bool? t*) #t]
-    [(ivar? t*) (unify! t* bool-type st 'rt-check form src) #t]
+    ;; An integer literal starts as an integer ivar; it must not be unified
+    ;; with bool (rt has no implicit truthiness).
+    [(ivar? t*)
+     (fail 'rt-check "expected bool, got integer literal/type variable"
+           form src)]
     [else (fail 'rt-check (format "expected bool, got ~a" (type->string t*)) form src)]))
 
 (define (expect-int! t st who form src)
@@ -243,17 +251,16 @@
   (define src (expr-src e))
   (case (ast-tag e)
     [(literal) (check-literal c e)]
-    [(void) (ast-void src void-type)]
     [(var) (check-var c e)]
     [(define-var)
      (define key (ast-ref e 0))
-     (define init (ast-ref e 1))
-     (define declared (ast-type e))
+     (define declared (ast-ref e 1))
+     (define init (ast-ref e 2))
      (define init* (and init (check-expr c init)))
      (when init*
        (unify! declared (expr-type init*) (cctx-st c) 'rt-check 'define-var src))
      (env-add! c key declared)
-     (ast-define-var src declared key init*)]
+     (ast-define-var src key declared init*)]
     [(set)
      (define place (check-place c (ast-ref e 0)))
      (define rhs (check-expr c (ast-ref e 1)))
@@ -279,12 +286,12 @@
     [(when)
      (define test (check-expr c (ast-ref e 0)))
      (expect-bool! (expr-type test) (cctx-st c) (ast-ref e 0) src)
-     (define body (check-stmts c (ast-ref e 1)))
+     (define body (check-expr c (ast-ref e 1)))
      (ast-when src void-type test body)]
     [(while)
      (define test (check-expr c (ast-ref e 0)))
      (expect-bool! (expr-type test) (cctx-st c) (ast-ref e 0) src)
-     (define body (check-stmts c (ast-ref e 1)))
+     (define body (check-expr c (ast-ref e 1)))
      (ast-while src void-type test body)]
     [(return)
      (define ret-type (cctx-ret-type c))
@@ -297,15 +304,15 @@
         (when (type-void? (deref ret-type (cctx-st c)))
           (fail 'rt-check "void function cannot return a value" e src))
         (unify! ret-type (expr-type v*) (cctx-st c) 'rt-check 'return src)
-        (ast-return src ret-type v*)]
+        (ast-return src never-type v*)]
        [else
         (unless (type-void? (deref ret-type (cctx-st c)))
           (fail 'rt-check "non-void function must return a value" e src))
-        (ast-return src ret-type #f)])]
-    [(begin)
+        (ast-return src never-type #f)])]
+    [(block)
      (define es (check-stmts c (ast-ref e 0)))
      (define t (if (null? es) void-type (expr-type (last es))))
-     (ast-begin src t es)]
+     (ast-block src t es)]
     [(let)
      (define bindings (ast-ref e 0))
      (define checked-bindings
@@ -322,42 +329,41 @@
     [(call)
      (define callee (ast-ref e 0))
      (define rands (ast-ref e 1))
-     (define fd (hash-ref (cctx-funs-by-key c) callee #f))
-     (unless fd
-       (fail 'rt-check (format "call to unknown function: ~a" callee) e src))
+     (define-values (label fd)
+       (cond
+         [(ast? callee)
+          ;; raw lambda-ptr-call: resolve the static lambda-ptr type to a label.
+          (define target* (check-expr c callee))
+          (define tt (deref (expr-type target*) (cctx-st c)))
+          (unless (type-lambda-ptr? tt)
+            (fail 'rt-check
+                  (format "lambda-ptr-call target must be lambda-ptr, got ~a"
+                          (type->string tt))
+                  e src))
+          (define l (cadr tt))
+          (define f (hash-ref (cctx-funs-by-label c) l #f))
+          (unless f
+            (fail 'rt-check
+                  (format "lambda-ptr-call target not found: ~a" l) e src))
+          (values l f)]
+         [else
+          (define f (hash-ref (cctx-funs-by-key c) callee #f))
+          (unless f
+            (fail 'rt-check (format "call to unknown function: ~a" callee) e src))
+          (values (fun-decl-label f) f)]))
      (define checked (for/list ([r (in-list rands)]) (check-expr c r)))
      (unless (= (length checked) (length (fun-decl-param-types fd)))
        (fail 'rt-check "arity mismatch" e src))
      (for ([r (in-list checked)] [p (in-list (fun-decl-param-types fd))])
        (unify! p (expr-type r) (cctx-st c) 'rt-check 'call src))
-     (ast-call src (fun-decl-ret fd) callee checked)]
+     (ast-call src (fun-decl-ret fd) label checked)]
     [(lambda-ptr)
      (define target (ast-ref e 0))
      (define type (ast-type e))
      (unless (fun-decl-by-label? c target)
        (fail 'rt-check (format "lambda-ptr target not found: ~a" target) e src))
      (ast-lambda-ptr src type target)]
-    [(call-ptr)
-     (define target-e (ast-ref e 0))
-     (define rands (ast-ref e 1))
-     (define target* (check-expr c target-e))
-     (define tt (deref (expr-type target*) (cctx-st c)))
-     (unless (type-lambda-ptr? tt)
-       (fail 'rt-check
-             (format "lambda-ptr-call target must be lambda-ptr, got ~a"
-                     (type->string tt))
-             e src))
-     (define label (cadr tt))
-     (define fd (hash-ref (cctx-funs-by-label c) label #f))
-     (unless fd
-       (fail 'rt-check (format "lambda-ptr-call target not found: ~a" label) e src))
-     (define checked (for/list ([r (in-list rands)]) (check-expr c r)))
-     (unless (= (length checked) (length (fun-decl-param-types fd)))
-       (fail 'rt-check "lambda-ptr-call arity mismatch" e src))
-     (for ([r (in-list checked)] [p (in-list (fun-decl-param-types fd))])
-       (unify! p (expr-type r) (cctx-st c) 'rt-check 'lambda-ptr-call src))
-     ;; Typed AST target is the statically known code label.
-     (ast-call-ptr src (fun-decl-ret fd) label checked)]
+
     [(prim) (check-prim c e)]
     [(addr-of)
      (define p (check-place c (ast-ref e 0)))
@@ -437,7 +443,7 @@
 (define (check-stmts c exprs)
   ;; Block-level define-var names are in scope for the whole block.
   (for ([x (in-list exprs)] #:when (eq? (ast-tag x) 'define-var))
-    (env-add! c (ast-ref x 0) (ast-type x)))
+    (env-add! c (ast-define-var-key x) (ast-define-var-btype x)))
   (for/list ([x (in-list exprs)]) (check-expr c x)))
 
 (define (check-place c p)
@@ -501,11 +507,32 @@
   (define prim (ast-ref e 0))
   (define rands (ast-ref e 1))
   (define st (cctx-st c))
+  (define ar (prim-arity prim))
+  (when (and ar (not (prim-arity-ok? (length rands) ar)))
+    (fail 'rt-check
+          (format "~a expects ~a argument(s), got ~a"
+                  prim (prim-arity-label ar) (length rands))
+          e src))
   (define (checked) (for/list ([r (in-list rands)]) (check-expr c r)))
+  (define (unify-same-operand-types! what rs)
+    ;; Unify operands left-to-right; on a concrete mismatch report the
+    ;; offending operand position before falling back to generic unify!.
+    (define t (expr-type (car rs)))
+    (for ([r (in-list (cdr rs))] [i (in-naturals 2)])
+      (define a (deref t st))
+      (define b (deref (expr-type r) st))
+      (when (and (not (ivar? a)) (not (ivar? b))
+                 (not (check-core-equal? (type->check-core a)
+                                         (type->check-core b))))
+        (fail 'rt-check
+              (format "~a operand ~a has type ~a, expected ~a"
+                      what i (type->string b) (type->string a))
+              r (expr-src r)))
+      (set! t (unify! t (expr-type r) st what e src)))
+    t)
   (define (same-int what)
     (define rs (checked))
-    (unless (= (length rs) 2) (fail 'rt-check "integer op arity" e src))
-    (define t (unify! (expr-type (car rs)) (expr-type (cadr rs)) st what e src))
+    (define t (unify-same-operand-types! what rs))
     (define ti (expect-int! t st what e src))
     (ast-prim src ti prim rs))
   (case prim
@@ -522,20 +549,32 @@
      (define t (expect-int! (expr-type (car rs)) st prim e src))
      (unify! (make-bnum 64 #f) (expr-type (cadr rs)) st prim e src)
      (ast-prim src t prim rs)]
-    [(= != < <= > >=)
+    [(= < <= > >=)
      (define rs (checked))
-     (unless (= (length rs) 2) (fail 'rt-check "comparison arity" e src))
-     (define a (deref (expr-type (car rs)) st))
-     (define b (deref (expr-type (cadr rs)) st))
-     (cond
-       [(or (ivar? a) (ivar? b)) (unify! a b st prim e src)]
-       [(and (type-bnum? a) (type-bnum? b))
-        (unify! a b st prim e src)]
-       [(and (memq a '(char string bytes)) (equal? a b)) #t]
-       [else (fail 'rt-check
-                   (format "~a: cannot compare ~a and ~a"
-                           prim (type->string a) (type->string b))
-                   e src)])
+     (define t (unify-same-operand-types! prim rs))
+     (define t* (deref t st))
+     (unless (or (ivar? t*)
+                 (type-bnum? t*)
+                 (and (memq t* '(char string bytes))
+                      (andmap (lambda (r)
+                                (equal? (deref (expr-type r) st) t*))
+                              rs)))
+       (fail 'rt-check
+             (format "~a: cannot compare ~a" prim (type->string t*))
+             e src))
+     (ast-prim src bool-type prim rs)]
+    [(!=)
+     (define rs (checked))
+     (define t (unify-same-operand-types! prim rs))
+     (define t* (deref t st))
+     (unless (or (ivar? t*) (type-bnum? t*)
+                 (and (memq t* '(char string bytes))
+                      (andmap (lambda (r)
+                                (equal? (deref (expr-type r) st) t*))
+                              rs)))
+       (fail 'rt-check
+             (format "~a: cannot compare ~a" prim (type->string t*))
+             e src))
      (ast-prim src bool-type prim rs)]
     [(land lor lnot)
      (define rs (checked))
@@ -560,33 +599,49 @@
      (expect-address! (expr-type (car rs)) st e src)
      (ast-prim src bool-type prim rs)]
     [(sizeof alignof array-bytes)
-     ;; rands are type objects, not expressions.
-     (ast-prim src (make-bnum 64 #t) prim rands)]
+     ;; operands are explicit (type τ) wrappers, not expressions.
+     (match rands
+       [(list tops)
+        (unless (prim-type? tops)
+          (fail 'rt-check (format "~a needs a (type T) operand" prim) e src))
+        (ast-prim src (make-bnum 64 #t) prim rands)]
+       [_ (fail 'rt-check (format "bad ~a" prim) e src)])]
     [(offsetof)
      (match rands
-       [(list typ fk)
+       [(list tops fops)
+        (unless (and (prim-type? tops) (prim-field? fops))
+          (fail 'rt-check "offsetof needs (type T) and (field-key f)" e src))
+        (define typ (prim-type-value tops))
+        (define fk (prim-field-value fops))
         (define st* (deref typ st))
         (define sd (and (type-struct? st*)
                         (hash-ref (cctx-structs-by-key c) (cadr st*) #f)))
         (unless sd (fail 'rt-check "offsetof needs a known struct type" e src))
         (define fk* (resolve-field-key sd fk))
         (unless fk* (fail 'rt-check "unknown offsetof field" fk src))
-        (ast-prim src (make-bnum 64 #t) prim (list st* fk*))]
+        (ast-prim src (make-bnum 64 #t) prim
+                  (list (make-prim-type st*) (make-prim-field fk*)))]
        [_ (fail 'rt-check "bad offsetof" e src)])]
     [(load)
      (match rands
-       [(list target p off)
+       [(list tops p off)
+        (unless (prim-type? tops)
+          (fail 'rt-check "load needs a (type T) operand" e src))
+        (define target (prim-type-value tops))
         (unless (load-store-type? target)
           (fail 'rt-check "load type must be scalar/raw" target src))
         (define p* (check-expr c p))
         (expect-address! (expr-type p*) st e src)
         (define off* (check-expr c off))
         (unify! (make-bnum 64 #f) (expr-type off*) st 'rt-check 'load src)
-        (ast-prim src target 'load (list target p* off*))]
+        (ast-prim src target 'load (list tops p* off*))]
        [_ (fail 'rt-check "bad load" e src)])]
     [(store)
      (match rands
-       [(list target p off v)
+       [(list tops p off v)
+        (unless (prim-type? tops)
+          (fail 'rt-check "store needs a (type T) operand" e src))
+        (define target (prim-type-value tops))
         (unless (load-store-type? target)
           (fail 'rt-check "store type must be scalar/raw" target src))
         (define p* (check-expr c p))
@@ -595,21 +650,27 @@
         (unify! (make-bnum 64 #f) (expr-type off*) st 'rt-check 'store src)
         (define v* (check-expr c v))
         (unify! target (expr-type v*) st 'rt-check 'store src)
-        (ast-prim src void-type 'store (list target p* off* v*))]
+        (ast-prim src void-type 'store (list tops p* off* v*))]
        [_ (fail 'rt-check "bad store" e src)])]
     [(truncate zext sext bitcast)
      (match rands
-       [(list target x)
+       [(list tops x)
+        (unless (prim-type? tops)
+          (fail 'rt-check (format "~a needs a (type T) operand" prim) e src))
+        (define target (prim-type-value tops))
         (define x* (check-expr c x))
         (check-conversion prim target x* e src st)
-        (ast-prim src target prim (list target x*))]
+        (ast-prim src target prim (list tops x*))]
        [_ (fail 'rt-check "bad conversion" e src)])]
     [(object-as-layout layout-as-object)
      (match rands
-       [(list x target)
+       [(list x tops)
+        (unless (prim-type? tops)
+          (fail 'rt-check (format "~a needs a (type T) operand" prim) e src))
+        (define target (prim-type-value tops))
         (define x* (check-expr c x))
         (expect-address! (expr-type x*) st e src)
-        (ast-prim src addr-type prim (list x* target))]
+        (ast-prim src addr-type prim (list x* tops))]
        [_ (fail 'rt-check "bad object/layout conversion" e src)])]
     [(make-foreign)
      (define rs (checked))
@@ -635,6 +696,7 @@
 
 (define (check-conversion prim target x e src st)
   (define tx (deref (expr-type x) st))
+  (define x-ivar? (ivar? tx))
   (define target-lp (type-lambda-ptr? target))
   (define target-ptr (type-ptr? target))
   (define target-bnum (type-bnum? target))
@@ -650,10 +712,11 @@
   (define tw (cond [target-lp 64] [target-ptr 64] [target-bnum (cadr target)]
                    [target-char 32] [else #f]))
   (define sw (cond [x-lp 64] [x-ptr 64] [x-bnum (cadr tx)]
-                   [x-char 32] [else #f]))
+                   [x-char 32] [x-ivar? 64] [else #f]))
   (case prim
     [(truncate)
-     (unless (and (or x-bnum x-char) (or target-bnum target-char) (<= tw sw))
+     (unless (and (or x-bnum x-char x-ivar?)
+                  (or target-bnum target-char) (<= tw sw))
        (fail 'rt-check "truncate: target wider than source" e src))]
     [(zext)
      (define x-unsigned? (or x-char (and x-bnum (not (caddr tx)))))
@@ -700,11 +763,10 @@
   (define src (expr-src e))
   (case (ast-tag e)
     [(literal) (ast-literal src (ft (ast-type e)) (ast-ref e 0))]
-    [(void) (ast-void src void-type)]
     [(var) (ast-var src (ft (ast-type e)) (ast-ref e 0))]
     [(define-var)
-     (ast-define-var src (ft (ast-type e)) (ast-ref e 0)
-                     (and (ast-ref e 1) (finalize-expr (ast-ref e 1) st)))]
+     (ast-define-var src (ast-ref e 0) (ft (ast-ref e 1))
+                     (and (ast-ref e 2) (finalize-expr (ast-ref e 2) st)))]
     [(set)
      (ast-set src (ft (ast-type e)) (finalize-place (ast-ref e 0) st)
               (finalize-expr (ast-ref e 1) st))]
@@ -716,16 +778,16 @@
     [(when)
      (ast-when src (ft (ast-type e))
                (finalize-expr (ast-ref e 0) st)
-               (for/list ([x (in-list (ast-ref e 1))]) (finalize-expr x st)))]
+               (finalize-expr (ast-ref e 1) st))]
     [(while)
      (ast-while src (ft (ast-type e))
                 (finalize-expr (ast-ref e 0) st)
-                (for/list ([x (in-list (ast-ref e 1))]) (finalize-expr x st)))]
+                (finalize-expr (ast-ref e 1) st))]
     [(return)
      (ast-return src (ft (ast-type e))
                  (and (ast-ref e 0) (finalize-expr (ast-ref e 0) st)))]
-    [(begin)
-     (ast-begin src (ft (ast-type e))
+    [(block)
+     (ast-block src (ft (ast-type e))
                 (for/list ([x (in-list (ast-ref e 0))]) (finalize-expr x st)))]
     [(let)
      (ast-let src (ft (ast-type e))
@@ -738,16 +800,14 @@
      (ast-call src (ft (ast-type e)) (ast-ref e 0)
                (for/list ([x (in-list (ast-ref e 1))]) (finalize-expr x st)))]
     [(lambda-ptr) (ast-lambda-ptr src (ft (ast-type e)) (ast-ref e 0))]
-    [(call-ptr)
-     (ast-call-ptr src (ft (ast-type e)) (ast-ref e 0)
-                   (for/list ([x (in-list (ast-ref e 1))]) (finalize-expr x st)))]
+
     [(prim)
      (define rands (ast-ref e 1))
      (define rands*
        (for/list ([r (in-list rands)])
          (cond
-           [(type? r) (ft r)]
-           [(and (pair? r) (eq? (car r) 'field)) r]
+           [(prim-type? r) (make-prim-type (ft (prim-type-value r)))]
+           [(prim-field? r) r]
            [(ast? r) (finalize-expr r st)]
            [else r])))
      (ast-prim src (ft (ast-type e)) (ast-ref e 0) rands*)]
@@ -767,7 +827,9 @@
     [(asm)
      (ast-asm src (ft (ast-type e)) (ast-asm-bind e) (ast-asm-fixed e)
               (ast-asm-effects e) (ast-asm-instrs e))]
-    [else e]))
+    [else
+     (fail 'rt-check (format "cannot finalize expression tag: ~a" (ast-tag e))
+           e src)]))
 
 (define (finalize-place p st)
   (define (ft t) (resolve-type-final t st))
@@ -807,29 +869,16 @@
                        d (type->string (resolve-type-final (ast-type x) st)))
                x (expr-src x)))]
       [else
-       (define src (ast-src x))
-       (case (ast-tag x)
-         [(define-var) (when (ast-ref x 1) (walk (ast-ref x 1)))]
-         [(set) (walk-place (ast-ref x 0)) (walk (ast-ref x 1))]
-         [(if) (walk (ast-ref x 0)) (walk (ast-ref x 1)) (walk (ast-ref x 2))]
-         [(when while) (walk (ast-ref x 0)) (for-each walk (ast-ref x 1))]
-         [(return) (when (ast-ref x 0) (walk (ast-ref x 0)))]
-         [(begin) (for-each walk (ast-ref x 0))]
-         [(let) (for-each (lambda (b) (walk (binding-init b))) (ast-ref x 0))
-          (walk (ast-ref x 1))]
-         [(call call-ptr) (for-each walk (ast-ref x 1))]
-         [(prim) (for-each (lambda (r) (when (ast? r) (walk r))) (ast-ref x 1))]
-         [(addr-of read) (walk-place (ast-ref x 0))]
-         [(make) (for-each (lambda (p) (walk (cdr p))) (ast-ref x 1))]
-         [(array-of vector-literal) (for-each walk (ast-ref x 1))]
-         [else (void)])]))
+       (for ([p (in-list (ast-child-places x))])
+         (walk-place p))
+       (for ([c (in-list (ast-child-exprs x))])
+         (walk c))]))
   (define (walk-place p)
     (when (place? p)
-      (case (place-tag p)
-        [(index) (walk-place (place-ref p 0)) (walk (place-ref p 1))]
-        [(field) (walk-place (place-ref p 0))]
-        [(deref) (walk (place-ref p 0))]
-        [else (void)])))
+      (when (place-base-place p)
+        (walk-place (place-base-place p)))
+      (for ([e (in-list (place-child-exprs p))])
+        (walk e))))
   (walk e))
 
 (define (check-type-equal? a b) (check-core-equal? (type->check-core a)

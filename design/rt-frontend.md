@@ -117,18 +117,18 @@ AST：
 |---|---|
 | `literal` | `datum`，datum 为 integer/boolean/`(char n)`/`(string b...)`/`(bytes b...)`/`(layout-ref name kind)` |
 | `var` | `key` |
-| `define-var` | `key init-or-#f` |
+| `define-var` | `key btype init-or-#f`；节点 `type` 为 `void` |
 | `set` | `place value` |
 | `if` | `test then else` |
-| `when` | `test body-list` |
-| `while` | `test body-list` |
+| `when` | `test body`；`body` 是 `block` 节点；节点 `type` 为 `void` |
+| `while` | `test body`；`body` 是 `block` 节点；节点 `type` 为 `void` |
 | `return` | `value-or-#f` |
-| `begin` | `expr-list` |
+| `block` | `expr-list`；表面 `begin`/函数体/`let`/`when`/`while` body 均归一成 `block` |
 | `let` | `bindings body`；bindings = `((binding key type init src) ...)` |
 | `call` | `callee-key rands` |
 | `lambda-ptr` | `target-label` |
-| `call-ptr` | `target-expr-or-label rands`；typed 阶段 target 固定为 code label |
-| `prim` | `name rands`；类型实参直接作为 type 数据放在 rands 中 |
+| `call` | `label rands`；typed 阶段直接调用与 `lambda-ptr-call` 都归一成静态 code label |
+| `prim` | `name rands`；表达式操作数是 `ast`，类型实参是 `(type τ)`，字段实参是 `(field-key fk)` |
 | `addr-of` | `place` |
 | `read` | `place` |
 | `make` | `struct-type ((field-key . expr) ...)` |
@@ -136,7 +136,6 @@ AST：
 | `array-of` | `elem-type elem-exprs` |
 | `vector-literal` | `elem-type expr-list`（raw elem-type 可为 `#f`） |
 | `asm` | `bind fixed effects instrs` |
-| `void` | — |
 
 place：
 
@@ -156,7 +155,7 @@ place：
   - 整数字面量先建 fresh integer ivar；
   - 统一约束后仍未约束的 ivar 默认 `s64`；
   - 收口后检查整数字面量是否落在目标 `bnum` 范围内；
-- `call-ptr.target` 是静态确定的 code label；
+- typed `call` 的 target 是静态确定的 code label（`call-ptr` 已归一）；`return` 类型为 `never`；
 - module globals 是 `rt-global` record，init 是 checked AST（或 `#f`）；
 - `make` 的 field key 已按 struct 声明解析（支持 hygienic scope 子集匹配）。
 
@@ -395,11 +394,12 @@ lstate:
 
 - storage-plan 的 vreg/slot 先进入 state；lower 只追加临时 vreg/slot。
 - 标量局部/参数按 plan 直接映射到 vreg；slot 变量读写走 load/store。
-- block 级 `define-var`：lower block 前先从 plan 预绑定该 block 内所有
-  `define-var` 的 location 到 env，再按源码顺序 lower；`define-var` 本身只写
-  initializer，不改变 env。
+- block 级 `define-var`：lower 入口一次从 storage-plan 建好整个函数的扁平
+  `key -> location` 环境（所有 formal/let/define-var 的 key 唯一）；block 不再
+  扩展 env，`define-var` 只按源码顺序写预分配 location 的 initializer。
 - 顺序 `let`：逐绑定 lower init → 写位置 → 扩展 env → 下一个。
-- `if`/`while`/`when`/`return` 保持旧 lower 的显式 block/terminator 形状。
+- `if`/`while`/`when`/`return`/`let`/`block` 使用 `lower-expr`/`lower-discard`/
+  `lower-tail`/`lower-place` 的 continuation region lowering，详见 `rt-core-forms.md`。
 - `addr-of`：lower place 地址；`read`：place 地址 + 标量 load。
 - literal：
   - 整数/bool/char：立即数；

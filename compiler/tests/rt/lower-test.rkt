@@ -147,7 +147,7 @@
             (place-var #f b32 'i)
             (prim-e b32 '+ (list (varref b32 'i) (lit b32 1))))))
 (define loop-while
-  (ast-while #f void loop-test loop-body))
+  (ast-while #f void loop-test (ast-block #f void loop-body)))
 (define loop-inner
   (begin-e void (list loop-while (ret void #f))))
 (define loop-sum-let
@@ -356,7 +356,7 @@
 (define when-set
   (ast-set #f b32 (place-var #f b32 'i) (lit b32 1)))
 (define when-body
-  (begin-e void (list (ast-when #f void (lit bool #t) (list when-set))
+  (begin-e void (list (ast-when #f void (lit bool #t) (ast-block #f void (list when-set)))
                       (ret void #f))))
 (define when-tf
   (make-typed-fun 'w "w" '() void
@@ -421,7 +421,7 @@
   (make-typed-fun 'charcast "charcast" '() 'char
                   (ret 'char
                        (ast-prim #f 'char 'truncate
-                                 (list 'char (lit '(bnum 64 #f) 258))))
+                                 (list (make-prim-type 'char) (lit '(bnum 64 #f) 258))))
                   #f))
 (define-values (char-conv-core char-conv-diags)
   (lower-fun char-conv-tf empty-plan empty-decls))

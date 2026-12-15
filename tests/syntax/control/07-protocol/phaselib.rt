@@ -1,0 +1,9 @@
+rt
+;; Syntax-phase provider.
+
+(begin-for-syntax
+  (define phase-base 40)
+  (define (phase-add x) (+ x phase-base)))
+
+(provide (for-syntax phase-base)
+         (for-phase syntax phase-add))

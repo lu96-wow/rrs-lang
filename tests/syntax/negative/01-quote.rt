@@ -1,0 +1,2 @@
+rt
+(define-fun main () void '() (return))

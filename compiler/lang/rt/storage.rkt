@@ -30,46 +30,25 @@
 ;; traversal helpers
 
 (define (ast-children e)
-  (define tag (ast-tag e))
-  (case tag
-    [(literal void var lambda-ptr) '()]
-    [(define-var) (let ([i (ast-ref e 1)]) (if i (list i) '()))]
-    [(set) (list (ast-ref e 1))]
-    [(if) (list (ast-ref e 0) (ast-ref e 1) (ast-ref e 2))]
-    [(when while) (cons (ast-ref e 0) (ast-ref e 1))]
-    [(return) (let ([v (ast-ref e 0)]) (if v (list v) '()))]
-    [(begin) (ast-ref e 0)]
-    [(let) (append (map binding-init (ast-ref e 0)) (list (ast-ref e 1)))]
-    [(call) (ast-ref e 1)]
-    [(call-ptr) (cons (ast-ref e 0) (ast-ref e 1))]
-    [(prim) (filter ast? (ast-ref e 1))]
-    [(addr-of read) '()]
-    [(make) (map cdr (ast-ref e 1))]
-    [(array-of vector-literal) (ast-ref e 1)]
-    [(zero asm) '()]
-    [else '()]))
+  (ast-child-exprs e))
 
 (define (expr-places e)
-  (define tag (ast-tag e))
-  (case tag
-    [(set addr-of read) (list (ast-ref e 0))]
-    [else '()]))
+  (ast-child-places e))
 
 (define (walk-place p walk-expr collect-var)
   (case (place-tag p)
     [(var) (collect-var (place-ref p 0))]
-    [(field) (walk-place (place-ref p 0) walk-expr collect-var)]
-    [(index)
-     (walk-place (place-ref p 0) walk-expr collect-var)
-     (walk-expr (place-ref p 1))]
-    [(deref) (walk-expr (place-ref p 0))]
-    [else (void)]))
+    [else
+     (when (place-base-place p)
+       (walk-place (place-base-place p) walk-expr collect-var))
+     (for ([e (in-list (place-child-exprs p))])
+       (walk-expr e))]))
 
 ;; Collect variable keys referenced by an address-of place chain.
 (define (place-root-vars p)
-  (case (place-tag p)
-    [(var) (list (place-ref p 0))]
-    [(field index) (place-root-vars (place-ref p 0))]
+  (cond
+    [(eq? (place-tag p) 'var) (list (place-ref p 0))]
+    [(place-base-place p) (place-root-vars (place-base-place p))]
     [else '()]))
 
 (define (address-taken-keys fun)
@@ -106,8 +85,8 @@
         (walk (binding-init b)))
       (walk (ast-ref e 1)))
     (when (and (ast? e) (eq? (ast-tag e) 'define-var))
-      (add! (ast-ref e 0) (ast-type e) 'define-var (ast-src e))
-      (when (ast-ref e 1) (walk (ast-ref e 1))))
+      (add! (ast-ref e 0) (ast-ref e 1) 'define-var (ast-src e))
+      (when (ast-ref e 2) (walk (ast-ref e 2))))
     (unless (and (ast? e) (memq (ast-tag e) '(let define-var)))
       (for ([p (in-list (expr-places e))])
         (walk-place p walk (lambda (_k) (void))))
