@@ -378,9 +378,12 @@
                 (eval-frame-lookup-box (ectx-phase-env phase-mectx)
                                        (hname-id hn)))))]))
 
+  (define (make-replace-form outer inner)
+    (make-form-syntax 'replace (stx-srcloc outer) (stx-scopes outer)
+                      (list inner) (stx-props outer)))
+
   (define (wrap-language-replace h)
-    (make-form-syntax 'replace (stx-srcloc h) (stx-scopes h)
-                      (list (expand-generic h mectx))))
+    (make-replace-form h (expand-generic h mectx)))
 
   ;; Classify a form's head.  #f means the form has no identifier head
   ;; (improper/atom), which is an expression as far as the walker is concerned.
@@ -406,11 +409,13 @@
       [(protocol)
        (case (head-ref-symbol hr)
          [(require)
-          (handle-require-form! inner #t)
-          (set! syntax-rev (cons h syntax-rev))]
+          (define inner* (handle-require-form! inner #t))
+          (set! syntax-rev
+                (cons (make-replace-form h inner*) syntax-rev))]
          [(provide)
-          (record-export-request! inner #t)
-          (set! syntax-rev (cons h syntax-rev))]
+          (define inner* (record-export-request! inner #t))
+          (set! syntax-rev
+                (cons (make-replace-form h inner*) syntax-rev))]
          [(layout-bind bind-rt-entry)
           (set! syntax-rev (cons h syntax-rev))]
          [else
@@ -553,6 +558,12 @@
        ;; begin is also left unhandled so the body pass sees the same shape.
        (define inner-mode (hash-ref handled-forms inner #f))
        (define inner-head (raw-head-name inner))
+       (define inner*
+         (hash-ref normalized-forms inner inner))
+       (unless (eq? inner* inner)
+         (hash-set! normalized-forms f
+                    (make-form-syntax 'replace (stx-srcloc f) (stx-scopes f)
+                                      (list inner*) (stx-props f))))
        (unless (or (eq? inner-head 'begin)
                    (and (eq? inner-head 'replace) (not inner-mode)))
          (mark-handled! f (if (eq? inner-mode 'skip) 'skip 'emit)))]

@@ -1370,7 +1370,7 @@
                 (equal? (fun-decl-key fd) (entry-function-key entry-function)))
               (rt-declarations-funs decls))))
 
-(define (lower-image-init-fun typed-module decls gls)
+(define (lower-image-init-fun gls)
   (define src #f)
   (define init-sets
     (for/list ([g (in-list gls)]
@@ -1422,7 +1422,7 @@
                                     "#%image-init entry function must take no parameters"
                                     (fun-decl-label fd)))))]
             [else
-             (define init-sets (lower-image-init-fun typed-module decls gls))
+             (define init-sets (lower-image-init-fun gls))
              (define entry-call
                (ast-call #f (fun-decl-ret fd) (fun-decl-key fd) '()))
              (define body

@@ -110,7 +110,8 @@
   (define raw (path-string-of-node node))
   (cond
     [raw
-     (unless source-dir
+     (define p (string->path raw))
+     (unless (or (absolute-path? p) source-dir)
        (raise-syntax-error who
                           "relative path needs an absolute source module path"
                           node))

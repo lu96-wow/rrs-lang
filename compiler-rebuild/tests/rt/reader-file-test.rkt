@@ -70,6 +70,15 @@
 (check-true
  (and (member '(require (/ tmp lib util.rt)) abs-string-datum) #t))
 
+;; Absolute path strings do not need a source directory.
+(define abs-raw-forms
+  (read-program-string
+   "rt\n(require \"/tmp/lib/util.rt\")\n(provide main)\n"
+   '<rt>))
+(define abs-raw-datum (stx->datum (car abs-raw-forms)))
+(check-true
+ (and (member '(require (/ tmp lib util.rt)) abs-raw-datum) #t))
+
 ;; Core s-exp path lists work directly in module/require forms.
 (define path-program
   (expand-program
@@ -207,6 +216,70 @@
 (define-values (entry-program entry-program-module)
   (read-program-file entry-path))
 (check-equal? entry-program-module (entry-module entry-mp))
+
+;; Source-level replace/begin containers are normalized and contribute deps.
+(define replace-app-path (build-path src-dir "replace-app.rt"))
+(write-source
+ replace-app-path
+ "rt
+(replace (require \"../lib/util.rt\"))
+(begin (require ../lib/util.rt))
+(provide main)
+(define (main) void (return))
+")
+(define replace-app-mp
+  (file-path->module-path
+   (simplify-path (path->complete-path replace-app-path) #f)))
+(define-values (replace-app-stx replace-app-deps replace-app-module)
+  (read-module-file replace-app-path))
+(check-equal? replace-app-deps (list lib-mp))
+(check-equal? replace-app-module (entry-module replace-app-mp))
+(define replace-app-datum (stx->datum replace-app-stx))
+(check-true
+ (and (member (list 'replace (list 'require lib-mp))
+              (cdddr replace-app-datum))
+      #t))
+(check-true
+ (and (member (list 'begin (list 'require lib-mp))
+              (cdddr replace-app-datum))
+      #t))
+
+;; Macro-generated replace(require string) is normalized after expansion.
+(define macro-replace-path (build-path src-dir "macro-replace-app.rt"))
+(write-source
+ macro-replace-path
+ "rt
+(define-syntax req-replace
+  (syntax-rules () ((_ p) (replace (require p)))))
+(req-replace \"../lib/util.rt\")
+(provide main)
+(define (main) void (return))
+")
+(define-values (macro-replace-stx macro-replace-deps _entry)
+  (read-module-file macro-replace-path))
+(check-equal? macro-replace-deps '())
+(define macro-replace-loaded '())
+(define macro-replace-pe
+  (expand-program
+   (list macro-replace-stx)
+   #:host-modules host
+   #:load-module
+   (lambda (mp)
+     (set! macro-replace-loaded (cons mp macro-replace-loaded))
+     (define-values (m _deps _entry)
+       (read-module-file (module-path->file-path mp)))
+     m)))
+(define macro-replace-mp
+  (file-path->module-path
+   (simplify-path (path->complete-path macro-replace-path) #f)))
+(check-equal? macro-replace-loaded (list lib-mp))
+(define macro-replace-datums
+  (map stx->datum
+       (module-syntax (program-module macro-replace-pe macro-replace-mp))))
+(check-true
+ (and (member (list 'replace (list 'require lib-mp))
+              macro-replace-datums)
+      #t))
 
 (delete-directory/files root)
 

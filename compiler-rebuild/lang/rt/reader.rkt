@@ -438,19 +438,39 @@
   (define elems (syntax-list-elements m))
   (stx->datum (cadr elems)))
 
+(define (normalize-body-form f source-dir deps-box)
+  (case (syntax-head-symbol f)
+    [(require provide)
+     (define-values (f* ds) (resolve-protocol-form f source-dir))
+     (for ([d (in-list ds)]) (record-dependency! deps-box d))
+     f*]
+    [(begin)
+     (define els (syntax-list-elements f))
+     (if els
+         (rebuild-syntax-list
+          (cons (car els)
+                (for/list ([x (in-list (cdr els))])
+                  (normalize-body-form x source-dir deps-box)))
+          (stx-srcloc f))
+         f)]
+    [(replace)
+     (define els (syntax-list-elements f))
+     (if (and els (= (length els) 2))
+         (rebuild-syntax-list
+          (list (car els)
+                (normalize-body-form (cadr els) source-dir deps-box))
+          (stx-srcloc f))
+         f)]
+    [else f]))
+
 (define (normalize-module-stx module-stx source-dir deps-box)
   (define loc (stx-srcloc module-stx))
   (define elems (syntax-list-elements module-stx))
   (define header (take elems 3))
-  (define body-rev '())
-  (for ([f (in-list (drop elems 3))])
-    (cond
-      [(memq (syntax-head-symbol f) '(require provide))
-       (define-values (f* ds) (resolve-protocol-form f source-dir))
-       (for ([d (in-list ds)]) (record-dependency! deps-box d))
-       (set! body-rev (cons f* body-rev))]
-      [else (set! body-rev (cons f body-rev))]))
-  (rebuild-syntax-list (append header (reverse body-rev)) loc))
+  (define body*
+    (for/list ([f (in-list (drop elems 3))])
+      (normalize-body-form f source-dir deps-box)))
+  (rebuild-syntax-list (append header body*) loc))
 
 (define (shorthand-tag? s)
   (and (stx? s) (identifier? s) (eq? (stx-e s) 'rt)))
