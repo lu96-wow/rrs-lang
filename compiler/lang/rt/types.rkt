@@ -38,7 +38,8 @@
  builtin-type-table
  builtin-type-name?)
 
-(require racket/list)
+(require racket/list
+         "../../common/sexp.rkt")
 
 (define (make-bnum width signed?) (list 'bnum width (and signed? #t)))
 (define (make-ptr pointee) (list 'ptr pointee))
@@ -76,7 +77,7 @@
 
 (define (builtin-type-name? s) (and (assq s builtin-type-table) #t))
 
-(define (type-bnum? t) (and (pair? t) (eq? (car t) 'bnum)))
+(define (type-bnum? t) (tagged-list? t 'bnum))
 (define (type-bool? t) (eq? t 'bool))
 (define (type-void? t) (eq? t 'void))
 (define (type-never? t) (eq? t 'never))
@@ -84,11 +85,11 @@
 (define (type-char? t) (eq? t 'char))
 (define (type-string? t) (eq? t 'string))
 (define (type-bytes? t) (eq? t 'bytes))
-(define (type-ptr? t) (and (pair? t) (eq? (car t) 'ptr)))
-(define (type-lambda-ptr? t) (and (pair? t) (eq? (car t) 'lambda-ptr)))
-(define (type-struct? t) (and (pair? t) (eq? (car t) 'struct)))
-(define (type-array? t) (and (pair? t) (eq? (car t) 'array)))
-(define (type-vector? t) (and (pair? t) (eq? (car t) 'vector)))
+(define (type-ptr? t) (tagged-list? t 'ptr))
+(define (type-lambda-ptr? t) (tagged-list? t 'lambda-ptr))
+(define (type-struct? t) (tagged-list? t 'struct))
+(define (type-array? t) (tagged-list? t 'array))
+(define (type-vector? t) (tagged-list? t 'vector))
 
 (define (type? t)
   (or (memq t '(bool void never addr val char string bytes))
@@ -144,8 +145,8 @@
 
 (define (struct-decl-for key structs)
   (findf (lambda (s)
-           (and (pair? s) (eq? (car s) 'struct-decl)
-                (equal? (list-ref s 1) key)))
+           (and (tagged-list? s 'struct-decl)
+                (equal? (cadr s) key)))
          structs))
 
 (define (type-align* t structs)

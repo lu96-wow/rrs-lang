@@ -74,9 +74,7 @@
       (string-suffix? s ".rt")))
 
 (define (rebuild-syntax-list elems loc scopes props)
-  (for/fold ([out (make-syntax-nil scopes loc props)])
-            ([x (in-list (reverse elems))])
-    (stx (cons x out) scopes loc props)))
+  (syntax-list-rebuild elems loc scopes props))
 
 (define (rebuild-form form elems)
   (rebuild-syntax-list elems (stx-srcloc form) (stx-scopes form) (stx-props form)))

@@ -21,6 +21,7 @@
  syntax-car
  syntax-cdr
  make-syntax-nil
+ syntax-list-rebuild
  stx->datum
  stx->list
  syntax-list-elements
@@ -76,6 +77,11 @@
 
 (define (make-syntax-nil scopes loc [props '()])
   (stx 'nil scopes loc props))
+
+(define (syntax-list-rebuild elems loc scopes [props (hash)])
+  (for/fold ([out (make-syntax-nil scopes loc props)])
+            ([x (in-list (reverse elems))])
+    (stx (cons x out) scopes loc props)))
 
 ;; ---------------------------------------------------------------------------
 ;; datum-syntax list spine operations

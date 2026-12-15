@@ -54,9 +54,7 @@
   (map-syntax-scopes (lambda (ss) (scope-set-add ss sc)) s))
 
 (define (make-syntax-list elems loc scopes [props (hash)])
-  (for/fold ([out (make-syntax-nil scopes loc props)])
-            ([x (in-list (reverse elems))])
-    (stx (cons x out) scopes loc props)))
+  (syntax-list-rebuild elems loc scopes props))
 
 (define (make-form-syntax head loc scopes args [props (hash)])
   (define hid

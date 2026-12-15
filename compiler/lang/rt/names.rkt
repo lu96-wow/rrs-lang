@@ -60,9 +60,7 @@
 
 
 (define (make-rt-syntax-list elems loc scopes [props (hash)])
-  (for/fold ([out (make-syntax-nil scopes loc props)])
-            ([x (in-list (reverse elems))])
-    (stx (cons x out) scopes loc props)))
+  (syntax-list-rebuild elems loc scopes props))
 
 (define (syntax-src s [fallback #f])
   (define loc (and (stx? s) (stx-srcloc s)))
@@ -74,7 +72,7 @@
 (define (syntax-head s) (syntax-head-symbol s))
 
 (define (syntax-list s)
-  (and (stx? s) (syntax-list-elements s)))
+  (syntax-list-elements s))
 
 (define (syntax-is? s name)
   (eq? (syntax-head s) name))
@@ -95,7 +93,7 @@
 (define (make-rt-binding kind key type)
   (list 'rt-binding kind key type))
 (define (rt-binding? x)
-  (and (pair? x) (eq? (car x) 'rt-binding) (= 4 (length x))))
+  (and (tagged-list? x 'rt-binding) (= 4 (length x))))
 (define (rt-binding-kind x) (list-ref x 1))
 (define (rt-binding-key x) (list-ref x 2))
 (define (rt-binding-type x) (list-ref x 3))
@@ -130,10 +128,10 @@
   (list 'field (stx-e id) (scope-set-ids (stx-scopes id))))
 
 (define (field-key-name k)
-  (and (pair? k) (eq? (car k) 'field) (cadr k)))
+  (and (tagged-list? k 'field) (cadr k)))
 
 (define (field-key-ids k)
-  (and (pair? k) (eq? (car k) 'field) (caddr k)))
+  (and (tagged-list? k 'field) (caddr k)))
 
 (define (ids-subset? a b)
   (let loop ([a a] [b b])

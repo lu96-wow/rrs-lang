@@ -30,13 +30,11 @@
          "errors.rkt")
 
 (define (compiler-form? s)
-  (define h (and (pair? (stx-e s)) (car (stx-e s))))
-  (and (identifier? h)
-       (string-prefix? (symbol->string (stx-e h)) "#%")))
+  (define h (syntax-head-symbol s))
+  (and h (string-prefix? (symbol->string h) "#%")))
 
 (define (head-is? s name)
-  (define es (and (stx? s) (syntax-list-elements s)))
-  (and es (identifier? (car es)) (eq? (stx-e (car es)) name)))
+  (eq? (syntax-head-symbol s) name))
 
 (define (char-form? s) (head-is? s '#%utf8))
 (define (string-form? s) (head-is? s '#%string))
@@ -45,7 +43,7 @@
 
 (define (form-elements s expected src)
   (define es (syntax-list-elements s))
-  (unless (and es (identifier? (car es)) (eq? (stx-e (car es)) expected))
+  (unless (and es (eq? (syntax-head-symbol s) expected))
     (rt-fail 'rt-literal
              (format "expected (~a ...)" expected)
              (stx->datum s) src))
