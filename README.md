@@ -73,7 +73,7 @@ racket compiler/tests/run.rkt --list
 racket compiler/tests/run.rkt -c rt,core -j 4
 
 # 编译 + QEMU（MIR backend）
-racket compiler/driver/cli.rkt -o /tmp/app.bin \
+racket compiler/main.rkt -o /tmp/app.bin \
   examples/rt/app.rt examples/rt/lib.rt examples/rt/uart-map.rt
 timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/app.bin
 ```
