@@ -49,7 +49,7 @@
                        #:host-modules [host-modules (hash)]
                        #:load-module [load-module #f])
   (define module-forms (make-hash))
-  (define source-order '())
+  (define source-order-rev '())
   (define mgraph-builder (make-module-graph-builder))
 
   (define (register-form! form)
@@ -59,7 +59,7 @@
     (when (hash-has-key? host-modules p)
       (error 'modules "module path collides with a host module: ~a" p))
     (hash-set! module-forms p form)
-    (set! source-order (append source-order (list p)))
+    (set! source-order-rev (cons p source-order-rev))
     (module-graph-builder-add-node! mgraph-builder p (module-form-lang form))
     p)
 
@@ -200,7 +200,7 @@
   ;; loaded on demand for value-only requires are picked up on later iterations.
   (let loop ()
     (define next
-      (for/first ([p (in-list source-order)]
+      (for/first ([p (in-list (reverse source-order-rev))]
                   #:unless (eq? (state p) 'expanded))
         p))
     (when next
@@ -208,6 +208,7 @@
       (set! store store*)
       (loop)))
 
+  (define source-order (reverse source-order-rev))
   (define mgraph (module-graph-builder->graph mgraph-builder))
   (define modules
     (for/list ([p (in-list source-order)])
