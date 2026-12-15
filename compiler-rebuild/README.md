@@ -158,8 +158,8 @@ compiler-rebuild/
 
   lang/rt/
     api.rkt               rt 前端门面
-    reader.rkt            rt 独立 reader；文件首词 rt 自动包 module、相对 require 解析、依赖文件加载、入口标识提取
-    frontend-flow.rkt     rt 前端 flow：declare/parse/check/storage/lower 的数据依赖编排
+    reader.rkt            rt 独立 reader；文件首词 rt 自动包 module、相对 require 解析、依赖文件加载、入口模块标识
+    frontend-flow.rkt     rt 前端 flow：declare/parse/check/storage/lower 的数据依赖编排；declare 产出 entry-function
     syntax.rkt            rt-syntax host module（cond）
     datum.rkt             typed AST / storage-plan / declarations s-exp
     lower.rkt             typed AST + storage-plan -> core IR

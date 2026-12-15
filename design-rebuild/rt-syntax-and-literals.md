@@ -75,12 +75,12 @@ reader 自动包成：
 - 宏生成的 `require` / `provide` 也走同一套路径规范化：模块展开处理协议形式时，
   从当前模块绝对路径取出源目录，把路径字符串解析成绝对 s-exp 路径后再交给
   module-spec / module-graph；`provide` 的 `all-from-out` 路径同样处理。
-- `read-module-file` 返回 `(values module-syntax dependencies entry)`：
-  dependencies 是解析后的绝对模块路径列表，entry 是独立的入口标识数据或 `#f`；
-  `read-program-file` 递归读取依赖文件并返回 `(values modules entry)`，
+- `read-module-file` 返回 `(values module-syntax dependencies entry-module)`：
+  dependencies 是解析后的绝对模块路径列表，entry-module 是 `(entry-module <module-path>)`；
+  `read-program-file` 递归读取依赖文件并返回 `(values modules entry-module)`；
   modules 可直接送入 `expand-program`。
-- 源文件顶层 `(bind-rt-entry <id>)` 由 reader 提取为独立数据：
-  `(entry <module-path> <id>)`，并从模块体中消费掉；重复或格式错误在 reader 报错。
+- 入口函数不由 reader 决定：rt 语言核心在入口模块的第一个函数声明处产生
+  `(entry-function <key> <label>)`；lower 只使用该入口函数信息生成入口调用。
 - `expand-program` 可传 `#:load-module` 回调，在遇到尚未加载的 require 路径时
   按绝对 s-exp 路径读取模块文件；宏展开后才出现的依赖也走这个回调。 
 

@@ -38,8 +38,8 @@
 - 模块路径是 Linux 绝对路径的 s-exp 分量：`/a/b/c` -> `(/ a b c)`；
   路径字符串解析、相对路径解析、文件读取与依赖列表收集都在 reader/loader 层，
   核心只比较/携带绝对 s-exp 路径标识；
-- 入口标识是独立数据：`(entry <module-path> <name>)`，由 reader 从
-  `(bind-rt-entry <name>)` 提取；
+- 入口模块标识是独立数据：`(entry-module <module-path>)`，由 reader 产生；
+  入口函数信息由语言核心从入口模块的第一个函数声明产生：`(entry-function <key> <label>)`；
 - 列表是有序序列：源码顺序或显式 id/排序顺序；
 - 表/entries 用 `((key value) ...)` 或 record 字段表示；
 - 阶段之间不用 hash/vector/struct 作为契约；struct 只做 pass 内部状态；

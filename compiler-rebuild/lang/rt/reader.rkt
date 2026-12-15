@@ -30,8 +30,8 @@
 ;; remaining forms as `(module <absolute-file-path> rt body ...)` and injects
 ;; `(require rt-syntax)`.  The file reader also resolves relative require paths
 ;; to canonical s-exp path identifiers, loads the dependency file list, and
-;; extracts `(bind-rt-entry <id>)` into an independent `(entry <module> <id>)`
-;; datum.
+;; identifies the entry module as `(entry-module <module>)`; the language core
+;; derives the entry function from that module's first function declaration.
 ;;
 ;; Core paths are Linux absolute path components as s-exp, not filesystem
 ;; strings:
@@ -48,7 +48,7 @@
          read-program-file
          file-path->module-path
          module-path->file-path
-         entry-id? entry-id entry-id-module-path entry-id-name)
+         entry-module? entry-module entry-module-path)
 
 (require racket/list
          racket/port
@@ -411,9 +411,6 @@
      (list-stx (append header (list injected) body) (nil-stx loc) loc)]
     [else s]))
 
-(define (normalize-top-form s)
-  (inject-rt-require s))
-
 (define (module-path-stx path loc)
   (cond
     [(symbol? path) (atom-stx path loc)]
@@ -437,47 +434,23 @@
 (define (rebuild-syntax-list elems loc)
   (list-stx elems (nil-stx loc) loc))
 
-(define (entry-id? x)
-  (and (pair? x) (eq? (car x) 'entry) (= 3 (length x))))
-(define (entry-id module-path name) (list 'entry module-path name))
-(define (entry-id-module-path e) (list-ref e 1))
-(define (entry-id-name e) (list-ref e 2))
-
 (define (module-form-path-datum m)
   (define elems (syntax-list-elements m))
   (stx->datum (cadr elems)))
-
-(define (parse-entry-form f)
-  (define els (syntax-list-elements f))
-  (unless (and els (= (length els) 2) (identifier? (cadr els)))
-    (raise (reader-error "bind-rt-entry expects a function identifier"
-                         (current-continuation-marks)
-                         (stx-srcloc f))))
-  (stx-e (cadr els)))
 
 (define (normalize-module-stx module-stx source-dir deps-box)
   (define loc (stx-srcloc module-stx))
   (define elems (syntax-list-elements module-stx))
   (define header (take elems 3))
-  (define module-path (stx->datum (cadr elems)))
   (define body-rev '())
-  (define entry #f)
   (for ([f (in-list (drop elems 3))])
-    (case (syntax-head-symbol f)
-      [(require provide)
+    (cond
+      [(memq (syntax-head-symbol f) '(require provide))
        (define-values (f* ds) (resolve-protocol-form f source-dir))
        (for ([d (in-list ds)]) (record-dependency! deps-box d))
        (set! body-rev (cons f* body-rev))]
-      [(bind-rt-entry)
-       (define name (parse-entry-form f))
-       (when entry
-         (raise (reader-error "duplicate bind-rt-entry in module"
-                              (current-continuation-marks)
-                              (stx-srcloc f))))
-       (set! entry (entry-id module-path name))]
       [else (set! body-rev (cons f body-rev))]))
-  (values (rebuild-syntax-list (append header (reverse body-rev)) loc)
-          entry))
+  (rebuild-syntax-list (append header (reverse body-rev)) loc))
 
 (define (shorthand-tag? s)
   (and (stx? s) (identifier? s) (eq? (stx-e s) 'rt)))
@@ -499,25 +472,18 @@
     [(and (pair? forms) (shorthand-tag? (car forms)))
      (define mp (or module-path (default-shorthand-module-path name)))
      (define wrapped (inject-rt-require (wrap-shorthand forms mp)))
-     (define-values (module-stx entry)
+     (define module-stx
        (normalize-module-stx wrapped (module-source-directory mp) deps-box))
-     (values (list module-stx)
-             (unbox deps-box)
-             (if entry (list entry) '()))]
+     (values (list module-stx) (unbox deps-box))]
     [else
-     (define modules '())
-     (define entries '())
-     (for ([f (in-list forms)])
-       (define m (normalize-top-form f))
-       (cond
-         [(module-form-syntax? m)
-          (define mp (module-form-path-datum m))
-          (define-values (m* entry)
-            (normalize-module-stx m (module-source-directory mp) deps-box))
-          (set! modules (append modules (list m*)))
-          (when entry (set! entries (append entries (list entry))))]
-         [else (set! modules (append modules (list m)))]))
-     (values modules (unbox deps-box) entries)]))
+     (define modules
+       (for/list ([f (in-list forms)])
+         (define m (inject-rt-require f))
+         (if (module-form-syntax? m)
+             (let ([mp (module-form-path-datum m)])
+               (normalize-module-stx m (module-source-directory mp) deps-box))
+             m)))
+     (values modules (unbox deps-box))]))
 
 (define (read-datum-forms in name)
   (define st (rstate (port->string in) name 0))
@@ -530,7 +496,7 @@
 (define (read-program-syntax in [name '<rt>]
                              #:module-path [module-path #f])
   (define forms (read-datum-forms in name))
-  (define-values (modules _deps _entries)
+  (define-values (modules _deps)
     (normalize-program-forms forms name module-path))
   modules)
 
@@ -546,29 +512,31 @@
   (define forms
     (call-with-input-file abs
       (lambda (in) (read-datum-forms in name))))
-  (define-values (modules deps entries)
+  (define-values (modules deps)
     (normalize-program-forms forms name (file-path->module-path abs)))
   (unless (= (length modules) 1)
     (raise (reader-error "file must contain exactly one module"
                          (current-continuation-marks)
                          (srcloc name 0 0))))
-  (values (car modules) deps (if (pair? entries) (car entries) #f)))
+  (define module-stx (car modules))
+  (values module-stx deps
+          (entry-module (module-form-path-datum module-stx))))
 
 (define (read-program-file path)
   (define seen (make-hash))
   (define modules-rev '())
-  (define root-entry #f)
+  (define root-entry-module #f)
   (define (visit file root?)
     (define abs (absolute-file-path file))
     (cond
       [(hash-has-key? seen abs) (void)]
       [else
        (hash-set! seen abs 'visiting)
-       (define-values (module-stx deps entry) (read-module-file abs))
-       (when root? (set! root-entry entry))
+       (define-values (module-stx deps entry-mod) (read-module-file abs))
+       (when root? (set! root-entry-module entry-mod))
        (for ([dep (in-list deps)])
          (visit (module-path->file-path dep) #f))
        (hash-set! seen abs module-stx)
        (set! modules-rev (cons module-stx modules-rev))]))
   (visit path #t)
-  (values (reverse modules-rev) root-entry))
+  (values (reverse modules-rev) root-entry-module))

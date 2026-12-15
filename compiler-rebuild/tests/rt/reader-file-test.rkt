@@ -116,7 +116,7 @@
 
 (define-values (app-stx deps app-entry) (read-module-file app-path))
 (check-equal? deps (list lib-mp))
-(check-false app-entry)
+(check-equal? app-entry (entry-module app-mp))
 
 (define app-datum (stx->datum app-stx))
 (check-equal? (cadr app-datum) app-mp)
@@ -132,7 +132,7 @@
 (define-values (program-forms program-entry) (read-program-file app-path))
 (check-equal? (map (lambda (f) (cadr (stx->datum f))) program-forms)
               (list lib-mp app-mp))
-(check-false program-entry)
+(check-equal? program-entry (entry-module app-mp))
 
 (define expanded (expand-program program-forms #:host-modules host))
 (check-equal? (program-expand-order expanded) (list lib-mp app-mp))
@@ -155,10 +155,13 @@
 (define (main) void (return))
 ")
 
-(define-values (macro-entry macro-deps macro-entry-id)
+(define macro-app-mp
+  (file-path->module-path
+   (simplify-path (path->complete-path macro-app-path) #f)))
+(define-values (macro-entry macro-deps macro-entry-module)
   (read-module-file macro-app-path))
 (check-equal? macro-deps '())
-(check-false macro-entry-id)
+(check-equal? macro-entry-module (entry-module macro-app-mp))
 
 (define loaded '())
 (define macro-expanded
@@ -168,12 +171,9 @@
    #:load-module
    (lambda (mp)
      (set! loaded (cons mp loaded))
-     (define-values (m _deps _entry)
+     (define-values (m _deps _entry-module)
        (read-module-file (module-path->file-path mp)))
      m)))
-(define macro-app-mp
-  (file-path->module-path
-   (simplify-path (path->complete-path macro-app-path) #f)))
 (check-equal? loaded (list lib-mp))
 (check-equal? (program-expand-order macro-expanded)
               (list lib-mp macro-app-mp))
@@ -185,44 +185,28 @@
  (and (member (list 'provide (list 'all-from-out lib-mp)) macro-datums) #t))
 
 ;; ---------------------------------------------------------------------------
-;; bind-rt-entry produces an independent entry identifier datum
+;; reader identifies the entry module; it does not choose the entry function
 
 (define entry-path (build-path src-dir "entry.rt"))
 (write-source
  entry-path
  "rt
-(bind-rt-entry boot)
 (define (boot) void (return))
 ")
 
 (define entry-mp
   (file-path->module-path
    (simplify-path (path->complete-path entry-path) #f)))
-(define-values (entry-stx entry-deps entry-data)
+(define-values (entry-stx entry-deps entry-module-id)
   (read-module-file entry-path))
 (check-equal? entry-deps '())
-(check-true (entry-id? entry-data))
-(check-equal? entry-data (entry-id entry-mp 'boot))
-(check-equal? (entry-id-module-path entry-data) entry-mp)
-(check-equal? (entry-id-name entry-data) 'boot)
-(define entry-body-datum (stx->datum entry-stx))
-(check-false
- (ormap (lambda (f) (and (pair? f) (eq? (car f) 'bind-rt-entry)))
-        (cdddr entry-body-datum)))
+(check-true (entry-module? entry-module-id))
+(check-equal? entry-module-id (entry-module entry-mp))
+(check-equal? (entry-module-path entry-module-id) entry-mp)
 
-(define-values (entry-program entry-program-entry)
+(define-values (entry-program entry-program-module)
   (read-program-file entry-path))
-(check-equal? entry-program-entry (entry-id entry-mp 'boot))
-
-(check-exn #rx"duplicate bind-rt-entry"
-           (lambda ()
-             (write-source
-              entry-path
-              "rt
-(bind-rt-entry a)
-(bind-rt-entry b)
-")
-             (read-module-file entry-path)))
+(check-equal? entry-program-module (entry-module entry-mp))
 
 (delete-directory/files root)
 

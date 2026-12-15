@@ -8,26 +8,25 @@
 (provide analyze-rt-module
          compile-rt-module)
 
-(require racket/list
-         "../../common/diagnostic.rkt"
-         "../../flow/api.rkt"
+(require "../../flow/api.rkt"
          "frontend-flow.rkt")
 
-(define (rt-analysis decls raw typed plan core)
+(define (rt-analysis decls raw typed plan core entry-function)
   (list 'rt-analysis
         (list 'declarations decls)
         (list 'raw-module raw)
         (list 'typed-module typed)
         (list 'storage-plan plan)
-        (list 'core-module core)))
+        (list 'core-module core)
+        (list 'entry-function entry-function)))
 
 (define (analyze-rt-module mm #:imports [imports '()]
-                                  #:entry [entry 'main]
+                                  #:entry-module [entry-module #f]
                                   #:image-init? [image-init? #t])
   (define-values (result diags)
     (run-rt-frontend-flow mm
                           #:imports imports
-                          #:entry entry
+                          #:entry-module entry-module
                           #:image-init? image-init?))
   (if (pair? diags)
       (values #f diags)
@@ -35,16 +34,17 @@
                            (flow-result-ref result 'raw-module)
                            (flow-result-ref result 'typed-module)
                            (flow-result-ref result 'storage-plan)
-                           (flow-result-ref result 'core-module))
+                           (flow-result-ref result 'core-module)
+                           (flow-result-ref result 'entry-function #f))
               diags)))
 
 (define (compile-rt-module mm #:imports [imports '()]
-                                   #:entry [entry 'main]
+                                   #:entry-module [entry-module #f]
                                    #:image-init? [image-init? #t])
   (define-values (result diags)
     (run-rt-frontend-flow mm
                           #:imports imports
-                          #:entry entry
+                          #:entry-module entry-module
                           #:image-init? image-init?))
   (if (pair? diags)
       (values #f diags)

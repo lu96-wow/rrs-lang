@@ -503,10 +503,11 @@ core IR
   root table/handle/adapter 管理；
 - 当前落地：统一 raw frame layout、call/tailcall/栈检查/4096B 段 overflow/
   underflow smoke、固定返回序列、inline asm、聚合参数/返回/sret；
-- 聚合全局初始化：lower 生成 `#%image-init` wrapper（聚合 global init 后 tailcall
-  用户入口），由 `#:image-init?` 控制是否发射；`#:entry` 指定入口函数；
+- 聚合全局初始化：读者产生 `(entry-module <module-path>)`，rt 语言核心从入口模块
+  的第一个函数声明产生 `(entry-function <key> <label>)`；lower 生成 `#%image-init`
+  wrapper（聚合 global init 后 tailcall 该入口函数），由 `#:image-init?` 控制是否发射；
   `emit-module-data` 发射 global storage；boot 按 `#:image-init?` 跳到 wrapper 或
-  直接入口；
+  入口函数；
 - 完整 scheme 边界与运行时栈段服务待实现。
 
 ### 9.2 Scheme ABI / GC（设计稿）

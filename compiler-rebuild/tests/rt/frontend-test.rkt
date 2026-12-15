@@ -281,4 +281,41 @@
 (check-equal? (diag-msgs d-cond) '())
 (check-equal? (verify-core (find-field a-cond 'core-module)) '())
 
+
+;; ---------------------------------------------------------------------------
+;; entry module -> language core picks the first function declaration
+
+(define entry-src
+  "
+(module m rt
+  (define-fun first () void
+    (return))
+  (define-fun second ((s64 x)) s64
+    (return x))
+  (provide first second))")
+(define entry-mm (expand-source entry-src 'm))
+(define-values (entry-analysis entry-diags)
+  (analyze-rt-module entry-mm #:entry-module (entry-module 'm)))
+(check-equal? (diag-msgs entry-diags) '())
+(define entry-fn (find-field entry-analysis 'entry-function))
+(check-true (entry-function? entry-fn))
+(check-equal? (entry-function-key entry-fn)
+              (fun-decl-key
+               (car (rt-declarations-funs
+                     (find-field entry-analysis 'declarations)))))
+(check-equal? (entry-function-label entry-fn) '(m first))
+(define entry-core (find-field entry-analysis 'core-module))
+(check-true
+ (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
+        (core-module-funs entry-core)))
+
+(define-values (nonentry-analysis nonentry-diags)
+  (analyze-rt-module (expand-source entry-src 'm)
+                     #:entry-module (entry-module 'other)))
+(check-equal? (diag-msgs nonentry-diags) '())
+(check-false (find-field nonentry-analysis 'entry-function))
+(check-false
+ (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
+        (core-module-funs (find-field nonentry-analysis 'core-module))))
+
 (printf "tests/rt/frontend: ok\n")

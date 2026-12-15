@@ -1,8 +1,9 @@
 #lang racket/base
 
-;; Backend facade.  Everything exported here is printable data or a pure
-;; function over that data.  Modules are grouped by main-flow stage; the single
-;; orchestrator is pipeline.rkt (`run-backend` / `run-module-backend`).
+;; Backend facade.  Passes export printable data and pure functions over it;
+;; backend-flow.rkt declares the ordered stages and data keys over the shared
+;; flow layer, and pipeline.rkt keeps the `run-backend` /
+;; `run-module-backend` legacy result views.
 
 (provide (all-from-out "bitset.rkt")
          (all-from-out "types.rkt")

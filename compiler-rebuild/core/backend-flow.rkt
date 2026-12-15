@@ -27,9 +27,6 @@
          "emit.rkt"
          "verify.rkt")
 
-(define (single-output key value)
-  (list (cons key value)))
-
 (define backend-fun-flow
   (flow
    'backend-fun
@@ -52,9 +49,9 @@
      '(reduced)
      (lambda (inputs options)
        (values
-        (single-output 'reduced
-                       (eliminate-dead-pure
-                        (flow-data-ref inputs 'core-fun)))
+        (flow-output 'reduced
+                     (eliminate-dead-pure
+                      (flow-data-ref inputs 'core-fun)))
         '())))
 
     (flow-stage
@@ -63,46 +60,46 @@
      '(cfg)
      (lambda (inputs options)
        (values
-        (single-output 'cfg
-                       (build-cfg (flow-data-ref inputs 'reduced)))
+        (flow-output 'cfg
+                     (build-cfg (flow-data-ref inputs 'reduced)))
         '())))
 
     (flow-stage
      'liveness
      '(reduced cfg)
-     '(live)
+     '(live-info)
      (lambda (inputs options)
        (values
-        (single-output 'live
-                       (liveness (flow-data-ref inputs 'reduced)
-                                 (flow-data-ref inputs 'cfg)))
+        (flow-output 'live-info
+                     (liveness (flow-data-ref inputs 'reduced)
+                               (flow-data-ref inputs 'cfg)))
         '())))
 
     (flow-stage
      'weights
-     '(reduced cfg live)
+     '(reduced cfg live-info)
      '(weights)
      (lambda (inputs options)
        (values
-        (single-output 'weights
-                       (compute-weights
-                        (flow-data-ref inputs 'reduced)
-                        (flow-data-ref inputs 'cfg)
-                        (flow-data-ref inputs 'live)))
+        (flow-output 'weights
+                     (compute-weights
+                      (flow-data-ref inputs 'reduced)
+                      (flow-data-ref inputs 'cfg)
+                      (flow-data-ref inputs 'live-info)))
         '())))
 
     (flow-stage
      'interference
-     '(reduced cfg live weights)
+     '(reduced cfg live-info weights)
      '(ra-problem)
      (lambda (inputs options)
        (values
-        (single-output 'ra-problem
-                       (interference
-                        (flow-data-ref inputs 'reduced)
-                        (flow-data-ref inputs 'cfg)
-                        (flow-data-ref inputs 'live)
-                        (flow-data-ref inputs 'weights)))
+        (flow-output 'ra-problem
+                     (interference
+                      (flow-data-ref inputs 'reduced)
+                      (flow-data-ref inputs 'cfg)
+                      (flow-data-ref inputs 'live-info)
+                      (flow-data-ref inputs 'weights)))
         '())))
 
     (flow-stage
@@ -114,35 +111,35 @@
          (allocate (flow-data-ref inputs 'ra-problem)))
        (if (pair? diags)
            (values #f diags)
-           (values (single-output 'allocation alloc) '()))))
+           (values (flow-output 'allocation alloc) '()))))
 
     (flow-stage
      'spill
-     '(reduced cfg allocation live ra-problem)
+     '(reduced cfg allocation live-info ra-problem)
      '(spill-map)
      (lambda (inputs options)
        (values
-        (single-output
+        (flow-output
          'spill-map
          (spill-slots (flow-data-ref inputs 'reduced)
                       (flow-data-ref inputs 'cfg)
                       (flow-data-ref inputs 'allocation)
-                      (flow-data-ref inputs 'live)
+                      (flow-data-ref inputs 'live-info)
                       (ra-problem-moves
                        (flow-data-ref inputs 'ra-problem))))
         '())))
 
     (flow-stage
      'spill-plan
-     '(reduced cfg live allocation spill-map weights)
+     '(reduced cfg live-info allocation spill-map weights)
      '(spill-plan)
      (lambda (inputs options)
        (values
-        (single-output
+        (flow-output
          'spill-plan
          (build-spill-plan (flow-data-ref inputs 'reduced)
                            (flow-data-ref inputs 'cfg)
-                           (flow-data-ref inputs 'live)
+                           (flow-data-ref inputs 'live-info)
                            (flow-data-ref inputs 'allocation)
                            (flow-data-ref inputs 'spill-map)
                            (flow-data-ref inputs 'weights)))
@@ -150,15 +147,15 @@
 
     (flow-stage
      'materialize
-     '(reduced cfg live allocation spill-map spill-plan)
+     '(reduced cfg live-info allocation spill-map spill-plan)
      '(final)
      (lambda (inputs options)
        (values
-        (single-output
+        (flow-output
          'final
          (materialize-fun (flow-data-ref inputs 'reduced)
                           (flow-data-ref inputs 'cfg)
-                          (flow-data-ref inputs 'live)
+                          (flow-data-ref inputs 'live-info)
                           (flow-data-ref inputs 'allocation)
                           (flow-data-ref inputs 'spill-map)
                           (flow-data-ref inputs 'spill-plan)))
@@ -187,7 +184,7 @@
                    (append ds result-diags))))
        (if (pair? diags)
            (values #f diags)
-           (values (single-output 'function-results results) '()))))
+           (values (flow-output 'function-results results) '()))))
 
     (flow-stage
      'final-module
@@ -200,11 +197,11 @@
          (for/list ([r (in-list results)])
            (flow-result-ref r 'final)))
        (values
-        (single-output 'final-module
-                       (make-core-module
-                        (core-module-path module)
-                        (core-module-globals module)
-                        finals))
+        (flow-output 'final-module
+                     (make-core-module
+                      (core-module-path module)
+                      (core-module-globals module)
+                      finals))
         '())))
 
     (flow-stage
@@ -213,9 +210,9 @@
      '(frame-map)
      (lambda (inputs options)
        (values
-        (single-output 'frame-map
-                       (frame-module
-                        (flow-data-ref inputs 'final-module)))
+        (flow-output 'frame-map
+                     (frame-module
+                      (flow-data-ref inputs 'final-module)))
         '())))
 
     (flow-stage
@@ -224,10 +221,10 @@
      '(asm)
      (lambda (inputs options)
        (values
-        (single-output 'asm
-                       (emit-module
-                        (flow-data-ref inputs 'final-module)
-                        (flow-data-ref inputs 'frame-map)))
+        (flow-output 'asm
+                     (emit-module
+                      (flow-data-ref inputs 'final-module)
+                      (flow-data-ref inputs 'frame-map)))
         '()))))))
 
 (define (run-backend-module-flow module)

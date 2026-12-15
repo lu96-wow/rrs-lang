@@ -2,9 +2,9 @@
 
 ;; rt language facade: data, types, reader/syntax, frontend passes, lowering.
 ;;
-;; The frontend pipeline is available through frontend.rkt
-;; (`analyze-rt-module` / `compile-rt-module`).  It is not wired into the driver
-;; or the backend yet.
+;; The frontend flow lives in frontend-flow.rkt; frontend.rkt keeps the
+;; `analyze-rt-module` / `compile-rt-module` convenience facade.  It is not
+;; wired into a top-level driver/image flow yet.
 
 (provide (all-from-out "datum.rkt")
          (all-from-out "names.rkt")

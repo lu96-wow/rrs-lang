@@ -1363,15 +1363,12 @@
           (append-global-diags '() diags)))
 
 ;; Full typed-module lowering used by the rebuilt rt frontend.
-(define (resolve-entry-fun decls entry)
-  (define fds (rt-declarations-funs decls))
-  (or (findf (lambda (fd) (equal? (fun-decl-label fd) entry)) fds)
-      (findf (lambda (fd) (equal? (fun-decl-key fd) entry)) fds)
-      (and (symbol? entry)
-           (findf (lambda (fd)
-                    (define l (fun-decl-label fd))
-                    (and (pair? l) (eq? (last l) entry)))
-                  fds))))
+(define (resolve-entry-fun decls entry-function)
+  (and entry-function
+       (entry-function? entry-function)
+       (findf (lambda (fd)
+                (equal? (fun-decl-key fd) (entry-function-key entry-function)))
+              (rt-declarations-funs decls))))
 
 (define (lower-image-init-fun typed-module decls gls)
   (define src #f)
@@ -1385,7 +1382,7 @@
   init-sets)
 
 (define (lower-typed-module typed-module decls plan-module
-                            #:entry [entry 'main]
+                            #:entry-function [entry-function #f]
                             #:image-init? [image-init? #t])
   (define entries (storage-plan-module-entries plan-module))
   (define plan-by-label (make-hash))
@@ -1412,7 +1409,7 @@
   (define-values (funs* diags*)
     (if (not image-init?)
         (values funs diags)
-        (let ([fd (resolve-entry-fun decls entry)])
+        (let ([fd (resolve-entry-fun decls entry-function)])
           (cond
             [(not fd)
              ;; No entry to wrap (e.g. library-only module); no image-init.

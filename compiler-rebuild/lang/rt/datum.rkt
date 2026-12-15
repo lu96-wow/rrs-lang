@@ -54,6 +54,8 @@
  import-decl? make-import-decl import-decl-name import-decl-space import-decl-key
  fun-decl? make-fun-decl
  fun-decl-key fun-decl-label fun-decl-ret fun-decl-param-types
+ entry-function? make-entry-function
+ entry-function-key entry-function-label
  global-decl? make-global-decl
  global-decl-key global-decl-label global-decl-type
  struct-decl? make-struct-decl
@@ -275,6 +277,12 @@
 (define (fun-decl-label f) (list-ref f 2))
 (define (fun-decl-ret f) (list-ref f 3))
 (define (fun-decl-param-types f) (list-ref f 4))
+
+(define (entry-function? x)
+  (and (pair? x) (eq? (car x) 'entry-function) (= 3 (length x))))
+(define (make-entry-function key label) (list 'entry-function key label))
+(define (entry-function-key e) (list-ref e 1))
+(define (entry-function-label e) (list-ref e 2))
 
 (define (global-decl? x) (tagged? x 'global-decl))
 (define (make-global-decl key label type)

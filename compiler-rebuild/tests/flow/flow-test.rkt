@@ -29,7 +29,7 @@
      '(c)
      (lambda (inputs options)
        (set! seen-inputs (map car inputs))
-       (check-equal? (flow-data-ref options 'scale) 10)
+       (check-equal? (flow-option-ref options 'scale) 10)
        (values (list (cons 'c (* 10 (flow-data-ref inputs 'a)))) '())))
     (flow-stage
      'note
@@ -118,5 +118,19 @@
                             (values (list (cons 'x 2)) '()))))))
 (check-exn #rx"redefines data key"
            (lambda () (run-flow duplicate-flow '())))
+
+;; Stage names and flow data keys are explicit and validated.
+(check-exn #rx"unique stage names"
+           (lambda ()
+             (flow 'dup-stages
+                   (list (flow-stage 'a '() '()
+                                     (lambda (i o) (values '() '())))
+                         (flow-stage 'a '() '()
+                                     (lambda (i o) (values '() '())))))))
+(check-exn #rx"duplicate keys"
+           (lambda ()
+             (run-flow (flow 'dup-data '())
+                       (list (cons 'a 1) (cons 'a 2)))))
+(check-equal? (flow-output 'a 1) '((a . 1)))
 
 (printf "tests/flow/flow: ok\n")

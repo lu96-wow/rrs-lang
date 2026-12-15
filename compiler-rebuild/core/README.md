@@ -38,11 +38,19 @@ core fun
 | 发射 | `emit.rkt` | `emit-module` | final core module + `frame-map` | `asm` |
 | 镜像 | `image.rkt` | `make-image` | `asm` items + data items | `image` |
 
-`pipeline.rkt` 是唯一串联这些阶段的地方：
+`backend-flow.rkt` 用编译流管理层声明各 stage 的数据依赖与产出；`pipeline.rkt`
+保留兼容结果视图：
 
 ```scheme
 (run-backend fun)        -> backend-result
 (run-module-backend mod) -> module-backend-result
+```
+
+后端 flow 的单函数数据 key：
+
+```text
+core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
+         -> allocation -> spill-map -> spill-plan -> final
 ```
 
 `backend-result` 保留每个阶段的数据：

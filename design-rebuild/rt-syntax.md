@@ -150,8 +150,9 @@ rt **没有** quote / quasiquote / unquote：
   `except-in` / `prefix-in` / `for-phase` / `for-syntax` 内的路径同样解析。
 - 宏生成的 `require` / `provide` 在模块展开处理协议形式时做同样的路径规范化；
   绝对模块路径可用于 `expand-program #:load-module` 按需加载宏展开才发现的依赖。
-- 源文件顶层 `(bind-rt-entry <id>)` 由 reader 提取成独立入口标识
-  `(entry <module-path> <id>)`，不再作为模块体形式交给后续阶段。
+- reader 把入口文件对应的模块标识为 `(entry-module <module-path>)`；入口函数由
+  rt 语言核心在声明阶段从该入口模块的第一个函数声明产生
+  `(entry-function <key> <label>)`，后续 lower/后端只使用这个入口函数信息。
 - 运行期 module 同一 profile 才能互相 `require`。
 - rt 模块顶层允许：`struct`、`layout-struct`、`define-var`、`define-fun`、
   `define`（归一成变量/函数）、`lambda-ptr` 声明糖、模块协议形式。
@@ -203,8 +204,9 @@ rt **没有** quote / quasiquote / unquote：
 
 - `require` 导入绑定是别名，不复制全局/代码；未导出的名字不可见。
 - 冲突默认报错；`replace` 只替换被包住的形式涉及的项。
-- `bind-rt-entry` 全程序恰好一个，指向本模块零参数 `define-fun`；源文件 reader
-  把它提取为独立入口标识数据 `(entry <module-path> <id>)`。
+- `(bind-rt-entry <id>)` 作为旧协议形式仍被视为 opaque；当前重建入口链不读取它：
+  reader 产生入口模块标识，语言核心解析入口模块时把第一个函数声明作为入口函数，
+  lower/后端消费该 `entry-function`。
 - `layout-bind` 把本模块自己定义的变量/函数钉到 layout 显式符号；
   不参与 provide/require。
 - 当前 rebuild rt 前端单模块已解析 `provide`；跨模块 value/type 导入投影仍在接入中

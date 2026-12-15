@@ -23,7 +23,8 @@
          flow-result?
          flow-result
          flow-result-name flow-result-status flow-result-data flow-result-trace
-         flow-data-ref flow-result-ref)
+         flow-data-ref flow-option-ref flow-result-ref
+         flow-output)
 
 (require racket/list)
 
@@ -34,7 +35,9 @@
 ;; flow descriptions
 
 (define (key-list? x)
-  (and (list? x) (andmap symbol? x)))
+  (and (list? x)
+       (andmap symbol? x)
+       (= (length x) (length (remove-duplicates x)))))
 
 (define (flow-stage? x) (tagged? x 'flow-stage))
 (define (make-flow-stage name requires produces run)
@@ -63,6 +66,9 @@
     (raise-argument-error 'make-flow "symbol?" name))
   (unless (and (list? stages) (andmap flow-stage? stages))
     (raise-argument-error 'make-flow "(listof flow-stage?)" stages))
+  (define names (map flow-stage-name stages))
+  (unless (= (length names) (length (remove-duplicates names)))
+    (raise-argument-error 'make-flow "unique stage names" names))
   (list 'flow
         (list 'name name)
         (list 'stages stages)))
@@ -79,9 +85,20 @@
                  (and (pair? e) (symbol? (car e))))
                x)))
 
-(define (flow-data-ref data key [default #f])
-  (define hit (assq key data))
+(define (alist-ref alist key default)
+  (define hit (assq key alist))
   (if hit (cdr hit) default))
+
+(define (flow-data-ref data key [default #f])
+  (alist-ref data key default))
+
+(define (flow-option-ref options key [default #f])
+  (alist-ref options key default))
+
+(define (flow-output key value)
+  (unless (symbol? key)
+    (raise-argument-error 'flow-output "symbol?" key))
+  (list (cons key value)))
 
 (define (flow-result? x) (tagged? x 'flow-result))
 (define (flow-result name status data trace)
@@ -97,6 +114,13 @@
 
 (define (flow-result-ref result key [default #f])
   (flow-data-ref (flow-result-data result) key default))
+
+(define (check-alist who x)
+  (unless (data-alist? x)
+    (raise-argument-error 'run-flow "keyed alist with symbol keys" x))
+  (define keys (map car x))
+  (unless (= (length keys) (length (remove-duplicates keys)))
+    (error 'flow "~a has duplicate keys: ~s" who keys)))
 
 ;; ---------------------------------------------------------------------------
 ;; runner
@@ -130,10 +154,8 @@
 (define (run-flow fl initial-data #:options [options '()])
   (unless (flow? fl)
     (raise-argument-error 'run-flow "flow?" fl))
-  (unless (data-alist? initial-data)
-    (raise-argument-error 'run-flow "data alist" initial-data))
-  (unless (data-alist? options)
-    (raise-argument-error 'run-flow "options alist" options))
+  (check-alist 'initial-data initial-data)
+  (check-alist 'options options)
   (define name (flow-name fl))
   (let loop ([remaining (flow-stages fl)]
              [data initial-data]

@@ -15,6 +15,7 @@
 
 (provide
  declare-rt-module
+ module-entry-function
  parse-type-syntax
  normalize-rt-module-forms
  form-function-header
@@ -639,3 +640,14 @@
     [(and (pair? k) (eq? (car k) 'module-ref)) (list-ref k 3)]
     [(symbol? k) k]
     [else (last k)]))
+
+;; The entry function is the first function declaration of the entry module.
+(define (module-entry-function decls entry-module)
+  (and entry-module
+       (entry-module? entry-module)
+       (equal? (entry-module-path entry-module) (rt-declarations-path decls))
+       (let ([funs (rt-declarations-funs decls)])
+         (and (pair? funs)
+              (let ([fd (car funs)])
+                (make-entry-function (fun-decl-key fd)
+                                     (fun-decl-label fd)))))))

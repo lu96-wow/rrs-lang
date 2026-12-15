@@ -383,7 +383,8 @@
                 '() '() '())))))
 (define-values (g-core g-diags)
   (lower-typed-module g-typed-module g-decls g-plan-module
-                      #:entry 'main #:image-init? #t))
+                      #:entry-function (make-entry-function 'main 'main)
+                      #:image-init? #t))
 (check-equal? g-diags '())
 (check-true (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
                    (core-module-funs g-core)))
@@ -394,7 +395,8 @@
 ;; image-init disabled: function is not emitted
 (define-values (g-core-noinit g-diags-noinit)
   (lower-typed-module g-typed-module g-decls g-plan-module
-                      #:entry 'main #:image-init? #f))
+                      #:entry-function (make-entry-function 'main 'main)
+                      #:image-init? #f))
 (check-equal? g-diags-noinit '())
 (check-false (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
                     (core-module-funs g-core-noinit)))

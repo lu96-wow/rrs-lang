@@ -25,13 +25,10 @@
          "storage.rkt"
          "lower.rkt")
 
-(define (single-output key value)
-  (list (cons key value)))
-
-(define (ok-outputs key value diags)
+(define (ok-output key value diags)
   (if (pair? diags)
       (values #f diags)
-      (values (single-output key value) '())))
+      (values (flow-output key value) '())))
 
 (define rt-frontend-flow
   (flow
@@ -39,13 +36,22 @@
    (list
     (flow-stage
      'declare
-     '(macro-module imports)
-     '(declarations)
+     '(macro-module imports entry-module)
+     '(declarations entry-function)
      (lambda (inputs options)
        (define-values (decls diags)
          (declare-rt-module (flow-data-ref inputs 'macro-module)
                             #:imports (flow-data-ref inputs 'imports '())))
-       (ok-outputs 'declarations decls diags)))
+       (if (pair? diags)
+           (values #f diags)
+           (values
+            (append
+             (flow-output 'declarations decls)
+             (flow-output 'entry-function
+                          (module-entry-function
+                           decls
+                           (flow-data-ref inputs 'entry-module #f))))
+            '()))))
 
     (flow-stage
      'parse
@@ -55,7 +61,7 @@
        (define-values (raw diags)
          (parse-rt-module (flow-data-ref inputs 'macro-module)
                           (flow-data-ref inputs 'declarations)))
-       (ok-outputs 'raw-module raw diags)))
+       (ok-output 'raw-module raw diags)))
 
     (flow-stage
      'check
@@ -65,7 +71,7 @@
        (define-values (typed diags)
          (check-rt-module (flow-data-ref inputs 'raw-module)
                           (flow-data-ref inputs 'declarations)))
-       (ok-outputs 'typed-module typed diags)))
+       (ok-output 'typed-module typed diags)))
 
     (flow-stage
      'storage
@@ -74,30 +80,30 @@
      (lambda (inputs options)
        (define-values (plan diags)
          (plan-rt-module (flow-data-ref inputs 'typed-module)))
-       (ok-outputs 'storage-plan plan diags)))
+       (ok-output 'storage-plan plan diags)))
 
     (flow-stage
      'lower
-     '(typed-module declarations storage-plan)
+     '(typed-module declarations storage-plan entry-function)
      '(core-module)
      (lambda (inputs options)
-       (define entry (flow-data-ref options 'entry 'main))
-       (define image-init? (flow-data-ref options 'image-init? #t))
+       (define image-init? (flow-option-ref options 'image-init? #t))
        (define-values (core diags)
          (lower-typed-module (flow-data-ref inputs 'typed-module)
                              (flow-data-ref inputs 'declarations)
                              (flow-data-ref inputs 'storage-plan)
-                             #:entry entry
+                             #:entry-function
+                             (flow-data-ref inputs 'entry-function #f)
                              #:image-init? image-init?))
-       (ok-outputs 'core-module core diags))))))
+       (ok-output 'core-module core diags))))))
 
 (define (run-rt-frontend-flow mm
                               #:imports [imports '()]
-                              #:entry [entry 'main]
+                              #:entry-module [entry-module #f]
                               #:image-init? [image-init? #t])
   (run-flow rt-frontend-flow
             (list (cons 'macro-module mm)
-                  (cons 'imports imports))
+                  (cons 'imports imports)
+                  (cons 'entry-module entry-module))
             #:options
-            (list (cons 'entry entry)
-                  (cons 'image-init? image-init?))))
+            (list (cons 'image-init? image-init?))))

@@ -8,10 +8,8 @@
 
 (provide run-backend run-module-backend)
 
-(require racket/list
-         "../common/diagnostic.rkt"
+(require "../common/diagnostic.rkt"
          "../flow/api.rkt"
-         "ir.rkt"
          "backend-flow.rkt")
 
 (define (backend-result final cfg live weights problem alloc spill plan diags)
@@ -26,14 +24,11 @@
         (list 'spill-plan plan)
         (list 'diagnostics (map diagnostic->datum diags))))
 
-(define (empty-backend-result diags)
-  (backend-result #f #f #f #f #f #f #f #f diags))
-
 (define (run-backend fun)
   (define-values (result diags) (run-backend-flow fun))
   (backend-result (flow-result-ref result 'final #f)
                   (flow-result-ref result 'cfg #f)
-                  (flow-result-ref result 'live #f)
+                  (flow-result-ref result 'live-info #f)
                   (flow-result-ref result 'weights #f)
                   (flow-result-ref result 'ra-problem #f)
                   (flow-result-ref result 'allocation #f)
