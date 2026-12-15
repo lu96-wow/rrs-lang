@@ -263,7 +263,7 @@ rt reader 是独立 reader，不调用默认 reader。它把 surface datum 直�
 - `#%...` 不被宏展开器识别为宏，原样进入 language-facing syntax。
 - quote/quasiquote/unquote 不进入 reader 的形式表，也没有 `#%quote` 求值形式：
   `'()`、`'x`、`` `x ``、`,x` 都在 reader 处报 rt 不支持的语法错误。
-- 读入的 module 会注入 `(require rt-syntax)`；`rt-syntax` 是 host module。
+- 读入的普通 module 会注入默认语法模块 require；默认模块是 `lang-lib/` 下的真实 rt module，reader 只按文件路径读取并解析其 module path（默认 `#%rt-default-syntax`），支持多个默认模块。
 
 ### 2.2 literal 求值
 
@@ -420,7 +420,7 @@ lstate:
 ```text
 compiler-rebuild/lang/rt/
   reader.rkt        rt 独立 reader；#%string / #%bytes / #%utf8 / #%vector
-  syntax.rkt        rt-syntax host module（cond）
+  syntax.rkt        legacy rt-syntax host module（显式 host-module 测试兼容）
   literal.rkt       #%... literal 求值（char/string/bytes；无 quote 形式）
   types.rkt         frontend types + check-core + lower projection + size/align
   names.rkt         scope/source/rt-binding/field-key 纯数据助手

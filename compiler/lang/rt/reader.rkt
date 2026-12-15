@@ -28,10 +28,14 @@
 ;;
 ;; A source file may start with the language tag `rt`; the reader wraps the
 ;; remaining forms as `(module <absolute-file-path> rt body ...)` and injects
-;; `(require rt-syntax)`.  The file reader also resolves relative require paths
-;; to canonical s-exp path identifiers, loads the dependency file list, and
-;; identifies the entry module as `(entry-module <module>)`; the language core
-;; derives the entry function from that module's first function declaration.
+;; `(require <default-syntax-module> ...)` into ordinary modules.  Default
+;; syntax modules are configured by file path under `lang-lib/`; the reader
+;; reads each default module, extracts the module path declared by its full
+;; `(module ...)` form, and injects that declared path into ordinary modules.
+;; The file reader also resolves relative require paths to canonical s-exp
+;; path identifiers, loads the dependency file list, and identifies the entry
+;; module as `(entry-module <module>)`; the language core derives the entry
+;; function from that module's first function declaration.
 ;;
 ;; Core paths are Linux absolute path components as s-exp, not filesystem
 ;; strings:
@@ -48,11 +52,13 @@
          read-program-file
          file-path->module-path
          module-path->file-path
+         default-module-file-paths
          entry-module? entry-module entry-module-path)
 
 (require racket/list
          racket/port
          racket/path
+         racket/runtime-path
          "../../common/api.rkt"
          "../../common/protocol-path.rkt")
 
@@ -62,9 +68,15 @@
 (define string-head '#%string)
 (define bytes-head '#%bytes)
 (define vector-head '#%vector)
-(define injected-requires '(rt-syntax))
 
 (define empty-props (hash))
+
+;; Default syntax modules are ordinary full rt modules living outside the
+;; compiler.  The reader only knows their file paths; the module path injected
+;; into user modules is parsed from each default module's `(module ...)` form.
+(define-runtime-path lang-lib-dir "../../../lang-lib")
+(define default-module-file-paths
+  (list (build-path lang-lib-dir "rt-default-syntax.rt")))
 
 (struct reader-error exn:fail (srcloc) #:transparent)
 
@@ -396,21 +408,6 @@
        (identifier? (car elems))
        (eq? (stx-e (car elems)) 'module)))
 
-(define (inject-rt-require s)
-  (cond
-    [(module-form-syntax? s)
-     (define loc (stx-srcloc s))
-     (define elems (syntax-list-elements s))
-     (define header (take elems 3))
-     (define body (drop elems 3))
-     (define injected
-       (form-stx 'require
-                 (for/list ([m (in-list injected-requires)])
-                   (atom-stx m loc))
-                 loc))
-     (list-stx (append header (list injected) body) (nil-stx loc) loc)]
-    [else s]))
-
 (define (module-path-stx path loc)
   (cond
     [(symbol? path) (atom-stx path loc)]
@@ -472,6 +469,26 @@
       (normalize-body-form f source-dir deps-box)))
   (rebuild-syntax-list (append header body*) loc))
 
+(define (inject-default-requires s require-mpaths default-mpaths)
+  (cond
+    [(not (module-form-syntax? s)) s]
+    [else
+     (define mp (module-form-path-datum s))
+     (cond
+       [(member mp default-mpaths) s] ; never inject a default module into itself
+       [(null? require-mpaths) s]
+       [else
+        (define loc (stx-srcloc s))
+        (define elems (syntax-list-elements s))
+        (define header (take elems 3))
+        (define body (drop elems 3))
+        (define injected
+          (form-stx 'require
+                    (for/list ([m (in-list require-mpaths)])
+                      (module-path-stx m loc))
+                    loc))
+        (list-stx (append header (list injected) body) (nil-stx loc) loc)])]))
+
 (define (shorthand-tag? s)
   (and (stx? s) (identifier? s) (eq? (stx-e s) 'rt)))
 
@@ -486,19 +503,22 @@
 (define (default-shorthand-module-path name)
   (list (if (symbol? name) name '<rt>)))
 
-(define (normalize-program-forms forms name module-path)
+(define (normalize-program-forms forms name module-path default-infos)
   (define deps-box (box '()))
+  (define require-mpaths (map cadr default-infos))
+  (define default-mpaths require-mpaths)
   (cond
     [(and (pair? forms) (shorthand-tag? (car forms)))
      (define mp (or module-path (default-shorthand-module-path name)))
-     (define wrapped (inject-rt-require (wrap-shorthand forms mp)))
+     (define wrapped (inject-default-requires
+                      (wrap-shorthand forms mp) require-mpaths default-mpaths))
      (define module-stx
        (normalize-module-stx wrapped (module-source-directory mp) deps-box))
      (values (list module-stx) (unbox deps-box))]
     [else
      (define modules
        (for/list ([f (in-list forms)])
-         (define m (inject-rt-require f))
+         (define m (inject-default-requires f require-mpaths default-mpaths))
          (if (module-form-syntax? m)
              (let ([mp (module-form-path-datum m)])
                (normalize-module-stx m (module-source-directory mp) deps-box))
@@ -513,36 +533,102 @@
         (reverse acc)
         (loop (cons (read-datum st) acc)))))
 
+;; Each default module must be a full `(module <path> <lang> ...)` form.  We
+;; parse it with the same reader, but without injecting default requires (it is
+;; itself a default module).
+(define (read-default-module-info path)
+  (define abs (absolute-file-path path))
+  (define name (path->string abs))
+  (unless (file-exists? abs)
+    (raise (reader-error (format "default syntax module file not found: ~a" abs)
+                         (current-continuation-marks)
+                         (srcloc name 0 0))))
+  (define forms
+    (call-with-input-file abs
+      (lambda (in) (read-datum-forms in name))))
+  (unless (and (= (length forms) 1) (module-form-syntax? (car forms)))
+    (raise (reader-error
+            "default syntax module file must contain exactly one full (module ...) form"
+            (current-continuation-marks)
+            (srcloc name 0 0))))
+  (define form (car forms))
+  (define mp (module-form-path-datum form))
+  (define deps-box (box '()))
+  (define module-stx
+    (normalize-module-stx form (module-source-directory mp) deps-box))
+  (list abs mp module-stx))
+
+(define (load-default-module-infos paths)
+  (define infos (for/list ([p (in-list paths)]) (read-default-module-info p)))
+  (define mps (map cadr infos))
+  (unless (= (length mps) (length (remove-duplicates mps)))
+    (raise (reader-error
+            (format "duplicate default syntax module path: ~a"
+                    (remove-duplicates
+                     (for/list ([mp (in-list mps)]
+                                #:when (> (count equal? mps mp) 1))
+                       mp)))
+            (current-continuation-marks)
+            (srcloc '<default-modules> 0 0))))
+  infos)
+
 (define (read-program-syntax in [name '<rt>]
-                             #:module-path [module-path #f])
+                             #:module-path [module-path #f]
+                             #:default-module-paths
+                             [default-paths default-module-file-paths])
   (define forms (read-datum-forms in name))
+  (define infos (load-default-module-infos default-paths))
   (define-values (modules _deps)
-    (normalize-program-forms forms name module-path))
-  modules)
+    (normalize-program-forms forms name module-path infos))
+  (define user-module-paths
+    (for/list ([m (in-list modules)]
+               #:when (module-form-syntax? m))
+      (module-form-path-datum m)))
+  (define default-modules
+    (for/list ([info (in-list infos)]
+               #:unless (member (cadr info) user-module-paths))
+      (caddr info)))
+  (append default-modules modules))
 
 (define (read-program-string str [name '<rt>]
-                             #:module-path [module-path #f])
+                             #:module-path [module-path #f]
+                             #:default-module-paths
+                             [default-paths default-module-file-paths])
   (read-program-syntax (open-input-string str)
                        name
-                       #:module-path module-path))
+                       #:module-path module-path
+                       #:default-module-paths default-paths))
 
-(define (read-module-file path)
+(define (read-module-file path
+                          #:default-module-paths
+                          [default-paths default-module-file-paths])
   (define abs (absolute-file-path path))
   (define name (path->string abs))
   (define forms
     (call-with-input-file abs
       (lambda (in) (read-datum-forms in name))))
-  (define-values (modules deps)
-    (normalize-program-forms forms name (file-path->module-path abs)))
+  (define infos (load-default-module-infos default-paths))
+  (define-values (modules source-deps)
+    (normalize-program-forms forms name (file-path->module-path abs) infos))
   (unless (= (length modules) 1)
     (raise (reader-error "file must contain exactly one module"
                          (current-continuation-marks)
                          (srcloc name 0 0))))
   (define module-stx (car modules))
+  (define default-file-abs (map car infos))
+  (define default-file-mps
+    (for/list ([info (in-list infos)])
+      (file-path->module-path (car info))))
+  (define deps
+    (if (member abs default-file-abs)
+        source-deps
+        (remove-duplicates (append default-file-mps source-deps))))
   (values module-stx deps
           (entry-module (module-form-path-datum module-stx))))
 
-(define (read-program-file path)
+(define (read-program-file path
+                           #:default-module-paths
+                           [default-paths default-module-file-paths])
   (define seen (make-hash))
   (define modules-rev '())
   (define root-entry-module #f)
@@ -552,7 +638,8 @@
       [(hash-has-key? seen abs) (void)]
       [else
        (hash-set! seen abs 'visiting)
-       (define-values (module-stx deps entry-mod) (read-module-file abs))
+       (define-values (module-stx deps entry-mod)
+         (read-module-file abs #:default-module-paths default-paths))
        (when root? (set! root-entry-module entry-mod))
        (for ([dep (in-list deps)])
          (visit (module-path->file-path dep) #f))

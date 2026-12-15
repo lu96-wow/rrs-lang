@@ -6,7 +6,7 @@
 ;;
 ;;   source
 ;;     -> rt reader / loader
-;;     -> macro frontend (expand-program + rt-syntax host module)
+;;     -> macro frontend (expand-program; default macros from lang-lib modules)
 ;;     -> rt frontend flow (declare/parse/check/storage/lower)
 ;;     -> backend module flow (verify/.../frame/emit)
 ;;     -> boot + emit-module-data + make-image
@@ -32,15 +32,13 @@
 (require racket/list
          racket/path
          racket/port
+         "common/api.rkt"
          "common/diagnostic.rkt"
          "common/error.rkt"
          "macro/api.rkt"
          "lang/rt/api.rkt"
          "flow/api.rkt"
          "core/api.rkt")
-
-(define rt-host-modules
-  (hash 'rt-syntax rt-syntax-host-module))
 
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 (define (field x key) (cadr (assq key (cdr x))))
@@ -93,13 +91,30 @@
   (when (pair? diags)
     (raise-diagnostics! diags)))
 
+(define runtime-form-heads
+  '(define-var define-fun define struct layout-struct))
+
+(define (runtime-module? mm)
+  (ormap (lambda (f)
+           (and (pair? f) (memq (car f) runtime-form-heads) #t))
+         (map stx->datum (module-syntax mm))))
+
 (define (compile-expanded-program program entry-mod-info source
                                  #:base [base default-image-base]
                                  #:image-init? [image-init? #t])
   (define order (macro-program-source-order program))
+  ;; Default syntax modules (and other macro-only modules) live in the macro
+  ;; graph but are not runtime modules.  The current rt runtime slice still
+  ;; accepts exactly one runtime module.
+  (define runtime-paths
+    (for/list ([p (in-list order)]
+               #:when (let ([mm (program-module program p)])
+                        (and mm (runtime-module? mm))))
+      p))
   (define entry-path
     (cond
       [(entry-module? entry-mod-info) (entry-module-path entry-mod-info)]
+      [(pair? runtime-paths) (car runtime-paths)]
       [(pair? order) (car order)]
       [else #f]))
   (unless (and entry-path (member entry-path order))
@@ -108,12 +123,12 @@
                             "no entry module found in program"
                             (list 'entry-module entry-mod-info
                                   'modules order)))))
-  (unless (= 1 (length order))
+  (unless (= 1 (length runtime-paths))
     (raise-diagnostics!
      (list (make-diagnostic
             'driver
             "multi-module value/type import projection is not wired yet"
-            (list 'modules order)))))
+            (list 'modules order 'runtime-modules runtime-paths)))))
   (define mm (program-module program entry-path))
   (unless mm
     (raise-diagnostics!
@@ -157,8 +172,7 @@
                          #:image-init? [image-init? #t])
   (define-values (modules entry-module)
     (read-program-file path))
-  (define program
-    (expand-program modules #:host-modules rt-host-modules))
+  (define program (expand-program modules))
   (compile-expanded-program program entry-module path
                             #:base base
                             #:image-init? image-init?))
@@ -169,8 +183,7 @@
                            #:image-init? [image-init? #t])
   (define modules
     (read-program-string source name #:module-path module-path))
-  (define program
-    (expand-program modules #:host-modules rt-host-modules))
+  (define program (expand-program modules))
   (compile-expanded-program program #f name
                             #:base base
                             #:image-init? image-init?))

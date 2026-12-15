@@ -419,4 +419,16 @@
 (check-true (core-has-branch? (car (core-module-funs
                                      (find-field a-cond-runtime 'core-module)))))
 
+
+(define-values (a-when-unless d-when-unless)
+  (analyze-src
+   "(module m rt
+      (define-fun f ((bool b) (s64 x)) s64
+        (when b (set! x 1))
+        (unless b (set! x 2))
+        (return x))
+      (provide f))"))
+(check-equal? (diag-msgs d-when-unless) '())
+(check-equal? (verify-core (find-field a-when-unless 'core-module)) '())
+
 (printf "tests/rt/frontend: ok\n")

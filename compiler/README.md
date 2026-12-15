@@ -162,7 +162,8 @@ compiler-rebuild/
     reader.rkt            rt 独立 reader；文件首词 rt 自动包 module、相对 require 解析、依赖文件加载、入口模块标识
     frontend-flow.rkt     rt 前端 flow：declare/parse/check/optimize/storage/lower 的数据依赖编排；declare 产出 entry-function
     optimize.rkt          纯常量原语折叠与不可变 let 常量传播
-    syntax.rkt            rt-syntax host module（cond）
+    reader.rkt            独立 rt reader；按文件路径读默认语法模块并注入其 module path
+    syntax.rkt            legacy rt-syntax host module（兼容测试）
     datum.rkt             typed AST / storage-plan / declarations s-exp
     lower.rkt             typed AST + storage-plan -> core IR（常量 if -> jump + 死块/vreg 裁剪）
 

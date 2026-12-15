@@ -1,14 +1,12 @@
 #lang racket/base
 
-;; rt syntax module: host-side macros for the rt language.
+;; Legacy rt syntax host module (kept for explicit host-module tests).
 ;;
-;; rt is a statically typed compiled language, not Scheme.  Its built-in
-;; surface macros are therefore written as Racket transformer procedures over
-;; this compiler's syntax objects; they are not written in the rt language and
-;; do not rely on the phase-language macro expander.
-;;
-;; The rt reader injects `(require rt-syntax)`.  `expand-program` resolves that
-;; path through its explicit host-module table.
+;; The default rt surface macros now live in the real rt module
+;; `lang-lib/rt-default-syntax.rt` (module path `#%rt-default-syntax`); the rt
+;; reader loads it by file path and injects its declared module path into
+;; ordinary modules.  This file remains only for tests that explicitly
+;; `(require rt-syntax)` through `#:host-modules`.
 
 (provide rt-syntax-host-module)
 

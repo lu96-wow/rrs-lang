@@ -31,6 +31,7 @@ design/       当前设计文档（stable / todo / notes）
 history-log/  旧设计文档归档（只读；changes / notes / stable）
 runtime/      用 rt 写的运行时库（固定源文件列表，随每次编译走完整前端）
 examples/     可运行样例
+lang-lib/     语言默认语法模块（真实 rt module，如 rt-default-syntax.rt）
 lib/          boot-0 / boot-1 / prelude（待建）
 tests/        跨层 conformance / golden（待建）
 refs/         本机资料（不入库）
@@ -44,7 +45,7 @@ refs/         本机资料（不入库）
 - ✔ rt declaration / provide / binder scope / parse / typecheck / flow / core CFG。
 - ✔ 前端类型与检查 core 分离：`addr`/`b64` 前端身份不同，检查 core 相同；struct 保留 nominal core；`(ptr S)` 保留 pointee。
 - ✔ `struct` / `layout-struct` / `array` 是值聚合：`make` / `make-zero` / `array-of`、字段级定值、整体赋值、按值传参、hidden sret 返回；聚合槽不参与 RA；聚合赋值/传参/返回只允许完全相同的聚合类型。旧 3 参 field-ref/index-ref、field-addr/index-addr、裸 ptr 别名已删除。
-- ✔ rt 语言 prelude（按 `lang` 安装宏）：`cond` 展开为 `if`/`begin`/typed `let`；常量 test 的分支在 BIR 前消除。
+- ✔ rt 默认语法模块（`lang-lib/rt-default-syntax.rt`）：`cond`/`when`/`unless` 展开为 `if`/`begin`/typed `let`；reader 按路径读取并解析 module path 注入普通模块；常量 test 的分支在 BIR 前消除。
 - ✔ BIR / 统一分配（asm-region allocate + regalloc 通用原语）/ asm-region lower（原 vasm 已并入）。
 - ✔ layout / link / asm section / flat image。
 - ✔ runtime 固定源文件列表：`rt.mem`、`rt`、`alloc`、`rt.boot` 作为普通模块随每次编译走完整前端。

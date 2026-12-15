@@ -1,0 +1,40 @@
+(module #%rt-default-syntax rt
+  ;; Default rt surface macros.  This is a normal rt module read by the same
+  ;; reader; the reader injects `(require #%rt-default-syntax)` into ordinary
+  ;; modules.  These definitions are compile-time only and expand away before
+  ;; rt declare/parse/lower.
+
+  (define-syntax cond
+    (syntax-rules (else =>)
+      [(_) (begin)]
+      [(_ (else e)) e]
+      [(_ (else e1 e2 ...)) (begin e1 e2 ...)]
+      [(_ (test => recv))
+       (let (((bool cond-tmp) test))
+         (if cond-tmp (lambda-ptr-call recv cond-tmp) (begin)))]
+      [(_ (test => recv) rest ...)
+       (let (((bool cond-tmp) test))
+         (if cond-tmp (lambda-ptr-call recv cond-tmp) (cond rest ...)))]
+      [(_ (test))
+       (let (((bool cond-tmp) test))
+         (if cond-tmp cond-tmp (begin)))]
+      [(_ (test) rest ...)
+       (let (((bool cond-tmp) test))
+         (if cond-tmp cond-tmp (cond rest ...)))]
+      [(_ (test e)) (if test e (begin))]
+      [(_ (test e) rest ...) (if test e (cond rest ...))]
+      [(_ (test e1 e2 ...)) (if test (begin e1 e2 ...) (begin))]
+      [(_ (test e1 e2 ...) rest ...)
+       (if test (begin e1 e2 ...) (cond rest ...))]))
+
+  (define-syntax when
+    (syntax-rules ()
+      [(_ test body ...)
+       (if test (begin body ... (begin)) (begin))]))
+
+  (define-syntax unless
+    (syntax-rules ()
+      [(_ test body ...)
+       (if test (begin) (begin body ... (begin)))]))
+
+  (provide cond when unless))

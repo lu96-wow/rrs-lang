@@ -1192,8 +1192,8 @@
 
 ;; ---------------------------------------------------------------------------
 ;; An independent rt reader normalizes surface datum to core s-exp and injects
-;; `(require rt-syntax)` into the module body.  rt-syntax is a host module:
-;; its transformer procedures are Racket code, not rt source.
+;; `(require #%rt-default-syntax)` into ordinary modules.  The default syntax
+;; module itself is a real full module read from `lang-lib/`.
 
 (define rt-reader-forms
   (read-program-string
@@ -1205,15 +1205,23 @@
       (define-var (s64 f) #\\wow)
       (provide a b c e f))"))
 
-(check-equal? (map stx->datum rt-reader-forms)
-              '((module m rt
-                  (require rt-syntax)
-                  (define-var (s64 a) (#%utf8 A))
-                  (define-var (s64 b) (#%string 97 98 99))
-                  (define-var (s64 c) (#%vector 1 2))
-                  (define-var (s64 e) 16)
-                  (define-var (s64 f) (#%utf8 wow))
-                  (provide a b c e f))))
+(define (rt-module-datum datums path)
+  (findf (lambda (d)
+           (and (pair? d) (eq? (car d) 'module) (equal? (cadr d) path)))
+         datums))
+
+(define rt-reader-datums (map stx->datum rt-reader-forms))
+(check-equal? (length rt-reader-datums) 2)
+(check-equal? (cadr (car rt-reader-datums)) '#%rt-default-syntax)
+(check-equal? (rt-module-datum rt-reader-datums 'm)
+              '(module m rt
+                 (require #%rt-default-syntax)
+                 (define-var (s64 a) (#%utf8 A))
+                 (define-var (s64 b) (#%string 97 98 99))
+                 (define-var (s64 c) (#%vector 1 2))
+                 (define-var (s64 e) 16)
+                 (define-var (s64 f) (#%utf8 wow))
+                 (provide a b c e f)))
 
 ;; Quote/quasiquote are not rt forms and have no `#%...` normalization head.
 (check-exn #rx"quote/quasiquote"

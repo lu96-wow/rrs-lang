@@ -21,6 +21,19 @@
     #:exists 'replace
     (lambda (out) (display text out))))
 
+(define default-module-path '#%rt-default-syntax)
+(define default-file-mp
+  (file-path->module-path
+   (simplify-path (path->complete-path (car default-module-file-paths)) #f)))
+(define-values (default-module-stx _default-deps _default-entry)
+  (read-module-file (car default-module-file-paths)))
+
+(define (find-module-stx forms mp)
+  (findf (lambda (s)
+           (and (pair? (stx->datum s))
+                (equal? (cadr (stx->datum s)) mp)))
+         forms))
+
 ;; ---------------------------------------------------------------------------
 ;; core path encoding
 
@@ -34,7 +47,7 @@
               (path->string (build-path "a" "b" "c.rt")))
 
 ;; ---------------------------------------------------------------------------
-;; first token `rt` wraps the body in a module with an injected rt-syntax
+;; first token `rt` wraps the body in a module with the default-syntax require
 
 (define shorthand-forms
   (read-program-string
@@ -42,12 +55,13 @@
    '<rt>
    #:module-path '(demo app.rt)))
 
-(check-equal? (length shorthand-forms) 1)
-(define shorthand-datum (stx->datum (car shorthand-forms)))
+(check-equal? (length shorthand-forms) 2)
+(define shorthand-datum (stx->datum (find-module-stx shorthand-forms '(demo app.rt))))
 (check-equal? (car shorthand-datum) 'module)
 (check-equal? (cadr shorthand-datum) '(demo app.rt))
 (check-equal? (caddr shorthand-datum) 'rt)
-(check-true (and (member '(require rt-syntax) (cdddr shorthand-datum)) #t))
+(check-true
+ (and (member (list 'require default-module-path) (cdddr shorthand-datum)) #t))
 (check-true (and (member '(provide wow) (cdddr shorthand-datum)) #t))
 (check-true
  (ormap (lambda (f) (and (pair? f) (eq? (car f) 'define)))
@@ -66,7 +80,7 @@
    "rt\n(require \"../lib/util.rt\")\n(provide main)\n"
    '<rt>
    #:module-path '(/ tmp src app.rt)))
-(define abs-string-datum (stx->datum (car abs-string-forms)))
+(define abs-string-datum (stx->datum (find-module-stx abs-string-forms '(/ tmp src app.rt))))
 (check-true
  (and (member '(require (/ tmp lib util.rt)) abs-string-datum) #t))
 
@@ -75,7 +89,7 @@
   (read-program-string
    "rt\n(require \"/tmp/lib/util.rt\")\n(provide main)\n"
    '<rt>))
-(define abs-raw-datum (stx->datum (car abs-raw-forms)))
+(define abs-raw-datum (stx->datum (find-module-stx abs-raw-forms '(<rt>))))
 (check-true
  (and (member '(require (/ tmp lib util.rt)) abs-raw-datum) #t))
 
@@ -89,7 +103,7 @@
        (provide y))")
    #:host-modules host))
 (check-equal? (program-expand-order path-program)
-              '((/ a b.rt) (/ a c.rt)))
+              (list default-module-path '(/ a b.rt) '(/ a c.rt)))
 
 ;; ---------------------------------------------------------------------------
 ;; file shorthand + relative require resolution + dependency loading
@@ -124,7 +138,7 @@
 (define lib-mp (file-path->module-path abs-lib))
 
 (define-values (app-stx deps app-entry) (read-module-file app-path))
-(check-equal? deps (list lib-mp))
+(check-equal? deps (list default-file-mp lib-mp))
 (check-equal? app-entry (entry-module app-mp))
 
 (define app-datum (stx->datum app-stx))
@@ -136,15 +150,16 @@
 (check-true
  (and (member (list 'require (list 'only-in lib-mp 'inc)) require-forms) #t))
 (check-true (and (member (list 'require lib-mp) require-forms) #t))
-(check-true (and (member '(require rt-syntax) require-forms) #t))
+(check-true (and (member (list 'require default-module-path) require-forms) #t))
 
 (define-values (program-forms program-entry) (read-program-file app-path))
 (check-equal? (map (lambda (f) (cadr (stx->datum f))) program-forms)
-              (list lib-mp app-mp))
+              (list default-module-path lib-mp app-mp))
 (check-equal? program-entry (entry-module app-mp))
 
 (define expanded (expand-program program-forms #:host-modules host))
-(check-equal? (program-expand-order expanded) (list lib-mp app-mp))
+(check-equal? (program-expand-order expanded)
+              (list default-module-path lib-mp app-mp))
 (check-true (and (program-module expanded lib-mp) #t))
 (check-true (and (program-module expanded app-mp) #t))
 
@@ -169,13 +184,13 @@
    (simplify-path (path->complete-path macro-app-path) #f)))
 (define-values (macro-entry macro-deps macro-entry-module)
   (read-module-file macro-app-path))
-(check-equal? macro-deps '())
+(check-equal? macro-deps (list default-file-mp))
 (check-equal? macro-entry-module (entry-module macro-app-mp))
 
 (define loaded '())
 (define macro-expanded
   (expand-program
-   (list macro-entry)
+   (list default-module-stx macro-entry)
    #:host-modules host
    #:load-module
    (lambda (mp)
@@ -185,7 +200,7 @@
      m)))
 (check-equal? loaded (list lib-mp))
 (check-equal? (program-expand-order macro-expanded)
-              (list lib-mp macro-app-mp))
+              (list default-module-path lib-mp macro-app-mp))
 (define macro-datums
   (map stx->datum
        (module-syntax (program-module macro-expanded macro-app-mp))))
@@ -208,7 +223,7 @@
    (simplify-path (path->complete-path entry-path) #f)))
 (define-values (entry-stx entry-deps entry-module-id)
   (read-module-file entry-path))
-(check-equal? entry-deps '())
+(check-equal? entry-deps (list default-file-mp))
 (check-true (entry-module? entry-module-id))
 (check-equal? entry-module-id (entry-module entry-mp))
 (check-equal? (entry-module-path entry-module-id) entry-mp)
@@ -232,7 +247,7 @@
    (simplify-path (path->complete-path replace-app-path) #f)))
 (define-values (replace-app-stx replace-app-deps replace-app-module)
   (read-module-file replace-app-path))
-(check-equal? replace-app-deps (list lib-mp))
+(check-equal? replace-app-deps (list default-file-mp lib-mp))
 (check-equal? replace-app-module (entry-module replace-app-mp))
 (define replace-app-datum (stx->datum replace-app-stx))
 (check-true
@@ -257,11 +272,11 @@
 ")
 (define-values (macro-replace-stx macro-replace-deps _entry)
   (read-module-file macro-replace-path))
-(check-equal? macro-replace-deps '())
+(check-equal? macro-replace-deps (list default-file-mp))
 (define macro-replace-loaded '())
 (define macro-replace-pe
   (expand-program
-   (list macro-replace-stx)
+   (list default-module-stx macro-replace-stx)
    #:host-modules host
    #:load-module
    (lambda (mp)
@@ -282,5 +297,64 @@
       #t))
 
 (delete-directory/files root)
+
+
+;; ---------------------------------------------------------------------------
+;; multiple default syntax modules: reader knows file paths, parses module
+;; paths from full module forms, and injects those module paths into ordinary
+;; modules; default modules themselves are never self-injected.
+
+(define defs-dir (make-temporary-file "rt-defs-~a" 'directory))
+(define def1-path (build-path defs-dir "def1.rt"))
+(define def2-path (build-path defs-dir "def2.rt"))
+(write-source def1-path
+  "(module #%test-def-1 rt
+     (define-syntax one (syntax-rules () ((_ x) (+ x 1))))
+     (provide one))\n")
+(write-source def2-path
+  "(module #%test-def-2 rt
+     (define-syntax two (syntax-rules () ((_ x) (* x 2))))
+     (provide two))\n")
+(define multi-forms
+  (read-program-string
+   "(module m rt (define-var (s64 a) (one (two 3))) (provide a))"
+   #:default-module-paths (list def1-path def2-path)))
+(define multi-datums (map stx->datum multi-forms))
+(check-equal? (map cadr multi-datums) '(#%test-def-1 #%test-def-2 m))
+(define multi-m-datum
+  (findf (lambda (d) (and (pair? d) (eq? (car d) 'module) (equal? (cadr d) 'm)))
+         multi-datums))
+(check-true
+ (and (member '(require #%test-def-1 #%test-def-2) (cdddr multi-m-datum)) #t))
+(define multi-def1-datum
+  (findf (lambda (d)
+           (and (pair? d) (eq? (car d) 'module)
+                (equal? (cadr d) '#%test-def-1)))
+         multi-datums))
+(check-false
+ (ormap (lambda (f) (and (pair? f) (eq? (car f) 'require)))
+        (cdddr multi-def1-datum)))
+(define multi-pe (expand-program multi-forms))
+(check-equal?
+ (map stx->datum (module-syntax (program-module multi-pe 'm)))
+ '((require #%test-def-1 #%test-def-2)
+   (define-var (s64 a) (+ (* 3 2) 1))
+   (provide a)))
+
+;; Reading a full default module form by itself does not inject a self-require
+;; and does not prepend a duplicate builtin default module.
+(define self-default-forms
+  (read-program-string
+   "(module #%rt-default-syntax rt
+      (define-syntax local-m (syntax-rules () ((_ ) 1)))
+      (provide local-m))"
+   #:default-module-paths (list (car default-module-file-paths))))
+(check-equal? (length self-default-forms) 1)
+(define self-default-datum (stx->datum (car self-default-forms)))
+(check-equal? (cadr self-default-datum) '#%rt-default-syntax)
+(check-false
+ (ormap (lambda (f) (and (pair? f) (eq? (car f) 'require)))
+        (cdddr self-default-datum)))
+(delete-directory/files defs-dir)
 
 (printf "tests/rt/reader-file: ok\n")

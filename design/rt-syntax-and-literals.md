@@ -1,6 +1,6 @@
 # rt reader、`#%...` literal 与 `cond` 细节
 
-> 状态：reader、`#%...` 求值、literal 类型与 `rt-syntax` 的 `cond` 已实现；
+> 状态：reader、`#%...` 求值、literal 类型与默认语法模块（`lang-lib/rt-default-syntax.rt`）已实现；
 > 表面语法真源是 `rt-syntax.md`，前端数据形状是 `rt-frontend.md`。
 > 本文只记录这一层的细节和设计理由。
 > `cond` 宏本身不做常量判断；常量 test 的分支消除由 typecheck 后的
@@ -26,7 +26,7 @@ text
 
 | 层 | 负责 | 不负责 |
 |---|---|---|
-| rt reader | surface → core s-exp；消除 `"..."` / `#\...` / `#x...` / `#(...)` 等写法；注入 `(require rt-syntax)` | 语言类型、literal 最终表示 |
+| rt reader | surface → core s-exp；消除 `"..."` / `#\...` / `#x...` / `#(...)` 等写法；按文件路径读取默认语法模块并注入 `(require <module-path>)` | 语言类型、literal 最终表示 |
 | generic macro frontend | 展开真正的宏（`cond`）；`#%...` 原样保留 | 认识 `#%utf8`/`#%bytes`/`#%vector` |
 | literal evaluator / parse | 求值 `#%...` 成 printable atom / vector-literal | 宏展开、类型推断 |
 | rt check | 给 literal 定类型、收口整数 ivar、范围检查 | rodata 分配、代码生成 |
@@ -59,7 +59,7 @@ reader 自动包成：
 
 ```scheme
 (module <absolute-file-path> rt
-  (require rt-syntax)
+  (require #%rt-default-syntax)
   (define (wow (s64 x)) s64
     (return x)))
 ```
@@ -122,7 +122,7 @@ reader 自动包成：
   不会产生 `(#%quote ...)`；
 - 括号 `(...)` / `[...]` / `{...}` 等价配对；支持行注释 `;`、可嵌套块注释
   `#|...|#`、datum 注释 `#;`、`|escaped symbol|`；
-- 读入的 module 自动注入 `(require rt-syntax)`；`rt-syntax` 是 host module。
+- 读入的普通 module 自动注入 `(require <default-module-path> ...)`。默认语法模块的**文件路径**配置在 reader（默认 `lang-lib/rt-default-syntax.rt`）；reader 读取完整 module form，解析其声明的 module path（默认 `#%rt-default-syntax`），再把该 path 注入普通模块。支持多个默认模块，默认模块自身不注入 require。
 - 路径核心表示与文件加载见 §2.0；核心数据中不保留 require/provide 路径字符串。
 - 路径规范化 helper 在 `common/protocol-path.rkt`，由 rt reader 和宏模块展开共用。
 

@@ -18,7 +18,7 @@
 ```text
 text
   -> rt reader           surface -> core s-exp（#%utf8/#%string/#%bytes/#%vector）
-  -> macro frontend      宏展开；#%... opaque；注入 (require rt-syntax)
+  -> macro frontend      宏展开；#%... opaque；注入默认语法模块 require
   -> macro-module        language-facing syntax
   -> declare             模块值/类型/函数/全局声明
   -> parse               syntax + 声明 -> raw AST
@@ -76,7 +76,7 @@ rt 使用独立 reader。非统一表面写法在 reader 阶段变成核心 s-ex
   - `string` 是 immutable UTF-8；
   - `bytes` 是 mutable bytevector。
 - `#\...` 保留表面名，reader 不调用 `char->integer`；字符名是否合法由语言层求值。
-- 读入的 module 自动注入 `(require rt-syntax)`；`rt-syntax` 是 host module。
+- 读入的普通 module 自动注入默认语法模块 require：reader 配置默认模块**文件路径**（默认 `lang-lib/rt-default-syntax.rt`），读取其完整 `(module ...)` form 后解析 module path，再向普通模块注入 `(require #%rt-default-syntax ...)`；支持多个默认模块，默认模块自身不注入。
 - 源文件可以用首词 `rt` 省略 `(module ...)` 外壳，reader 按文件绝对路径自动补
   module；核心模块路径用 s-exp 表示：`a/b/c` -> `(a b c)`，绝对路径 `/a/b/c` ->
   `(/ a b c)`。路径字符串解析、相对 require 解析和依赖文件列表只在 reader/loader
@@ -390,6 +390,7 @@ id                  ; 变量引用
 
 - `if` 两支类型必须 join 成功；`never` 吸收；`void` 不能与值类型混合。
 - `when`/`while` 的 test 必须 `bool`；无隐式 truthiness。
+- `when` 仍是 parser core form；普通源码导入默认语法模块后，`when`/`unless` 默认由 `lang-lib/rt-default-syntax.rt` 的宏展开为 `if` + 强制 void 的 `begin`。
 - `return` 只在函数内合法：
   - void 函数只能 `(return)`；
   - 非 void 函数必须 `(return e)` 且 e 类型与返回类型一致。
@@ -572,7 +573,7 @@ object-as-layout layout-as-object
 
 ### 6.12 `cond`（语言 prelude 宏）
 
-`cond` 不是 parser 核心形式，是 `rt-syntax` host module 提供的宏：
+`cond` 不是 parser 核心形式，是默认语法模块 `lang-lib/rt-default-syntax.rt` 提供的宏：
 
 ```scheme
 (cond)                         ; (begin) -> void
