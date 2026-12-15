@@ -44,76 +44,77 @@
 ;; ---------------------------------------------------------------------------
 ;; scope sets and resolution
 
-(define test-module-scope (new-scope 'module))
-(define outer (new-scope 'local))
-(define inner (new-scope 'local))
+(define scope-world (make-scope-world))
+(define test-module-scope (new-scope scope-world 'module))
+(define outer (new-scope scope-world 'local))
+(define inner (new-scope scope-world 'local))
 (define base (scope-set-add empty-scope-set test-module-scope))
 (define outer-ss (scope-set-add base outer))
 (define inner-ss (scope-set-add outer-ss inner))
 
-(define k-outer (make-key 'a))
-(define k-inner (make-key 'a))
-(void (add-binding! outer-ss 'value 'a
+(define k-outer (make-key scope-world 'a))
+(define k-inner (make-key scope-world 'a))
+(void (add-binding! scope-world outer-ss 'value 'a
               (make-binding 'variable k-outer (hname 'value k-outer 'a))))
-(void (add-binding! inner-ss 'value 'a
+(void (add-binding! scope-world inner-ss 'value 'a
               (make-binding 'variable k-inner (hname 'value k-inner 'a))))
 
 (define user-id (stx 'a outer-ss #f (hash)))
 (define inner-id (stx 'a inner-ss #f (hash)))
-(check-equal? (binding-payload (resolve user-id phase-runtime 'value #f)) k-outer)
-(check-equal? (binding-payload (resolve inner-id phase-runtime 'value #f)) k-inner)
-(check-true (free-identifier=? user-id user-id))
-(check-false (free-identifier=? user-id inner-id))
+(check-equal? (binding-payload (resolve scope-world user-id phase-runtime 'value #f)) k-outer)
+(check-equal? (binding-payload (resolve scope-world inner-id phase-runtime 'value #f)) k-inner)
+(check-true (free-identifier=? scope-world user-id user-id))
+(check-false (free-identifier=? scope-world user-id inner-id))
 (check-false (bound-identifier=? user-id inner-id))
 
 ;; ---------------------------------------------------------------------------
 ;; phase-indexed bindings
 
-(define phase-scopes (scope-set-add empty-scope-set (new-scope 'local)))
-(define k-runtime (make-key 'p))
-(define k-syntax (make-key 'p))
-(void (add-binding! phase-scopes 'value 'p
+(define phase-scopes (scope-set-add empty-scope-set (new-scope scope-world 'local)))
+(define k-runtime (make-key scope-world 'p))
+(define k-syntax (make-key scope-world 'p))
+(void (add-binding! scope-world phase-scopes 'value 'p
                     (make-binding 'variable k-runtime)
                     phase-runtime))
-(void (add-binding! phase-scopes 'value 'p
+(void (add-binding! scope-world phase-scopes 'value 'p
                     (make-binding 'variable k-syntax)
                     phase-syntax))
 (define phase-id (stx 'p phase-scopes #f (hash)))
-(check-equal? (binding-payload (resolve phase-id phase-runtime 'value #f))
+(check-equal? (binding-payload (resolve scope-world phase-id phase-runtime 'value #f))
               k-runtime)
-(check-equal? (binding-payload (resolve phase-id phase-syntax 'value #f))
+(check-equal? (binding-payload (resolve scope-world phase-id phase-syntax 'value #f))
               k-syntax)
-(check-equal? (resolve-value-hname phase-id)
-              (binding-hname (resolve phase-id phase-runtime 'value #f)))
+(check-equal? (resolve-value-hname scope-world phase-id)
+              (binding-hname (resolve scope-world phase-id phase-runtime 'value #f)))
 
-(define k-label (make-key 'l))
-(void (add-binding! phase-scopes 'label 'l
+(define k-label (make-key scope-world 'l))
+(void (add-binding! scope-world phase-scopes 'label 'l
                     (make-binding 'label k-label)
                     phase-runtime))
 (define label-id (stx 'l phase-scopes #f (hash)))
-(check-equal? (binding-payload (resolve label-id phase-runtime 'label #f))
+(check-equal? (binding-payload (resolve scope-world label-id phase-runtime 'label #f))
               k-label)
-(check-true (free-identifier=? label-id label-id phase-runtime 'label))
+(check-true (free-identifier=? scope-world label-id label-id phase-runtime 'label))
 
 ;; ---------------------------------------------------------------------------
 ;; macro-introduced binding hygiene
 
-(define intro (new-scope 'macro))
-(define h-local (new-scope 'local))
+(define intro (new-scope scope-world 'macro))
+(define h-local (new-scope scope-world 'local))
 (define user-scopes (scope-set-add base h-local))
 (define macro-scopes (scope-set-add user-scopes intro))
-(define k-user (make-key 'a))
-(define k-macro (make-key 'a))
-(void (add-binding! user-scopes 'value 'a
+(define k-user (make-key scope-world 'a))
+(define k-macro (make-key scope-world 'a))
+(void (add-binding! scope-world user-scopes 'value 'a
               (make-binding 'variable k-user (hname 'value k-user 'a))))
-(void (add-binding! macro-scopes 'value 'a
+(void (add-binding! scope-world macro-scopes 'value 'a
               (make-binding 'variable k-macro (hname 'value k-macro 'a))))
 (define user-ref (stx 'a user-scopes #f (hash)))
 (define macro-ref (stx 'a macro-scopes #f (hash)))
-(check-equal? (binding-payload (resolve user-ref phase-runtime 'value #f)) k-user)
-(check-equal? (binding-payload (resolve macro-ref phase-runtime 'value #f)) k-macro)
-(check-false (hname=? (binding-hname (resolve user-ref phase-runtime 'value #f))
-                      (binding-hname (resolve macro-ref phase-runtime 'value #f))))
+(check-equal? (binding-payload (resolve scope-world user-ref phase-runtime 'value #f)) k-user)
+(check-equal? (binding-payload (resolve scope-world macro-ref phase-runtime 'value #f)) k-macro)
+(check-false (hname=? (binding-hname (resolve scope-world user-ref phase-runtime 'value #f))
+                      (binding-hname (resolve scope-world macro-ref phase-runtime 'value #f))))
 
 ;; Macro-introduced identifiers carry a distinct introduction scope even when
 ;; a language binder later adds the same local scope to both.
@@ -1417,5 +1418,17 @@
   "(module m rt (define-var (s64 a) (cond [#t => f 1])) (provide a))"))
 (check-exn syntax-exn? (rt-cond-errors
   "(module m rt (define-var (s64 a) (cond [else => f])) (provide a))"))
+
+;; Repeated expansion in one process is deterministic; scope ids, hnames and
+;; the printable phase-store view depend only on this expansion session.
+(define det-forms
+  (read-program-string
+   "(module m rt
+      (define-syntax idm (syntax-rules () [(_ x) x]))
+      (define-var (s64 a) (idm 1))
+      (provide a))"))
+(define det-a (macro-program->datum (expand-program det-forms)))
+(define det-b (macro-program->datum (expand-program det-forms)))
+(check-equal? det-b det-a)
 
 (printf "tests/macro/expansion: ok\n")

@@ -93,31 +93,19 @@
 ;; ---------------------------------------------------------------------------
 ;; simplify
 
-(define (simplify remaining degree adj cost spillable usable-k)
-  (let loop ([remaining remaining] [degree degree]
-             [stack '()] [spilled '()])
+;; Optimistic simplify: every remaining node is pushed onto the stack.  Whether
+;; a node actually needs spilling is decided during select, after its neighbors
+;; have been simplified away.  This avoids spilling a node merely because the
+;; initial graph was crowded.  `degree`/`usable-k` remain in the signature for
+;; the min-degree simplification order.
+(define (simplify remaining degree adj _cost _spillable _usable-k)
+  (let loop ([remaining remaining] [degree degree] [stack '()])
     (cond
-      [(bits-empty? remaining)
-       (values stack spilled '())]
+      [(bits-empty? remaining) (values stack '() '())]
       [else
        (define v (min-degree-node remaining degree))
-       (cond
-         [(< (vector-ref degree v) (vector-ref usable-k v))
-          (define-values (rem* deg*) (remove-node remaining degree adj v))
-          (loop rem* deg* (cons v stack) spilled)]
-         [else
-          (define victim (choose-victim remaining degree cost spillable))
-          (cond
-            [victim
-             (define-values (rem* deg*) (remove-node remaining degree adj victim))
-             (loop rem* deg* stack (cons victim spilled))]
-            [else
-             (values
-              stack spilled
-              (list (make-diagnostic
-                     'allocate
-                     "unspillable vregs remain and no colour is available"
-                     (list 'vregs (bits->ids remaining)))))])])])))
+       (define-values (rem* deg*) (remove-node remaining degree adj v))
+       (loop rem* deg* (cons v stack))])))
 
 ;; ---------------------------------------------------------------------------
 ;; select
@@ -160,9 +148,11 @@
              #:when c)
     c))
 
-(define (select stack adj colors candidates forbidden move-hints)
+(define (select stack adj colors candidates forbidden move-hints spillable)
   ;; `colors` is mutable here: select only adds colours and never rolls back.
-  (for/fold ([diags '()]) ([v (in-list stack)])
+  ;; A node that cannot be coloured is spilled during select when it is marked
+  ;; spillable; otherwise it is a hard diagnostic.
+  (for/fold ([spilled '()] [diags '()]) ([v (in-list stack)])
     (define bad (bad-colours adj colors forbidden v))
     (define hint
       (findf (lambda (c) (and (memq c candidates) (not (memq c bad))))
@@ -171,13 +161,16 @@
     (cond
       [pick
        (vector-set! colors v pick)
-       diags]
+       (values spilled diags)]
+      [(bits-member? spillable v)
+       (values (cons v spilled) diags)]
       [else
-       (append diags
-               (list (make-diagnostic
-                      'allocate
-                      "vreg has no free candidate register"
-                      (list 'vreg v 'bad bad))))])))
+       (values spilled
+               (append diags
+                       (list (make-diagnostic
+                              'allocate
+                              "vreg has no free candidate register"
+                              (list 'vreg v 'bad bad)))))])))
 
 ;; ---------------------------------------------------------------------------
 ;; entry
@@ -247,9 +240,11 @@
               (list->vector cost-list)
               spillable usable-k))
   (define move-hints (build-move-hints n moves))
-  (define select-diags
-    (select stack adj colors candidates forbidden move-hints))
-  (define spilled* (sort (remove-duplicates (append forced-list (reverse spilled))) <))
+  (define-values (select-spilled select-diags)
+    (select stack adj colors candidates forbidden move-hints spillable))
+  (define spilled* (sort (remove-duplicates
+                          (append forced-list spilled select-spilled))
+                         <))
   (define colors-alist
     (for/list ([v (in-range n)] #:when (vector-ref colors v))
       (list v (vector-ref colors v))))

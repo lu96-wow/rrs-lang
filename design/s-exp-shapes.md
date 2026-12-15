@@ -117,23 +117,20 @@ pass 本身仍拆开接收三部分，输出 `core-module`。
 ## 3. core IR
 
 ```scheme
-(module (path m) (globals (...)) (funs (...)))
+(module path globals funs)
 
-(fun
-  (label f) (name f)
-  (params ((param slot-id) ...))
-  (ret τ)
-  (vregs ((vreg id type kind name key) ...))
-  (slots ((slot id type kind name) ...))
-  (entry label)
-  (blocks ((block label instrs term src) ...))
-  (src src))
+(global label type init)
+(fun label name params ret vregs slots entry blocks src)
 
+(param slot-id)
+(vreg  id type kind name key)
+(slot  id type kind name)
 (block label instrs term src)
-(op src arg ...)
+(op    src arg ...)
 ```
 
-- `param` 只保存 slot-id；槽类型/名字从 `fun.slots` 查；
+- core IR 使用固定位置的 Node 形状；`param` 只保存 slot-id，槽类型/名字从
+  `fun.slots` 查；
 - `core-vreg` / `core-slot` 保存自己的身份/类型/名字；
 - final IR 与 core IR 同形，但 `vregs` 为空；materialize 不引入新形状；
 - 前端 `(struct label)` 在 core 投影为 `(struct label size align)`，使 frame/emit

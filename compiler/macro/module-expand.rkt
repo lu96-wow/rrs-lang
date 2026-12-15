@@ -38,7 +38,10 @@
 (define (expand-module module-stx
                        [require-handler #f]
                        #:provide-handler [provide-handler #f]
-                       #:phase-store [phase-store empty-phase-store])
+                       #:phase-store [phase-store empty-phase-store]
+                       #:scope-world [scope-world #f])
+  (define world (or scope-world
+                    (error 'expand-module "missing #:scope-world")))
   (define els (syntax-list-elements module-stx))
   (unless (and els (>= (length els) 4))
     (raise-syntax-error 'module "expected (module path lang form ...)" module-stx))
@@ -58,14 +61,14 @@
     (define-values (form* _deps) (resolve-protocol-form form source-dir))
     form*)
 
-  (define module-scope (new-scope 'module))
+  (define module-scope (new-scope world 'module))
   (define module-scopes (scope-set-add empty-scope-set module-scope))
 
   (define body*
     (for/list ([f (in-list body)])
       (add-syntax-scope f module-scope)))
 
-  (define mectx (make-ectx (make-initial-env)
+  (define mectx (make-ectx world (make-initial-env)
                            #:context 'module
                            #:phase-env (make-phase-frame)))
 
@@ -155,7 +158,7 @@
     (remove-prepared-name-kind-phase! kind phase name))
 
   (define (install-macro! local-name hname transformer replace?)
-    (add-binding! module-scopes 'macro local-name
+    (add-binding! world module-scopes 'macro local-name
                   (make-binding 'transformer (cons hname transformer) hname)
                   phase-runtime replace?)
     (set! phase-store (phase-store-set phase-store hname transformer)))
@@ -235,7 +238,7 @@
                                (format "phase value ~a from ~a has no implementation"
                                        name (macro-binding-source-path be))
                                req-form))
-         (add-binding! module-scopes 'value name
+         (add-binding! world module-scopes 'value name
                        (make-binding 'variable (hname-id hn) hn)
                        phase-syntax replace?)
          (eval-frame-define-box! (ectx-phase-env mectx)
@@ -326,7 +329,7 @@
        (for ([id (in-list ids)] [be (in-list events)])
          (define hn (macro-binding-hname be))
          (define name (stx-e id))
-         (add-binding! (stx-scopes id) 'macro name
+         (add-binding! world (stx-scopes id) 'macro name
                        (make-binding 'transformer (cons hn proc) hn)
                        phase-runtime replace?)
          (set! phase-store (phase-store-set phase-store hn proc)))]))
@@ -352,7 +355,7 @@
             (macro-def-req 'phase-value phase-syntax (car item) (current-form-index) (syntax-origin h)))))
        (for ([item (in-list items)] [be (in-list events)])
          (define id (car item))
-         (add-binding! (stx-scopes id) 'value (stx-e id)
+         (add-binding! world (stx-scopes id) 'value (stx-e id)
                        (make-binding 'variable (hname-id (macro-binding-hname be))
                                      (macro-binding-hname be))
                        phase-syntax))
@@ -466,7 +469,7 @@
       (define placeholder
         (lambda (stx)
           ((force-prepared-macro! rec) stx)))
-      (add-binding! (stx-scopes id) 'macro (stx-e id)
+      (add-binding! world (stx-scopes id) 'macro (stx-e id)
                     (make-binding 'transformer (cons hn placeholder) hn)
                     phase-runtime replace?)))
 
@@ -482,7 +485,7 @@
       (hash-set! prepared-phase (id-key phase-syntax 'value id) be)
       (set! prepared-phase-items
             (append prepared-phase-items (list (list id (cadr item) hn))))
-      (add-binding! (stx-scopes id) 'value (stx-e id)
+      (add-binding! world (stx-scopes id) 'value (stx-e id)
                     (make-binding 'variable (hname-id hn) hn)
                     phase-syntax)))
 
@@ -517,7 +520,7 @@
        (define rhs* (expand-phase rhs phase-mectx))
        (define proc (evaluate-phase rhs* phase-mectx))
        (set-box! state proc)
-       (add-binding! (stx-scopes id) 'macro (stx-e id)
+       (add-binding! world (stx-scopes id) 'macro (stx-e id)
                      (make-binding 'transformer (cons hn proc) hn)
                      phase-runtime #t)
        (set! phase-store (phase-store-set phase-store hn proc))

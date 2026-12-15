@@ -538,11 +538,11 @@ cost(v) = Σ_{pos ∈ accesses(v)} 4^min(depth(block(pos)), 5)
 分配器只认识 `ra-problem`。内部状态：
 
 ```scheme
-(ra-state remaining degree stack spilled)
+(ra-state remaining degree stack)
 ;; remaining : bitset，尚未决定的节点
 ;; degree    : vector，索引 vreg id；邻居中 remaining 或 fixed 的数量
 ;; stack     : (listof id)，simplify 压栈顺序
-;; spilled   : (listof id)，已离图节点
+;; spilled   : 在 select 阶段确定并计入 allocation.spilled
 ```
 
 `fixed` 节点从一开始就在 `colors` 里，但不算 `remaining`；它们的颜色始终占位。
@@ -552,22 +552,13 @@ cost(v) = Σ_{pos ∈ accesses(v)} 4^min(depth(block(pos)), 5)
 ```text
 while remaining ≠ ∅:
   v = 最小 (degree, id) 的 remaining 节点
-  if degree(v) < k:
-      push v; remove v; 对所有 remaining 邻居 degree -= 1
-  else:
-      victim = 最小 (cost, -degree, id) 的可 spill 节点
-      if victim 不存在:
-          return diagnostic(unspillable = remaining)
-      remove victim; 加入 spilled; 对所有 remaining 邻居 degree -= 1
+  push v; remove v; 对所有 remaining 邻居 degree -= 1
 ```
 
 - 选择最小度数节点用线性扫描即可；v1 先简单，vreg 规模大时再换堆。
-- `victim` 的 tie-break：
-  1. `cost` 小；
-  2. `degree` 大（spill 掉压力大的节点更划算）；
-  3. `id` 小。
-- 所有 remaining 节点在 v1 都可 spill；`unspillable` 为空。
-- 没有可 spill 节点时直接返回诊断数据，不抛异常，也不依赖事后扫描。
+- simplify 只压栈、不提前决定 spill（optimistic coloring）；实际是否 spill 在
+  select 时根据当时邻居颜色决定。
+- `degree` 仍计入 fixed 邻居，避免把 fixed 邻居当免费颜色。
 
 ### 7.3 select
 
@@ -576,17 +567,20 @@ for v in stack（后进先出）:
   bad = { colors[n] | n ∈ adj[v], fixed 或已着色 }
         ∪ forbidden[v]
   pick = 第一个 candidates 中不在 bad 的 preg
-  if pick = #f:
+  if pick:
+      colors[v] = pick
+  else if spillable(v):
+      加入 spilled（不占寄存器）
+  else:
       return diagnostic(select-failed v)
-  colors[v] = pick
 ```
 
 正确性：
 
-- simplify 删除节点时 `degree < k`；
 - 所有可着色节点共享同一个 `k` 元候选集；
-- 删除时未着色的邻居都在栈的更深处，select 时尚未占色；
-- 已着色的邻居最多 `degree` 个，小于 `k`，所以至少有一个候选色可用。
+- select 时邻居中已着色者最多占 `k` 个候选色；无可用色时 spillable 节点退到
+  内存槽，unspillable/fixed 节点才报诊断；
+- 被 spill 的节点不占寄存器，因此不会与其邻居产生颜色冲突。
 
 因此 select 阶段不会失败。失败只可能是 fixed 冲突、候选集不一致或实现错误，
 都应该作为 diagnostic 暴露，而不是静默产生错误着色。

@@ -158,14 +158,15 @@ env[source-key]
 
 不生成任何边界指令。
 
-如果变量不是 vreg-backed：
+变量位置处理：
 
 ```text
-loc-slot / loc-global / aggregate
-  -> diagnostic
+loc-vreg   -> 直接复用 vreg-id
+loc-global -> 为 in/out/inout 创建 asm vreg；in/inout 先 global-get，
+              out/inout 在 asm 后 global-set 写回
+loc-slot / aggregate
+  -> diagnostic（slot/aggregate 仍不允许）
 ```
-
-v1 不允许 inline asm 直接绑定 slot/global/aggregate。
 
 ### temp
 
@@ -203,7 +204,7 @@ fixed vregs -> writes
 
 lower 返回第一个 `out/inout` 的 vreg；没有则 void。
 
-不生成 post-mov。
+不生成 post-mov；global 绑定的全局读写由 lower 在 asm 边界显式发出。
 
 ---
 

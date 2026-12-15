@@ -19,7 +19,7 @@
   (eval-expression stx ctx frame prims))
 
 (define (resolve-phase-binding id ctx)
-  (resolve id (ectx-phase ctx) 'value
+  (resolve (ectx-world ctx) id (ectx-phase ctx) 'value
            (initial-lookup (ectx-env ctx))))
 
 (define (eval-expression s ctx frame prims)

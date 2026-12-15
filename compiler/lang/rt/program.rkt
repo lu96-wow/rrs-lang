@@ -93,7 +93,8 @@
 
 (define (analyze-rt-program program
                             [entry-mod-info #f]
-                            #:image-init? [image-init? #t])
+                            #:image-init? [image-init? #t]
+                            #:scope-world [scope-world (make-scope-world)])
   (define source-order (macro-program-source-order program))
   (define runtime-paths
     (for/list ([p (in-list source-order)]
@@ -128,9 +129,9 @@
                       (values (runtime-order program runtime-paths) '()))])
         (if (pair? order-diags)
             (values #f order-diags)
-            (analyze-in-order program order entry-path image-init?)))))
+            (analyze-in-order program order entry-path image-init? scope-world)))))
 
-(define (analyze-in-order program order entry-path image-init?)
+(define (analyze-in-order program order entry-path image-init? scope-world)
   (let loop ([paths order]
              [decls (make-hash)]
              [results-rev '()])
@@ -157,7 +158,8 @@
              #:imports imports
              #:entry-module
              (and (equal? path entry-path) (entry-module path))
-             #:image-init? image-init?))
+             #:image-init? image-init?
+             #:scope-world scope-world))
           (cond
             [(pair? analysis-diags)
              (values #f analysis-diags)]

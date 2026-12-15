@@ -32,22 +32,23 @@
 (define (module-form-path form)
   (define els (syntax-list-elements form))
   (unless (and els (>= (length els) 4))
-    (error 'modules "bad module form: ~a" (stx->datum form)))
+    (raise-syntax-error 'modules (format "bad module form: ~a" (stx->datum form)) form))
   (define p (stx->datum (cadr els)))
   (unless (module-path? p)
-    (error 'modules "module path must be a symbol or path list: ~a" p))
+    (raise-syntax-error 'modules (format "module path must be a symbol or path list: ~a" p) form))
   p)
 
 (define (module-form-lang form)
   (define els (syntax-list-elements form))
   (define l (stx->datum (caddr els)))
   (unless (symbol? l)
-    (error 'modules "module language must be a symbol: ~a" l))
+    (raise-syntax-error 'modules (format "module language must be a symbol: ~a" l) form))
   l)
 
 (define (expand-program forms
                        #:host-modules [host-modules (hash)]
-                       #:load-module [load-module #f])
+                       #:load-module [load-module #f]
+                       #:scope-world [scope-world (make-scope-world)])
   (define module-forms (make-hash))
   (define source-order-rev '())
   (define mgraph-builder (make-module-graph-builder))
@@ -55,9 +56,9 @@
   (define (register-form! form)
     (define p (module-form-path form))
     (when (hash-has-key? module-forms p)
-      (error 'modules "duplicate module path: ~a" p))
+      (raise-syntax-error 'modules (format "duplicate module path: ~a" p) form))
     (when (hash-has-key? host-modules p)
-      (error 'modules "module path collides with a host module: ~a" p))
+      (raise-syntax-error 'modules (format "module path collides with a host module: ~a" p) form))
     (hash-set! module-forms p form)
     (set! source-order-rev (cons p source-order-rev))
     (module-graph-builder-add-node! mgraph-builder p (module-form-lang form))
@@ -71,12 +72,10 @@
       [load-module
        (define form (load-module dep))
        (unless (stx? form)
-         (error 'modules "module loader returned no module for ~a (required by ~a)"
-                dep importer))
+         (raise-syntax-error 'modules (format "module loader returned no module for ~a (required by ~a)" dep importer) dep))
        (define p (module-form-path form))
        (unless (equal? p dep)
-         (error 'modules "loaded module path ~a does not match required path ~a"
-                p dep))
+         (raise-syntax-error 'modules (format "loaded module path ~a does not match required path ~a" p dep) form))
        (register-form! form)]
       [else (void)]))
 
@@ -122,12 +121,11 @@
          (module-graph-builder-add-node! mgraph-builder dep
                                          (host-module-lang host))]
         [(equal? dep importer)
-         (error 'modules "module ~a requires itself" importer)]
+         (raise-syntax-error 'modules (format "module ~a requires itself" importer) req-form)]
         [else
          (ensure-module-loaded! dep importer)
          (unless (hash-has-key? module-forms dep)
-           (error 'modules "module ~a requires unknown module ~a"
-                  importer dep))]))
+           (raise-syntax-error 'modules (format "module ~a requires unknown module ~a" importer dep) req-form))]))
 
     ;; Record the full require graph.  Projections decide what each consumer
     ;; owns; the graph itself is not filtered here.
@@ -161,7 +159,13 @@
          (hash-set! ifaces dep (macro-module-interface dep-mod))]))
 
     (define filtered-request
-      (struct-copy macro-require-request request [paths relevant-paths]))
+      (macro-require-request (macro-require-request-form request)
+                             (macro-require-request-specs request)
+                             relevant-paths
+                             (macro-require-request-phase request)
+                             (macro-require-request-origin request)
+                             (macro-require-request-replace? request)
+                             (macro-require-request-form-index request)))
     (define-values (result diags)
       (resolve-macro-imports (list filtered-request) ifaces importer-defs
                              (scope-set-ids (stx-scopes req-form))))
@@ -173,8 +177,9 @@
     (case (state path)
       [(expanded) (values (hash-ref expanded path) store)]
       [(expanding)
-       (error 'modules "macro require cycle: ~a"
-              (reverse (cons path stack)))]
+       (raise-syntax-error 'modules
+         (format "macro require cycle: ~a" (reverse (cons path stack)))
+         (hash-ref module-forms path))]
       [else
        (hash-set! states path 'expanding)
        (set! stack (cons path stack))
@@ -187,7 +192,8 @@
                         (lambda (provide-form)
                           (module-graph-builder-add-provide-form!
                            mgraph-builder path provide-form))
-                        #:phase-store store))
+                        #:phase-store store
+                        #:scope-world scope-world))
        (hash-set! expanded path mod)
        (hash-set! states path 'expanded)
        (set! stack (cdr stack))

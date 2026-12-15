@@ -30,7 +30,7 @@
   (initial-lookup (ectx-env ctx)))
 
 (define (resolve-binding id ctx [space 'value])
-  (resolve id (ectx-phase ctx) space (initial-lookup* ctx)))
+  (resolve (ectx-world ctx) id (ectx-phase ctx) space (initial-lookup* ctx)))
 
 (define (resolve-head-binding id ctx)
   (define mb (resolve-binding id ctx 'macro))
@@ -132,7 +132,7 @@
   (define proc (transformer-procedure t))
   (unless (procedure? proc)
     (raise-syntax-error 'expand "macro transformer is not a procedure" s))
-  (define intro (new-scope 'macro))
+  (define intro (new-scope (ectx-world ctx) 'macro))
   (define in (flip-syntax-scope s intro))
   (define out
     (parameterize ([current-expansion-context ctx]

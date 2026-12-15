@@ -90,9 +90,12 @@
 
 (define (compile-expanded-program program entry-mod-info source
                                  #:base [base default-image-base]
-                                 #:image-init? [image-init? #t])
+                                 #:image-init? [image-init? #t]
+                                 #:scope-world [scope-world (make-scope-world)])
   (define-values (program-analysis diags)
-    (analyze-rt-program program entry-mod-info #:image-init? image-init?))
+    (analyze-rt-program program entry-mod-info
+                        #:image-init? image-init?
+                        #:scope-world scope-world))
   (raise-if-diags! diags)
   (define core-module (rt-program-analysis-core-module program-analysis))
   (define entry-function
@@ -134,10 +137,14 @@
    (lambda ()
      (define-values (modules entry-module)
        (read-program-file path))
-     (define program (expand-program modules #:load-module load-module-form))
+     (define scope-world (make-scope-world))
+     (define program (expand-program modules
+                                     #:load-module load-module-form
+                                     #:scope-world scope-world))
      (compile-expanded-program program entry-module path
                                #:base base
-                               #:image-init? image-init?))))
+                               #:image-init? image-init?
+                               #:scope-world scope-world))))
 
 (define (compile-rt-source source [name '<source>]
                            #:module-path [module-path #f]
@@ -147,10 +154,14 @@
    (lambda ()
      (define modules
        (read-program-string source name #:module-path module-path))
-     (define program (expand-program modules #:load-module load-module-form))
+     (define scope-world (make-scope-world))
+     (define program (expand-program modules
+                                     #:load-module load-module-form
+                                     #:scope-world scope-world))
      (compile-expanded-program program #f name
                                #:base base
-                               #:image-init? image-init?))))
+                               #:image-init? image-init?
+                               #:scope-world scope-world))))
 
 ;; ---------------------------------------------------------------------------
 ;; output

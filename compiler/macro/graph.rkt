@@ -103,4 +103,5 @@
       (cons (macro-edge-from e) (macro-edge-to e))))
   (topological-order source-order edges
                      #:error-name 'macro-graph
-                     #:cycle-label "macro dependency"))
+                     #:cycle-label "macro dependency"
+                     #:error-kind 'macro))

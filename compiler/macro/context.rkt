@@ -23,7 +23,8 @@
 (require "../common/api.rkt")
 
 (struct ectx
-  (phase        ; named phase symbol
+  (world        ; explicit expander session state
+   phase        ; named phase symbol
    env          ; initial-env hash
    context      ; 'expression | 'top | 'module
    phase-env   ; eval-frame | #f
@@ -31,19 +32,19 @@
    only-immediate?)
   #:transparent)
 
-(define (make-ectx env
+(define (make-ectx world env
                    #:phase [phase phase-runtime]
                    #:context [context 'expression]
                    #:phase-env [phase-env #f]
                    #:intro [intro '()]
                    #:only-immediate? [only-immediate? #f])
-  (ectx phase env context phase-env intro only-immediate?))
+  (ectx world phase env context phase-env intro only-immediate?))
 
 (define current-expansion-context (make-parameter #f))
 (define current-introduction-scopes (make-parameter '()))
 
-(define (next-local-key)
-  (make-key 'local))
+(define (next-local-key world)
+  (make-key world 'local))
 
 (define (map-syntax-scopes f s)
   (stx-map (lambda (x) (stx (stx-e x) (f (stx-scopes x)) (stx-srcloc x) (stx-props x))) s))
@@ -79,10 +80,12 @@
 (define (empty-scope-form head args loc)
   (make-form-syntax head loc empty-scope-set args))
 
-;; Deterministic fresh symbol for macro-generated temporaries.
-(define fresh-symbol-counter 0)
+;; Deterministic fresh symbol for macro-generated temporaries.  The suffix
+;; counter belongs to the active expansion session's scope-world.
 (define (fresh-syntax-symbol base)
+  (define ctx (or (current-expansion-context)
+                  (error 'fresh-syntax-symbol "no active expansion context")))
   (define sym
-    (string->symbol (format "~a~a" base fresh-symbol-counter)))
-  (set! fresh-symbol-counter (add1 fresh-symbol-counter))
+    (string->symbol
+     (format "~a~a" base (alloc-symbol-id! (ectx-world ctx)))))
   (datum->syntax #f sym))

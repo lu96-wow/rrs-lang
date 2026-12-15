@@ -84,7 +84,7 @@
     [(core emit frame image relax cfg backend pipeline flow) 'backend]
     [(driver cli) 'driver]
     [(expand head syntax syntax-rules syntax-case quasiquote
-      phase phase-eval phase-expand phase-prims
+      phase phase-eval phase-expand phase-prims macro-graph
       macro-binding macro-interface host-module
       define-syntax with-syntax local-expand module-expand
       define let let* cond when unless and or case begin begin0 not

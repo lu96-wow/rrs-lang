@@ -19,6 +19,9 @@
   (or (current-expansion-context)
       (error 'syntax-local "no active expansion context")))
 
+(define (context-world)
+  (ectx-world (require-context)))
+
 (define (make-phase-primitives)
   (define p (make-hash))
   (define (add! name proc) (hash-set! p name proc))
@@ -32,18 +35,19 @@
   (define (nil-cdr x) (if (eq? x 'nil) 'nil (cdr x)))
 
   ;; scope / binding
-  (add! 'new-scope (lambda (kind) (new-scope kind)))
-  (add! 'new-interned-scope (lambda (kind) (new-interned-scope kind)))
+  (add! 'new-scope (lambda (kind) (new-scope (context-world) kind)))
+  (add! 'new-interned-scope
+        (lambda (kind) (new-interned-scope (context-world) kind)))
   (add! 'add-scope (lambda (s sc) (add-syntax-scope s sc)))
   (add! 'flip-scope (lambda (s sc) (flip-syntax-scope s sc)))
   (add! 'resolve
         (lambda (s [phase #f] [space 'value])
           (define ctx (require-context))
-          (resolve s (or phase (ectx-phase ctx)) space
+          (resolve (ectx-world ctx) s (or phase (ectx-phase ctx)) space
                    (initial-lookup (ectx-env ctx)))))
   (add! 'add-binding!
         (lambda (scopes space sym b [phase phase-runtime] [replace? #f])
-          (add-binding! scopes space sym b phase replace?)))
+          (add-binding! (context-world) scopes space sym b phase replace?)))
 
   ;; syntax
   ;; These operate on our printable datum syntax records (common/syntax.rkt),
@@ -79,7 +83,8 @@
   (add! 'free-identifier=?
         (lambda (a b [phase #f] [space 'all])
           (define ctx (require-context))
-          (free-identifier=? a b (or phase (ectx-phase ctx)) space
+          (free-identifier=? (ectx-world ctx) a b
+                             (or phase (ectx-phase ctx)) space
                              (initial-lookup (ectx-env ctx)))))
   (add! 'bound-identifier=?
         (lambda (a b [phase #f])
@@ -101,7 +106,8 @@
         (lambda (id [phase #f])
           (define ctx (require-context))
           (define ph (or phase (ectx-phase ctx)))
-          (define b (resolve id ph 'macro (initial-lookup (ectx-env ctx))))
+          (define b (resolve (ectx-world ctx) id ph 'macro
+                             (initial-lookup (ectx-env ctx))))
           (cond
             [(eq? b 'ambiguous)
              (raise-syntax-error 'syntax-local-value "ambiguous identifier" id)]
@@ -119,7 +125,7 @@
           (define lst (stx->list ids))
           (unless lst
             (raise-argument-error 'generate-temporaries "list of syntax" ids))
-          (define fresh (new-scope 'macro))
+          (define fresh (new-scope (context-world) 'macro))
           (for/list ([id (in-list lst)])
             (add-syntax-scope (datum->syntax #f (stx-e id)) fresh))))
   (add! 'local-expand
@@ -137,7 +143,8 @@
                    [(module) 'module]
                    [(top-level top) 'top]
                    [else (error 'local-expand "bad context: ~a" ctx*)]))
-               (make-ectx (ectx-env base)
+               (make-ectx (ectx-world base)
+                          (ectx-env base)
                           #:phase (ectx-phase base)
                           #:context context
                           #:phase-env (ectx-phase-env base)

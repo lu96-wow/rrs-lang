@@ -181,14 +181,14 @@
   (define names (map stx-e formals))
   (unless (= (length names) (length (remove-duplicates names)))
     (raise-syntax-error 'lambda "duplicate lambda formal" s))
-  (define local-scope (new-scope 'local))
+  (define local-scope (new-scope (ectx-world ctx) 'local))
   (define formals*
     (for/list ([id (in-list formals)]) (add-syntax-scope id local-scope)))
   (define body*
     (for/list ([b (in-list (cddr els))]) (add-syntax-scope b local-scope)))
   (for ([id (in-list formals*)])
-    (add-binding! (stx-scopes id) 'value (stx-e id)
-                  (make-binding 'variable (make-key (stx-e id)))
+    (add-binding! (ectx-world ctx) (stx-scopes id) 'value (stx-e id)
+                  (make-binding 'variable (make-key (ectx-world ctx) (stx-e id)))
                   phase-syntax))
   (define body-expanded (expand-phase-body body* ctx))
   (make-form-syntax 'lambda (stx-srcloc s) (stx-scopes s)
@@ -200,7 +200,7 @@
 ;; Racket's expand-body: add an inside-edge scope, partially expand to discover
 ;; definitions, install their bindings, then rewrite to #%letrec-values.
 (define (expand-phase-body forms ctx)
-  (define body-scope (new-scope 'local))
+  (define body-scope (new-scope (ectx-world ctx) 'local))
   (define forms* (for/list ([f (in-list forms)]) (add-syntax-scope f body-scope)))
   (define expr-ctx (struct-copy ectx ctx [context 'expression]))
   (define clauses-rev '())
@@ -222,8 +222,8 @@
                              "phase internal definitions support one identifier"
                              h))
        (define id (car ids))
-       (add-binding! (stx-scopes id) 'value (stx-e id)
-                     (make-binding 'variable (make-key (stx-e id)))
+       (add-binding! (ectx-world ctx) (stx-scopes id) 'value (stx-e id)
+                     (make-binding 'variable (make-key (ectx-world ctx) (stx-e id)))
                      phase-syntax)
        (set! clauses-rev (cons (list id (caddr e)) clauses-rev))]
       [(#%define-syntaxes)
@@ -278,8 +278,8 @@
   (unless (and ids (= (length ids) 1) (identifier? (car ids)))
     (raise-syntax-error '#%define-values "only single definitions are supported" s))
   (define id (car ids))
-  (add-binding! (stx-scopes id) 'value (stx-e id)
-                (make-binding 'variable (make-key (stx-e id)))
+  (add-binding! (ectx-world ctx) (stx-scopes id) 'value (stx-e id)
+                (make-binding 'variable (make-key (ectx-world ctx) (stx-e id)))
                 phase-syntax)
   (make-form-syntax '#%define-values (stx-srcloc s) (stx-scopes s)
                     (list (make-syntax-list (list id) (stx-srcloc id) (stx-scopes id))

@@ -19,8 +19,15 @@
 ;;   * `hname` is the single identity type used by every later pass.
 ;;
 ;; `spelling` in an hname is only for display, export names, and diagnostics.
+;;
+;; All mutable expander state lives in an explicit `scope-world`.  A compilation
+;; creates one world and threads it through macro expansion and the rt frontend;
+;; ids and binding tables are local to that world, so repeated/concurrent
+;; compilations do not share counters or retain stale scope tables.
 
 (provide
+ ;; session state
+ scope-world? make-scope-world alloc-symbol-id!
  ;; scope / scope-set
  scope? scope scope-id scope-key scope-kind scope-interned? scope-table
  new-scope
@@ -70,12 +77,33 @@
          "phase.rkt")
 
 ;; ---------------------------------------------------------------------------
+;; scope world (explicit expander session state)
+
+(struct scope-world (tables next-scope-id next-key-id next-symbol-id)
+  #:mutable)
+
+(define (make-scope-world)
+  (scope-world (make-hash) 0 0 0))
+
+(define (next-scope-id! world)
+  (begin0 (scope-world-next-scope-id world)
+          (set-scope-world-next-scope-id!
+           world (add1 (scope-world-next-scope-id world)))))
+
+(define (next-key-id! world)
+  (begin0 (scope-world-next-key-id world)
+          (set-scope-world-next-key-id!
+           world (add1 (scope-world-next-key-id world)))))
+
+;; Fresh symbol suffix for macro-generated temporaries.  Kept in the same
+;; session world so names are deterministic for a given compilation.
+(define (alloc-symbol-id! world)
+  (begin0 (scope-world-next-symbol-id world)
+          (set-scope-world-next-symbol-id!
+           world (add1 (scope-world-next-symbol-id world)))))
+
+;; ---------------------------------------------------------------------------
 ;; scope identity
-
-(define scope-counter 0)
-
-(define (next-scope-id)
-  (begin0 scope-counter (set! scope-counter (add1 scope-counter))))
 
 ;; A stable hash contribution for a scope id.  The exact function is not
 ;; semantic; it only lets scope-set equality reject most unequal sets quickly.
@@ -85,9 +113,8 @@
    (bitwise-xor (+ (* x #x9e3779b1) (arithmetic-shift id -11)) #x5bd1e995)
    #x3fffffff))
 
-;; Scope objects are printable data; the mutable binding tables are runtime
-;; expander state kept in a side table keyed by the stable scope id.
-(define scope-tables (make-hash))
+;; Scope objects are printable data; the mutable binding tables live in the
+;; owning scope-world, keyed by the stable scope id.
 
 (define (scope? x) (tagged-list? x 'scope))
 (define (scope id key kind interned?) (list 'scope id key kind interned?))
@@ -95,18 +122,18 @@
 (define (scope-key s) (list-ref s 2))
 (define (scope-kind s) (list-ref s 3))
 (define (scope-interned? s) (list-ref s 4))
-(define (scope-table s)
-  (hash-ref! scope-tables (scope-id s) (lambda () (make-hash))))
+(define (scope-table world s)
+  (hash-ref! (scope-world-tables world) (scope-id s) (lambda () (make-hash))))
 
 ;; table : phase -> space -> symbol -> hash[scope-ids -> binding]
-(define (new-scope kind)
-  (define id (next-scope-id))
-  (hash-set! scope-tables id (make-hash))
+(define (new-scope world kind)
+  (define id (next-scope-id! world))
+  (hash-set! (scope-world-tables world) id (make-hash))
   (scope id (make-scope-key id) kind #f))
 
-(define (new-interned-scope kind)
-  (define id (next-scope-id))
-  (hash-set! scope-tables id (make-hash))
+(define (new-interned-scope world kind)
+  (define id (next-scope-id! world))
+  (hash-set! (scope-world-tables world) id (make-hash))
   (scope id (make-scope-key id) kind #t))
 
 ;; ---------------------------------------------------------------------------
@@ -208,11 +235,8 @@
 (define (key-name k) (list-ref k 1))
 (define (key-id k) (list-ref k 2))
 
-(define key-counter 0)
-
-(define (make-key name)
-  (begin0 (key name key-counter)
-          (set! key-counter (add1 key-counter))))
+(define (make-key world name)
+  (key name (next-key-id! world)))
 
 ;; A module-level binding identity.  `defined-sym` is the Racket-style
 ;; defined symbol: the source symbol when the identifier has no extra scopes,
@@ -322,7 +346,9 @@
     [(transformer)
      (cond
        [(and (pair? payload) (hname? (car payload))) (car payload)]
-       [else (hname 'macro (make-key 'transformer) 'transformer)])]
+       ;; Callers that need a distinct transformer identity pass an explicit
+       ;; hname; prelude bindings are named explicitly in initial-env.
+       [else (hname 'macro 'anonymous-transformer 'transformer)])]
     [(type) (hname 'type payload #f)]
     [(label) (hname 'label payload #f)]
     [else (hname 'value payload #f)]))
@@ -338,13 +364,13 @@
 ;; ---------------------------------------------------------------------------
 ;; binding tables
 
-(define (binding-table-for sc phase space)
-  (define tbl (scope-table sc))
+(define (binding-table-for world sc phase space)
+  (define tbl (scope-table world sc))
   (define phase-tbl (hash-ref! tbl phase (lambda () (make-hash))))
   (hash-ref! phase-tbl space (lambda () (make-hash))))
 
-;; add-binding! : scope-set x space x symbol x binding [phase] [replace?]
-(define (add-binding! scopes space sym b [phase phase-runtime] [replace? #f])
+;; add-binding! : scope-world x scope-set x space x symbol x binding [phase] [replace?]
+(define (add-binding! world scopes space sym b [phase phase-runtime] [replace? #f])
   (unless (scope-set? scopes) (raise-argument-error 'add-binding! "scope-set?" scopes))
   (unless (memq space '(value type macro label))
     (raise-argument-error 'add-binding! "(or/c 'value 'type 'macro 'label)" space))
@@ -353,7 +379,7 @@
   (define max-sc (scope-set-max scopes))
   (unless max-sc
     (error 'add-binding! "cannot bind in an empty scope set: ~a" sym))
-  (define space-tbl (binding-table-for max-sc phase space))
+  (define space-tbl (binding-table-for world max-sc phase space))
   (define sym-tbl (hash-ref! space-tbl sym (lambda () (make-hash))))
   (define ids (scope-set-ids scopes))
   (cond
@@ -366,9 +392,9 @@
     [else (hash-set! sym-tbl ids b)])
   b)
 
-;; resolve : stx x phase x space x initial-lookup
+;; resolve : scope-world x stx x phase x space x initial-lookup
 ;;          -> binding | #f | 'ambiguous
-(define (resolve id phase space initial-lookup)
+(define (resolve world id phase space initial-lookup)
   (unless (identifier? id)
     (raise-argument-error 'resolve "identifier?" id))
   (unless (memq space '(value type macro label))
@@ -380,7 +406,7 @@
   (define candidates
     (append*
      (for/list ([sc (in-list (scope-set-scopes id-scopes))])
-       (define space-tbl (binding-table-for sc phase space))
+       (define space-tbl (binding-table-for world sc phase space))
        (define sym-tbl (hash-ref space-tbl sym #f))
        (if sym-tbl
            (for/list ([pr (in-list (hash->list sym-tbl))]
@@ -408,21 +434,21 @@
 ;; ---------------------------------------------------------------------------
 ;; identifier equality
 
-(define (identifier-hname id phase space initial-lookup)
-  (define b (resolve id phase space initial-lookup))
+(define (identifier-hname world id phase space initial-lookup)
+  (define b (resolve world id phase space initial-lookup))
   (cond
     [(eq? b 'ambiguous) 'ambiguous]
     [(binding? b) (binding-hname b)]
     [else #f]))
 
-(define (resolve-value-hname id)
-  (identifier-hname id phase-runtime 'value (lambda (_p _s _n) #f)))
+(define (resolve-value-hname world id)
+  (identifier-hname world id phase-runtime 'value (lambda (_p _s _n) #f)))
 
-(define (free-identifier=? a b [phase phase-runtime] [space 'value] [initial-lookup #f])
+(define (free-identifier=? world a b [phase phase-runtime] [space 'value] [initial-lookup #f])
   (unless (identifier? a) (raise-argument-error 'free-identifier=? "identifier?" a))
   (unless (identifier? b) (raise-argument-error 'free-identifier=? "identifier?" b))
   (define (lookup id sp)
-    (define r (resolve id phase sp initial-lookup))
+    (define r (resolve world id phase sp initial-lookup))
     (when (eq? r 'ambiguous)
       (error 'free-identifier=? "ambiguous identifier at phase ~a space ~a" phase sp))
     r)

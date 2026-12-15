@@ -249,22 +249,22 @@
 
 (define (macro-module->datum m)
   (list 'macro-module
-        (macro-module-path m)
-        (macro-module-lang m)
-        (scope-set-ids (macro-module-scope m))
-        (map stx->datum (macro-module-syntax m))
-        (map macro-def->datum (macro-module-definitions m))
-        (map macro-binding->datum (macro-module-bindings m))
-        (macro-protocol->datum (macro-module-protocol m))
-        (macro-interface->datum (macro-module-interface m))
-        (stx->datum (macro-module-source-form m))))
+        (list 'path (macro-module-path m))
+        (list 'lang (macro-module-lang m))
+        (list 'scope (scope-set-ids (macro-module-scope m)))
+        (list 'syntax (map stx->datum (macro-module-syntax m)))
+        (list 'definitions (map macro-def->datum (macro-module-definitions m)))
+        (list 'bindings (map macro-binding->datum (macro-module-bindings m)))
+        (list 'protocol (macro-protocol->datum (macro-module-protocol m)))
+        (list 'interface (macro-interface->datum (macro-module-interface m)))
+        (list 'source-form (stx->datum (macro-module-source-form m)))))
 
 (define (macro-program->datum p)
   (list 'macro-program
         (macro-program-source-order p)
         (macro-program-expansion-order p)
         (for/list ([path (in-list (macro-program-source-order p))])
-          (cons path
+          (list path
                 (macro-module->datum
                  (let ([p* (assoc path (macro-program-modules p))])
                    (and p* (cadr p*))))))

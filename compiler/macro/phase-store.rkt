@@ -47,14 +47,25 @@
   (and p (cdr p)))
 
 (define (phase-store-has? store hname)
-  (and (phase-store-ref store hname) #t))
+  (for/or ([e (in-list (phase-store-values store))])
+    (entry-hname=? (car e) hname)))
 
 (define (phase-store-merge a b)
   (for/fold ([out a]) ([e (in-list (phase-store-values b))])
     (phase-store-set out (car e) (cdr e))))
 
+;; Opaque runtime leaves get stable printable placeholders in the datum view.
+;; A transformer procedure or phase-value box is an implementation detail, not
+;; part of the printable contract.
+(define (opaque-value->datum v)
+  (cond
+    [(procedure? v) '(opaque procedure)]
+    [(box? v) '(opaque phase-value)]
+    [else v]))
+
 (define (phase-store->datum store)
   (list 'phase-store
         (sort (for/list ([e (in-list (phase-store-values store))])
-                (list (hname->datum (car e)) (cdr e)))
+                (list (hname->datum (car e))
+                      (opaque-value->datum (cdr e))))
               (lambda (a b) (string<? (format "~s" (car a)) (format "~s" (car b)))))))

@@ -3,8 +3,9 @@
 ;; Host modules: compiler-provided modules whose macro implementations are
 ;; Racket procedures.  They expose a macro-interface only.
 
-(provide (struct-out host-module)
-         make-host-module)
+(provide host-module? make-host-module
+         host-module-path host-module-lang host-module-interface
+         host-module-transformers)
 
 (require racket/list
          "../common/api.rkt"
@@ -12,7 +13,13 @@
          "protocol-projection.rkt"
          "phase-store.rkt")
 
-(struct host-module (path lang interface transformers) #:transparent)
+(define (host-module? x) (tagged-list? x 'host-module))
+(define (host-module path lang interface transformers)
+  (list 'host-module path lang interface transformers))
+(define (host-module-path h) (list-ref h 1))
+(define (host-module-lang h) (list-ref h 2))
+(define (host-module-interface h) (list-ref h 3))
+(define (host-module-transformers h) (list-ref h 4))
 ;; interface    : macro-interface
 ;; transformers : phase-store
 

@@ -6,9 +6,19 @@
 ;; macro projection of a module protocol form: only macro/phase names are
 ;; resolved, no other space is inspected, and no "deferred" data is produced.
 
-(provide (struct-out macro-require-request)
-         (struct-out macro-provide-request)
-         (struct-out macro-require-result)
+(provide macro-require-request? macro-require-request
+         macro-require-request-form macro-require-request-specs
+         macro-require-request-paths macro-require-request-phase
+         macro-require-request-origin macro-require-request-replace?
+         macro-require-request-form-index
+         macro-provide-request? macro-provide-request
+         macro-provide-request-form macro-provide-request-specs
+         macro-provide-request-phase macro-provide-request-origin
+         macro-provide-request-replace? macro-provide-request-form-index
+         macro-require-result? macro-require-result
+         macro-require-result-imports macro-require-result-bindings
+         macro-require-result-effective-defs macro-require-result-requests
+         macro-require-result-request-imports
          parse-macro-require-form
          parse-macro-provide-form
          resolve-macro-imports
@@ -23,17 +33,35 @@
          "binding.rkt"
          "protocol-projection.rkt")
 
-(struct macro-require-request
-  (form specs paths phase origin replace? form-index)
-  #:transparent)
+(define (macro-require-request? x) (tagged-list? x 'macro-require-request))
+(define (macro-require-request form specs paths phase origin replace? form-index)
+  (list 'macro-require-request form specs paths phase origin replace? form-index))
+(define (macro-require-request-form x) (list-ref x 1))
+(define (macro-require-request-specs x) (list-ref x 2))
+(define (macro-require-request-paths x) (list-ref x 3))
+(define (macro-require-request-phase x) (list-ref x 4))
+(define (macro-require-request-origin x) (list-ref x 5))
+(define (macro-require-request-replace? x) (list-ref x 6))
+(define (macro-require-request-form-index x) (list-ref x 7))
 
-(struct macro-provide-request
-  (form specs phase origin replace? form-index)
-  #:transparent)
+(define (macro-provide-request? x) (tagged-list? x 'macro-provide-request))
+(define (macro-provide-request form specs phase origin replace? form-index)
+  (list 'macro-provide-request form specs phase origin replace? form-index))
+(define (macro-provide-request-form x) (list-ref x 1))
+(define (macro-provide-request-specs x) (list-ref x 2))
+(define (macro-provide-request-phase x) (list-ref x 3))
+(define (macro-provide-request-origin x) (list-ref x 4))
+(define (macro-provide-request-replace? x) (list-ref x 5))
+(define (macro-provide-request-form-index x) (list-ref x 6))
 
-(struct macro-require-result
-  (imports bindings effective-defs requests request-imports)
-  #:transparent)
+(define (macro-require-result? x) (tagged-list? x 'macro-require-result))
+(define (macro-require-result imports bindings effective-defs requests request-imports)
+  (list 'macro-require-result imports bindings effective-defs requests request-imports))
+(define (macro-require-result-imports x) (list-ref x 1))
+(define (macro-require-result-bindings x) (list-ref x 2))
+(define (macro-require-result-effective-defs x) (list-ref x 3))
+(define (macro-require-result-requests x) (list-ref x 4))
+(define (macro-require-result-request-imports x) (list-ref x 5))
 ;; imports         : (listof macro-import)        ; all effective imports
 ;; bindings        : (listof macro-binding)       ; imported bindings
 ;; effective-defs  : (listof macro-binding)       ; local defs after replace

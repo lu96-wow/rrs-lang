@@ -18,13 +18,14 @@
 ;; ---------------------------------------------------------------------------
 ;; module entry
 
-(define (parse-rt-module macro-module decls)
+(define (parse-rt-module macro-module decls
+                        #:scope-world [scope-world (make-scope-world)])
   (with-rt-diagnostics
    (lambda ()
      (define path (macro-module-path macro-module))
      (define module-scope (macro-module-scope macro-module))
      (define forms (effective-module-forms (macro-module-syntax macro-module)))
-     (define c (build-pctx decls path module-scope))
+     (define c (build-pctx decls path module-scope scope-world))
      (define funs-rev '())
      (define globals-rev '())
      (for ([f (in-list forms)])
@@ -64,7 +65,7 @@
 (define (parse-function-form c form h)
   (match-define (list 'header name-id formals ret body-syn) h)
   (define-values (key label fd) (resolve-function name-id c))
-  (define sc (new-scope 'local))
+  (define sc (new-scope (pctx-world c) 'local))
   ;; Pair each formal with its declared signature entry by position.
   (define decl-formal-types (fun-decl-param-types fd))
   (define typed-formals
@@ -76,7 +77,7 @@
          (define type (if (< i (length decl-formal-types))
                           (list-ref decl-formal-types i)
                           (parse-type-in c t)))
-         (define key* (install-local-binding! v* type (src-of fm)))
+         (define key* (install-local-binding! c v* type (src-of fm)))
          (make-typed-formal key* type (stx-e v*))]
         [_ (rt-fail 'rt-parse "bad formal" (stx->datum fm) (src-of fm))])))
   (define body*

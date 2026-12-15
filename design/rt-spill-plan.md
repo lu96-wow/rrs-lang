@@ -156,7 +156,9 @@ core IR
 - 其他边（`brz` 分支、多前驱 merge）禁止跨，`verify-spill-plan` 会检查
   `segment crosses a non-linear block boundary`；
 - planned materialize 在所有 block 间保持同一个 cache 向量（布局顺序与线性链
-  一致）。
+  一致）；
+- segment 分配按“可用 preg 数最少优先（MRV），再看原优先级”贪心选择，
+  减少受限 segment 被灵活性大的 segment 抢走唯一寄存器的情况。
 
 ### 参数槽 home 复用
 

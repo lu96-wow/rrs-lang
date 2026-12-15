@@ -467,7 +467,11 @@
 (define (aggregate? t) (rt:type-aggregate? t))
 
 (define (array-stride elem decls)
-  (rt:type-size elem (rt-declarations-structs decls)))
+  ;; Must match the layout rule used by type-size for (array elem n):
+  ;; each element occupies align-up(size, align).
+  (define structs (rt-declarations-structs decls))
+  (align-up (rt:type-size elem structs)
+            (max 1 (rt:type-align elem structs))))
 
 (define (align-up n a)
   (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))

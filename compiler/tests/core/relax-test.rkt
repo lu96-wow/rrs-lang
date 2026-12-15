@@ -147,4 +147,13 @@
 (check-true (and (memq relax-scratch emitter-scratch-registers) #t))
 (check-false (and (memq relax-scratch allocation-registers) #t))
 
+;; Unknown target labels are left untouched so the upstream checker can report
+;; them; relaxation itself must not crash.
+(define unknown-target-items
+  (list (asm-insn 'j (asm-sym 'missing))))
+(define-values (unknown-target-out unknown-target-info)
+  (relax-code unknown-target-items))
+(check-equal? unknown-target-out unknown-target-items)
+(check-equal? (site-field (info-row unknown-target-info) 'distance) #f)
+
 (printf "tests/core/relax: ok\n")

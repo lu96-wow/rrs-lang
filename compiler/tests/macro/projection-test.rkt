@@ -214,7 +214,7 @@
 ;; ---------------------------------------------------------------------------
 ;; macro-only identity + interface
 
-(define mbase (scope-set-add empty-scope-set (new-scope 'module)))
+(define mbase (scope-set-add empty-scope-set (new-scope (make-scope-world) 'module)))
 (define mid (stx 'm mbase #f (hash)))
 (define-values (mdefs mtable)
   (assign-macro-identities

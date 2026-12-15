@@ -14,7 +14,7 @@
 ;; ---------------------------------------------------------------------------
 ;; scopes, bindings, initial env (same shape as head-golden)
 
-(define module-scope (new-scope 'module))
+(define module-scope (new-scope (make-scope-world) 'module))
 (define base (scope-set-add empty-scope-set module-scope))
 (define (id sym) (stx sym base #f (hash)))
 

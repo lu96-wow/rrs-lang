@@ -153,13 +153,18 @@
     (hash-set! syntax-value id (make-binding 'primitive id)))
 
   (for ([(name t) (in-hash phase-prelude-macros)])
-    (hash-set! syntax-macro name (make-binding 'transformer t)))
+    (hash-set! syntax-macro name
+               (make-binding 'transformer t
+                             (hname 'macro
+                                    (list 'syntax-prelude name)
+                                    name))))
 
   (hash-set! syntax-value '#%syntax-case-bindings
              (make-binding 'variable '#%syntax-case-bindings))
 
   (hash-set! runtime-macro 'define-syntax
-             (make-binding 'transformer boot-define-syntax))
+             (make-binding 'transformer boot-define-syntax
+                           (hname 'macro 'boot-define-syntax 'define-syntax)))
 
   (hash phase-runtime
         (hash 'value runtime-value 'type runtime-type 'macro runtime-macro)

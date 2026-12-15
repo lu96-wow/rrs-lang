@@ -40,14 +40,14 @@
 ;; ---------------------------------------------------------------------------
 ;; hname / binding helpers
 
-(define (install-binding! scopes space name payload hname replace? src form)
+(define (install-binding! world scopes space name payload hname replace? src form)
   (with-handlers ([exn:fail?
                    (lambda (e)
                      (rt-fail 'rt-declare
                               (format "duplicate ~a binding: ~a"
                                       space name)
                               (stx->datum form) src))])
-    (add-binding! scopes space name
+    (add-binding! world scopes space name
                   (make-binding 'variable payload hname)
                   phase-runtime replace?)))
 
@@ -71,7 +71,9 @@
             spelling)]
     [else (hname space key spelling)]))
 
-(define (declare-rt-module macro-module #:imports [imports '()])
+(define (declare-rt-module macro-module
+                           #:imports [imports '()]
+                           #:scope-world [scope-world (make-scope-world)])
   (with-rt-diagnostics
    (lambda ()
      (define path (macro-module-path macro-module))
@@ -96,7 +98,7 @@
        (define key-or-hname (caddr imp))
        (define payload (cadddr imp))
        (define hn (key-datum->hname space key-or-hname name))
-       (install-binding! module-scope space name payload hn #f #f 'import))
+       (install-binding! scope-world module-scope space name payload hn #f #f 'import))
 
      ;; 1) collect headers in source order
      (define fun-headers-rev '())
@@ -146,7 +148,7 @@
                                       value-defined-table))
          (define key (hname->datum hn))
          (define label (fun-label path name))
-         (install-binding! (stx-scopes name-id) 'value name
+         (install-binding! scope-world (stx-scopes name-id) 'value name
                            (make-rt-binding 'procedure key #f)
                            hn #f (src-of form) form)
          (define rec (list key label name name-id formals ret body form))
@@ -174,14 +176,14 @@
          (define hn (new-module-hname 'type path name name-id module-scope
                                       type-defined-table))
          (define key (hname->datum hn))
-         (install-binding! (stx-scopes name-id) 'type name
+         (install-binding! scope-world (stx-scopes name-id) 'type name
                            (make-rt-binding 'type-ref key #f)
                            hn #f (src-of f) f)
          (list name-id name key hn f)))
 
      ;; 4) parse type forms in dependency order
      (define (lookup-type-key id)
-       (define b (resolve id phase-runtime 'type (lambda (_p _s _n) #f)))
+       (define b (resolve scope-world id phase-runtime 'type (lambda (_p _s _n) #f)))
        (cond
          [(eq? b 'ambiguous)
           (rt-fail 'rt-declare "ambiguous type name" (stx->datum id) (src-of id))]
@@ -194,7 +196,7 @@
          [else #f]))
 
      (define (parse-type-expr-syntax t)
-       (parse-type-syntax t lookup-type-key type-env fun-by-key))
+       (parse-type-syntax t lookup-type-key type-env fun-by-key scope-world))
 
      (define (type-dep-ready? dep)
        (or (builtin-type-name? (stx-e dep))
@@ -223,7 +225,7 @@
            (define f (list-ref entry 4))
            (define-values (t sd)
              (parse-struct-form f name key lookup-type-key type-env
-                                fun-by-key structs))
+                                fun-by-key structs scope-world))
            (hash-set! type-env key t)
            (set! structs (append structs (list sd))))
          (loop rest)))
@@ -266,7 +268,7 @@
          (define hn (new-module-hname 'value path name name-id module-scope
                                       value-defined-table))
          (define key (hname->datum hn))
-         (install-binding! (stx-scopes name-id) 'value name
+         (install-binding! scope-world (stx-scopes name-id) 'value name
                            (make-rt-binding 'value key t)
                            hn #f (src-of form) form)
          (make-global-decl key (fun-label path name) t)))

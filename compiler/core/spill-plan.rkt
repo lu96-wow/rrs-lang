@@ -225,10 +225,31 @@
                       candidates-rev))))))
   (reverse candidates-rev))
 
+(define (segment-allowed-pregs busy-v first last)
+  (for/list ([p (in-list allocation-registers)]
+             #:unless
+             (for/or ([pos (in-range first (add1 last))])
+               (memq p (vector-ref busy-v pos))))
+    p))
+
+;; Assign in most-constrained-first order (fewest register choices across the
+;; segment), then by the existing priority heuristic.  This avoids a long or
+;; flexible segment taking the only register available to a constrained one.
 (define (assign-segments candidates busy-v npos)
   (define reserved (make-vector npos '()))
   (define assigned (make-hash))
-  (for ([entry (in-list (sort candidates segment-before?))])
+  (define ordered
+    (sort candidates
+          (lambda (a b)
+            (define ca (length (segment-allowed-pregs
+                                busy-v (list-ref a 1) (list-ref a 2))))
+            (define cb (length (segment-allowed-pregs
+                                busy-v (list-ref b 1) (list-ref b 2))))
+            (cond
+              [(< ca cb) #t]
+              [(> ca cb) #f]
+              [else (segment-before? a b)]))))
+  (for ([entry (in-list ordered)])
     (match-define (list v first last load? store? count refw) entry)
     (define preg
       (find-free-preg allocation-registers busy-v reserved first last))

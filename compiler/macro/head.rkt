@@ -40,7 +40,7 @@
   (define lookup (initial-lookup (ectx-env ctx)))
 
   (define (resolve-space space)
-    (resolve head phase space lookup))
+    (resolve (ectx-world ctx) head phase space lookup))
 
   (cond
     [(and (eq? context 'module-top) (memq sym protocol-heads))

@@ -18,6 +18,7 @@
          run-rt-frontend-flow)
 
 (require racket/list
+         "../../common/api.rkt"
          "../../common/diagnostic.rkt"
          "../../flow/api.rkt"
          "declare.rkt"
@@ -43,7 +44,9 @@
      (lambda (inputs options)
        (define-values (decls diags)
          (declare-rt-module (flow-data-ref inputs 'macro-module)
-                            #:imports (flow-data-ref inputs 'imports '())))
+                            #:imports (flow-data-ref inputs 'imports '())
+                            #:scope-world
+                            (flow-option-ref options 'scope-world)))
        (if (pair? diags)
            (values #f diags)
            (values
@@ -62,7 +65,9 @@
      (lambda (inputs options)
        (define-values (raw diags)
          (parse-rt-module (flow-data-ref inputs 'macro-module)
-                          (flow-data-ref inputs 'declarations)))
+                          (flow-data-ref inputs 'declarations)
+                          #:scope-world
+                          (flow-option-ref options 'scope-world)))
        (ok-output 'raw-module raw diags)))
 
     (flow-stage
@@ -113,10 +118,12 @@
 (define (run-rt-frontend-flow mm
                               #:imports [imports '()]
                               #:entry-module [entry-module #f]
-                              #:image-init? [image-init? #t])
+                              #:image-init? [image-init? #t]
+                              #:scope-world [scope-world (make-scope-world)])
   (run-flow rt-frontend-flow
             (list (cons 'macro-module mm)
                   (cons 'imports imports)
                   (cons 'entry-module entry-module))
             #:options
-            (list (cons 'image-init? image-init?))))
+            (list (cons 'image-init? image-init?)
+                  (cons 'scope-world scope-world))))

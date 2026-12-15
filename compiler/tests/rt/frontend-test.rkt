@@ -14,13 +14,16 @@
 
 (define host (hash 'rt-syntax rt-syntax-host-module))
 
-(define (expand-source src [path 'm])
+(define (expand-source src [path 'm] #:scope-world [world (make-scope-world)])
   (define forms (read-program-string src))
-  (define pe (expand-program forms #:host-modules host))
+  (define pe (expand-program forms #:host-modules host
+                             #:scope-world world))
   (program-module pe path))
 
 (define (analyze-src src [path 'm])
-  (analyze-rt-module (expand-source src path)))
+  (define world (make-scope-world))
+  (analyze-rt-module (expand-source src path #:scope-world world)
+                     #:scope-world world))
 
 (define (diag-msgs diags)
   (map diagnostic-msg diags))
@@ -221,11 +224,15 @@
                       (define-fun main () void
                         (let (((s64 x) 1)) #(x 2) (return)))
                       (provide main))"))
-(define vec-pe (expand-program vec-forms #:host-modules host))
+(define vec-sw (make-scope-world))
+(define vec-pe (expand-program vec-forms #:host-modules host
+                               #:scope-world vec-sw))
 (define vec-mm (program-module vec-pe 'm))
-(define-values (vec-decls vec-d1) (declare-rt-module vec-mm))
+(define-values (vec-decls vec-d1)
+  (declare-rt-module vec-mm #:scope-world vec-sw))
 (check-equal? (diag-msgs vec-d1) '())
-(define-values (vec-raw vec-d2) (parse-rt-module vec-mm vec-decls))
+(define-values (vec-raw vec-d2)
+  (parse-rt-module vec-mm vec-decls #:scope-world vec-sw))
 (check-equal? (diag-msgs vec-d2) '())
 (define-values (vec-typed vec-d3) (check-rt-module vec-raw vec-decls))
 (check-equal? (diag-msgs vec-d3) '())
@@ -293,9 +300,11 @@
   (define-fun second ((s64 x)) s64
     (return x))
   (provide first second))")
-(define entry-mm (expand-source entry-src 'm))
+(define entry-sw (make-scope-world))
+(define entry-mm (expand-source entry-src 'm #:scope-world entry-sw))
 (define-values (entry-analysis entry-diags)
-  (analyze-rt-module entry-mm #:entry-module (entry-module 'm)))
+  (analyze-rt-module entry-mm #:entry-module (entry-module 'm)
+                     #:scope-world entry-sw))
 (check-equal? (diag-msgs entry-diags) '())
 (define entry-fn (find-field entry-analysis 'entry-function))
 (check-true (entry-function? entry-fn))
@@ -309,9 +318,11 @@
  (ormap (lambda (f) (eq? (core-fun-label f) '#%image-init))
         (core-module-funs entry-core)))
 
+(define nonentry-sw (make-scope-world))
 (define-values (nonentry-analysis nonentry-diags)
-  (analyze-rt-module (expand-source entry-src 'm)
-                     #:entry-module (entry-module 'other)))
+  (analyze-rt-module (expand-source entry-src 'm #:scope-world nonentry-sw)
+                     #:entry-module (entry-module 'other)
+                     #:scope-world nonentry-sw))
 (check-equal? (diag-msgs nonentry-diags) '())
 (check-false (find-field nonentry-analysis 'entry-function))
 (check-false
@@ -336,6 +347,7 @@
 ;; non-static global initializers go through #%image-init (and keep their
 ;; literal const globals)
 
+(define ginit-sw (make-scope-world))
 (define-values (a-ginit d-ginit)
   (analyze-rt-module
    (expand-source
@@ -344,8 +356,9 @@
        (define-var (string s) (if #t \"a\" \"b\"))
        (define-fun main () s64 (return g))
        (provide main))"
-    'm)
-   #:entry-module (entry-module 'm)))
+    'm #:scope-world ginit-sw)
+   #:entry-module (entry-module 'm)
+   #:scope-world ginit-sw))
 (check-equal? (diag-msgs d-ginit) '())
 (define ginit-core (find-field a-ginit 'core-module))
 (check-equal? (verify-core ginit-core) '())

@@ -46,4 +46,11 @@
 ;; printable result view
 (check-true (pair? (compilation->datum c)))
 
+;; compilation is deterministic across repeated calls in one process: no shared
+;; scope/key/symbol counters or retained scope tables leak between sessions.
+(define c2 (compile-rt-source src 'driver-test.rt))
+(check-equal? (compilation-core-module c2) (compilation-core-module c))
+(check-equal? (compilation-final-module c2) (compilation-final-module c))
+(check-equal? (compilation->datum c2) (compilation->datum c))
+
 (printf "tests/driver/driver: ok\n")

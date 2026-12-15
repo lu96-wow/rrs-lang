@@ -30,9 +30,10 @@
 ;; ---------------------------------------------------------------------------
 ;; scopes and syntax helpers
 
-(define lib-scope (new-scope 'module))
-(define mid-scope (new-scope 'module))
-(define app-scope (new-scope 'module))
+(define scope-world (make-scope-world))
+(define lib-scope (new-scope scope-world 'module))
+(define mid-scope (new-scope scope-world 'module))
+(define app-scope (new-scope scope-world 'module))
 
 (define (module-base scope) (scope-set-add empty-scope-set scope))
 (define (base-stx scopes) (stx '|base| scopes #f (hash)))
@@ -152,7 +153,7 @@
 ;; ---------------------------------------------------------------------------
 ;; identity allocation for a macro-introduced name
 
-(define intro (new-scope 'macro))
+(define intro (new-scope scope-world 'macro))
 (define intro-x (stx 'x (scope-set-add lib-base intro) #f (hash)))
 
 (define-values (ex-generated-bindings ex-generated-table)
@@ -162,7 +163,7 @@
 ;; ---------------------------------------------------------------------------
 ;; focused diagnostics
 
-(define diag-scope (new-scope 'module))
+(define diag-scope (new-scope scope-world 'module))
 (define diag-base (module-base diag-scope))
 
 (define-values (ex-missing-exports ex-missing-diags)
@@ -185,7 +186,7 @@
 
 ;; import vs local definition; then the same conflict with (replace (require ...))
 
-(define conflict-scope (new-scope 'module))
+(define conflict-scope (new-scope scope-world 'module))
 (define conflict-base (module-base conflict-scope))
 
 (define conflict-defs

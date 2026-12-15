@@ -13,13 +13,16 @@
 
 (define host (hash 'rt-syntax rt-syntax-host-module))
 
-(define (expand-source src [path 'm])
+(define (expand-source src [path 'm] #:scope-world [world (make-scope-world)])
   (define forms (read-program-string src))
-  (define pe (expand-program forms #:host-modules host))
+  (define pe (expand-program forms #:host-modules host
+                             #:scope-world world))
   (program-module pe path))
 
 (define (analyze-src src [path 'm])
-  (analyze-rt-module (expand-source src path)))
+  (define world (make-scope-world))
+  (analyze-rt-module (expand-source src path #:scope-world world)
+                     #:scope-world world))
 
 (define (diag-msgs diags) (map diagnostic-msg diags))
 (define (find-field d key) (cadr (assq key (cdr d))))

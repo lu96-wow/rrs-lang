@@ -37,7 +37,7 @@
 text
  -> macro frontend
  -> macro-program
- -> rt declare/parse/check/storage   ; 尚未迁移；typed AST 目前手写
+ -> rt declare/parse/check/storage   ; current frontend flow
  -> typed-fun + storage-plan + rt-declarations
  -> lower
  -> core IR
@@ -58,17 +58,22 @@ text
 
 ```scheme
 (macro-program
-  source-order
-  ((path . macro-module) ...)
-  module-graph
-  macro-graph
-  phase-store)
+  (source-order (path ...))
+  (expansion-order (path ...))
+  (modules ((path . macro-module) ...))
+  (module-graph module-graph)
+  (macro-graph macro-graph)
+  (phase-store phase-store))
 ```
 
 `source-order` 是 `(listof module-path)`。各子数据：
 
 ```scheme
-(macro-module path lang scope-ids syntax definitions bindings protocol interface source-form)
+(macro-module
+  (path path) (lang lang) (scope (scope-id ...))
+  (syntax (datum ...)) (definitions (macro-def ...))
+  (bindings (macro-binding ...)) (protocol macro-protocol)
+  (interface macro-interface) (source-form datum))
 ;; syntax     : (listof stx->datum)
 ;; definitions: (listof macro-def)
 ;; bindings   : (listof macro-binding)
@@ -82,13 +87,18 @@ text
 (macro-protocol requires provides)
 (macro-interface path lang exports imports)
 
-(module-graph source-order ((path . module-node) ...) require-edges)
+(module-graph
+  (source-order (path ...))
+  (nodes ((path module-node) ...))
+  (require-edges (require-edge ...)))
+;; ->datum view uses the same keyed shape, with node/edge datum forms
 (module-node path lang require-forms provide-forms)
 (require-edge from to form spec phase origin replace? form-index)
+;; spec is now printable `(req-path ...)` / `(only-in ...)` tagged data
 
 (macro-graph ((macro-edge from to phase form-index) ...))
 
-(phase-store ((hname-datum opaque) ...))
+(phase-store ((hname-datum (opaque procedure|phase-value|...)) ...))
 ```
 
 `hname->datum`：
@@ -199,9 +209,12 @@ slot kind : param | local | aggregate | sret | spill
 ```scheme
 (rt-declarations
   (path m)
+  (types   ((type-decl key name type) ...))
   (funs    ((fun-decl key label ret param-types) ...))
-  (globals ((global-decl key label type init) ...))
-  (structs ((struct-decl key size align fields) ...)))
+  (globals ((global-decl key label type) ...))
+  (structs ((struct-decl key size align fields) ...))
+  (exports ((export name space key) ...))
+  (imports ((import name space key) ...)))
 ```
 
 `struct-decl.fields`：
@@ -224,7 +237,7 @@ slot kind : param | local | aggregate | sret | spill
 
 (fun label name params ret vregs slots entry blocks src)
 
-(param slot-id type name)
+(param slot-id)
 (vreg  id type kind name key)
 (slot  id type kind name)
 (block label instrs term src)
@@ -365,11 +378,12 @@ block id 按 core block 顺序 dense 编号。
 
 ```scheme
 (live-info
-  (cfg cfg)
   (nvregs n)
   (live-in  ((bits n (word ...)) ...))   ; index = block id
   (live-out ((bits n (word ...)) ...))
-  (call-live (vreg-id ...)))
+  (call-live (vreg-id ...))
+  (barrier-sites ((pos kind (vreg-id ...)) ...))
+  (dead-pure (pos ...)))
 ```
 
 没有逐位置 `live-before/after` 字段；需要时通过 `fold-block-live` 反向扫描 core IR
@@ -421,7 +435,8 @@ all-asm-vregs × (live-after ∪ all-asm-vregs)
 
 ```scheme
 (spill-map
-  (slots ((vreg-id (slot id type kind name)) ...))
+  (slots ((slot id type kind name) ...))    ; newly created home slots
+  (homes ((vreg-id slot-id) ...))           ; vreg -> home slot id
   (remat ((vreg-id const-operand) ...)))
 ```
 
@@ -714,30 +729,26 @@ frame-map 与 emitted asm：
 
 ## 8. 当前实现注意点
 
-1. **parse/check/storage 尚未迁移**：`lang/rt/datum.rkt` 与 `lower.rkt` 已就绪，
-   typed AST / storage-plan / declarations 目前由手写数据驱动测试。
-2. **`src` 目前基本是 `#f`**：lower 与后端只透传；`srcloc` 到 printable `src` 的
-   转换会在 parse/check 迁移时收口。
+1. **rt 前端已接入 flow**：reader/macro/declare/parse/check/optimize/storage/
+   lower 均产出 printable s-exp；typed AST / storage-plan / declarations 可由
+   真实源码流水线产生。
+2. **`src` 是显式字段**：parse 后通常为 `(src source start end)`，lower 与后端只透传。
 3. **asm `reads` 是 upward-exposed**：不是 raw 指令的全部读；方向校验仍看全部读写。
 4. **asm `fixed` 只允许 temp，preg 是 `x3..x31`**；raw 里禁止 label / branch /
    jump / call / ret / mret / sret / `la`，普通 raw 操作数禁止物理寄存器（`x0` 除外）。
 5. **asm raw 是 native operand order**：例如 store 是 `(sb 0 base src)`；
    普通 emit 生成的是 `(insn sb src base off)`，由 image 层转换。
-6. **`global` 的 init 目前是透传数据**：设计意图的 `(zero) / (imm n) / (addr l) /
-   (code l)` 尚未在 lower 统一构造。
+6. **`global` 的 init 是显式数据**：lower 构造 `(i n)` / `(g label)` / `(c label)` /
+   `(bytes ...)` 或 `#f`；非静态初始化进入 `#%image-init`。
 7. **`bitset` 字是 32-bit**，不是 64-bit。
-8. **槽复用/remat/move hint 已接入**：`spill-slots` 接受可选 live-info 以启用
-   同类型非干涉槽复用；`spill-map` 新增 `remat` 字段；`ra-problem` 新增 `moves`
-   字段用于 `mov` 的 coalescing hint。
-9. **RA1 已接入**：frame layout 改为 `ptr | raw | value` 三区、`align >= 8`、
-   param 带 `kind/width/align`、提供 `frame-layout->layout` 运行时描述投影；
-   `val` 不允许进 vreg。
-10. **RA2 已接入（收窄版）**：`registers.rkt` 定义 ABI 角色常量
-    `abi-zero/abi-rv/abi-seg/abi-slim/abi-lim/abi-ap/abi-sfp`，emit/boot 使用语义名
-    而非裸寄存器名；`layout` 数据（`frame-layout->layout`）保留在编译器里，
-    **暂不生成到镜像**：`emit-call` 把 `SFP[1]` 写 0 占位，`image.rkt` 不再为
-    `(layout ...)` 标签自动补 0 数据。prologue / 栈检查 / code-desc / GC 扫描
-    仍属于后续（且运行时部分不在 rt 编译器中设计）。
+8. **槽复用/remat/move hint 已接入**：`spill-slots` 按干涉图复用同尺寸槽；
+   `spill-map` 有 `slots / homes / remat` 字段；`ra-problem` 的 `moves` 用于 `mov`
+   coalescing hint。
+9. **RA1/RA2 已接入**：frame layout 目前是 rt 的 raw 槽区 + 3 字帧头；
+   `registers.rkt` 定义 ABI 角色常量，emit/boot 使用语义名；`layout` 数据保留在
+   编译器侧，暂不生成到镜像。prologue / 栈检查 / code-desc / GC 扫描仍属于后续。
+10. **会话状态**：scope/key/symbol 计数器与 binding 表位于显式 `scope-world`，
+    driver 每次编译创建新 world；不再使用模块级全局计数器或全局 scope 表。
 
 ---
 

@@ -172,6 +172,17 @@
                        (map cadr (allocation-colors triangle-alloc))))
               2)
 
+;; optimistic select colours an even cycle with k=2 instead of spilling during
+;; simplify (all nodes start with degree 2 == k).
+(define cycle-problem
+  (make-ra-problem 4 2 '(x8 x9)
+                   '((1 3) (0 2) (1 3) (0 2))
+                   '() '() '() '(0 1 2 3) '() '(0 0 0 0) '()))
+(define-values (cycle-alloc cycle-diags) (allocate cycle-problem))
+(check-equal? cycle-diags '())
+(check-equal? (allocation-spilled cycle-alloc) '())
+(check-equal? (length (allocation-colors cycle-alloc)) 4)
+
 ;; forced nodes are already out of the graph.
 (define forced-problem
   (make-ra-problem 2 2 '(x8 x9) '(() ()) '() '() '(0) '(1) '() '(0 0) '()))
@@ -322,5 +333,26 @@
 (define bad-backend (run-backend bad-fun))
 (check-false (cadr (assq 'final (cdr bad-backend))))
 (check-true (pair? (cadr (assq 'diagnostics (cdr bad-backend)))))
+
+;; Multiple back edges to the same header count as one loop nesting level.
+(define multi-back-fun
+  (make-test-fun
+   (list b32)
+   (list
+    (blk 'entry (list (ins 'const #f (v 0) (im 0)))
+         (ins 'jump #f 'head))
+    (blk 'head '() (ins 'brz #f (v 0) 'b1 'b2))
+    (blk 'b1 '() (ins 'jump #f 'head))
+    (blk 'b2 '() (ins 'brz #f (v 0) 'head 'exit))
+    (blk 'exit '() (ins 'ret #f (v 0))))))
+(check-equal? (verify-core (make-core-module 'm '() (list multi-back-fun))) '())
+(define multi-back-cfg (build-cfg multi-back-fun))
+(check-equal? (map (lambda (i) (cfg-block-depth multi-back-cfg i))
+                   (list (cfg-label->id multi-back-cfg 'entry)
+                         (cfg-label->id multi-back-cfg 'head)
+                         (cfg-label->id multi-back-cfg 'b1)
+                         (cfg-label->id multi-back-cfg 'b2)
+                         (cfg-label->id multi-back-cfg 'exit)))
+              '(0 1 1 1 0))
 
 (printf "tests/core/backend: ok\n")

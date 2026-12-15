@@ -28,7 +28,7 @@
              "val cannot be a struct field or array/vector element"
              (stx->datum form) src)))
 
-(define (parse-type-syntax form lookup-type-key type-env fun-by-key)
+(define (parse-type-syntax form lookup-type-key type-env fun-by-key world)
   (define src (syntax-src form))
   (cond
     [(identifier? form)
@@ -54,7 +54,7 @@
              (rt-fail 'rt-declare
                       (format "~a length must be a literal nonnegative integer" head)
                       (stx->datum n) (syntax-src n)))
-           (define elem* (parse-type-syntax elem lookup-type-key type-env fun-by-key))
+           (define elem* (parse-type-syntax elem lookup-type-key type-env fun-by-key world))
            (check-no-val-aggregate! elem* elem (syntax-src elem))
            (if (eq? head 'vector)
                (make-vector elem* n*)
@@ -64,7 +64,7 @@
        [(ptr)
         (match e
           [(list _ target)
-           (make-ptr (parse-type-syntax target lookup-type-key type-env fun-by-key))]
+           (make-ptr (parse-type-syntax target lookup-type-key type-env fun-by-key world))]
           [_ (rt-fail 'rt-declare "bad ptr type" (stx->datum form) src)])]
        [(lambda-ptr)
         (match e
@@ -72,7 +72,7 @@
            (unless (identifier? fname)
              (rt-fail 'rt-declare "lambda-ptr target must be a function name"
                       (stx->datum fname) (syntax-src fname)))
-           (define b (resolve fname phase-runtime 'value (lambda (_p _s _n) #f)))
+           (define b (resolve world fname phase-runtime 'value (lambda (_p _s _n) #f)))
            (define payload (and (binding? b) (binding-payload b)))
            (unless (and payload (rt-procedure-binding? payload))
              (rt-fail 'rt-declare
@@ -94,7 +94,7 @@
 ;; struct declarations
 
 (define (parse-struct-form f name key lookup-type-key type-env
-                           fun-by-key structs)
+                           fun-by-key structs world)
   (define e (syntax-list-elements f))
   (define src (syntax-src f))
   (case (stx-e (car e))
@@ -107,7 +107,7 @@
             (unless (identifier? fname)
               (rt-fail 'rt-declare "field name must be an identifier"
                        (stx->datum fname) (syntax-src fname)))
-            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key))
+            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key world))
             (check-no-val-aggregate! ft fld (syntax-src ftype))
             (list (make-field-key fname) ft)]
            [_ (rt-fail 'rt-declare "struct field must be (name type)"
@@ -138,7 +138,7 @@
             (unless (and (identifier? fname) (exact-nonnegative-integer? (stx-e off)))
               (rt-fail 'rt-declare "layout field must be (name type offset)"
                        (stx->datum fld) (syntax-src fld)))
-            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key))
+            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key world))
             (check-no-val-aggregate! ft fld (syntax-src ftype))
             (list (make-field-key fname) ft (stx-e off))]
            [_ (rt-fail 'rt-declare "layout field must be (name type offset)"

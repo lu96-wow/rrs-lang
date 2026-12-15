@@ -25,7 +25,7 @@
 
 ;; parse-block-exprs : ctx x (listof stx) x parent-src x form-src -> (listof raw ast)
 (define (parse-block-exprs c forms parent-src form-src)
-  (define sc (new-scope 'local))
+  (define sc (new-scope (pctx-world c) 'local))
   (define forms0 (normalize-rt-module-forms forms))
   (define forms* (for/list ([f (in-list forms0)]) (add-scope-to-syntax f sc)))
   ;; Collect block-level variable declarations (define-var, define variable,
@@ -42,7 +42,7 @@
       (rt-fail 'rt-parse "bad block variable declaration" (stx->datum f) (src-of f)))
     (match-define (list 'var name-id type-syn init-syn) v)
     (define type (parse-type-in c type-syn))
-    (install-local-binding! name-id type (src-of f)))
+    (install-local-binding! c name-id type (src-of f)))
   (for/list ([f (in-list forms*)])
     (define head (syntax-head-symbol f))
     (cond
@@ -70,7 +70,7 @@
   (define bindings-syn (syntax-list-elements (cadr e)))
   (define body-syn (cddr e))
   (define n (length bindings-syn))
-  (define scs (for/list ([_ (in-range n)]) (new-scope 'local)))
+  (define scs (for/list ([_ (in-range n)]) (new-scope (pctx-world c) 'local)))
   (define binding-asts
     (for/list ([b (in-list bindings-syn)] [i (in-naturals)])
       (define be (syntax-list-elements b))
@@ -86,7 +86,7 @@
             ;; id_i carries earlier scopes + its own scope.
             (define v* (for/fold ([x v]) ([sc (in-list (take scs (add1 i)))])
                          (add-scope-to-syntax x sc)))
-            (define key (install-local-binding! v* type (src-of b)))
+            (define key (install-local-binding! c v* type (src-of b)))
             (make-let-binding key type init-ast (src-of b))]
            [_ (rt-fail 'rt-parse "bad let binding shape" (stx->datum b) (src-of b))])]
         [_ (rt-fail 'rt-parse "bad let binding" (stx->datum b) (src-of b))])))
@@ -288,7 +288,8 @@
        [else (bad (format "unknown function or primitive: ~a" head))])]))
 
 (define (resolve-function-head? id c)
-  (define b (resolve id phase-runtime 'value (lambda (_p _s _n) #f)))
+  (define b (resolve (pctx-world c) id phase-runtime 'value
+                    (lambda (_p _s _n) #f)))
   (and (binding? b)
        (let ([p (binding-payload b)])
          (and (rt-binding? p) (rt-procedure-binding? p)))))

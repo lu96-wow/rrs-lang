@@ -125,12 +125,18 @@
         [else (loop-dfs s)]))
     (vector-set! state v 2))
   (loop-dfs entry-id)
-  (for ([be (in-list (reverse back-edges-rev))])
-    (define from (car be))
-    (define header (cdr be))
+  ;; Multiple back edges to the same header belong to one loop; their natural
+  ;; loop bodies are unioned and the depth is incremented once per header, not
+  ;; once per back edge.
+  (define back-edges (reverse back-edges-rev))
+  (define headers (remove-duplicates (map cdr back-edges)))
+  (for ([header (in-list headers)])
+    (define froms (for/list ([be (in-list back-edges)]
+                             #:when (= (cdr be) header))
+                    (car be)))
     (define body (make-hash))
     (hash-set! body header #t)
-    (define work (if (= from header) '() (list from)))
+    (define work (filter (lambda (v) (not (= v header))) froms))
     (let walk ()
       (unless (null? work)
         (define v (car work))
@@ -139,7 +145,8 @@
           (hash-set! body v #t)
           (for ([p (in-list (vector-ref preds v))])
             (unless (or (= p header) (hash-has-key? body p))
-              (set! work (cons p work)))))))
+              (set! work (cons p work))))
+          (walk))))
     (for ([v (in-hash-keys body)])
       (vector-set! depth v (add1 (vector-ref depth v)))))
   depth)

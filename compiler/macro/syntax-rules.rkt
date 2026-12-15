@@ -218,7 +218,7 @@
 ;; Full-pattern matching (keyword included), used by syntax-case later.
 (define (current-identifier-comparator ctx)
   (lambda (a b)
-    (free-identifier=? a b (ectx-phase ctx) 'all
+    (free-identifier=? (ectx-world ctx) a b (ectx-phase ctx) 'all
                        (initial-lookup (ectx-env ctx)))))
 
 (define (match-syntax pattern form lits)

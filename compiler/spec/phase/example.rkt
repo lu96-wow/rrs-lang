@@ -40,8 +40,9 @@
 ;; ---------------------------------------------------------------------------
 ;; scopes
 
-(define p1-scope (new-scope 'module))
-(define p2-scope (new-scope 'module))
+(define scope-world (make-scope-world))
+(define p1-scope (new-scope scope-world 'module))
+(define p2-scope (new-scope scope-world 'module))
 (define p1-base (scope-set-add empty-scope-set p1-scope))
 (define p2-base (scope-set-add empty-scope-set p2-scope))
 
@@ -161,7 +162,7 @@
 (define slv-twice-phase (slv (id 'twice p2-base) 1))
 (define slv-f-phase (slv (id 'f p2-base) 1))
 
-(define intro (new-scope 'macro))
+(define intro (new-scope scope-world 'macro))
 (define introduced-twice (stx 'twice (scope-set-add p2-base intro) #f (hash)))
 
 (define free-id-twice-same

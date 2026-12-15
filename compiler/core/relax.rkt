@@ -244,7 +244,8 @@
   (for/list ([site (in-list sites)]
              [form (in-list forms)]
              [offset (in-list site-offsets)])
-    (define target-off (cdr (assoc (site-target-chain site) labels)))
+    (define target-cell (assoc (site-target-chain site) labels))
+    (define target-off (and target-cell (cdr target-cell)))
     (if (not target-off)
         form
         (let* ([d (- target-off offset)]
@@ -278,7 +279,8 @@
   (for/list ([site (in-list sites)]
              [form (in-list forms)]
              [offset (in-list site-offsets)])
-    (define target-off (cdr (assoc (site-target-chain site) labels)))
+    (define target-cell (assoc (site-target-chain site) labels))
+    (define target-off (and target-cell (cdr target-cell)))
     (list 'site
           (list 'index (site-index site))
           (list 'kind (site-kind site))

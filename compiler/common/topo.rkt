@@ -9,11 +9,14 @@
 
 (provide topological-order)
 
-(require racket/list)
+(require racket/list
+         "diagnostic.rkt"
+         "error.rkt")
 
 (define (topological-order nodes edges
                             #:error-name [error-name 'topological-order]
-                            #:cycle-label [cycle-label "dependency"])
+                            #:cycle-label [cycle-label "dependency"]
+                            #:error-kind [error-kind 'module])
   (define nodes* (remove-duplicates nodes))
   ;; adj : from -> reversed list of dependencies (reverse at traversal time)
   (define adj (make-hash))
@@ -42,7 +45,11 @@
     (case (hash-ref state node 'new)
       [(done) (void)]
       [(visiting)
-       (error error-name "~a cycle: ~a" cycle-label (cycle-path path node))]
+       (define cycle (cycle-path path node))
+       (raise-diagnostics!
+        (list (make-diagnostic* error-name
+                                (format "~a cycle: ~a" cycle-label cycle)
+                                cycle #f error-kind #f)))]
       [else
        (hash-set! state node 'visiting)
        (define path* (append path (list node)))

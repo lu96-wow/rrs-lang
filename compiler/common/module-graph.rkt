@@ -49,7 +49,14 @@
          "syntax.rkt"
          "module-spec.rkt"
          "phase.rkt"
-         "topo.rkt")
+         "topo.rkt"
+         "diagnostic.rkt"
+         "error.rkt")
+
+(define (module-graph-error who fmt . args)
+  (define msg (apply format fmt args))
+  (raise-diagnostics!
+   (list (make-diagnostic* who msg msg #f 'module #f))))
 
 (define (module-node? x) (tagged-list? x 'module-node))
 (define (make-module-node path lang require-forms provide-forms)
@@ -138,7 +145,7 @@
 
 (define (update-node g path f)
   (define old (module-graph-node g path))
-  (unless old (error 'module-graph "unknown module: ~a" path))
+  (unless old (module-graph-error 'module-graph "unknown module: ~a" path))
   (make-module-graph
    (module-graph-source-order g)
    (for/list ([entry (in-list (module-graph-nodes g))])
@@ -167,9 +174,9 @@
 
 (define (module-graph-add-require-edge g from to form spec phase origin replace? form-index)
   (unless (module-graph-has-node? g from)
-    (error 'module-graph "unknown module: ~a" from))
+    (module-graph-error 'module-graph "unknown module: ~a" from))
   (unless (module-graph-has-node? g to)
-    (error 'module-graph "unknown module: ~a" to))
+    (module-graph-error 'module-graph "unknown module: ~a" to))
   (define e (make-require-edge from to form spec phase origin replace? form-index))
   (if (member e (module-graph-require-edges g))
       g
@@ -194,7 +201,7 @@
 (define (builder-require-node! b path)
   (define nodes (module-graph-builder-nodes b))
   (unless (hash-has-key? nodes path)
-    (error 'module-graph "unknown module: ~a" path))
+    (module-graph-error 'module-graph "unknown module: ~a" path))
   (hash-ref nodes path))
 
 (define (module-graph-builder-add-node! b path lang)
@@ -276,8 +283,10 @@
 
 (define (module-graph->datum g)
   (list 'module-graph
-        (module-graph-source-order g)
-        (for/list ([path (in-list (module-graph-source-order g))])
-          (cons path
-                (module-node->datum (module-graph-node g path))))
-        (map require-edge->datum (module-graph-require-edges g))))
+        (list 'source-order (module-graph-source-order g))
+        (list 'nodes
+              (for/list ([path (in-list (module-graph-source-order g))])
+                (list path
+                      (module-node->datum (module-graph-node g path)))))
+        (list 'require-edges
+              (map require-edge->datum (module-graph-require-edges g)))))

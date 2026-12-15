@@ -152,4 +152,38 @@
 (check-true (ormap (lambda (i) (eq? (core-instr-op i) 'zero-bytes))
                    (core-fun-instrs arr-core)))
 
+;; Array indexing must use the same alignment-padded stride as array layout.
+;; Padded has size 9 and align 8, so its array stride is 16 (not 9).
+(define padded-type '(struct Padded))
+(define padded-array-type (make-array padded-type 2))
+(define padded-decls
+  (make-rt-declarations
+   'm
+   (list (make-fun-decl 'idx 'idx b32 '()))
+   '()
+   (list (make-struct-decl 'Padded 9 8
+                           (list (list 'x 0 b32))))))
+(define padded-plan
+  (make-storage-plan
+   '()
+   (list (make-plan-slot 0 'a 'aggregate padded-array-type "a"))
+   '() '()))
+(define padded-tf
+  (make-typed-fun 'idx "idx" '() b32
+                  (ast-return #f b32
+                              (ast-read #f b32
+                                        (place-index #f b32
+                                                     (place-var #f padded-array-type 'a)
+                                                     (lit '(bnum 64 #t) 1))))
+                  #f))
+(define-values (padded-core padded-diags)
+  (lower-fun padded-tf padded-plan padded-decls))
+(check-equal? padded-diags '())
+(check-true
+ (ormap (lambda (i)
+          (and (eq? (core-instr-op i) 'binop)
+               (eq? (car (core-instr-args i)) 'mul)
+               (equal? (last (core-instr-args i)) (im 16))))
+        (core-fun-instrs padded-core)))
+
 (printf "tests/rt/aggregate: ok\n")

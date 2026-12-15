@@ -14,9 +14,10 @@
 ;; ---------------------------------------------------------------------------
 ;; scopes, bindings, initial env
 
-(define module-scope (new-scope 'module))
-(define intro1 (new-scope 'macro))
-(define intro2 (new-scope 'macro))
+(define scope-world (make-scope-world))
+(define module-scope (new-scope scope-world 'module))
+(define intro1 (new-scope scope-world 'macro))
+(define intro2 (new-scope scope-world 'macro))
 
 (define base (scope-set-add empty-scope-set module-scope))
 (define base+intro1 (scope-set-add base intro1))
