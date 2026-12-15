@@ -599,6 +599,7 @@ compiler/core/
   cfg.rkt liveness.rkt dce.rkt weights.rkt interference.rkt
   allocate.rkt spill.rkt spill-plan.rkt materialize.rkt
   asm.rkt asm-analysis.rkt frame.rkt emit.rkt
+  emit/{memory,ops,call}.rkt
   image.rkt boot.rkt pipeline.rkt verify.rkt riscv-api.rkt
 ```
 

@@ -87,11 +87,12 @@
   (define t (slot-type! s))
   (max 1 (type-align t)))
 
-(define (ordered-slots slots params)
+(define (slot-table slots)
+  (for/hash ([s (in-list slots)])
+    (values (core-slot-id s) s)))
+
+(define (ordered-slots slots params slot-by-id)
   (define param-ids (map core-param-slot params))
-  (define slot-by-id (make-hash))
-  (for ([s (in-list slots)])
-    (hash-set! slot-by-id (core-slot-id s) s))
   (for ([id (in-list param-ids)])
     (unless (hash-has-key? slot-by-id id)
       (raise-arguments-error 'frame
@@ -106,7 +107,8 @@
 (define (frame-fun fun)
   (define slots (core-fun-slots fun))
   (define params (core-fun-params fun))
-  (define ordered (ordered-slots slots params))
+  (define slot-by-id (slot-table slots))
+  (define ordered (ordered-slots slots params slot-by-id))
   (define offsets (make-hash))
 
   ;; All slots are raw storage, laid out in deterministic order:
@@ -126,7 +128,7 @@
   (define param-entries
     (for/list ([p (in-list params)] [i (in-naturals)])
       (define id (core-param-slot p))
-      (define slot (findf (lambda (x) (= id (core-slot-id x))) slots))
+      (define slot (hash-ref slot-by-id id))
       (define kind
         (if (eq? (core-slot-kind slot) 'sret) 'sret 'raw))
       (list i

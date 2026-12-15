@@ -76,6 +76,9 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
 | `schema.rkt` | 指令操作数角色表、reads/writes、纯操作分类 |
 | `registers.rkt` | ABI 角色名、候选寄存器、spill/emitter scratch |
 | `asm.rkt` | asm s-exp（label/insn/sym/raw） |
+| `emit/memory.rkt` | address / load / store / lea / value operand / byte copy 发射辅助 |
+| `emit/ops.rkt` | 算术 / 比较 / 归一化 / const / mov / global 发射辅助 |
+| `emit/call.rkt` | call / tailcall / 栈检查 / overflow / return 发射 |
 | `asm-upstream.rkt` | asm s-exp -> upstream program item 形状与尺寸的唯一转换点 |
 | `relax.rkt` | 长跳转/分支松弛：显式 site/form 状态 + 单调升级定点 |
 | `asm-analysis.rkt` | inline asm 的 effects/方向/fixed 校验 |

@@ -86,7 +86,7 @@
                               "insn" it))
      (list 'branch-auipc-jalr
            (car ops) (cadr ops) (caddr ops) (cadddr ops)
-           (target-chain 'asm-insn->upstream (list-ref ops 4)))]
+           (target-chain 'asm-insn->upstream (car (cddddr ops))))]
     [(jump-auipc-jalr)
      (unless (= 3 (length ops))
        (raise-arguments-error 'asm-insn->upstream

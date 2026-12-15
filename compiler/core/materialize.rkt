@@ -43,11 +43,11 @@
   (ids->bits n (allocation-spilled allocation)))
 
 (define (initial-busy instr colors before after)
-  (define busy (instr-literal-pregs instr))
-  (for ([x (in-list (append (bits->ids before) (bits->ids after)))])
-    (define c (vector-ref colors x))
-    (when c (set! busy (cons c busy))))
-  busy)
+  (append
+   (instr-literal-pregs instr)
+   (filter values
+           (for/list ([x (in-list (append (bits->ids before) (bits->ids after)))])
+             (vector-ref colors x)))))
 
 (define (choose-scratch busy)
   (define s (findf (lambda (r) (not (memq r busy))) spill-scratch-registers))

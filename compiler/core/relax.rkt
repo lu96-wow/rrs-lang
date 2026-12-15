@@ -121,8 +121,8 @@
                  (symbol? (car ops))
                  (memq (cadr ops) branch-short-mnemonics)
                  (all-registers? (list (caddr ops) (cadddr ops)))
-                 (asm-sym? (list-ref ops 4)))
-            (define label (asm-sym-label (list-ref ops 4)))
+                 (asm-sym? (car (cddddr ops))))
+            (define label (asm-sym-label (car (cddddr ops))))
             (make-site index 'branch 'branch-auipc-jalr
                        (cadr ops) (caddr ops) (cadddr ops)
                        label (asm-label-chain label) it)]

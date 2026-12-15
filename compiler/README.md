@@ -201,7 +201,11 @@ compiler/
     frame.rkt            frame-layout / frame-map（统一 raw 槽，无 GC layout）
     asm.rkt              asm s-exp：label / insn / sym / raw
     asm-analysis.rkt     inline asm：instruction-effects、方向/effects/fixed 校验
-    emit.rkt             final IR -> asm；call/tailcall 展开、栈检查/溢出、返回、asm
+    emit.rkt             final IR -> asm 门面；指令 dispatch 与 module 装配
+    emit/
+      memory.rkt         address / load / store / lea / value operands / byte copy
+      ops.rkt            binop / cmp / norm / const / mov / global
+      call.rkt           call / tailcall / stack check / overflow / return
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
     image.rkt            asm/data -> core-flow -> build -> flat image
     boot.rkt             固定 boot：初始化 seg/slim/sfp/seg-arena、假调用帧、UART OK
