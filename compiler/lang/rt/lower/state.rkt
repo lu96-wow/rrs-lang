@@ -493,6 +493,3 @@
   (define-values (id st*) (new-vreg st (rt:make-ptr field-type) 'temp name))
   (values (core-v id)
           (emit-lea st* src (core-v id) (core-s slot-id) (core-i off))))
-
-;; ---------------------------------------------------------------------------
-;; expression lowering

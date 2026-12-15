@@ -8,7 +8,8 @@
 ;;
 ;; Implementation groups live in `lower/`:
 ;;   state.rkt   lctx/lstate, plan binding, block/instruction emission helpers
-;;   expr.rkt    expressions, places, control flow, calls, primitives
+;;   expr.rkt    expressions, places, control flow, calls
+;;   prim.rkt    primitive lowering
 ;;   asm.rkt     inline asm binding/fixed/effects lowering
 ;;   module.rkt  function/module entry points and global initializers
 

@@ -3,8 +3,8 @@
 ;; rt primitive operator arity table.
 ;;
 ;; This table is only the surface arity contract shared by parse/check/lower.
-;; Type rules and lowering remain in check.rkt / lower.rkt; variadic primitives
-;; use a `#f` maximum arity and are folded/checked explicitly there.
+;; Type rules and lowering live in `check/prim.rkt` and `lower/prim.rkt`;
+;; variadic primitives use a `#f` maximum arity and are folded/checked there.
 
 (provide prim-name?
          prim-arity

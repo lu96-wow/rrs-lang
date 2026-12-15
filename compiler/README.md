@@ -150,7 +150,8 @@ compiler/
     check/
       state.rkt              type variable、checker context、声明索引
       unify.rkt              unify / join / expect / final resolve
-      expr.rkt               expression / place / primitive / asm 检查
+      expr.rkt               expression / place / asm 检查
+      prim.rkt               primitive 类型规则与转换检查
       finalize.rkt           typed AST finalize 与 literal range 检查
       error.rkt              共享 checker failure macro
     optimize.rkt             rt optimize 门面
@@ -162,7 +163,8 @@ compiler/
     lower.rkt                rt lower 门面
     lower/
       state.rkt              lctx/lstate、plan 绑定、指令发射、块/vreg 裁剪
-      expr.rkt               expression / place / 控制流 / call / primitive
+      expr.rkt               expression / place / 控制流 / call
+      prim.rkt               primitive lowering
       asm.rkt                行内 asm lowering
       module.rkt             function/module 入口与 global initializer
     datum.rkt                rt 前端数据门面

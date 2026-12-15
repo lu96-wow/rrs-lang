@@ -18,7 +18,8 @@
 ;; Implementation groups live in `check/`:
 ;;   state.rkt     type variables, checker context, declaration indexes
 ;;   unify.rkt     unification, joins, expectations, final resolution
-;;   expr.rkt      expressions, places, primitives, asm
+;;   expr.rkt      expressions, places, asm
+;;   prim.rkt      primitive type rules and conversions
 ;;   finalize.rkt  typed-AST finalization and literal ranges
 ;;   error.rkt     shared checker failure macro
 
