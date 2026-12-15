@@ -94,7 +94,7 @@
 (define reader-debug (diagnostic->string reader-diag 'debug))
 (check-true (string-contains? reader-debug "compiler-source: reader"))
 (check-true (string-contains? reader-debug "compiler-location: "))
-(check-true (string-contains? reader-debug "reader.rkt:"))
+(check-true (string-contains? reader-debug "compiler/lang/rt/reader/"))
 
 ;; Parse/check diagnostics retain kind, source, and source position.
 (define parse-exn
@@ -108,6 +108,6 @@
 (check-true (srcloc? (diagnostic-srcloc parse-diag)))
 (define parse-debug (diagnostic->string parse-diag 'debug))
 (check-true (string-contains? parse-debug "compiler-location: "))
-(check-true (string-contains? parse-debug "parse.rkt:"))
+(check-true (string-contains? parse-debug "compiler/lang/rt/parse/"))
 
 (printf "tests/common/diagnostic: ok\n")
