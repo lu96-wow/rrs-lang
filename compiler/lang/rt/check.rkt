@@ -18,9 +18,11 @@
 (provide check-rt-module
          check-type-equal?)
 
-(require racket/list
+(require (for-syntax racket/base "../../common/compiler-site.rkt")
+         racket/list
          racket/match
          "../../common/api.rkt"
+         "../../common/compiler-site.rkt"
          "datum.rkt"
          "types.rkt"
          "names.rkt"
@@ -58,10 +60,15 @@
 (define (bind-ivar! id t st)
   (hash-set! (tc-ivars st) id t))
 
-(define (fail who msg form src)
-  ;; All type-check diagnostics share the checker as their source; operator
-  ;; names stay in the message text so error kind/source remain stable.
-  (rt-fail 'rt-check msg form src))
+;; All type-check diagnostics share the checker as their source; operator
+;; names stay in the message text so error kind/source remain stable.
+;; This is a macro so the captured compiler source location is the exact
+;; checker call site, not this wrapper definition.
+(define-syntax (fail stx)
+  (syntax-case stx ()
+    [(_ who msg form src)
+     #`(rt-fail* 'rt-check msg form src
+                 (quote #,(syntax->compiler-site stx)))]))
 
 ;; If a and b are compatible composite types, unify their element types and
 ;; return the merged type; otherwise #f.

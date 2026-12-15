@@ -31,9 +31,11 @@
          diagnostics->string
          current-diagnostic-detail)
 
-(require racket/string
+(require (for-syntax racket/base "compiler-site.rkt")
+         racket/string
          "api.rkt"
-         "diagnostic.rkt")
+         "diagnostic.rkt"
+         "compiler-site.rkt")
 
 (struct diagnostic-exn exn:fail (diagnostics) #:transparent)
 
@@ -41,21 +43,33 @@
 ;; `with-handlers`, `dynamic-wind`, and `check-exn` all compose with it.
 (struct syntax-exn diagnostic-exn (who msg srcloc form) #:transparent)
 
-(define (syntax-error-diagnostic who msg form loc)
+(define (syntax-error-diagnostic who msg form loc site)
   (define srcloc (or loc (and (stx? form) (stx-srcloc form))))
   (define kind (infer-error-kind who))
-  (make-diagnostic who msg
-                   (if (stx? form) (stx->datum form) form)
-                   #:srcloc srcloc
-                   #:kind (if (eq? kind 'internal) 'macro kind)))
+  (make-diagnostic* who msg
+                    (if (stx? form) (stx->datum form) form)
+                    srcloc
+                    (if (eq? kind 'internal) 'macro kind)
+                    site))
 
-(define (raise-syntax-error who msg form [loc #f])
+(define (raise-syntax-error* who msg form loc site)
   (define srcloc (or loc (and (stx? form) (stx-srcloc form))))
-  (define d (syntax-error-diagnostic who msg form loc))
+  (define d (syntax-error-diagnostic who msg form loc site))
   (raise (syntax-exn (format "~a: ~a" who msg)
                      (current-continuation-marks)
                      (list d)
                      who msg srcloc form)))
+
+(define-syntax (raise-syntax-error stx)
+  (define (site-of s) (syntax->compiler-site s))
+  (syntax-case stx ()
+    [(_ who msg form)
+     #`(raise-syntax-error* who msg form #f (quote #,(site-of stx)))]
+    [(_ who msg form loc)
+     #`(raise-syntax-error* who msg form loc (quote #,(site-of stx)))]
+    [_ (raise-syntax-error 'raise-syntax-error
+                           "expected (raise-syntax-error who msg form [loc])"
+                           stx)]))
 
 (define (raise-diagnostic! d [detail (current-diagnostic-detail)])
   (raise-diagnostics! (list d) detail))
@@ -80,11 +94,9 @@
     [(exn:fail? e)
      ;; No message string parsing: raw host exceptions become structured
      ;; internal diagnostics with the original message kept as detail.
-     (list (make-diagnostic 'internal (exn-message e) #f
-                            #:kind 'internal))]
+     (list (make-diagnostic* 'internal (exn-message e) #f #f 'internal #f))]
     [else
-     (list (make-diagnostic 'internal (format "~a" (exn-message e)) #f
-                            #:kind 'internal))]))
+     (list (make-diagnostic* 'internal (format "~a" (exn-message e)) #f #f 'internal #f))]))
 
 (define (with-diagnostic-boundary thunk)
   (with-handlers ([diagnostic-exn?

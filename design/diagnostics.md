@@ -15,8 +15,8 @@
 输出分两种级别：
 
 - **默认（default）**：显示错误类型和用户源码位置；
-- **增强（debug）**：在默认基础上给出编译器内部的报错位置（触发诊断的
-  pass/source 与对应编译器数据），用于调试。
+- **增强（debug）**：在默认基础上给出**编译器自身源码中的报错位置**
+  （`compiler/.../*.rkt:line:col`），同时附带触发诊断的来源与数据用于调试。
 
 分类和溯源只依赖结构化字段，**不解析异常消息或错误文本**；字符串匹配只用于
 测试断言。
@@ -24,14 +24,16 @@
 ## 2. 诊断数据
 
 ```scheme
-(diagnostic kind who msg srcloc form)
+(diagnostic kind who msg srcloc form site)
 ```
 
 - `kind`：稳定错误类别 symbol；
 - `who`：具体来源 symbol（如 `rt-parse`、`rt-check`、`core-verify`、`allocate`）；
 - `msg`：给人看的错误细节；
-- `srcloc`：`#f` 或 `(srcloc source start end)`；
-- `form`：可打印 datum（不放 syntax object）。
+- `srcloc`：`#f` 或 `(srcloc source start end)`（用户源码位置）；
+- `form`：可打印 datum（不放 syntax object）；
+- `site`：`#f` 或 `(site file line column position span)`（编译器自身源码位置，
+  在诊断创建处由宏在展开期通过 `syntax-srcloc` 捕获，不解析任何文本）。
 
 构造器：
 
@@ -39,12 +41,13 @@
 (make-diagnostic who msg form #:srcloc loc #:kind kind)
 ```
 
+`make-diagnostic` 是宏：展开时捕获调用点的编译器源码位置写入 `site`；
 `kind` 省略时由 `who` 经**显式符号表**映射（`infer-error-kind`），不做字符串
 匹配。默认公开视图保留兼容：
 
 ```scheme
 (diagnostic->datum d)       ; (diagnostic who msg form)
-(diagnostic->full-datum d)  ; (diagnostic kind who msg srcloc form)
+(diagnostic->full-datum d)  ; (diagnostic kind who msg srcloc form site)
 ```
 
 ## 3. 错误类型与来源
@@ -88,14 +91,18 @@
 error[verify]: bad shape [source location: none]
 ```
 
-增强（`debug`）：保留默认行，并附加编译器报错位置（`who`）与触发数据
-（`form`）用于调试：
+增强（`debug`）：保留默认行，并附加编译器自身源码的报错位置
+（`compiler-location: <compiler-file>:<line>:<column>`）、来源与触发数据：
 
 ```text
 /app/src/main.rt:30-54: error[typecheck]: expected bool, got integer literal/type variable
+  compiler-location: /repo/compiler/lang/rt/check.rkt:118:5
   compiler-source: rt-check
   compiler-form: (if 1 (return) (return))
 ```
+
+`compiler-location` 指向编译器 Racket 源码中的诊断创建点；没有结构化来源时
+显示 `unavailable`。
 
 接口：
 
@@ -142,6 +149,7 @@ exn:fail
 
 ## 6. 测试约定
 
-- 数据测试断言 `diagnostic-kind` / `diagnostic-who` / `diagnostic-srcloc`；
+- 数据测试断言 `diagnostic-kind` / `diagnostic-who` / `diagnostic-srcloc` /
+  `diagnostic-site`；
 - 输出测试可对渲染结果做字符串包含或正则匹配（例如负例 `.error` 子串）；
 - 编译器实现本身不得靠解析错误消息字符串完成分类或溯源。

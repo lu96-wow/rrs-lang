@@ -55,13 +55,15 @@
          default-module-file-paths
          entry-module? entry-module entry-module-path)
 
-(require racket/list
+(require (for-syntax racket/base "../../common/compiler-site.rkt")
+         racket/list
          racket/port
          racket/path
          racket/runtime-path
          "../../common/api.rkt"
          "../../common/diagnostic.rkt"
          "../../common/error.rkt"
+         "../../common/compiler-site.rkt"
          "../../common/protocol-path.rkt")
 
 ;; Reader-level normalization heads.  These are compiler-evaluation forms,
@@ -85,9 +87,15 @@
 ;; The diagnostic records kind=reader, source=reader, and the source srcloc.
 (struct reader-error diagnostic-exn (srcloc) #:transparent)
 
-(define (raise-reader-error msg loc)
-  (define d (make-diagnostic 'reader msg #f #:srcloc loc #:kind 'reader))
+(define (raise-reader-error* msg loc site)
+  (define d (make-diagnostic* 'reader msg #f loc 'reader site))
   (raise (reader-error msg (current-continuation-marks) (list d) loc)))
+
+(define-syntax (raise-reader-error stx)
+  (syntax-case stx ()
+    [(_ msg loc)
+     #`(raise-reader-error* msg loc
+                            (quote #,(syntax->compiler-site stx)))]))
 
 ;; ---------------------------------------------------------------------------
 ;; cursor
@@ -109,8 +117,14 @@
 (define (r-loc st start)
   (srcloc (rstate-name st) start (rstate-pos st)))
 
-(define (reader-fail st start fmt . args)
-  (raise-reader-error (apply format fmt args) (r-loc st start)))
+(define (reader-fail* st start fmt args site)
+  (raise-reader-error* (apply format fmt args) (r-loc st start) site))
+
+(define-syntax (reader-fail stx)
+  (syntax-case stx ()
+    [(_ st start fmt arg ...)
+     #`(reader-fail* st start fmt (list arg ...)
+                     (quote #,(syntax->compiler-site stx)))]))
 
 ;; ---------------------------------------------------------------------------
 ;; core syntax construction

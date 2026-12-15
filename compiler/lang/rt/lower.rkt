@@ -13,9 +13,11 @@
          lower-typed-module
          lower-place-address)
 
-(require racket/list
+(require (for-syntax racket/base "../../common/compiler-site.rkt")
+         racket/list
          racket/match
          "../../common/diagnostic.rkt"
+         "../../common/compiler-site.rkt"
          "../../core/api.rkt"
          (prefix-in rt: "types.rkt")
          "datum.rkt"
@@ -59,13 +61,17 @@
      (src->srcloc (ast-src (rt-global-init form)))]
     [else (src->srcloc form)]))
 
-(define (diag who msg form)
-  (make-diagnostic who msg form #:srcloc (form-loc form)))
+(define (diag* who msg form site)
+  (make-diagnostic* who msg form (form-loc form) #f site))
 
-(define (add-diag st msg form)
-  (struct-copy lstate st
-               [diags-rev (cons (diag 'rt-lower msg form)
-                                (lstate-diags-rev st))]))
+(define-syntax (add-diag stx)
+  (syntax-case stx ()
+    [(_ st msg form)
+     #`(struct-copy lstate st
+                    [diags-rev
+                     (cons (diag* 'rt-lower msg form
+                                  (quote #,(syntax->compiler-site stx)))
+                           (lstate-diags-rev st))])]))
 
 (define (add-diagnostics st ds)
   (for/fold ([st st]) ([d (in-list ds)])

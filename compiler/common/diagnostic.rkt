@@ -1,48 +1,59 @@
 #lang racket/base
 
 ;; Diagnostics are data.  Passes return them; only the driver/CLI boundary
-;; turns a batch into an exception or printed output (see error.rkt).
+;; turns a batch into an exception or prints them (see error.rkt).
 ;;
 ;; A diagnostic always records:
 ;;
 ;;   kind   : stable error category (reader / macro / parse / check / ...)
 ;;   who    : concrete error source (pass, checker, emit stage, ...)
 ;;   msg    : human-readable detail
-;;   srcloc : #f | (srcloc source start end)   -- compiler source position
+;;   srcloc : #f | (srcloc source start end)   -- user source location
 ;;   form   : datum (never a syntax object: diagnostics stay printable)
+;;   site   : #f | (site file line column position span)
+;;            -- compiler source location where the diagnostic was created
 ;;
 ;; Output has two detail levels:
 ;;
 ;;   default : <source>:<start>-<end>: error[<kind>]: <msg>
 ;;             (error type + user source location)
-;;   debug   : default line + compiler diagnostic origin (`who` and `form`)
-;;             (extra compiler-side provenance for debugging)
+;;   debug   : default line + compiler source location/source/form
+;;             (compiler's own source location, for debugging)
 ;;
-;; The default level is for normal users and always shows the error type and
-;; the source location in user code.  The enhanced debug level additionally
-;; shows where inside the compiler pipeline the diagnostic was raised and the
-;; offending compiler datum.
+;; `make-diagnostic` is a macro so it can capture the compiler source location
+;; of its call site at expansion time.  No message text is ever parsed.
+
+(require (for-syntax racket/base "compiler-site.rkt")
+         racket/string
+         "syntax.rkt"
+         "compiler-site.rkt")
 
 (provide (struct-out diagnostic)
          make-diagnostic
+         make-diagnostic*
          diagnostic->datum
          diagnostic->full-datum
          infer-error-kind
          current-diagnostic-detail
          diagnostic->string
          diagnostics->string
-         src->srcloc)
+         src->srcloc
+         compiler-site?
+         make-compiler-site
+         compiler-site-source
+         compiler-site-line
+         compiler-site-column
+         compiler-site-position
+         compiler-site-span
+         compiler-site->string)
 
-(require racket/string
-         "syntax.rkt")
-
-(struct diagnostic (kind who msg srcloc form) #:transparent)
-;; srcloc : #f | srcloc
-;; form   : datum (never a syntax object: diagnostics stay printable)
+(struct diagnostic (kind who msg srcloc form site) #:transparent)
+;; srcloc : #f | (srcloc source start end)  -- user code
+;; site   : #f | compiler-site              -- compiler code
 
 ;; Diagnostic output detail:
 ;;   'default -> error type + user source location
-;;   'debug   -> default + compiler pipeline origin and offending datum
+;;   'debug   -> default + compiler source location + who/form
 (define current-diagnostic-detail (make-parameter 'default))
 
 (define (normalize-detail detail)
@@ -82,13 +93,30 @@
      'macro]
     [else 'internal]))
 
-(define (make-diagnostic who msg form
-                        #:srcloc [loc #f]
-                        #:kind [kind #f])
+;; Positional implementation used by macros and by the error boundary.
+(define (make-diagnostic* who msg form loc kind site)
   (diagnostic (or kind (infer-error-kind who))
               who msg
               loc
-              form))
+              form
+              site))
+
+(define-syntax (make-diagnostic stx)
+  (define (site-of s) (syntax->compiler-site s))
+  (syntax-case stx ()
+    [(_ who msg form)
+     #`(make-diagnostic* who msg form #f #f (quote #,(site-of stx)))]
+    [(_ who msg form #:srcloc loc)
+     #`(make-diagnostic* who msg form loc #f (quote #,(site-of stx)))]
+    [(_ who msg form #:kind kind)
+     #`(make-diagnostic* who msg form #f kind (quote #,(site-of stx)))]
+    [(_ who msg form #:srcloc loc #:kind kind)
+     #`(make-diagnostic* who msg form loc kind (quote #,(site-of stx)))]
+    [(_ who msg form #:kind kind #:srcloc loc)
+     #`(make-diagnostic* who msg form loc kind (quote #,(site-of stx)))]
+    [_ (raise-syntax-error 'make-diagnostic
+                           "expected (make-diagnostic who msg form [#:srcloc loc] [#:kind kind])"
+                           stx)]))
 
 ;; Convert rt `(src source start end)` or syntax srcloc to `srcloc`.
 (define (src->srcloc src)
@@ -110,7 +138,8 @@
         (diagnostic-who d)
         (diagnostic-msg d)
         (diagnostic-srcloc d)
-        (diagnostic-form d)))
+        (diagnostic-form d)
+        (diagnostic-site d)))
 
 (define (diagnostic->string d [detail (current-diagnostic-detail)])
   (define detail* (normalize-detail detail))
@@ -127,10 +156,12 @@
                 (diagnostic-kind d)
                 (diagnostic-msg d))))
   (if (eq? detail* 'debug)
-      (format "~a\n  compiler-source: ~a\n  compiler-form: ~s"
-              base
-              (diagnostic-who d)
-              (diagnostic-form d))
+      (let ([site (diagnostic-site d)])
+        (format "~a\n  compiler-location: ~a\n  compiler-source: ~a\n  compiler-form: ~s"
+                base
+                (if site (compiler-site->string site) "unavailable")
+                (diagnostic-who d)
+                (diagnostic-form d)))
       base))
 
 (define (diagnostics->string ds [detail (current-diagnostic-detail)])
