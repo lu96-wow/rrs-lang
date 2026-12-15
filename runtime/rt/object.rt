@@ -7,38 +7,38 @@
            type-continuation type-prompt type-segment type-record
            object-header object-size object-type object-gc object-flags object-tag)
 
-  (define-fun (type-pair ()) b64 (return 1))
-  (define-fun (type-string ()) b64 (return 2))
-  (define-fun (type-string-zero ()) b64 (return 3))
-  (define-fun (type-symbol ()) b64 (return 4))
-  (define-fun (type-vector ()) b64 (return 5))
-  (define-fun (type-bytevector ()) b64 (return 6))
-  (define-fun (type-closure ()) b64 (return 7))
-  (define-fun (type-box ()) b64 (return 8))
-  (define-fun (type-continuation ()) b64 (return 9))
-  (define-fun (type-prompt ()) b64 (return 10))
-  (define-fun (type-segment ()) b64 (return 11))
-  (define-fun (type-record ()) b64 (return 12))
+  (define (type-pair) b64 (return 1))
+  (define (type-string) b64 (return 2))
+  (define (type-string-zero) b64 (return 3))
+  (define (type-symbol) b64 (return 4))
+  (define (type-vector) b64 (return 5))
+  (define (type-bytevector) b64 (return 6))
+  (define (type-closure) b64 (return 7))
+  (define (type-box) b64 (return 8))
+  (define (type-continuation) b64 (return 9))
+  (define (type-prompt) b64 (return 10))
+  (define (type-segment) b64 (return 11))
+  (define (type-record) b64 (return 12))
 
   ;; header layout:
   ;;   [63:40] size  [39:16] type  [15:8] gc  [7:3] flags  [2:0] 000
-  (define-fun (object-header ((b64 size) (b64 type) (b64 gc) (b64 flags))) b64
+  (define (object-header (b64 size) (b64 type) (b64 gc) (b64 flags)) b64
     (return (bor (shl (band size 16777215) 40)
                  (bor (shl (band type 16777215) 16)
                       (bor (shl (band gc 255) 8)
                            (shl (band flags 31) 3))))))
 
-  (define-fun (object-size ((b64 h))) b64
+  (define (object-size (b64 h)) b64
     (return (band (shr h 40) 16777215)))
 
-  (define-fun (object-type ((b64 h))) b64
+  (define (object-type (b64 h)) b64
     (return (band (shr h 16) 16777215)))
 
-  (define-fun (object-gc ((b64 h))) b64
+  (define (object-gc (b64 h)) b64
     (return (band (shr h 8) 255)))
 
-  (define-fun (object-flags ((b64 h))) b64
+  (define (object-flags (b64 h)) b64
     (return (band (shr h 3) 31)))
 
-  (define-fun (object-tag ((b64 h))) b64
+  (define (object-tag (b64 h)) b64
     (return (band h 7))))

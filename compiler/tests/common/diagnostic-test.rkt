@@ -82,7 +82,7 @@
 (define reader-exn
   (with-handlers ([exn:fail? (lambda (e) e)])
     (compile-rt-source
-     "rt\n(define-fun (main ()) void '() (return))\n"
+     "rt\n(define (main) void '() (return))\n"
      'diag-reader.rt)))
 (define reader-diag (car (exn->diagnostics reader-exn)))
 (check-equal? (diagnostic-kind reader-diag) 'reader)
@@ -100,7 +100,7 @@
 (define parse-exn
   (with-handlers ([exn:fail? (lambda (e) e)])
     (compile-rt-source
-     "(module m rt\n  (define-fun (main ()) void\n    (let (((s64 a) b)) (return)))\n  (provide main))\n"
+     "(module m rt\n  (define (main) void\n    (let (((s64 a) b)) (return)))\n  (provide main))\n"
      'diag-parse.rt)))
 (define parse-diag (car (exn->diagnostics parse-exn)))
 (check-equal? (diagnostic-kind parse-diag) 'parse)

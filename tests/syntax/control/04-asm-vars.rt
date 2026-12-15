@@ -4,11 +4,11 @@ rt
 
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-var (s64 gv) 65)
-(define-var (s64 lb) 66)
+(define (s64 gv) 65)
+(define (s64 lb) 66)
 (layout-bind lb uart)
 
-(define-fun (main ()) void
+(define (main) void
   ;; inout global
   (asm (bind ((inout gv a)))
        (effects)
@@ -33,6 +33,6 @@ rt
   (put 10)
   (return))
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

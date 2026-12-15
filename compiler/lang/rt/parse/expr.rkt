@@ -53,9 +53,8 @@
        (define-values (key type) (resolve-value name-id c))
        (define init (and init-syn (parse-expr c init-syn (src-of f))))
        (ast-define-var (src-of f) key type init)]
-      [(eq? head 'define-fun)
-       (rt-fail 'rt-parse "define-fun is only allowed at module top level"
-                (stx->datum f) (src-of f))]
+      [(or (eq? head 'define-fun) (eq? head 'define-var))
+       (reject-user-internal-define! f 'rt-parse)]
       [(eq? head 'define)
        (rt-fail 'rt-parse "bad block define" (stx->datum f) (src-of f))]
       [else (parse-expr c f (src-of f))])))
@@ -268,7 +267,9 @@
                         (make-prim-type (parse-type-in c tname))))]
        [_ (bad (format "bad ~a" head))])]
     [(asm) (parse-asm c s src)]
-    [(define-var define-fun lambda)
+    [(define-var define-fun)
+     (reject-user-internal-define! s 'rt-parse)]
+    [(lambda)
      (rt-fail 'rt-parse "definition not allowed here: " (stx->datum s) src)]
     [else
      (cond

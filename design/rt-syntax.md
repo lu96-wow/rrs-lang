@@ -124,7 +124,7 @@ rt **没有** quote / quasiquote / unquote：
 - 局部名字：
   - 函数 formals：函数体局部作用域；
   - 每个 `let` 绑定有独立局部 scope（顺序绑定，支持遮蔽）；
-  - block 级 `define-var`：同一 block 内 letrec 绑定。
+  - block 级 `(define (τ x) [init])`：同一 block 内 letrec 绑定。
 - 字段名按 struct 声明做 hygienic scope 子集匹配，支持同名字段。
 - `#%` 是保留前缀；用户不得把 `#%...` 绑定为普通变量。
 
@@ -154,8 +154,9 @@ rt **没有** quote / quasiquote / unquote：
   rt 语言核心在声明阶段从该入口模块的第一个函数声明产生
   `(entry-function <key> <label>)`，后续 lower/后端只使用这个入口函数信息。
 - 运行期 module 同一 profile 才能互相 `require`。
-- rt 模块顶层允许：`struct`、`layout-struct`、`define-var`、`define-fun`、
-  `define`（归一成变量/函数）、`lambda-ptr` 声明糖、模块协议形式。
+- rt 模块顶层允许：`struct`、`layout-struct`、`define`（变量/函数）、
+  `lambda-ptr` 声明糖、模块协议形式；`define-var` / `define-fun` 是内部归一
+  形式，外部源码不得直接使用。
 - 模块顶层不允许普通表达式。
 - `(module <path> asm ...)` 与 `(module <path> layout ...)` 是独立 profile，
   不属于 rt 语法。
@@ -292,45 +293,41 @@ rt **没有** quote / quasiquote / unquote：
 
 ## 5. 声明
 
-### 5.1 `define-var`
+表面声明只有 `define`；rt 前端在 declare/parse 前把它归一成内部形式
+`define-var` / `define-fun`。`define-var` / `define-fun` 属于编译器内部形式，
+外部源码直接书写会报 `internal form` 诊断。
+
+### 5.1 `define`（变量）
 
 ```scheme
-(define-var (τ x) [init])
+(define (τ x) [init])
+;; 内部归一为 (define-var (τ x) [init])
 ```
 
-- 模块级：全局槽；带初值可进 data，无初值/零初始化按 bss。
-- block 级：局部存储位置。
+- 头部是恰好两项的 `(τ x)` 时是变量声明；
+- 模块级：全局槽；带初值可进 data，无初值/零初始化按 bss；
+- block 级：局部存储位置；
 - `init` 可省略；块级 block scope 中声明名字先绑定（letrec），
-  initializer 按源码顺序在声明位置执行。
+  initializer 按源码顺序在声明位置执行；
 - 声明前允许 `set!`（若名字在 block scope）；读未初始化是未定义/错误（严格定值检查后续补齐）。
-- 表面糖：
-  ```scheme
-  (define (τ x) [init])     ; ≡ (define-var (τ x) [init])
-  ```
 
-### 5.2 `define-fun`
-
-```scheme
-(define-fun (f ((τ x) ...)) τ body ...)
-```
-
-- 头部 `(f ((τ x) ...))` 同时给出函数名与参数表；旧 `(define-fun f ((τ x) ...) ...)`
-  形状已删除；
-- 参数表必须写成 `((τ x) ...)`；
-- 返回类型显式；
-- `body ...` 是一个 block（可含 block 级 `define-var`、表达式）；
-- 函数是静态函数，不是一等值；
-- 参数顺序即 ABI 顺序。
-
-糖：
+### 5.2 `define`（函数）
 
 ```scheme
 (define (f (τ x) ...) τ body ...)
+;; 内部归一为 (define-fun (f ((τ x) ...)) τ body ...)
+
 (define f (lambda ((τ x) ...) τ body ...))
+;; 内部归一为 (define-fun (f ((τ x) ...)) τ body ...)
 ```
 
-`lambda` 只允许作为 `(define f (lambda ...))` 的 RHS；表达式位置出现 `lambda`
-报错；不存在闭包/捕获。
+- 头部 `(f (τ x) ...)` 是函数名 + 逐个 formal；该形式只允许在模块顶层；
+- `lambda` 只允许作为 `(define f (lambda ...))` 的 RHS；表达式位置出现
+  `lambda` 报错；不存在闭包/捕获；
+- 返回类型显式；
+- `body ...` 是一个 block（可含 block 级变量 `define`、表达式）；
+- 函数是静态函数，不是一等值；
+- 参数顺序即 ABI 顺序。
 
 ### 5.3 `lambda-ptr`
 
@@ -341,7 +338,7 @@ rt **没有** quote / quasiquote / unquote：
 (lambda-ptr f)        ; 表达式：取函数 f 的代码地址
 ```
 
-声明糖等价于：
+声明糖内部归一为：
 
 ```scheme
 (define-var ((lambda-ptr f) p) (lambda-ptr f))
@@ -383,7 +380,7 @@ id                  ; 变量引用
 (if test then else)        ; 三支必需；test : bool；结果 join(then, else)
 (when test body ...)       ; body 是 block；结果恒 void
 (while test body ...)      ; test : bool；结果恒 void
-(begin e ...)              ; 顺序求值；空 begin 结果 void；block 可含局部 define-var
+(begin e ...)              ; 顺序求值；空 begin 结果 void；block 可含局部变量 define
 (return)                   ; 从最内层函数返回 void
 (return e)                 ; 返回 e
 ```
@@ -396,8 +393,8 @@ id                  ; 变量引用
 - `return` 只在函数内合法：
   - void 函数只能 `(return)`；
   - 非 void 函数必须 `(return e)` 且 e 类型与返回类型一致。
-- `begin`/`when`/`while`/`let`/函数体的 body 都是 block；block 顶层允许
-  `define-var` / `(define (τ x) ...)`。
+- `begin`/`when`/`while`/`let`/函数体的 body 都是 block；block 顶层只允许
+  变量声明 `(define (τ x) [init])`（内部 `define-var`），不能定义函数。
 
 ### 6.3 顺序 `let`
 
@@ -425,11 +422,11 @@ init_i 只能看到之前 0..i-1 个绑定
 
 `let` 不是 lambda 糖，不分配闭包。
 
-与 block 级 `define-var` 的区别：
+与 block 级变量 `define` 的区别：
 
 ```text
 let 绑定：顺序声明、顺序可见、先算 init 再绑定
-block define-var：名字对整个 block 预先可见（letrec scope），init 在声明位置执行
+block 变量 define：名字对整个 block 预先可见（letrec scope），init 在声明位置执行
 ```
 
 ### 6.4 赋值与 place
@@ -712,11 +709,11 @@ object-as-layout layout-as-object
 
 - reader：`#%utf8` / `#%string` / `#%bytes` / `#%vector`；quote 语法错误；
 - `declare`：类型/struct/layout-struct/函数签名/全局、provide 解析、模块 letrec scope；
-- `parse`：本地 binder、顺序 `let`、block define-var、place、asm、literal 求值；
+- `parse`：本地 binder、顺序 `let`、block 变量 `define`（内部 `define-var`）、place、asm、literal 求值；
 - `check`：类型收口、literal 范围、顺序 let、place、转换、asm 类型；
 - `optimize`：纯常量原语折叠与不可变 let 常量传播；
 - `storage`：vreg/slot 分类、address-taken、param/sret、确定性 id；
-- `lower`：标量/控制/调用/global/place/asm、顺序 let、block define-var、
+- `lower`：标量/控制/调用/global/place/asm、顺序 let、block 变量 `define`（内部 `define-var`）、
   tailcall、char/string/bytes 投影与常量 global；
 - 测试：`compiler/tests/rt/frontend-test.rkt`。
 

@@ -6,10 +6,10 @@
 
   (provide alloc alloc-zero)
 
-  (define-fun (alloc-slow ()) never
+  (define (alloc-slow) never
     (while #t 0))
 
-  (define-fun (alloc ((b64 n))) addr
+  (define (alloc (b64 n)) addr
     (let (((b64 n*) (band (+ n 7) (bnot 7)))
           ((addr p) (ptr-null))
           ((addr ap0) (ptr-null))
@@ -37,7 +37,7 @@
                    (add ap p n*))))
       (return p)))
 
-  (define-fun (alloc-zero ((b64 n))) addr
+  (define (alloc-zero (b64 n)) addr
     (let (((addr p) (alloc n)))
       (memset p (truncate b8 0) n)
       (return p)))

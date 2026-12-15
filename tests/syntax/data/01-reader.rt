@@ -3,7 +3,7 @@ rt
 
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-fun (main ()) void
+(define (main) void
   ;; line comment
   #| nested #| block comment |# still a comment |#
   #;(this datum is ignored by the reader)
@@ -43,6 +43,6 @@ rt
 (define (|my helper| (s64 |x y|)) s64
   (return |x y|))
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

@@ -24,14 +24,14 @@
   #<<EOF
 (module app rt
   (require (rename-in lib [add plus] [(value base) origin] [Point P]))
-  (define-fun (main ()) s64
+  (define (main) s64
     (let (((P p) (make P (x 3) (y 2))))
       (return (plus origin (field-ref p x)))))
   (provide main))
 (module lib rt
   (struct Point ((x s64) (y s64)))
-  (define-var (s64 base) 10)
-  (define-fun (add ((s64 a) (s64 b))) s64
+  (define (s64 base) 10)
+  (define (add (s64 a) (s64 b)) s64
     (return (+ a b)))
   (provide Point base add))
 EOF
@@ -57,7 +57,7 @@ EOF
   #<<EOF
 (module app rt
   (require (rename-in mid [add2 plus] [Point Point]))
-  (define-fun (main ()) s64
+  (define (main) s64
     (let (((Point p) (make Point (x 2) (y 3))))
       (return (plus (field-ref p y) 1))))
   (provide main))
@@ -66,7 +66,7 @@ EOF
   (provide (rename-out [plus add2]) Point))
 (module lib rt
   (struct Point ((x s64) (y s64)))
-  (define-fun (add ((s64 a) (s64 b))) s64 (return (+ a b)))
+  (define (add (s64 a) (s64 b)) s64 (return (+ a b)))
   (provide Point add))
 EOF
   )
@@ -79,13 +79,13 @@ EOF
   #<<EOF
 (module app rt
   (require mid)
-  (define-fun (main ()) s64 (return (inc 1)))
+  (define (main) s64 (return (inc 1)))
   (provide main))
 (module mid rt
   (require lib)
   (provide (all-from-out lib)))
 (module lib rt
-  (define-fun (inc ((s64 x))) s64 (return (+ x 1)))
+  (define (inc (s64 x)) s64 (return (+ x 1)))
   (provide inc))
 EOF
   )
@@ -104,13 +104,13 @@ EOF
 
 (write-source lib-path
  "rt
-(define-var (s64 base) 5)
-(define-fun (inc ((s64 x))) s64 (return (+ x base)))
+(define (s64 base) 5)
+(define (inc (s64 x)) s64 (return (+ x base)))
 (provide base inc)\n")
 (write-source app-path
  "rt
 (require \"lib.rt\")
-(define-fun (main ()) s64 (return (inc 1)))
+(define (main) s64 (return (inc 1)))
 (provide main)\n")
 (define fc (compile-rt-file app-path))
 (check-true (compilation? fc))
@@ -133,7 +133,7 @@ EOF
 (define macro-app-path (build-path root "macro-app.rt"))
 (write-source extra-lib-path
  "rt
-(define-fun (add2 ((s64 x))) s64 (return (+ x 2)))
+(define (add2 (s64 x)) s64 (return (+ x 2)))
 (provide add2)\n")
 (write-source macro-app-path
  "rt
@@ -141,7 +141,7 @@ EOF
 (define-syntax use-lib
   (syntax-rules () ((_ ) (add2 40))))
 (req \"extra.rt\")
-(define-fun (main ()) s64 (return (use-lib)))
+(define (main) s64 (return (use-lib)))
 (provide main)\n")
 (define mc (compile-rt-file macro-app-path))
 (check-true (compilation? mc))
@@ -162,10 +162,10 @@ EOF
   #<<EOF
 (module app rt
   (require (only-in lib (value missing)))
-  (define-fun (main ()) s64 (return 0))
+  (define (main) s64 (return 0))
   (provide main))
 (module lib rt
-  (define-var (s64 x) 1)
+  (define (s64 x) 1)
   (provide x))
 EOF
   )
@@ -179,11 +179,11 @@ EOF
   #<<EOF
 (module a rt
   (require (only-in b (value fb)))
-  (define-fun (fa ()) s64 (return fb))
+  (define (fa) s64 (return fb))
   (provide fa))
 (module b rt
   (require (only-in a (value fa)))
-  (define-fun (fb ()) s64 (return fa))
+  (define (fb) s64 (return fa))
   (provide fb))
 EOF
   )

@@ -115,7 +115,7 @@
 
 (module app rt
   (require lib)
-  (define-var (s64 x) (inc 1))
+  (define (s64 x) (inc 1))
   (provide x))
 ```
 
@@ -148,7 +148,7 @@ provider 在 dependent 前，宏可用。`expand-program-test.rkt` 的 `pe1` 验
 
 ```racket
 (program-expansion-order pe1) ; => '(lib app)
-(expanded-syntax pe1 'app)    ; => '((define-var (s64 x) (+ 1 1)))
+(expanded-syntax pe1 'app)    ; => '((define (s64 x) (+ 1 1)))
 ```
 
 ### 宏生成 require
@@ -157,7 +157,7 @@ provider 在 dependent 前，宏可用。`expand-program-test.rkt` 的 `pe1` 验
 (module app rt
   (define-syntax req (syntax-rules () ((_ p) (require p))))
   (req lib)
-  (define-var (s64 x) (inc 1))
+  (define (s64 x) (inc 1))
   (provide x))
 ```
 
@@ -188,7 +188,7 @@ provider 在 dependent 前，宏可用。`expand-program-test.rkt` 的 `pe1` 验
   (require a)
   (define-syntax m (syntax-rules () ((_ x) x)))
   (provide (macro m) x)
-  (define-var (s64 x) 1))
+  (define (s64 x) 1))
 ```
 
 `a` 对 `b` 的 require 是 `(value x)`，`may-import-macro? = #f`，所以宏图里没有 a→b 边。
@@ -204,7 +204,7 @@ provider 在 dependent 前，宏可用。`expand-program-test.rkt` 的 `pe1` 验
 ```scheme
 (module m rt
   (define-syntax wow (syntax-rules () ((_ ) (define (s64 a) 0))))
-  (define-fun (fn ()) s64
+  (define (fn) s64
     (define (s64 a) 1)
     (wow)
     (return a))
@@ -241,14 +241,14 @@ provider 在 dependent 前，宏可用。`expand-program-test.rkt` 的 `pe1` 验
 
 ```scheme
 (module lib rt
-  (define-fun (helper ()) s64 (return 1))
+  (define (helper) s64 (return 1))
   (define-syntax m (syntax-rules () ((_ ) (helper))))
   (provide (macro m)))
 
 (module app rt
   (require (only-in lib (macro m)))
-  (define-fun (helper ()) s64 (return 2))
-  (define-fun (main ()) s64 (return (m)))
+  (define (helper) s64 (return 2))
+  (define (main) s64 (return (m)))
   (provide main))
 ```
 
@@ -262,7 +262,7 @@ provider 在 dependent 前，宏可用。`expand-program-test.rkt` 的 `pe1` 验
 ```scheme
 (module m rt
   (define-syntax cond (syntax-rules () ((_ x) 7)))
-  (define-fun (f ()) s64 (return (cond 1)))
+  (define (f) s64 (return (cond 1)))
   (provide f))
 ```
 

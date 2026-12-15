@@ -1,2 +1,2 @@
 rt
-(define-fun (main ()) void '() (return))
+(define (main) void '() (return))

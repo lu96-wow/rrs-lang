@@ -6,11 +6,11 @@ rt
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
 ;; Same spelling in value and type spaces is allowed.
-(define-var (s64 Point) 9)
+(define (s64 Point) 9)
 
-(define-var (s64 g0) 7)          ; explicit define-var
+(define (s64 g0) 7)          ; explicit define-var
 (define (s64 g1) 8)              ; surface variable sugar
-(define-var (s64 g2))            ; no init, bss-zero
+(define (s64 g2))            ; no init, bss-zero
 
 (define (main) void
   (let (((b8 a8) 1)
@@ -47,10 +47,10 @@ rt
     (put 10))                                  ; newline
   (return))
 
-(define-fun (fwd ((s64 x))) s64
+(define (fwd (s64 x)) s64
   (return (+ x 1)))
 
-(define-fun (add1 ((s64 x))) s64
+(define (add1 (s64 x)) s64
   (return (+ x 1)))
 
 (define lam (lambda ((s64 x)) s64
@@ -58,15 +58,15 @@ rt
 
 (lambda-ptr op add1)
 
-(define-fun (unused-val ((val v))) val
+(define (unused-val (val v)) val
   (return v))
 
-(define-fun (unused-ptr (((ptr s64) p))) s64
+(define (unused-ptr ((ptr s64) p)) s64
   (return 0))
 
-(define-fun (unused-never ()) never
+(define (unused-never) never
   (return (unused-never)))
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

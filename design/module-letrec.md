@@ -51,7 +51,7 @@ require/provide/replace    -> rt 自己解析 value/type/label 投影
   (define b 2))
 ```
 
-rt 的 block 级 `define-var` 也采用同样的 block letrec scope：名字在整个 block
+rt 的 block 级变量 `define`（内部归一为 `define-var`）也采用同样的 block letrec scope：名字在整个 block
 预先可见，initializer 在声明位置执行。
 
 ## 2. 环境 pass

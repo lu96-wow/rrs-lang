@@ -10,14 +10,14 @@
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
   ;; base 是 UART 的绝对地址（由调用者传入）
-  (define-fun (put-char ((b64 base) (s64 ch))) void
+  (define (put-char (b64 base) (s64 ch)) void
     (set! (field-ref (deref base Uart) thr) (truncate b8 ch))
     (return))
 
   ;; 永不返回：调用者建帧后进入，打印换行后自旋
-  (define-fun (exit ((b64 base))) never
+  (define (exit (b64 base)) never
     (put-char base 10)
     (while #t 0))
 
-  (define-fun (underflow ()) never
+  (define (underflow) never
     (while #t 0)))

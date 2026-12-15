@@ -41,7 +41,7 @@
 (define (const-fun-src expr type)
   (format "
 (module m rt
-  (define-fun (f ()) ~a
+  (define (f) ~a
     (return ~a))
   (provide f))" (type-source-name type) expr))
 
@@ -103,7 +103,7 @@
 (define-values (a-bad d-bad)
   (analyze-src
    "(module m rt
-      (define-fun (f ((s32 a) (s64 b))) s64
+      (define (f (s32 a) (s64 b)) s64
         (return (+ a b 1)))
       (provide f))"))
 (check-false a-bad)
@@ -118,7 +118,7 @@
   (define-values (a d) (analyze-src
                         (format "
 (module m rt
-  (define-fun (f ()) ~a
+  (define (f) ~a
     (return ~a))
   (provide f))" type expr)))
   (and (not a)
@@ -138,9 +138,9 @@
 (define-values (a-ir d-ir)
   (analyze-src
    "(module m rt
-      (define-fun (sum3 ((s64 a) (s64 b) (s64 c))) s64
+      (define (sum3 (s64 a) (s64 b) (s64 c)) s64
         (return (+ a b c)))
-      (define-fun (lt3 ((s64 a) (s64 b) (s64 c))) bool
+      (define (lt3 (s64 a) (s64 b) (s64 c)) bool
         (return (< a b c)))
       (provide sum3 lt3))"))
 (check-equal? (diag-msgs d-ir) '())

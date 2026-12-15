@@ -1,4 +1,4 @@
 rt
-(define-var (s64 base) 0)
+(define (s64 base) 0)
 (require "../control/07-protocol/dup1.rt" "../control/07-protocol/dup2.rt")
-(define-fun (main ()) void (return))
+(define (main) void (return))

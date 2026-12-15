@@ -332,9 +332,9 @@ body* = scope(body, sc_0..sc_{n-1})
 - lower 同样顺序：先 lower `init_i`，再把绑定位置加入 env；
 - `let` 不是 lambda 糖，不分配闭包，不捕获外层变量。
 
-与 block 级 `define-var` 的区别：
+与 block 级变量 `define`（内部 `define-var`）的区别：
 
-- block 顶层 `define-var` / `(define (τ x) ...)` 仍是 **block letrec scope**：
+- block 顶层 `(define (τ x) ...)`（内部 `define-var`）仍是 **block letrec scope**：
   同一 block 内所有声明名字先进入 scope，initializer 在声明位置执行；
   声明前允许 `set!`，读取未初始化由运行时/定值检查负责；
 - `let` 只做顺序绑定；两者可以嵌套，不冲突。

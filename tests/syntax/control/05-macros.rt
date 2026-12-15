@@ -57,7 +57,7 @@ rt
 (define-syntax answer (lambda (stx) (datum->syntax stx base)))
 (define-syntax quasi-answer (lambda (stx) (datum->syntax stx (phase-quasi))))
 
-(define-fun (main ()) void
+(define (main) void
   (put (choose yes))                         ; A
   (put (choose no))                          ; B
   (put (choose other))                       ; C
@@ -74,6 +74,6 @@ rt
   (put 10)
   (return))
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

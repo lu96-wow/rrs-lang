@@ -3,7 +3,7 @@ rt
 
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-fun (main ()) void
+(define (main) void
   ;; empty cond is a void statement
   (cond)
   ;; ordinary clauses and multi-expression bodies
@@ -35,11 +35,11 @@ rt
   (put 10)
   (return))
 
-(define-fun (yesno ((bool b))) s64
+(define (yesno (bool b)) s64
   (if b (return 65) (return 66)))
 
 (lambda-ptr recv yesno)
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

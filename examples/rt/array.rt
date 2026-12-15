@@ -4,7 +4,7 @@
   (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
   (define (main) void
-    (define-var ((array b8 3) buf) (make-zero (array b8 3)))
+    (define ((array b8 3) buf) (make-zero (array b8 3)))
     (set! (index-ref buf 0) (truncate b8 97))
     (set! (index-ref buf 1) (truncate b8 98))
     (set! (index-ref buf 2) (truncate b8 99))

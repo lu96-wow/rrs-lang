@@ -155,13 +155,13 @@
       (provide inc))
     (module app rt
       (require lib)
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 
 (check-equal? (program-expand-order pe) '(lib app))
 (define app (program-module pe 'app))
 (check-equal? (map stx->datum (module-syntax app))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 (check-true (and (module-export (program-module pe 'lib) 'inc) #t))
 
 ;; Macro-generated require participates in the graph.
@@ -170,10 +170,10 @@
    "(module a rt
       (define-syntax req (syntax-rules () ((_ p) (require p))))
       (req b)
-      (define-var (s64 x) 1)
+      (define (s64 x) 1)
       (provide x))
     (module b rt
-      (define-var (s64 y) 2)
+      (define (s64 y) 2)
       (provide y))"))
 (check-equal? (program-expand-order pe2) '(b a))
 
@@ -184,7 +184,7 @@
       (require (only-in b (value x)))
       (provide y))
     (module b rt
-      (define-var (s64 x) 1)
+      (define (s64 x) 1)
       (provide x))"))
 (check-equal? (program-expand-order pe3) '(a b))
 
@@ -228,7 +228,7 @@
      (set! value-load-log (cons p value-load-log))
      (datum->syntax #f
                     '(module lib rt
-                       (define-var (s64 x) 1)
+                       (define (s64 x) 1)
                        (provide x))))))
 (check-equal? value-load-log '(lib))
 (check-equal? (program-expand-order pe-value-load) '(app lib))
@@ -246,7 +246,7 @@
    (read-syntax-string
     "(module m rt
        (require rt-syntax)
-       (define-var (s64 x) (cond [#t 1] [else 2]))
+       (define (s64 x) (cond [#t 1] [else 2]))
        (provide x))")
    #:host-modules (hash 'rt-syntax rt-syntax-host-module)))
 (check-true (module-graph-has-node? (program-module-graph pe-host) 'rt-syntax))
@@ -275,15 +275,15 @@
    "(module m rt
       (define-syntax mk (syntax-rules () ((_ x ...) (list x ...))))
       (define-syntax lit (syntax-rules (else) ((_ else) 1) ((_ x) 2)))
-      (define-var (s64 a) (mk 1 2 3))
-      (define-var (s64 b) (lit else))
-      (define-var (s64 c) (lit nope))
+      (define (s64 a) (mk 1 2 3))
+      (define (s64 b) (lit else))
+      (define (s64 c) (lit nope))
       (provide a b c))"))
 (define m4 (program-module pe4 'm))
 (check-equal? (map stx->datum (module-syntax m4))
-              '((define-var (s64 a) (list 1 2 3))
-                (define-var (s64 b) 1)
-                (define-var (s64 c) 2)))
+              '((define (s64 a) (list 1 2 3))
+                (define (s64 b) 1)
+                (define (s64 c) 2)))
 
 ;; Phase prelude and begin-for-syntax.
 (define pe5
@@ -293,10 +293,10 @@
         (define n (let* ((x 1) (y (+ x 1)))
                     (cond ((= y 2) 10) (else 20)))))
       (define-syntax get (lambda (stx) (datum->syntax stx n)))
-      (define-var (s64 a) (get))
+      (define (s64 a) (get))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe5 'm)))
-              '((define-var (s64 a) 10)))
+              '((define (s64 a) 10)))
 
 ;; Provide selectors preserve the exported binding identity.
 (define pe6
@@ -342,12 +342,12 @@
             ((_ x => y) (syntax (list x y)))
             ((_ x ...) (with-syntax ((n 9))
                          (syntax (list x ... n)))))))
-      (define-var (s64 a) (m 1 => 2))
-      (define-var (s64 b) (m 1 2 3))
+      (define (s64 a) (m 1 => 2))
+      (define (s64 b) (m 1 2 3))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe7 'm)))
-              '((define-var (s64 a) (list 1 2))
-                (define-var (s64 b) (list 1 2 3 9))))
+              '((define (s64 a) (list 1 2))
+                (define (s64 b) (list 1 2 3 9))))
 
 ;; A macro-generated local macro does not overwrite a user macro with the
 ;; same spelling; scope resolution picks the user macro.
@@ -359,10 +359,10 @@
           ((_ ) (define-syntax x (syntax-rules () ((_ ) 1))))))
       (define-syntax x (syntax-rules () ((_ ) 2)))
       (wow)
-      (define-var (s64 a) (x))
+      (define (s64 a) (x))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe8 'm)))
-              '((define-var (s64 a) 2)))
+              '((define (s64 a) 2)))
 
 ;; Conflicting macro exports are rejected unless overridden.
 (check-exn syntax-exn?
@@ -406,10 +406,10 @@
       (define-syntax mk
         (syntax-rules ::: ()
           ((_ x :::) (list x :::))))
-      (define-var (s64 a) (mk 1 2 3))
+      (define (s64 a) (mk 1 2 3))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe9 'm)))
-              '((define-var (s64 a) (list 1 2 3))))
+              '((define (s64 a) (list 1 2 3))))
 
 ;; syntax-case fenders.
 (define pe10
@@ -420,11 +420,11 @@
           (syntax-case stx ()
             ((_ x) (number? (syntax->datum (syntax x))) (syntax 1))
             ((_ x) (syntax 2)))))
-      (define-var (s64 a) (m 3))
-      (define-var (s64 b) (m z))
+      (define (s64 a) (m 3))
+      (define (s64 b) (m z))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe10 'm)))
-              '((define-var (s64 a) 1) (define-var (s64 b) 2)))
+              '((define (s64 a) 1) (define (s64 b) 2)))
 
 ;; phase case and begin0.
 (define pe11
@@ -435,11 +435,11 @@
         (define k (begin0 1 2 3)))
       (define-syntax get (lambda (stx) (datum->syntax stx n)))
       (define-syntax getk (lambda (stx) (datum->syntax stx k)))
-      (define-var (s64 a) (get))
-      (define-var (s64 b) (getk))
+      (define (s64 a) (get))
+      (define (s64 b) (getk))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe11 'm)))
-              '((define-var (s64 a) 20) (define-var (s64 b) 1)))
+              '((define (s64 a) 20) (define (s64 b) 1)))
 
 ;; Macro entries carry a macro type.
 (define pe12
@@ -457,10 +457,10 @@
    "(module m rt
       (define-syntax mk
         (syntax-rules () ((_ ) (quote (... ...)))))
-      (define-var (s64 a) (mk))
+      (define (s64 a) (mk))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe13 'm)))
-              '((define-var (s64 a) (quote (...)))))
+              '((define (s64 a) (quote (...)))))
 
 ;; Nested ellipsis in patterns and templates.
 (define pe14
@@ -469,10 +469,10 @@
       (define-syntax m
         (syntax-rules ()
           ((_ (x ...) ...) (list (list x ...) ...))))
-      (define-var (s64 a) (m (1 2) (3 4)))
+      (define (s64 a) (m (1 2) (3 4)))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe14 'm)))
-              '((define-var (s64 a) (list (list 1 2) (list 3 4)))))
+              '((define (s64 a) (list (list 1 2) (list 3 4)))))
 
 ;; Macro import spec selectors.
 (define (expand-import spec use)
@@ -482,30 +482,30 @@
               (provide inc))
             (module app rt
               (require ~a)
-              (define-var (s64 x) (~a 1))
+              (define (s64 x) (~a 1))
               (provide x))"
            spec use)))
 (check-equal? (map stx->datum
                    (module-syntax (program-module (expand-import "(only-in lib inc)" "inc") 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 (check-equal? (map stx->datum
                    (module-syntax (program-module (expand-import "(rename-in lib [inc plus1])" "plus1") 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 (check-equal? (map stx->datum
                    (module-syntax (program-module (expand-import "(prefix-in l: lib)" "l:inc") 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 
 ;; Module-local macro names are letrec: a macro can be used before its
 ;; definition, and a macro transformer may refer to a later macro.
 (define pe16a
   (expand-src
    "(module m rt
-      (define-var (s64 x) (a 1))
+      (define (s64 x) (a 1))
       (define-syntax a (syntax-rules () ((_ n) (b n))))
       (define-syntax b (syntax-rules () ((_ n) (+ n 1))))
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe16a 'm)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 
 ;; All begin-for-syntax forms of a module form one phase letrec body.
 (define pe16b
@@ -514,10 +514,10 @@
       (begin-for-syntax (define a (lambda () b)))
       (begin-for-syntax (define b 2))
       (define-syntax get (lambda (stx) (datum->syntax stx (a))))
-      (define-var (s64 x) (get))
+      (define (s64 x) (get))
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe16b 'm)))
-              '((define-var (s64 x) 2)))
+              '((define (s64 x) 2)))
 
 ;; begin-for-syntax is letrec.
 (define pe16
@@ -527,10 +527,10 @@
         (define a (lambda () b))
         (define b 2))
       (define-syntax get (lambda (stx) (datum->syntax stx (a))))
-      (define-var (s64 x) (get))
+      (define (s64 x) (get))
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe16 'm)))
-              '((define-var (s64 x) 2)))
+              '((define (s64 x) 2)))
 
 ;; all-from-out re-exports the original macro identity through an
 ;; intermediate module.
@@ -544,10 +544,10 @@
       (provide (all-from-out lib)))
     (module app rt
       (require mid)
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe17 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 
 ;; A macro-generated require installs a macro binding at module-scope; a later
 ;; explicit provide can re-export it with the provider's identity.
@@ -562,14 +562,14 @@
       (provide inc))
     (module app rt
       (require mid)
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 (check-equal? (hname->datum
                (macro-export-hname
                 (module-export (program-module pe17b 'mid) 'inc)))
               '(module-ref lib runtime inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17b 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 
 ;; Selector composition across modules: prefix-in + rename-in on the require
 ;; side, rename-out + prefix-out on the provide side.  Macro identity stays
@@ -586,8 +586,8 @@
                (prefix-out p: l:minus)))
     (module app rt
       (require mid)
-      (define-var (s64 a) (add 1))
-      (define-var (s64 b) (p:l:minus 2))
+      (define (s64 a) (add 1))
+      (define (s64 b) (p:l:minus 2))
       (provide a b))"))
 (check-equal? (hname->datum
                (macro-export-hname
@@ -598,8 +598,8 @@
                 (module-export (program-module pe17c 'mid) 'p:l:minus)))
               '(module-ref lib runtime dec))
 (check-equal? (map stx->datum (module-syntax (program-module pe17c 'app)))
-              '((define-var (s64 a) (+ 1 1))
-                (define-var (s64 b) (- 2 1))))
+              '((define (s64 a) (+ 1 1))
+                (define (s64 b) (- 2 1))))
 
 ;; except-out works on macro definitions, and all-defined-out excludes imports.
 (define pe17d
@@ -627,10 +627,10 @@
       (provide a b))
     (module m rt
       (require (except-in lib a))
-      (define-var (s64 x) (b))
+      (define (s64 x) (b))
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe17d2 'm)))
-              '((define-var (s64 x) 2)))
+              '((define (s64 x) 2)))
 
 (define pe17d3
   (expand-src
@@ -639,10 +639,10 @@
       (provide a))
     (module m rt
       (require (only-in lib a))
-      (define-var (s64 x) (a))
+      (define (s64 x) (a))
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe17d3 'm)))
-              '((define-var (s64 x) 1)))
+              '((define (s64 x) 1)))
 
 ;; Host modules use the same require selectors.
 (define rt-prefixed-pe
@@ -650,11 +650,11 @@
    (read-program-string
     "(module m rt
        (require (prefix-in r: rt-syntax))
-       (define-var (s64 x) (r:cond [#t 1] [else 2]))
+       (define (s64 x) (r:cond [#t 1] [else 2]))
        (provide x))")
    #:host-modules (hash 'rt-syntax rt-syntax-host-module)))
 (check-equal? (map stx->datum (module-syntax (program-module rt-prefixed-pe 'm)))
-              '((define-var (s64 x) (if #t 1 2))))
+              '((define (s64 x) (if #t 1 2))))
 
 ;; (replace (require lib)) replaces a conflicting local macro definition; the
 ;; local definition is removed from printable module data.
@@ -669,7 +669,7 @@
       (provide inc))
     (module app rt
       (require m)
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 (define m17e (program-module pe17e 'm))
 (check-equal? (module-definitions m17e) '())
@@ -680,7 +680,7 @@
                    (module-import-bindings m17e))
               '(imported))
 (check-equal? (map stx->datum (module-syntax (program-module pe17e 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 
 ;; A replacing require supersedes old macro-import data for the names it
 ;; installs; the old provider cannot be re-exported afterwards.
@@ -698,7 +698,7 @@
       (provide inc))
     (module app rt
       (require m)
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 (define m17e2 (program-module pe17e2 'm))
 (check-equal?
@@ -709,7 +709,7 @@
                (macro-export-hname (module-export m17e2 'inc)))
               '(module-ref lib2 runtime inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17e2 'app)))
-              '((define-var (s64 x) 2)))
+              '((define (s64 x) 2)))
 
 ;; Requiring the same binding twice is idempotent; import data is not duplicated.
 (define pe17e3
@@ -723,7 +723,7 @@
       (provide inc))
     (module app rt
       (require m)
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 (define m17e3 (program-module pe17e3 'm))
 (check-equal?
@@ -731,7 +731,7 @@
       (module-import-bindings m17e3))
  '((module-ref lib runtime inc)))
 (check-equal? (map stx->datum (module-syntax (program-module pe17e3 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 
 ;; A local macro definition wrapped in replace replaces an imported macro.
 (define pe17f
@@ -745,7 +745,7 @@
       (provide inc))
     (module app rt
       (require m)
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 (define m17f (program-module pe17f 'm))
 (check-equal? (map (lambda (be) (macro-binding-origin be))
@@ -755,7 +755,7 @@
                (macro-export-hname (module-export m17f 'inc)))
               '(module-ref m runtime inc))
 (check-equal? (map stx->datum (module-syntax (program-module pe17f 'app)))
-              '((define-var (s64 x) 999)))
+              '((define (s64 x) 999)))
 
 ;; Local conflicts are errors; only an explicit (replace ...) may supersede.
 (check-exn exn:fail?
@@ -771,10 +771,10 @@
    "(module m rt
       (define-syntax a (syntax-rules () ((_ ) 1)))
       (replace (define-syntax a (syntax-rules () ((_ ) 2))))
-      (define-var (s64 x) (a))
+      (define (s64 x) (a))
       (provide x))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe17g 'm)))
-              '((define-var (s64 x) 2)))
+              '((define (s64 x) 2)))
 
 ;; A begin under replace is rebuilt from language-facing children only; pure
 ;; macro definitions stay in the macro environment.
@@ -783,11 +783,11 @@
    "(module m rt
       (replace (begin
                  (define-syntax a (syntax-rules () ((_ ) 1)))
-                 (define-var (s64 x) 1)))
+                 (define (s64 x) 1)))
       (provide a x))"))
 (check-equal? (map stx->datum
                    (macro-module-syntax (program-module pe-replace-begin 'm)))
-              '((replace (begin (define-var (s64 x) 1)))
+              '((replace (begin (define (s64 x) 1)))
                 (provide a x)))
 
 (define pe-replace-begin-macro-only
@@ -836,14 +836,14 @@
       (define-syntax get (lambda (stx) (datum->syntax stx n)))
       (define-syntax getv (lambda (stx) (datum->syntax stx v)))
       (define-syntax getd (lambda (stx) (datum->syntax stx d)))
-      (define-var (s64 a) (get))
-      (define-var (s64 b) (getv))
-      (define-var (s64 c) (getd))
+      (define (s64 a) (get))
+      (define (s64 b) (getv))
+      (define (s64 c) (getd))
       (provide a b c))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe18 'm)))
-              '((define-var (s64 a) (1 2 3 4))
-                (define-var (s64 b) (#%vector 1 2 3 4))
-                (define-var (s64 c) (a . b))))
+              '((define (s64 a) (1 2 3 4))
+                (define (s64 b) (#%vector 1 2 3 4))
+                (define (s64 c) (a . b))))
 
 ;; Nested quasiquote preserves the inner form and lowers one unquote level.
 (define pe19
@@ -852,10 +852,10 @@
       (begin-for-syntax
         (define n (quasiquote (a (quasiquote (b (unquote (unquote (+ 1 2)))))))))
       (define-syntax get (lambda (stx) (datum->syntax stx n)))
-      (define-var (s64 a) (get))
+      (define (s64 a) (get))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe19 'm)))
-              '((define-var (s64 a) (a (quasiquote (b (unquote 3)))))))
+              '((define (s64 a) (a (quasiquote (b (unquote 3)))))))
 
 ;; Language built-in macros are ordinary modules.  A language reader injects a
 ;; normal `require` into the module body; the expander has no prelude table.
@@ -866,11 +866,11 @@
        (provide prelude-form))
      (module m rt
        (require rt-syntax)
-       (define-var (s64 a) (prelude-form 1))
+       (define (s64 a) (prelude-form 1))
        (provide a))"))
 (check-eq? (scope-kind (scope-set-max (module-scope (program-module pe20 'm)))) 'module)
 (check-equal? (map stx->datum (module-syntax (program-module pe20 'm)))
-              '((define-var (s64 a) 1)))
+              '((define (s64 a) 1)))
 
 ;; Custom ellipsis inside nested patterns.
 (define pe21
@@ -879,10 +879,10 @@
       (define-syntax m
         (syntax-rules ::: ()
           ((_ (x :::) :::) (list (list x :::) :::))))
-      (define-var (s64 a) (m (1 2) (3)))
+      (define (s64 a) (m (1 2) (3)))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe21 'm)))
-              '((define-var (s64 a) (list (list 1 2) (list 3)))))
+              '((define (s64 a) (list (list 1 2) (list 3)))))
 
 ;; Cross-kind dependency cycle is legal.  This internal graph test uses
 ;; explicit space selectors to isolate edge kinds; user surface uses bare names.
@@ -890,7 +890,7 @@
   (expand-src
    "(module a rt
       (require (only-in b (macro m)))
-      (define-var (s64 x) (m 1))
+      (define (s64 x) (m 1))
       (provide x))
     (module b rt
       (require (only-in a (value x)))
@@ -908,11 +908,11 @@
         (define c (unbox b)))
       (define-syntax getn (lambda (stx) (datum->syntax stx n)))
       (define-syntax getc (lambda (stx) (datum->syntax stx c)))
-      (define-var (s64 a) (getn))
-      (define-var (s64 b) (getc))
+      (define (s64 a) (getn))
+      (define (s64 b) (getc))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe23 'm)))
-              '((define-var (s64 a) #t) (define-var (s64 b) 1)))
+              '((define (s64 a) #t) (define (s64 b) 1)))
 
 ;; Phase internal definitions use letrec semantics.
 (define pe24
@@ -925,10 +925,10 @@
                     (+ (x) 2)))
         (define n (f)))
       (define-syntax get (lambda (stx) (datum->syntax stx n)))
-      (define-var (s64 a) (get))
+      (define (s64 a) (get))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe24 'm)))
-              '((define-var (s64 a) 3)))
+              '((define (s64 a) 3)))
 
 ;; A definition in an expression position is rejected.
 (check-exn syntax-exn?
@@ -944,7 +944,7 @@
            (lambda ()
              (expand-src
               "(module m rt
-                 (define-var (s64 a)
+                 (define (s64 a)
                    ((lambda ()
                       (define-syntax local (syntax-rules () ((_ ) 1)))
                       (local))))
@@ -959,10 +959,10 @@
           ((_ ) #f)
           ((_ e) e)
           ((_ e rest ...) (if e e (my-or rest ...)))))
-      (define-var (s64 a) (my-or 1 2 3))
+      (define (s64 a) (my-or 1 2 3))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe25 'm)))
-              '((define-var (s64 a) (if 1 1 (if 2 2 3)))))
+              '((define (s64 a) (if 1 1 (if 2 2 3)))))
 
 ;; Mutually recursive macros, including a value binding with the same
 ;; spelling as a macro.  Non-operator macro names are not expanded.
@@ -971,21 +971,21 @@
    "(module m rt
       (define-syntax a (syntax-rules () ((_ x) (b x))))
       (define-syntax b (syntax-rules () ((_ x) (+ x 1))))
-      (define-var (s64 a) (a 1))
+      (define (s64 a) (a 1))
       (provide a))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe26 'm)))
-              '((define-var (s64 a) (+ 1 1))))
+              '((define (s64 a) (+ 1 1))))
 
 (define pe27
   (expand-src
    "(module m rt
       (define-syntax m (syntax-rules () ((_ x) (+ x 1))))
-      (define-var (s64 m) 5)
-      (define-var (s64 z) (m m))
+      (define (s64 m) 5)
+      (define (s64 z) (m m))
       (provide z))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe27 'm)))
-              '((define-var (s64 m) 5)
-                (define-var (s64 z) (+ m 1))))
+              '((define (s64 m) 5)
+                (define (s64 z) (+ m 1))))
 
 ;; Decision (a): macro positions are all non-barrier positions.  quote and
 ;; quote-syntax stop expansion; every other position is walked.  Language
@@ -994,12 +994,12 @@
   (expand-src
    "(module m rt
       (define-syntax q (syntax-rules () ((_ ) 1)))
-      (define-var (s64 a) (quote (q)))
-      (define-var (s64 b) (list (q)))
+      (define (s64 a) (quote (q)))
+      (define (s64 b) (list (q)))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe28 'm)))
-              '((define-var (s64 a) (quote (q)))
-                (define-var (s64 b) (list 1))))
+              '((define (s64 a) (quote (q)))
+                (define (s64 b) (list 1))))
 
 ;; syntax errors are real exceptions (exn:fail subtype), not bare structs
 (check-true
@@ -1092,11 +1092,11 @@
       (require (for-phase syntax lib))
       (begin-for-syntax (define m (add n 1)))
       (define-syntax get (lambda (stx) (datum->syntax stx m)))
-      (define-var (s64 x) (get))
+      (define (s64 x) (get))
       (provide x))"))
 (define app-phase (program-module pe-phase-import 'app))
 (check-equal? (map stx->datum (module-syntax app-phase))
-              '((define-var (s64 x) 11)))
+              '((define (s64 x) 11)))
 (check-equal?
  (map (lambda (b)
         (list (macro-binding-name b)
@@ -1131,14 +1131,14 @@
     (module app rt
       (require (for-phase runtime lib1 (for-phase syntax lib2)))
       (begin-for-syntax (define m n))
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (define-syntax get (lambda (stx) (datum->syntax stx m)))
-      (define-var (s64 y) (get))
+      (define (s64 y) (get))
       (provide x y))"))
 (define app-phase-nested (program-module pe-phase-nested 'app))
 (check-equal? (map stx->datum (module-syntax app-phase-nested))
-              '((define-var (s64 x) (+ 1 1))
-                (define-var (s64 y) 10)))
+              '((define (s64 x) (+ 1 1))
+                (define (s64 y) 10)))
 (check-equal?
  (map (lambda (i) (list (macro-import-name i) (macro-import-phase i)))
       (macro-require-imports
@@ -1153,11 +1153,11 @@
       (provide (for-phase runtime inc)))
     (module app rt
       (require (for-phase runtime lib))
-      (define-var (s64 x) (inc 1))
+      (define (s64 x) (inc 1))
       (provide x))"))
 (check-equal? (map stx->datum
                    (module-syntax (program-module pe-phase-runtime 'app)))
-              '((define-var (s64 x) (+ 1 1))))
+              '((define (s64 x) (+ 1 1))))
 
 ;; Unknown phase names are rejected; for-phase is not free-form text.
 (check-exn exn:fail?
@@ -1183,11 +1183,11 @@
       (require (for-syntax lib1 lib2))
       (begin-for-syntax (define c (+ a b)))
       (define-syntax get (lambda (stx) (datum->syntax stx c)))
-      (define-var (s64 x) (get))
+      (define (s64 x) (get))
       (provide x))"))
 (check-equal? (map stx->datum
                    (module-syntax (program-module pe-phase-multi 'app)))
-              '((define-var (s64 x) 3)))
+              '((define (s64 x) 3)))
 
 ;; A for-syntax import can be re-exported; identity stays with the provider.
 (define pe-phase-reexport
@@ -1201,11 +1201,11 @@
     (module app rt
       (require (for-syntax mid))
       (define-syntax get (lambda (stx) (datum->syntax stx n)))
-      (define-var (s64 x) (get))
+      (define (s64 x) (get))
       (provide x))"))
 (check-equal? (map stx->datum
                    (module-syntax (program-module pe-phase-reexport 'app)))
-              '((define-var (s64 x) 10)))
+              '((define (s64 x) 10)))
 (check-equal?
  (hname->datum
   (macro-export-hname
@@ -1249,11 +1249,11 @@
   (expand-src
    "(module m rt
       (define-syntax m (syntax-rules () ((_ ()) 1) ((_ x) 2)))
-      (define-var (s64 a) (m ()))
-      (define-var (s64 b) (m (1)))
+      (define (s64 a) (m ()))
+      (define (s64 b) (m (1)))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe34 'm)))
-              '((define-var (s64 a) 1) (define-var (s64 b) 2)))
+              '((define (s64 a) 1) (define (s64 b) 2)))
 
 ;; phase data uses nil for the empty list
 (define pe35
@@ -1265,11 +1265,11 @@
         (define c (car e)))
       (define-syntax getn (lambda (stx) (datum->syntax stx n)))
       (define-syntax getc (lambda (stx) (datum->syntax stx c)))
-      (define-var (s64 a) (getn))
-      (define-var (s64 b) (getc))
+      (define (s64 a) (getn))
+      (define (s64 b) (getc))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe35 'm)))
-              '((define-var (s64 a) #t) (define-var (s64 b) nil)))
+              '((define (s64 a) #t) (define (s64 b) nil)))
 
 ;; ---------------------------------------------------------------------------
 ;; An independent rt reader normalizes surface datum to core s-exp and injects
@@ -1279,11 +1279,11 @@
 (define rt-reader-forms
   (read-program-string
    "(module m rt
-      (define-var (s64 a) #\\A)
-      (define-var (s64 b) \"abc\")
-      (define-var (s64 c) #(1 2))
-      (define-var (s64 e) #x10)
-      (define-var (s64 f) #\\wow)
+      (define (s64 a) #\\A)
+      (define (s64 b) \"abc\")
+      (define (s64 c) #(1 2))
+      (define (s64 e) #x10)
+      (define (s64 f) #\\wow)
       (provide a b c e f))"))
 
 (define (rt-module-datum datums path)
@@ -1297,11 +1297,11 @@
 (check-equal? (rt-module-datum rt-reader-datums 'm)
               '(module m rt
                  (require #%rt-default-syntax)
-                 (define-var (s64 a) (#%utf8 A))
-                 (define-var (s64 b) (#%string 97 98 99))
-                 (define-var (s64 c) (#%vector 1 2))
-                 (define-var (s64 e) 16)
-                 (define-var (s64 f) (#%utf8 wow))
+                 (define (s64 a) (#%utf8 A))
+                 (define (s64 b) (#%string 97 98 99))
+                 (define (s64 c) (#%vector 1 2))
+                 (define (s64 e) 16)
+                 (define (s64 f) (#%utf8 wow))
                  (provide a b c e f)))
 
 ;; Quote/quasiquote are not rt forms and have no `#%...` normalization head.
@@ -1317,27 +1317,27 @@
 (define rt-literal-pe
   (expand-program rt-reader-forms #:host-modules rt-host-modules))
 (check-equal? (map stx->datum (module-syntax (program-module rt-literal-pe 'm)))
-              '((define-var (s64 a) (#%utf8 A))
-                (define-var (s64 b) (#%string 97 98 99))
-                (define-var (s64 c) (#%vector 1 2))
-                (define-var (s64 e) 16)
-                (define-var (s64 f) (#%utf8 wow))))
+              '((define (s64 a) (#%utf8 A))
+                (define (s64 b) (#%string 97 98 99))
+                (define (s64 c) (#%vector 1 2))
+                (define (s64 e) 16)
+                (define (s64 f) (#%utf8 wow))))
 
 (define rt-forms
   (read-program-string
    "(module m rt
-      (define-var (s64 a) (cond [#t 1] [else 2]))
-      (define-var (s64 b) (cond [(= 1 1)] [else #f]))
-      (define-var (s64 c) (cond [#f => f] [else 0]))
+      (define (s64 a) (cond [#t 1] [else 2]))
+      (define (s64 b) (cond [(= 1 1)] [else #f]))
+      (define (s64 c) (cond [#f => f] [else 0]))
       (provide a b c))"))
 
 (define rt-pe (expand-program rt-forms #:host-modules rt-host-modules))
 (check-equal? (map stx->datum (module-syntax (program-module rt-pe 'm)))
-              '((define-var (s64 a) (if #t 1 2))
-                (define-var (s64 b)
+              '((define (s64 a) (if #t 1 2))
+                (define (s64 b)
                   (let (((bool cond-tmp) (= 1 1)))
                     (if cond-tmp cond-tmp #f)))
-                (define-var (s64 c)
+                (define (s64 c)
                   (let (((bool cond-tmp) #f))
                     (if cond-tmp (lambda-ptr-call f cond-tmp) 0)))))
 
@@ -1364,42 +1364,42 @@
       (define-syntax get-tail (lambda (stx) (datum->syntax stx tail-list?)))
       (define-syntax get-null (lambda (stx) (datum->syntax stx tail-null?)))
       (define-syntax get-made (lambda (stx) (datum->syntax stx made)))
-      (define-var (s64 a) (get-pair))
-      (define-var (s64 b) (get-car))
-      (define-var (s64 c) (get-tail))
-      (define-var (s64 d) (get-null))
-      (define-var (s64 e) (get-made))
+      (define (s64 a) (get-pair))
+      (define (s64 b) (get-car))
+      (define (s64 c) (get-tail))
+      (define (s64 d) (get-null))
+      (define (s64 e) (get-made))
       (provide a b c d e))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe-syntax-ops 'm)))
-              '((define-var (s64 a) #t)
-                (define-var (s64 b) a)
-                (define-var (s64 c) #t)
-                (define-var (s64 d) #t)
-                (define-var (s64 e) (list b))))
+              '((define (s64 a) #t)
+                (define (s64 b) a)
+                (define (s64 c) #t)
+                (define (s64 d) #t)
+                (define (s64 e) (list b))))
 
 ;; The default rt cond is a phase-language syntax transformer; it validates
 ;; clause shapes similarly to Racket's cond.
 (define rt-cond-forms
   (read-program-string
    "(module m rt
-      (define-var (s64 a) (cond))
-      (define-var (s64 b) (cond [#t 1 2] [else 3 4]))
-      (define-var (s64 c) (cond [(= 1 1)] [(= 2 2)] [else #f]))
-      (define-var (s64 d) (cond [#f => f] [else 0]))
+      (define (s64 a) (cond))
+      (define (s64 b) (cond [#t 1 2] [else 3 4]))
+      (define (s64 c) (cond [(= 1 1)] [(= 2 2)] [else #f]))
+      (define (s64 d) (cond [#f => f] [else 0]))
       (provide a b c d))"))
 (check-equal?
  (map stx->datum
       (module-syntax
        (program-module
         (expand-program rt-cond-forms #:host-modules rt-host-modules) 'm)))
- '((define-var (s64 a) (begin))
-   (define-var (s64 b) (if #t (begin 1 2) (begin 3 4)))
-   (define-var (s64 c)
+ '((define (s64 a) (begin))
+   (define (s64 b) (if #t (begin 1 2) (begin 3 4)))
+   (define (s64 c)
      (let (((bool cond-tmp) (= 1 1)))
        (if cond-tmp cond-tmp
            (let (((bool cond-tmp) (= 2 2)))
              (if cond-tmp cond-tmp #f)))))
-   (define-var (s64 d)
+   (define (s64 d)
      (let (((bool cond-tmp) #f))
        (if cond-tmp (lambda-ptr-call f cond-tmp) 0)))))
 
@@ -1409,15 +1409,15 @@
      (read-program-string src)
      #:host-modules rt-host-modules)))
 (check-exn syntax-exn? (rt-cond-errors
-  "(module m rt (define-var (s64 a) (cond [else 1] [else 2])) (provide a))"))
+  "(module m rt (define (s64 a) (cond [else 1] [else 2])) (provide a))"))
 (check-exn syntax-exn? (rt-cond-errors
-  "(module m rt (define-var (s64 a) (cond [else])) (provide a))"))
+  "(module m rt (define (s64 a) (cond [else])) (provide a))"))
 (check-exn syntax-exn? (rt-cond-errors
-  "(module m rt (define-var (s64 a) (cond [#t =>])) (provide a))"))
+  "(module m rt (define (s64 a) (cond [#t =>])) (provide a))"))
 (check-exn syntax-exn? (rt-cond-errors
-  "(module m rt (define-var (s64 a) (cond [#t => f 1])) (provide a))"))
+  "(module m rt (define (s64 a) (cond [#t => f 1])) (provide a))"))
 (check-exn syntax-exn? (rt-cond-errors
-  "(module m rt (define-var (s64 a) (cond [else => f])) (provide a))"))
+  "(module m rt (define (s64 a) (cond [else => f])) (provide a))"))
 
 ;; Repeated expansion in one process is deterministic; scope ids, hnames and
 ;; the printable phase-store view depend only on this expansion session.
@@ -1425,7 +1425,7 @@
   (read-program-string
    "(module m rt
       (define-syntax idm (syntax-rules () [(_ x) x]))
-      (define-var (s64 a) (idm 1))
+      (define (s64 a) (idm 1))
       (provide a))"))
 (define det-a (macro-program->datum (expand-program det-forms)))
 (define det-b (macro-program->datum (expand-program det-forms)))

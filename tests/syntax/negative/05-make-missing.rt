@@ -1,4 +1,4 @@
 rt
 (struct Point ((x s64) (y s64)))
-(define-fun (main ()) Point
+(define (main) Point
   (return (make Point (x 1))))

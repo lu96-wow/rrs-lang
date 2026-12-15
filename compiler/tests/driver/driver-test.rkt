@@ -13,8 +13,8 @@
 
 (define src
   "(module m rt
-     (define-var (s64 g) (+ 1 2))
-     (define-fun (main ()) s64 (return g))
+     (define (s64 g) (+ 1 2))
+     (define (main) s64 (return g))
      (provide main))")
 
 (define c (compile-rt-source src 'driver-test.rt))

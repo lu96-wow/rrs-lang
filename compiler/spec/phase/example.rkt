@@ -6,7 +6,7 @@
 ;;     (define-syntax twice ...)                 ; form 0, phase 0 macro
 ;;     (begin-for-syntax (define (f) g)          ; form 1, phase 1 values
 ;;                       (define g 10))
-;;     (define-var (s64 base) 1)                 ; form 2, phase 0 value
+;;     (define (s64 base) 1)                 ; form 2, phase 0 value
 ;;     (provide twice base)                      ; phase 0
 ;;     (provide (for-syntax f g)))               ; phase 1
 ;;
@@ -14,7 +14,7 @@
 ;;     (require p1)                              ; form 0, phase 0
 ;;     (require (for-syntax p1))                 ; form 1, phase 1
 ;;     (begin-for-syntax (define n (+ g 1)))     ; form 2, phase 1 value
-;;     (define-var (s64 x) (twice 1))            ; form 3, phase 0 value
+;;     (define (s64 x) (twice 1))            ; form 3, phase 0 value
 ;;     (provide x))
 ;;
 ;; One begin-for-syntax form is one letrec phase body: `f` and `g` see each

@@ -72,7 +72,7 @@
 (define-values (a-when d-when)
   (analyze-src
    "(module m rt
-      (define-fun (f ((bool b) (s64 x))) s64
+      (define (f (bool b) (s64 x)) s64
         (when b (set! x 1) (set! x 2))
         (return x))
       (provide f))"))
@@ -101,7 +101,7 @@
 (define-values (a-unless d-unless)
   (analyze-src
    "(module m rt
-      (define-fun (f ((bool b) (s64 x))) s64
+      (define (f (bool b) (s64 x)) s64
         (unless b (set! x 3))
         (return x))
       (provide f))"))
@@ -117,10 +117,10 @@
 (define-values (a-define d-define)
   (analyze-src
    "(module m rt
-      (define-fun (main ()) void
+      (define (main) void
         (begin
           (set! x 1)
-          (define-var (s64 x) 2)
+          (define (s64 x) 2)
           (return)))
       (provide main))"))
 (check-equal? (diag-msgs d-define) '())
@@ -138,8 +138,8 @@
 (define-values (a-call d-call)
   (analyze-src
    "(module m rt
-      (define-fun (callee ((s64 x))) s64 (return x))
-      (define-fun (main ((s64 x))) s64
+      (define (callee (s64 x)) s64 (return x))
+      (define (main (s64 x)) s64
         (let ((((lambda-ptr callee) fp) (lambda-ptr callee)))
           (return (lambda-ptr-call fp x))))
       (provide callee main))"))
@@ -161,7 +161,7 @@
 (define-values (a-dead d-dead)
   (analyze-src
    "(module m rt
-      (define-fun (f ()) s64
+      (define (f) s64
         (begin
           (return 1)
           (return 2)))
@@ -179,7 +179,7 @@
 (define-values (a-wret d-wret)
   (analyze-src
    "(module m rt
-      (define-fun (f ((bool b))) s64
+      (define (f (bool b)) s64
         (when b (return 1))
         (return 2))
       (provide f))"))
@@ -198,7 +198,7 @@
 (define-values (a-prim d-prim)
   (analyze-src
    "(module m rt
-      (define-fun (f ((b64 p))) b32
+      (define (f (b64 p)) b32
         (return (load b32 p 0)))
       (provide f))"))
 (check-equal? (diag-msgs d-prim) '())

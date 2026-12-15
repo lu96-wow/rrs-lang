@@ -1,3 +1,3 @@
 rt
-(define-var (s64 dupx) 70)
+(define (s64 dupx) 70)
 (provide (value dupx))

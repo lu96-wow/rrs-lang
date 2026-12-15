@@ -3,7 +3,7 @@ rt
 
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-fun (main ()) void
+(define (main) void
   ;; out binding from a temp
   (let (((s64 x) 0))
     (asm (bind ((out x t)))
@@ -37,6 +37,6 @@ rt
   (put 10)
   (return))
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

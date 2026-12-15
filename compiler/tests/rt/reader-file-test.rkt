@@ -313,7 +313,7 @@
    (simplify-path (path->complete-path short-def-path) #f)))
 (define short-forms
   (read-program-string
-   "(module m rt (define-var (s64 a) (triple 2)) (provide a))"
+   "(module m rt (define (s64 a) (triple 2)) (provide a))"
    #:default-module-paths (list short-def-path)))
 (define short-datums (map stx->datum short-forms))
 (check-equal? (map cadr short-datums) (list short-def-mp 'm))
@@ -322,17 +322,17 @@
         short-datums)
  (list 'module 'm 'rt
        (list 'require short-def-mp)
-       '(define-var (s64 a) (triple 2))
+       '(define (s64 a) (triple 2))
        '(provide a)))
 (check-equal?
  (map stx->datum (module-syntax (program-module (expand-program short-forms) 'm)))
  (list (list 'require short-def-mp)
-       '(define-var (s64 a) (* 2 3))
+       '(define (s64 a) (* 2 3))
        '(provide a)))
 (define short-app-path (build-path short-dir "short-app.rt"))
 (write-source short-app-path
  "rt
-(define-var (s64 a) (triple 2))
+(define (s64 a) (triple 2))
 (provide a)\n")
 (define short-app-mp
   (file-path->module-path
@@ -363,7 +363,7 @@
      (provide two))\n")
 (define multi-forms
   (read-program-string
-   "(module m rt (define-var (s64 a) (one (two 3))) (provide a))"
+   "(module m rt (define (s64 a) (one (two 3))) (provide a))"
    #:default-module-paths (list def1-path def2-path)))
 (define multi-datums (map stx->datum multi-forms))
 (check-equal? (map cadr multi-datums) '(#%test-def-1 #%test-def-2 m))
@@ -384,7 +384,7 @@
 (check-equal?
  (map stx->datum (module-syntax (program-module multi-pe 'm)))
  '((require #%test-def-1 #%test-def-2)
-   (define-var (s64 a) (+ (* 3 2) 1))
+   (define (s64 a) (+ (* 3 2) 1))
    (provide a)))
 
 ;; Reading a full default module form by itself does not inject a self-require

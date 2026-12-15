@@ -6,7 +6,7 @@ rt
 (layout-struct Packed (size 16) (align 8) ((lo b32 0) (hi s64 8)))
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-fun (main ()) void
+(define (main) void
   ;; make + field read/write + by-value call
   (let (((Point p) (make Point (x 65) (y 66))))
     (put (field-ref p x))                    ; A
@@ -52,17 +52,17 @@ rt
   (put 10)
   (return))
 
-(define-fun (bump ((Point p))) Point
+(define (bump (Point p)) Point
   (set! (field-ref p x) (+ (field-ref p x) 1))
   (return p))
 
-(define-fun (idp ((Point p))) Point
+(define (idp (Point p)) Point
   (return p))
 
-(define-fun (tailp ((Point p))) Point
+(define (tailp (Point p)) Point
   (return (idp p)))
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))
 

@@ -58,7 +58,7 @@
 ;;
 ;;   (module lib rt
 ;;     (define-syntax inc ...)      ; form 1, request produced by the expander
-;;     (define-var (s64 base) 1)    ; form 2, request produced by the rt consumer
+;;     (define (s64 base) 1)    ; form 2, request produced by the rt consumer
 ;;     (provide inc base))
 
 ;; The expander allocates the macro it sees, then the rt consumer continues with
@@ -123,7 +123,7 @@
 ;;
 ;;   (module app rt
 ;;     (require (only-in mid inc))   ; form 1
-;;     (define-var (s64 n) (inc 1))          ; form 2
+;;     (define (s64 n) (inc 1))          ; form 2
 ;;     (provide n))
 
 (define ex-app-def-reqs

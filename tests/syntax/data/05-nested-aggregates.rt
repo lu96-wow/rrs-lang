@@ -7,7 +7,7 @@ rt
 (struct WithVec ((vec (vector s64 3)) (pt Inner)))
 (layout-struct Uart (size 4) (align 4) ((thr b8 0)))
 
-(define-fun (main ()) void
+(define (main) void
   ;; nested make, nested field read/write
   (let (((Outer o)
          (make Outer
@@ -84,20 +84,20 @@ rt
   (put 10)
   (return))
 
-(define-fun (bumpOuter ((Outer o))) Outer
+(define (bumpOuter (Outer o)) Outer
   (set! (field-ref (field-ref o x) a)
         (+ (field-ref (field-ref o x) a) 1))
   (return o))
 
-(define-fun (getX ((Outer o))) Inner
+(define (getX (Outer o)) Inner
   (return (field-ref o x)))
 
-(define-fun (idOuter ((Outer o))) Outer
+(define (idOuter (Outer o)) Outer
   (return o))
 
-(define-fun (tailOuter ((Outer o))) Outer
+(define (tailOuter (Outer o)) Outer
   (return (idOuter o)))
 
-(define-fun (put ((s64 v))) void
+(define (put (s64 v)) void
   (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
   (return))

@@ -10,13 +10,15 @@
  type-form?
  protocol-form?
  type-form-deps
- reserved-user-name?)
+ reserved-user-name?
+ reject-user-internal-define!)
 
 (require racket/list
          racket/match
          racket/string
          "../../../common/api.rkt"
-         "../names.rkt")
+         "../names.rkt"
+         "../errors.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; syntax utilities
@@ -29,6 +31,16 @@
   (match (syntax-list-elements f)
     [(list _ v) (identifier? v)]
     [_ #f]))
+
+;; `define-var` / `define-fun` are internal forms produced by surface
+;; normalization.  User source must use `define` instead.
+(define (reject-user-internal-define! f [who 'rt-declare])
+  (define head (syntax-head-symbol f))
+  (when (memq head '(define-var define-fun))
+    (rt-fail who
+             (format "~a is an internal form; use define" head)
+             (stx->datum f)
+             (and (stx? f) (stx-srcloc f)))))
 
 (define (normalize-lambda-ptr-form f)
   (define e (syntax-list-elements f))
@@ -51,7 +63,10 @@
       f))
 
 (define (normalize-rt-module-forms forms)
-  (for/list ([f (in-list forms)]) (normalize-lambda-ptr-form (strip-replace f))))
+  (for/list ([f (in-list forms)])
+    (define f0 (strip-replace f))
+    (reject-user-internal-define! f0 'rt-parse)
+    (normalize-lambda-ptr-form f0)))
 
 ;; Module-level effective definitions: `(replace form)` removes previously
 ;; collected local definitions in the same namespace/spelling before adding the
@@ -81,7 +96,9 @@
       [(and e (eq? (stx-e (car e)) 'begin))
        (append* (for/list ([x (in-list (cdr e))]) (walk x replace?)))]
       [else
-       (define f* (normalize-lambda-ptr-form (strip-replace f)))
+       (define f0 (strip-replace f))
+       (reject-user-internal-define! f0 'rt-declare)
+       (define f* (normalize-lambda-ptr-form f0))
        (list (list f* replace? (form-key f*)))]))
   (define entries
     (for/fold ([acc '()]) ([f (in-list raw-forms)])
