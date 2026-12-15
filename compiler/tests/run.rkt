@@ -5,12 +5,16 @@
 ;;   discover  -> every *.rkt under tests/<category>/
 ;;   precompile-> one `raco make -j N` over all discovered files
 ;;   run       -> one OS process per test, max threads = processor-count
-;;   timeout   -> every test gets 30s; timeout kills the process group
+;;   timeout   -> default 30s per test; timeout kills the process group
 ;;
-;; No command-line options: run this file and it uses all cores and the
-;; standard timeout.
+;; Options:
+;;   --list               list discovered tests and exit
+;;   -c / --category A,B  only run categories A and B
+;;   -j / --jobs N        run N tests concurrently
+;;   -t / --timeout S     per-test timeout in seconds
 
-(require racket/list
+(require racket/cmdline
+         racket/list
          racket/path
          racket/place
          racket/port
@@ -44,6 +48,30 @@
 
 (define default-timeout-seconds 30)
 (define compile-timeout-seconds 180)
+
+(define list-only? #f)
+(define category-filter #f)
+(define requested-jobs #f)
+(define requested-timeout #f)
+
+(command-line
+ #:program "run.rkt"
+ #:once-each
+ [("--list") "list discovered tests and exit"
+             (set! list-only? #t)]
+ [("-c" "--category") categories "comma-separated test categories"
+                      (set! category-filter (string-split categories ","))]
+ [("-j" "--jobs") n "parallel test processes"
+                  (set! requested-jobs (string->number n))]
+ [("-t" "--timeout") n "per-test timeout in seconds"
+                     (set! requested-timeout (string->number n))])
+
+(when (and requested-jobs
+           (not (and (exact-integer? requested-jobs) (> requested-jobs 0))))
+  (error 'run "jobs must be a positive integer, got ~a" requested-jobs))
+(when (and requested-timeout
+           (not (and (exact-integer? requested-timeout) (> requested-timeout 0))))
+  (error 'run "timeout must be a positive integer, got ~a" requested-timeout))
 
 ;; ---------------------------------------------------------------------------
 ;; process helper (timeout + output capture)
@@ -129,7 +157,16 @@
                      p)))))
   (sort entries string<? #:key test-entry-relative-path))
 
-(define selected (test-entries))
+(define all-entries (test-entries))
+(when list-only?
+  (for ([t (in-list all-entries)])
+    (printf "~a\n" (test-entry-relative-path t)))
+  (exit 0))
+(define selected
+  (if category-filter
+      (filter (lambda (t) (member (test-entry-category t) category-filter))
+              all-entries)
+      all-entries))
 (unless (pair? selected)
   (error 'run "no test files found under ~a/<category>/" here))
 
@@ -150,7 +187,8 @@
     (unless (string-suffix? err "\n") (newline))))
 
 (define max-jobs (max 1 (processor-count)))
-(define jobs (max 1 (min max-jobs (length selected))))
+(define test-timeout-seconds (or requested-timeout default-timeout-seconds))
+(define jobs (max 1 (min (or requested-jobs max-jobs) (length selected))))
 
 (define (precompile!)
   (define files
@@ -184,7 +222,7 @@
                             (proc-result #f "" (exn-message e) 0 #f)))])
     (define r (run-process racket-exe
                            (list (path->string (test-entry-absolute-path t)))
-                           default-timeout-seconds))
+                           test-timeout-seconds))
     (define status
       (cond
         [(proc-result-timed-out? r) 'timeout]
@@ -242,7 +280,7 @@
 
 (printf "== run ==\n")
 (printf "~a test(s), ~a process(es), ~as timeout each\n\n"
-        (length selected) jobs default-timeout-seconds)
+        (length selected) jobs test-timeout-seconds)
 (flush-output)
 
 (define start (current-inexact-milliseconds))
