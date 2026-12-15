@@ -2,7 +2,7 @@
 
 ;; Top-level rt compile driver.
 ;;
-;; Single entry for the currently implemented single-module slice:
+;; Single entry for the rt compilation pipeline (single- and multi-module):
 ;;
 ;;   source
 ;;     -> rt reader / loader

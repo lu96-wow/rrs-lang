@@ -20,14 +20,17 @@
         (list 'core-module core)
         (list 'entry-function entry-function)))
 
+(define (run-rt-module-flow mm imports entry-module image-init?)
+  (run-rt-frontend-flow mm
+                        #:imports imports
+                        #:entry-module entry-module
+                        #:image-init? image-init?))
+
 (define (analyze-rt-module mm #:imports [imports '()]
                                   #:entry-module [entry-module #f]
                                   #:image-init? [image-init? #t])
   (define-values (result diags)
-    (run-rt-frontend-flow mm
-                          #:imports imports
-                          #:entry-module entry-module
-                          #:image-init? image-init?))
+    (run-rt-module-flow mm imports entry-module image-init?))
   (if (pair? diags)
       (values #f diags)
       (values (rt-analysis (flow-result-ref result 'declarations)
@@ -42,10 +45,7 @@
                                    #:entry-module [entry-module #f]
                                    #:image-init? [image-init? #t])
   (define-values (result diags)
-    (run-rt-frontend-flow mm
-                          #:imports imports
-                          #:entry-module entry-module
-                          #:image-init? image-init?))
+    (run-rt-module-flow mm imports entry-module image-init?))
   (if (pair? diags)
       (values #f diags)
       (values (flow-result-ref result 'core-module) diags)))
