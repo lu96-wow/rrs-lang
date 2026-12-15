@@ -70,7 +70,7 @@ refs/         本机资料（不入库）
 # 每个测试独立进程，30s 超时；--list 查看分类，-c/-j/-t 调整
 racket compiler/tests/run.rkt
 racket compiler/tests/run.rkt --list
-racket compiler/tests/run.rkt -c ir,backend -j 4
+racket compiler/tests/run.rkt -c rt,core -j 4
 
 # 编译 + QEMU（MIR backend）
 racket compiler/driver/cli.rkt -o /tmp/app.bin \
