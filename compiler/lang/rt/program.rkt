@@ -30,9 +30,6 @@
          "frontend.rkt"
          "imports.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
-
 ;; A macro-only module (for example the default syntax module) has no runtime
 ;; forms and is not part of the runtime module set.
 (define runtime-form-heads
@@ -56,7 +53,7 @@
 ;; ---------------------------------------------------------------------------
 ;; program analysis data
 
-(define (rt-program-analysis? x) (tagged? x 'rt-program-analysis))
+(define (rt-program-analysis? x) (tagged-list? x 'rt-program-analysis))
 (define (make-rt-program-analysis runtime-order entry-path modules
                                   core-module entry-function)
   (list 'rt-program-analysis
@@ -65,11 +62,11 @@
         (list 'modules modules)
         (list 'core-module core-module)
         (list 'entry-function entry-function)))
-(define (rt-program-analysis-runtime-order a) (field a 'runtime-order))
-(define (rt-program-analysis-entry-path a) (field a 'entry-path))
-(define (rt-program-analysis-modules a) (field a 'modules))
-(define (rt-program-analysis-core-module a) (field a 'core-module))
-(define (rt-program-analysis-entry-function a) (field a 'entry-function))
+(define (rt-program-analysis-runtime-order a) (tagged-field a 'runtime-order))
+(define (rt-program-analysis-entry-path a) (tagged-field a 'entry-path))
+(define (rt-program-analysis-modules a) (tagged-field a 'modules))
+(define (rt-program-analysis-core-module a) (tagged-field a 'core-module))
+(define (rt-program-analysis-entry-function a) (tagged-field a 'entry-function))
 
 (define (analysis-field analysis key)
   (cadr (assq key (cdr analysis))))
@@ -78,8 +75,8 @@
   (list 'module-result
         (list 'path path)
         (list 'analysis analysis)))
-(define (module-result-path r) (field r 'path))
-(define (module-result-analysis r) (field r 'analysis))
+(define (module-result-path r) (tagged-field r 'path))
+(define (module-result-analysis r) (tagged-field r 'analysis))
 
 ;; ---------------------------------------------------------------------------
 ;; runtime ordering

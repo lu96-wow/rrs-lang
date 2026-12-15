@@ -14,8 +14,6 @@
          "syntax-case.rkt"
          "quasiquote.rkt")
 
-(define (els s) (syntax-list-elements s))
-
 (define (form head args loc)
   (make-form-syntax head loc empty-scope-set args))
 
@@ -38,7 +36,7 @@
   (make-syntax-list b loc empty-scope-set))
 
 (define (transformer-define stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'define "expected (define target rhs)" stx))
   (define target (cadr e))
@@ -62,17 +60,17 @@
     [else (raise-syntax-error 'define "bad definition target" stx)]))
 
 (define (bindings-of stx loc)
-  (define bs (els stx))
+  (define bs (syntax-list-elements stx))
   (unless bs
     (raise-syntax-error 'let "expected a binding list" stx))
   (for/list ([b (in-list bs)])
-    (define be (els b))
+    (define be (syntax-list-elements b))
     (unless (and be (= (length be) 2) (identifier? (car be)))
       (raise-syntax-error 'let "expected (id rhs) bindings" b))
     (list (car be) (cadr be))))
 
 (define (transformer-let stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'let "expected (let ((id rhs) ...) body ...)" stx))
   (define loc (stx-srcloc stx))
@@ -83,7 +81,7 @@
   (form lam inits loc))
 
 (define (transformer-let* stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'let* "expected (let* ((id rhs) ...) body ...)" stx))
   (define loc (stx-srcloc stx))
@@ -100,7 +98,7 @@
              loc)])))
 
 (define (transformer-cond stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless e (raise-syntax-error 'cond "malformed cond" stx))
   (define loc (stx-srcloc stx))
   (let loop ([clauses (cdr e)])
@@ -108,7 +106,7 @@
       [(null? clauses) (void-form loc)]
       [else
        (define c (car clauses))
-       (define ce (els c))
+       (define ce (syntax-list-elements c))
        (unless (and ce (pair? ce))
          (raise-syntax-error 'cond "malformed cond clause" c))
        (define test (car ce))
@@ -127,7 +125,7 @@
                 loc)])])))
 
 (define (transformer-when stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'when "expected (when test body ...)" stx))
   (form (introduced 'if (stx-srcloc stx))
@@ -135,7 +133,7 @@
         (stx-srcloc stx)))
 
 (define (transformer-unless stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'unless "expected (unless test body ...)" stx))
   (form (introduced 'if (stx-srcloc stx))
@@ -143,7 +141,7 @@
         (stx-srcloc stx)))
 
 (define (transformer-and stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless e (raise-syntax-error 'and "malformed and" stx))
   (define loc (stx-srcloc stx))
   (let loop ([xs (cdr e)])
@@ -153,7 +151,7 @@
       [else (form (introduced 'if loc) (list (car xs) (loop (cdr xs)) (make-stx #f loc)) loc)])))
 
 (define (transformer-or stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless e (raise-syntax-error 'or "malformed or" stx))
   (define loc (stx-srcloc stx))
   (let loop ([xs (cdr e)])
@@ -179,7 +177,7 @@
           (set! case-counter (add1 case-counter))))
 
 (define (transformer-begin0 stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 2))
     (raise-syntax-error 'begin0 "expected (begin0 first rest ...)" stx))
   (define loc (stx-srcloc stx))
@@ -195,7 +193,7 @@
         loc))
 
 (define (transformer-case stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
     (raise-syntax-error 'case "expected (case key clause ...)" stx))
   (define loc (stx-srcloc stx))
@@ -205,10 +203,10 @@
       [(null? clauses) (void-form loc)]
       [else
        (define cl (car clauses))
-       (define ce (els cl))
+       (define ce (syntax-list-elements cl))
        (unless (and ce (pair? ce))
          (raise-syntax-error 'case "malformed case clause" cl))
-       (define datums (els (car ce)))
+       (define datums (syntax-list-elements (car ce)))
        (define body (cdr ce))
        (cond
          [(and (identifier? (car ce)) (eq? (stx-e (car ce)) 'else))
@@ -235,7 +233,7 @@
         loc))
 
 (define (transformer-not stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (= (length e) 2))
     (raise-syntax-error 'not "expected (not x)" stx))
   (form (introduced 'if (stx-srcloc stx))

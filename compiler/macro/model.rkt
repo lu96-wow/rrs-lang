@@ -58,9 +58,7 @@
          "graph.rkt"
          "phase-store.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-
-(define (macro-program? x) (tagged? x 'macro-program))
+(define (macro-program? x) (tagged-list? x 'macro-program))
 (define (make-macro-program source-order expansion-order modules
                             module-graph macro-graph phase-store)
   (list 'macro-program
@@ -70,15 +68,14 @@
         (list 'module-graph module-graph)
         (list 'macro-graph macro-graph)
         (list 'phase-store phase-store)))
-(define (field x key) (cadr (assq key (cdr x))))
-(define (macro-program-source-order p) (field p 'source-order))
-(define (macro-program-expansion-order p) (field p 'expansion-order))
-(define (macro-program-modules p) (field p 'modules))
-(define (macro-program-module-graph p) (field p 'module-graph))
-(define (macro-program-macro-graph p) (field p 'macro-graph))
-(define (macro-program-phase-store p) (field p 'phase-store))
+(define (macro-program-source-order p) (tagged-field p 'source-order))
+(define (macro-program-expansion-order p) (tagged-field p 'expansion-order))
+(define (macro-program-modules p) (tagged-field p 'modules))
+(define (macro-program-module-graph p) (tagged-field p 'module-graph))
+(define (macro-program-macro-graph p) (tagged-field p 'macro-graph))
+(define (macro-program-phase-store p) (tagged-field p 'phase-store))
 
-(define (macro-module? x) (tagged? x 'macro-module))
+(define (macro-module? x) (tagged-list? x 'macro-module))
 (define (make-macro-module path lang scope syntax definitions bindings protocol interface source-form)
   (list 'macro-module
         (list 'path path)
@@ -90,17 +87,17 @@
         (list 'protocol protocol)
         (list 'interface interface)
         (list 'source-form source-form)))
-(define (macro-module-path m) (field m 'path))
-(define (macro-module-lang m) (field m 'lang))
-(define (macro-module-scope m) (field m 'scope))
-(define (macro-module-syntax m) (field m 'syntax))
-(define (macro-module-definitions m) (field m 'definitions))
-(define (macro-module-bindings m) (field m 'bindings))
-(define (macro-module-protocol m) (field m 'protocol))
-(define (macro-module-interface m) (field m 'interface))
-(define (macro-module-source-form m) (field m 'source-form))
+(define (macro-module-path m) (tagged-field m 'path))
+(define (macro-module-lang m) (tagged-field m 'lang))
+(define (macro-module-scope m) (tagged-field m 'scope))
+(define (macro-module-syntax m) (tagged-field m 'syntax))
+(define (macro-module-definitions m) (tagged-field m 'definitions))
+(define (macro-module-bindings m) (tagged-field m 'bindings))
+(define (macro-module-protocol m) (tagged-field m 'protocol))
+(define (macro-module-interface m) (tagged-field m 'interface))
+(define (macro-module-source-form m) (tagged-field m 'source-form))
 
-(define (macro-def? x) (tagged? x 'macro-def))
+(define (macro-def? x) (tagged-list? x 'macro-def))
 (define (make-macro-def kind phase hname name scope-ids form-index origin)
   (list 'macro-def kind phase hname name scope-ids form-index origin))
 (define (macro-def-kind d) (list-ref d 1))
@@ -111,7 +108,7 @@
 (define (macro-def-form-index d) (list-ref d 6))
 (define (macro-def-origin d) (list-ref d 7))
 
-(define (macro-binding? x) (tagged? x 'macro-binding))
+(define (macro-binding? x) (tagged-list? x 'macro-binding))
 (define (make-macro-binding kind phase hname name scope-ids form-index origin source-path)
   (list 'macro-binding kind phase hname name scope-ids form-index origin source-path))
 (define (macro-binding-kind b) (list-ref b 1))
@@ -123,7 +120,7 @@
 (define (macro-binding-origin b) (list-ref b 7))
 (define (macro-binding-source-path b) (list-ref b 8))
 
-(define (macro-import? x) (tagged? x 'macro-import))
+(define (macro-import? x) (tagged-list? x 'macro-import))
 (define (make-macro-import name kind hname phase source-path)
   (list 'macro-import name kind hname phase source-path))
 (define (macro-import-name i) (list-ref i 1))
@@ -132,7 +129,7 @@
 (define (macro-import-phase i) (list-ref i 4))
 (define (macro-import-source-path i) (list-ref i 5))
 
-(define (macro-export? x) (tagged? x 'macro-export))
+(define (macro-export? x) (tagged-list? x 'macro-export))
 (define (make-macro-export name kind hname phase origin)
   (list 'macro-export name kind hname phase origin))
 (define (macro-export-name e) (list-ref e 1))
@@ -141,13 +138,13 @@
 (define (macro-export-phase e) (list-ref e 4))
 (define (macro-export-origin e) (list-ref e 5))
 
-(define (macro-protocol? x) (tagged? x 'macro-protocol))
+(define (macro-protocol? x) (tagged-list? x 'macro-protocol))
 (define (make-macro-protocol requires provides)
   (list 'macro-protocol requires provides))
 (define (macro-protocol-requires p) (list-ref p 1))
 (define (macro-protocol-provides p) (list-ref p 2))
 
-(define (macro-require? x) (tagged? x 'macro-require))
+(define (macro-require? x) (tagged-list? x 'macro-require))
 (define (make-macro-require form paths origin replace? imports)
   (list 'macro-require form paths origin replace? imports))
 (define (macro-require-form r) (list-ref r 1))
@@ -156,7 +153,7 @@
 (define (macro-require-replace? r) (list-ref r 4))
 (define (macro-require-imports r) (list-ref r 5))
 
-(define (macro-provide? x) (tagged? x 'macro-provide))
+(define (macro-provide? x) (tagged-list? x 'macro-provide))
 (define (make-macro-provide form origin replace? exports)
   (list 'macro-provide form origin replace? exports))
 (define (macro-provide-form p) (list-ref p 1))
@@ -164,7 +161,7 @@
 (define (macro-provide-replace? p) (list-ref p 3))
 (define (macro-provide-exports p) (list-ref p 4))
 
-(define (macro-interface? x) (tagged? x 'macro-interface))
+(define (macro-interface? x) (tagged-list? x 'macro-interface))
 (define (make-macro-interface path lang exports imports)
   (list 'macro-interface path lang exports imports))
 (define (macro-interface-path i) (list-ref i 1))

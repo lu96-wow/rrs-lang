@@ -302,11 +302,8 @@
       (provide-rename? x) (provide-prefix? x) (provide-except? x)
       (provide-for-phase? x)))
 
-(define (els s)
-  (and (stx? s) (syntax-list-elements s)))
-
 (define (provide-form-specs form)
-  (define e (els form))
+  (define e (syntax-list-elements form))
   (cond
     [(and e (eq? (stx-e (car e)) 'replace))
      (provide-form-specs (cadr e))]
@@ -319,7 +316,7 @@
     (parse-provide-spec s)))
 
 (define (parse-provide-spec spec)
-  (define e (els spec))
+  (define e (syntax-list-elements spec))
   (cond
     [(identifier? spec) (provide-name #f spec)]
     [(and e (pair? e))
@@ -334,7 +331,7 @@
        [(rename-out)
         (provide-rename
          (for/list ([pr (in-list (cdr e))])
-           (define pe (els pr))
+           (define pe (syntax-list-elements pr))
            (unless (and pe (= 2 (length pe)) (identifier? (cadr pe)))
              (error 'module-spec "bad rename-out pair: ~a" (stx->datum pr)))
            (list (parse-provide-spec (car pe)) (cadr pe))))]

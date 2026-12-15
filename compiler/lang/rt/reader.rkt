@@ -441,10 +441,6 @@
   (define p (if (path? path) path (string->path path)))
   (simplify-path (path->complete-path p) #f))
 
-(define (syntax-head-symbol s)
-  (define els (syntax-list-elements s))
-  (and els (identifier? (car els)) (stx-e (car els))))
-
 (define (record-dependency! box mp)
   (unless (member mp (unbox box))
     (set-box! box (append (unbox box) (list mp)))))

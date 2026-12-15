@@ -18,6 +18,7 @@
          racket/match
          "../../common/diagnostic.rkt"
          "../../common/compiler-site.rkt"
+         "../../common/sexp.rkt"
          "../../core/api.rkt"
          (prefix-in rt: "types.rkt")
          "datum.rkt"
@@ -25,8 +26,6 @@
 
 ;; ---------------------------------------------------------------------------
 ;; internal state
-
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 
 (struct lctx (plan decls fun-label ret-type) #:transparent)
 
@@ -41,9 +40,9 @@
 (define (loc-slot id) (list 'loc-slot id))
 (define (loc-global label) (list 'loc-global label))
 
-(define (loc-vreg? x) (tagged? x 'loc-vreg))
-(define (loc-slot? x) (tagged? x 'loc-slot))
-(define (loc-global? x) (tagged? x 'loc-global))
+(define (loc-vreg? x) (tagged-list? x 'loc-vreg))
+(define (loc-slot? x) (tagged-list? x 'loc-slot))
+(define (loc-global? x) (tagged-list? x 'loc-global))
 (define (loc-id x) (cadr x))
 (define (loc-label x) (cadr x))
 

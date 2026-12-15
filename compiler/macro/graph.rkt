@@ -27,14 +27,12 @@
          "../common/api.rkt"
          "../common/topo.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-
-(define (macro-graph? x) (tagged? x 'macro-graph))
+(define (macro-graph? x) (tagged-list? x 'macro-graph))
 (define (make-macro-graph edges) (list 'macro-graph edges))
 (define (macro-graph-edges g) (list-ref g 1))
 (define macro-graph make-macro-graph)
 
-(define (macro-edge? x) (tagged? x 'macro-edge))
+(define (macro-edge? x) (tagged-list? x 'macro-edge))
 (define (make-macro-edge from to phase form-index)
   (list 'macro-edge from to phase form-index))
 (define (macro-edge-from e) (list-ref e 1))

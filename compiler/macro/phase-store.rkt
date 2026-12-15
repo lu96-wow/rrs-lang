@@ -18,8 +18,7 @@
 (require racket/list
          "../common/api.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (phase-store? x) (tagged? x 'phase-store))
+(define (phase-store? x) (tagged-list? x 'phase-store))
 (define (make-phase-store entries) (list 'phase-store (list 'entries entries)))
 (define (phase-store-values store)
   (cadr (assq 'entries (cdr store))))

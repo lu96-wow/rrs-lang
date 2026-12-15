@@ -78,15 +78,13 @@
  struct-decl-key struct-decl-size struct-decl-align struct-decl-fields
  decl-fun decl-global decl-struct struct-field-offset)
 
-(require racket/list)
-
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
+(require racket/list
+         "../../common/sexp.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; typed function
 
-(define (typed-fun? x) (tagged? x 'typed-fun))
+(define (typed-fun? x) (tagged-list? x 'typed-fun))
 (define (make-typed-fun label name formals ret body src)
   (list 'typed-fun label name formals ret body src))
 (define (typed-fun-label f) (list-ref f 1))
@@ -96,7 +94,7 @@
 (define (typed-fun-body f) (list-ref f 5))
 (define (typed-fun-src f) (list-ref f 6))
 
-(define (typed-formal? x) (tagged? x 'typed-formal))
+(define (typed-formal? x) (tagged-list? x 'typed-formal))
 (define (make-typed-formal key type name) (list 'typed-formal key type name))
 (define (typed-formal-key f) (list-ref f 1))
 (define (typed-formal-type f) (list-ref f 2))
@@ -105,7 +103,7 @@
 ;; ---------------------------------------------------------------------------
 ;; typed ast
 
-(define (ast? x) (tagged? x 'ast))
+(define (ast? x) (tagged-list? x 'ast))
 (define (ast-tag e) (list-ref e 1))
 (define (ast-src e) (list-ref e 2))
 (define (ast-type e) (list-ref e 3))
@@ -232,7 +230,7 @@
      '()]
     [else (error 'rt-datum "unknown ast tag in ast-child-places: ~a" tag)]))
 
-(define (let-binding? x) (tagged? x 'binding))
+(define (let-binding? x) (tagged-list? x 'binding))
 (define (make-let-binding key type init [src #f]) (list 'binding key type init src))
 (define (binding-key b) (list-ref b 1))
 (define (binding-type b) (list-ref b 2))
@@ -242,7 +240,7 @@
 ;; ---------------------------------------------------------------------------
 ;; place
 
-(define (place? x) (tagged? x 'place))
+(define (place? x) (tagged-list? x 'place))
 (define (place-tag p) (list-ref p 1))
 (define (place-src p) (list-ref p 2))
 (define (place-type p) (list-ref p 3))
@@ -260,7 +258,7 @@
 
 (define (place-base-place p)
   (case (place-tag p)
-    [(field index) (place-ref p 0)]
+    [(tagged-field index) (place-ref p 0)]
     [else #f]))
 
 (define (place-child-exprs p)
@@ -274,24 +272,24 @@
 ;; ---------------------------------------------------------------------------
 ;; storage plan
 
-(define (storage-plan? x) (tagged? x 'storage-plan))
+(define (storage-plan? x) (tagged-list? x 'storage-plan))
 (define (make-storage-plan vregs slots params sret)
   (list 'storage-plan
         (list 'vregs vregs)
         (list 'slots slots)
         (list 'params params)
         (list 'sret sret)))
-(define (storage-plan-vregs p) (field p 'vregs))
-(define (storage-plan-slots p) (field p 'slots))
-(define (storage-plan-params p) (field p 'params))
-(define (storage-plan-sret p) (field p 'sret))
+(define (storage-plan-vregs p) (tagged-field p 'vregs))
+(define (storage-plan-slots p) (tagged-field p 'slots))
+(define (storage-plan-params p) (tagged-field p 'params))
+(define (storage-plan-sret p) (tagged-field p 'sret))
 
-(define (storage-plan-module? x) (tagged? x 'storage-plan-module))
+(define (storage-plan-module? x) (tagged-list? x 'storage-plan-module))
 (define (make-storage-plan-module entries)
   (list 'storage-plan-module (list 'entries entries)))
-(define (storage-plan-module-entries m) (field m 'entries))
+(define (storage-plan-module-entries m) (tagged-field m 'entries))
 
-(define (plan-vreg? x) (tagged? x 'plan-vreg))
+(define (plan-vreg? x) (tagged-list? x 'plan-vreg))
 (define (make-plan-vreg id key type kind name)
   (list 'plan-vreg id key type kind name))
 (define (plan-vreg-id v) (list-ref v 1))
@@ -300,7 +298,7 @@
 (define (plan-vreg-kind v) (list-ref v 4))
 (define (plan-vreg-name v) (list-ref v 5))
 
-(define (plan-slot? x) (tagged? x 'plan-slot))
+(define (plan-slot? x) (tagged-list? x 'plan-slot))
 (define (make-plan-slot id key kind type name)
   (list 'plan-slot id key kind type name))
 (define (plan-slot-id s) (list-ref s 1))
@@ -309,7 +307,7 @@
 (define (plan-slot-type s) (list-ref s 4))
 (define (plan-slot-name s) (list-ref s 5))
 
-(define (plan-param? x) (tagged? x 'plan-param))
+(define (plan-param? x) (tagged-list? x 'plan-param))
 (define (make-plan-param index key slot) (list 'plan-param index key slot))
 (define (plan-param-index p) (list-ref p 1))
 (define (plan-param-key p) (list-ref p 2))
@@ -318,17 +316,17 @@
 ;; ---------------------------------------------------------------------------
 ;; declarations
 
-(define (rt-module? x) (tagged? x 'rt-module))
+(define (rt-module? x) (tagged-list? x 'rt-module))
 (define (make-rt-module path globals funs)
   (list 'rt-module
         (list 'path path)
         (list 'globals globals)
         (list 'funs funs)))
-(define (rt-module-path m) (field m 'path))
-(define (rt-module-globals m) (field m 'globals))
-(define (rt-module-funs m) (field m 'funs))
+(define (rt-module-path m) (tagged-field m 'path))
+(define (rt-module-globals m) (tagged-field m 'globals))
+(define (rt-module-funs m) (tagged-field m 'funs))
 
-(define (rt-global? x) (tagged? x 'rt-global))
+(define (rt-global? x) (tagged-list? x 'rt-global))
 (define (make-rt-global key label type init)
   (list 'rt-global key label type init))
 (define (rt-global-key g) (list-ref g 1))
@@ -336,7 +334,7 @@
 (define (rt-global-type g) (list-ref g 3))
 (define (rt-global-init g) (list-ref g 4))
 
-(define (rt-declarations? x) (tagged? x 'rt-declarations))
+(define (rt-declarations? x) (tagged-list? x 'rt-declarations))
 (define (make-rt-declarations path funs globals
                               [structs '()] [types '()]
                               [exports '()] [imports '()])
@@ -348,27 +346,27 @@
         (list 'structs structs)
         (list 'exports exports)
         (list 'imports imports)))
-(define (rt-declarations-path d) (field d 'path))
-(define (rt-declarations-types d) (field d 'types))
-(define (rt-declarations-funs d) (field d 'funs))
-(define (rt-declarations-globals d) (field d 'globals))
-(define (rt-declarations-structs d) (field d 'structs))
-(define (rt-declarations-exports d) (field d 'exports))
-(define (rt-declarations-imports d) (field d 'imports))
+(define (rt-declarations-path d) (tagged-field d 'path))
+(define (rt-declarations-types d) (tagged-field d 'types))
+(define (rt-declarations-funs d) (tagged-field d 'funs))
+(define (rt-declarations-globals d) (tagged-field d 'globals))
+(define (rt-declarations-structs d) (tagged-field d 'structs))
+(define (rt-declarations-exports d) (tagged-field d 'exports))
+(define (rt-declarations-imports d) (tagged-field d 'imports))
 
-(define (type-decl? x) (tagged? x 'type-decl))
+(define (type-decl? x) (tagged-list? x 'type-decl))
 (define (make-type-decl key name type) (list 'type-decl key name type))
 (define (type-decl-key d) (list-ref d 1))
 (define (type-decl-name d) (list-ref d 2))
 (define (type-decl-type d) (list-ref d 3))
 
-(define (export-decl? x) (tagged? x 'export))
+(define (export-decl? x) (tagged-list? x 'export))
 (define (make-export-decl name space key) (list 'export name space key))
 (define (export-decl-name e) (list-ref e 1))
 (define (export-decl-space e) (list-ref e 2))
 (define (export-decl-key e) (list-ref e 3))
 
-(define (import-decl? x) (tagged? x 'import))
+(define (import-decl? x) (tagged-list? x 'import))
 (define (make-import-decl name space key) (list 'import name space key))
 (define (import-decl-name i) (list-ref i 1))
 (define (import-decl-space i) (list-ref i 2))
@@ -378,7 +376,7 @@
 ;; declare.  Each binding is `(local-name space key payload source-path
 ;; export-name)`; the declaration lists are the provider declarations needed by
 ;; parse/check/lower (and re-export).
-(define (rt-imports? x) (tagged? x 'rt-imports))
+(define (rt-imports? x) (tagged-list? x 'rt-imports))
 (define (make-rt-imports bindings funs globals types structs)
   (list 'rt-imports
         (list 'bindings bindings)
@@ -386,13 +384,13 @@
         (list 'globals globals)
         (list 'types types)
         (list 'structs structs)))
-(define (rt-imports-bindings i) (field i 'bindings))
-(define (rt-imports-funs i) (field i 'funs))
-(define (rt-imports-globals i) (field i 'globals))
-(define (rt-imports-types i) (field i 'types))
-(define (rt-imports-structs i) (field i 'structs))
+(define (rt-imports-bindings i) (tagged-field i 'bindings))
+(define (rt-imports-funs i) (tagged-field i 'funs))
+(define (rt-imports-globals i) (tagged-field i 'globals))
+(define (rt-imports-types i) (tagged-field i 'types))
+(define (rt-imports-structs i) (tagged-field i 'structs))
 
-(define (fun-decl? x) (tagged? x 'fun-decl))
+(define (fun-decl? x) (tagged-list? x 'fun-decl))
 (define (make-fun-decl key label ret param-types)
   (list 'fun-decl key label ret param-types))
 (define (fun-decl-key f) (list-ref f 1))
@@ -406,14 +404,14 @@
 (define (entry-function-key e) (list-ref e 1))
 (define (entry-function-label e) (list-ref e 2))
 
-(define (global-decl? x) (tagged? x 'global-decl))
+(define (global-decl? x) (tagged-list? x 'global-decl))
 (define (make-global-decl key label type)
   (list 'global-decl key label type))
 (define (global-decl-key g) (list-ref g 1))
 (define (global-decl-label g) (list-ref g 2))
 (define (global-decl-type g) (list-ref g 3))
 
-(define (struct-decl? x) (tagged? x 'struct-decl))
+(define (struct-decl? x) (tagged-list? x 'struct-decl))
 (define (make-struct-decl key size align fields)
   (list 'struct-decl key size align fields))
 (define (struct-decl-key s) (list-ref s 1))

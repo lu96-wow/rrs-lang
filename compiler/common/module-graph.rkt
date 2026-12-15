@@ -45,14 +45,13 @@
  module-graph-builder->graph)
 
 (require racket/list
+         "sexp.rkt"
          "syntax.rkt"
          "module-spec.rkt"
          "phase.rkt"
          "topo.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-
-(define (module-node? x) (tagged? x 'module-node))
+(define (module-node? x) (tagged-list? x 'module-node))
 (define (make-module-node path lang require-forms provide-forms)
   (list 'module-node path lang require-forms provide-forms))
 (define (module-node-path n) (list-ref n 1))
@@ -60,7 +59,7 @@
 (define (module-node-require-forms n) (list-ref n 3))
 (define (module-node-provide-forms n) (list-ref n 4))
 
-(define (require-edge? x) (tagged? x 'require-edge))
+(define (require-edge? x) (tagged-list? x 'require-edge))
 (define (make-require-edge from to form spec phase origin replace? form-index)
   (list 'require-edge from to form spec phase origin replace? form-index))
 (define (require-edge-from e) (list-ref e 1))
@@ -72,16 +71,15 @@
 (define (require-edge-replace? e) (list-ref e 7))
 (define (require-edge-form-index e) (list-ref e 8))
 
-(define (module-graph? x) (tagged? x 'module-graph))
+(define (module-graph? x) (tagged-list? x 'module-graph))
 (define (make-module-graph source-order nodes require-edges)
   (list 'module-graph
         (list 'source-order source-order)
         (list 'nodes nodes)
         (list 'require-edges require-edges)))
-(define (field x key) (cadr (assq key (cdr x))))
-(define (module-graph-source-order g) (field g 'source-order))
-(define (module-graph-nodes g) (field g 'nodes))
-(define (module-graph-require-edges g) (field g 'require-edges))
+(define (module-graph-source-order g) (tagged-field g 'source-order))
+(define (module-graph-nodes g) (tagged-field g 'nodes))
+(define (module-graph-require-edges g) (tagged-field g 'require-edges))
 
 (define empty-module-graph (make-module-graph '() '() '()))
 

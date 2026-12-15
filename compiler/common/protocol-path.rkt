@@ -73,10 +73,6 @@
   (or (string-contains? s "/")
       (string-suffix? s ".rt")))
 
-(define (syntax-head-symbol s)
-  (define els (syntax-list-elements s))
-  (and els (identifier? (car els)) (stx-e (car els))))
-
 (define (rebuild-syntax-list elems loc scopes props)
   (for/fold ([out (make-syntax-nil scopes loc props)])
             ([x (in-list (reverse elems))])

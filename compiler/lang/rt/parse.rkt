@@ -56,11 +56,6 @@
   (pctx decls path module-scope
         type-env fun-by-key global-by-key fun-decl-by-key))
 
-(define (els s) (and (stx? s) (syntax-list-elements s)))
-(define (head-name s)
-  (define e (els s))
-  (and e (identifier? (car e)) (stx-e (car e))))
-
 (define (src-of s [fallback #f]) (syntax-src s fallback))
 
 ;; ---------------------------------------------------------------------------
@@ -165,7 +160,7 @@
      (define funs-rev '())
      (define globals-rev '())
      (for ([f (in-list forms)])
-       (define head (head-name f))
+       (define head (syntax-head-symbol f))
        (define src (src-of f))
        (cond
          [(memq head '(struct layout-struct require provide replace layout-bind bind-rt-entry))
@@ -206,10 +201,10 @@
   (define decl-formal-types (fun-decl-param-types fd))
   (define typed-formals
     (for/list ([fm (in-list formals)] [i (in-naturals)])
-      (match (els fm)
+      (match (syntax-list-elements fm)
         [(list t v)
          (define fm* (add-scope-to-syntax fm sc))
-         (define v* (cadr (els fm*)))
+         (define v* (cadr (syntax-list-elements fm*)))
          (define type (if (< i (length decl-formal-types))
                           (list-ref decl-formal-types i)
                           (parse-type-in c t)))
@@ -235,8 +230,8 @@
   ;; lambda-ptr declaration sugar) and bind them for the whole block.
   (define decl-forms
     (for/list ([f (in-list forms*)]
-               #:when (or (eq? (head-name f) 'define-var)
-                          (and (eq? (head-name f) 'define)
+               #:when (or (eq? (syntax-head-symbol f) 'define-var)
+                          (and (eq? (syntax-head-symbol f) 'define)
                                (form-variable-decl f))))
       f))
   (for ([f (in-list decl-forms)])
@@ -247,7 +242,7 @@
     (define type (parse-type-in c type-syn))
     (install-local-binding! name-id type (src-of f)))
   (for/list ([f (in-list forms*)])
-    (define head (head-name f))
+    (define head (syntax-head-symbol f))
     (cond
       [(or (eq? head 'define-var)
            (and (eq? head 'define) (form-variable-decl f)))
@@ -270,16 +265,16 @@
 
 (define (parse-let c s e)
   ;; e = (let bindings body ...)
-  (define bindings-syn (els (cadr e)))
+  (define bindings-syn (syntax-list-elements (cadr e)))
   (define body-syn (cddr e))
   (define n (length bindings-syn))
   (define scs (for/list ([_ (in-range n)]) (new-scope 'local)))
   (define binding-asts
     (for/list ([b (in-list bindings-syn)] [i (in-naturals)])
-      (define be (els b))
+      (define be (syntax-list-elements b))
       (match be
         [(list bform init)
-         (match (els bform)
+         (match (syntax-list-elements bform)
            [(list t v)
             (define type (parse-type-in c t))
             ;; init_i sees all *earlier* let scopes, never its own or later.
@@ -327,7 +322,7 @@
     [(bytes-form? s)
      (ast-literal src #f (eval-bytes-form s src))]
     [(vector-form? s)
-     (define es (els s))
+     (define es (syntax-list-elements s))
      (define elems (for/list ([x (in-list (cdr es))]) (parse-expr c x src)))
      (ast-vector-literal src #f #f elems)]
     [else
@@ -335,8 +330,8 @@
               (stx->datum s) src)]))
 
 (define (parse-pair c s src)
-  (define e (els s))
-  (define head (head-name s))
+  (define e (syntax-list-elements s))
+  (define head (syntax-head-symbol s))
   (define (bad why)
     (rt-fail 'rt-parse (format "~a: ~a" why (stx->datum s)) (stx->datum s) src))
   (case head
@@ -403,7 +398,7 @@
         (define st (parse-type-in c tname))
         (define fs
           (for/list ([fld (in-list fields)])
-            (match (els fld)
+            (match (syntax-list-elements fld)
               [(list fname val)
                (unless (identifier? fname) (bad "make field name must be identifier"))
                (cons (make-field-key fname) (parse-expr c val src))]
@@ -504,9 +499,9 @@
     [(identifier? s)
      (define-values (key type) (resolve-value s c))
      (place-var (src-of s src) type key)]
-    [(and (pair? (stx-e s)) (memq (head-name s) place-prims))
-     (define e (els s))
-     (case (head-name s)
+    [(and (pair? (stx-e s)) (memq (syntax-head-symbol s) place-prims))
+     (define e (syntax-list-elements s))
+     (case (syntax-head-symbol s)
        [(field-ref)
         (match e
           [(list _ base fld)
@@ -539,16 +534,16 @@
 ;; asm
 
 (define (parse-asm c s src)
-  (match (els s)
+  (match (syntax-list-elements s)
     [(list _ bind-form effects-form instr ...)
      (define-values (binds) (parse-asm-bind c bind-form src))
      (define effects (parse-asm-effects effects-form src))
      (define-values (fixed instrs)
        (for/fold ([fixed '()] [ins '()]) ([i (in-list instr)])
-         (define h (head-name i))
+         (define h (syntax-head-symbol i))
          (cond
            [(eq? h 'fixed-reg)
-            (match (els i)
+            (match (syntax-list-elements i)
               [(list _ v preg)
                (unless (and (identifier? v) (or (identifier? preg) (symbol? (stx-e preg))))
                  (rt-fail 'rt-parse "bad fixed-reg" (stx->datum i) (src-of i src)))
@@ -562,11 +557,11 @@
     [_ (rt-fail 'rt-parse "bad asm" (stx->datum s) src)]))
 
 (define (parse-asm-bind c bind-form src)
-  (match (els bind-form)
+  (match (syntax-list-elements bind-form)
     [(list _ entries)
-     (define es (els entries))
+     (define es (syntax-list-elements entries))
      (for/list ([entry (in-list (or es '()))])
-       (define ee (els entry))
+       (define ee (syntax-list-elements entry))
        (cond
          [(and ee (eq? (stx-e (car ee)) 'temp))
           (match ee
@@ -575,7 +570,7 @@
                (rt-fail 'rt-parse "asm temp vreg must be an identifier"
                         (stx->datum v) (src-of entry src)))
              ;; Surface syntax is `(temp name (type))`; also accept a bare type.
-             (define te (els tform))
+             (define te (syntax-list-elements tform))
              (define tform* (if (and te (= (length te) 1)) (car te) tform))
              (list (stx-e v) 'temp #f (parse-type-in c tform*))]
             [_ (rt-fail 'rt-parse "bad asm temp bind" (stx->datum entry) (src-of entry src))])]
@@ -598,7 +593,7 @@
     [_ (rt-fail 'rt-parse "bad asm bind" (stx->datum bind-form) src)]))
 
 (define (parse-asm-effects effects-form src)
-  (define ee (els effects-form))
+  (define ee (syntax-list-elements effects-form))
   (if (and ee (eq? (stx-e (car ee)) 'effects))
       (for/list ([x (in-list (cdr ee))])
         (define e (stx-e x))

@@ -26,10 +26,8 @@
          flow-data-ref flow-option-ref flow-result-ref
          flow-output)
 
-(require racket/list)
-
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
+(require racket/list
+         "../common/sexp.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; flow descriptions
@@ -39,7 +37,7 @@
        (andmap symbol? x)
        (= (length x) (length (remove-duplicates x)))))
 
-(define (flow-stage? x) (tagged? x 'flow-stage))
+(define (flow-stage? x) (tagged-list? x 'flow-stage))
 (define (make-flow-stage name requires produces run)
   (unless (symbol? name)
     (raise-argument-error 'make-flow-stage "symbol?" name))
@@ -55,12 +53,12 @@
         (list 'produces produces)
         (list 'run run)))
 (define flow-stage make-flow-stage)
-(define (flow-stage-name s) (field s 'name))
-(define (flow-stage-requires s) (field s 'requires))
-(define (flow-stage-produces s) (field s 'produces))
-(define (flow-stage-run s) (field s 'run))
+(define (flow-stage-name s) (tagged-field s 'name))
+(define (flow-stage-requires s) (tagged-field s 'requires))
+(define (flow-stage-produces s) (tagged-field s 'produces))
+(define (flow-stage-run s) (tagged-field s 'run))
 
-(define (flow? x) (tagged? x 'flow))
+(define (flow? x) (tagged-list? x 'flow))
 (define (make-flow name stages)
   (unless (symbol? name)
     (raise-argument-error 'make-flow "symbol?" name))
@@ -73,8 +71,8 @@
         (list 'name name)
         (list 'stages stages)))
 (define flow make-flow)
-(define (flow-name f) (field f 'name))
-(define (flow-stages f) (field f 'stages))
+(define (flow-name f) (tagged-field f 'name))
+(define (flow-stages f) (tagged-field f 'stages))
 
 ;; ---------------------------------------------------------------------------
 ;; data and result
@@ -84,10 +82,6 @@
        (andmap (lambda (e)
                  (and (pair? e) (symbol? (car e))))
                x)))
-
-(define (alist-ref alist key default)
-  (define hit (assq key alist))
-  (if hit (cdr hit) default))
 
 (define (flow-data-ref data key [default #f])
   (alist-ref data key default))
@@ -100,17 +94,17 @@
     (raise-argument-error 'flow-output "symbol?" key))
   (list (cons key value)))
 
-(define (flow-result? x) (tagged? x 'flow-result))
+(define (flow-result? x) (tagged-list? x 'flow-result))
 (define (flow-result name status data trace)
   (list 'flow-result
         (list 'name name)
         (list 'status status)
         (list 'data data)
         (list 'trace trace)))
-(define (flow-result-name r) (field r 'name))
-(define (flow-result-status r) (field r 'status))
-(define (flow-result-data r) (field r 'data))
-(define (flow-result-trace r) (field r 'trace))
+(define (flow-result-name r) (tagged-field r 'name))
+(define (flow-result-status r) (tagged-field r 'status))
+(define (flow-result-data r) (tagged-field r 'data))
+(define (flow-result-trace r) (tagged-field r 'trace))
 
 (define (flow-result-ref result key [default #f])
   (flow-data-ref (flow-result-data result) key default))

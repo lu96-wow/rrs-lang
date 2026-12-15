@@ -23,8 +23,6 @@
          "types.rkt"
          "names.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-
 ;; ---------------------------------------------------------------------------
 ;; integer / literal helpers
 

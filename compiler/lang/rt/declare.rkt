@@ -36,23 +36,17 @@
 ;; ---------------------------------------------------------------------------
 ;; syntax utilities
 
-(define (els s) (and (stx? s) (syntax-list-elements s)))
-
 (define (reserved-user-name? id)
   (and (identifier? id)
        (string-prefix? (symbol->string (stx-e id)) "#%")))
 
-(define (head-name s)
-  (define e (els s))
-  (and e (identifier? (car e)) (stx-e (car e))))
-
 (define (formal-shape? f)
-  (match (els f)
+  (match (syntax-list-elements f)
     [(list _ v) (identifier? v)]
     [_ #f]))
 
 (define (normalize-lambda-ptr-form f)
-  (define e (els f))
+  (define e (syntax-list-elements f))
   (if (and e (eq? (stx-e (car e)) 'lambda-ptr)
            (= 3 (length e))
            (identifier? (cadr e))
@@ -82,7 +76,7 @@
   (define (form-key f)
     (cond
       [(type-form? f)
-       (define te (els f))
+       (define te (syntax-list-elements f))
        (and te (pair? (cdr te)) (identifier? (cadr te))
             (cons 'type (stx-e (cadr te))))]
       [else
@@ -95,7 +89,7 @@
           (and v (identifier? (cadr v))
                (cons 'value (stx-e (cadr v))))])]))
   (define (walk f replace?)
-    (define e (els f))
+    (define e (syntax-list-elements f))
     (cond
       [(and e (eq? (stx-e (car e)) 'replace) (= (length e) 2))
        (walk (cadr e) #t)]
@@ -123,15 +117,15 @@
 ;; Returns (fun-header name-id formals ret body) or #f.
 ;; formals are syntax list elements `(type name)`.
 (define (form-function-header f)
-  (define e (els f))
+  (define e (syntax-list-elements f))
   (define (mk name-id formals ret body)
     (list 'header name-id formals ret body))
-  (case (head-name f)
+  (case (syntax-head-symbol f)
     [(define-fun)
      (if (and (>= (length e) 4) (identifier? (cadr e))
-              (list? (els (caddr e)))
-              (andmap formal-shape? (els (caddr e))))
-         (mk (cadr e) (els (caddr e)) (cadddr e) (cddddr e))
+              (list? (syntax-list-elements (caddr e)))
+              (andmap formal-shape? (syntax-list-elements (caddr e))))
+         (mk (cadr e) (syntax-list-elements (caddr e)) (cadddr e) (cddddr e))
          #f)]
     [(define)
      (match e
@@ -140,15 +134,15 @@
           [(identifier? target)
            (match rest
              [(list lam)
-              (define le (els lam))
+              (define le (syntax-list-elements lam))
               (if (and le (eq? (stx-e (car le)) 'lambda) (>= (length le) 4)
-                       (list? (els (cadr le)))
-                       (andmap formal-shape? (els (cadr le))))
-                  (mk target (els (cadr le)) (caddr le) (cdddr le))
+                       (list? (syntax-list-elements (cadr le)))
+                       (andmap formal-shape? (syntax-list-elements (cadr le))))
+                  (mk target (syntax-list-elements (cadr le)) (caddr le) (cdddr le))
                   #f)]
              [_ #f])]
           [else
-           (define te (els target))
+           (define te (syntax-list-elements target))
            (if (and te (identifier? (car te))
                     (andmap formal-shape? (cdr te))
                     (pair? rest))
@@ -159,31 +153,31 @@
 
 ;; Returns (kind name-id type-syntax init-syntax) where kind is `define-var`.
 (define (form-variable-decl f)
-  (case (head-name f)
+  (case (syntax-head-symbol f)
     [(define-var)
-     (define e (els f))
+     (define e (syntax-list-elements f))
      (match e
        [(list _ bform init ...)
-        (match (els bform)
+        (match (syntax-list-elements bform)
           [(list t name) (and (identifier? name)
                               (list 'var name t (and (pair? init) (car init))))]
           [_ #f])]
        [_ #f])]
     [(define)
-     (define e (els f))
+     (define e (syntax-list-elements f))
      (match e
        [(list _ target rest ...)
         (cond
           [(identifier? target) #f]
           [else
-           (define te (els target))
+           (define te (syntax-list-elements target))
            (cond
              [(and te (= 2 (length te)) (identifier? (cadr te)))
               (list 'var (cadr te) (car te) (and (pair? rest) (car rest)))]
              [else #f])])]
        [_ #f])]
     [(lambda-ptr)
-     (define e (els f))
+     (define e (syntax-list-elements f))
      (and e (= 3 (length e)) (identifier? (cadr e)) (identifier? (caddr e))
           (let ([target (caddr e)])
             (list 'var (cadr e)
@@ -192,10 +186,10 @@
     [else #f]))
 
 (define (type-form? f)
-  (memq (head-name f) '(struct layout-struct)))
+  (memq (syntax-head-symbol f) '(struct layout-struct)))
 
 (define (protocol-form? f)
-  (memq (head-name f) '(require provide replace layout-bind bind-rt-entry)))
+  (memq (syntax-head-symbol f) '(require provide replace layout-bind bind-rt-entry)))
 
 ;; ---------------------------------------------------------------------------
 ;; hname / binding helpers
@@ -226,7 +220,7 @@
   (cond
     [(identifier? t) (list t)]
     [(and (stx? t) (pair? (stx-e t)))
-     (define e (els t))
+     (define e (syntax-list-elements t))
      (case (and e (stx-e (car e)))
        [(array vector) (match e [(list _ elem _) (type-expr-identifier-deps elem)] [_ '()])]
        [(ptr) (match e [(list _ target) (type-expr-identifier-deps target)] [_ '()])]
@@ -235,23 +229,23 @@
     [else '()]))
 
 (define (type-form-deps f)
-  (define e (els f))
+  (define e (syntax-list-elements f))
   (case (and e (stx-e (car e)))
     [(struct)
-     (define fields (els (caddr e)))
+     (define fields (syntax-list-elements (caddr e)))
      (append* (for/list ([fld (in-list fields)])
-                (match (els fld)
+                (match (syntax-list-elements fld)
                   [(list _ ftype) (type-expr-identifier-deps ftype)]
                   [_ '()])))]
     [(layout-struct)
      (define opts (cddr e))
      (define fields-form
        (findf (lambda (o)
-                (define oe (els o))
+                (define oe (syntax-list-elements o))
                 (and oe (list? (stx-e (car oe)))))
               opts))
-     (append* (for/list ([fld (in-list (or (els fields-form) '()))])
-                (match (els fld)
+     (append* (for/list ([fld (in-list (or (syntax-list-elements fields-form) '()))])
+                (match (syntax-list-elements fld)
                   [(list _ ftype _) (type-expr-identifier-deps ftype)]
                   [_ '()]))) ]
     [else '()]))
@@ -303,7 +297,7 @@
      (for ([f (in-list forms)])
        (cond
          [(protocol-form? f)
-          (when (eq? (head-name f) 'provide)
+          (when (eq? (syntax-head-symbol f) 'provide)
             (set! provide-forms (append provide-forms (list f))))]
          [(type-form? f) (set! type-forms (append type-forms (list f)))]
          [(form-function-header f) => (lambda (h) (set! fun-headers (append fun-headers (list (cons h f)))))]
@@ -352,7 +346,7 @@
      (define structs (append import-structs '()))
      (define type-entries
        (for/list ([f (in-list type-forms)])
-         (define name-id (cadr (els f)))
+         (define name-id (cadr (syntax-list-elements f)))
          (unless (identifier? name-id)
            (rt-fail 'rt-declare "type name must be an identifier"
                     (stx->datum f) (src-of f)))
@@ -429,7 +423,7 @@
          (match-define (list key label name name-id formals ret body form) rec)
          (define formal-types
            (for/list ([fm (in-list formals)])
-             (match (els fm)
+             (match (syntax-list-elements fm)
                [(list t v)
                 (unless (identifier? v)
                   (rt-fail 'rt-declare "formal name must be an identifier"
@@ -512,7 +506,7 @@
            (rt-fail 'rt-declare (format "unknown type: ~a" name)
                     (stx->datum form) src)])])]
     [(pair? (stx-e form))
-     (define e (els form))
+     (define e (syntax-list-elements form))
      (define head (and e (identifier? (car e)) (stx-e (car e))))
      (case head
        [(array vector)
@@ -564,14 +558,14 @@
 
 (define (parse-struct-form f name key lookup-type-key type-env
                            fun-by-key structs)
-  (define e (els f))
+  (define e (syntax-list-elements f))
   (define src (syntax-src f))
   (case (stx-e (car e))
     [(struct)
-     (define fields-syn (els (caddr e)))
+     (define fields-syn (syntax-list-elements (caddr e)))
      (define fields
        (for/list ([fld (in-list fields-syn)])
-         (match (els fld)
+         (match (syntax-list-elements fld)
            [(list fname ftype)
             (unless (identifier? fname)
               (rt-fail 'rt-declare "field name must be an identifier"
@@ -588,21 +582,21 @@
      (values t (make-struct-decl key size align laid))]
     [(layout-struct)
      (define opts (cddr e))
-     (define size-opt (findf (lambda (o) (eq? (head-name o) 'size)) opts))
-     (define align-opt (findf (lambda (o) (eq? (head-name o) 'align)) opts))
+     (define size-opt (findf (lambda (o) (eq? (syntax-head-symbol o) 'size)) opts))
+     (define align-opt (findf (lambda (o) (eq? (syntax-head-symbol o) 'align)) opts))
      (define fields-form
        (findf (lambda (o)
-                (define oe (els o))
+                (define oe (syntax-list-elements o))
                 (and oe (list? (stx-e (car oe)))))
               opts))
      (unless (and size-opt align-opt fields-form)
        (rt-fail 'rt-declare "layout-struct needs (size n) (align n) and fields"
                 (stx->datum f) src))
-     (define size (stx-e (cadr (els size-opt))))
-     (define align (stx-e (cadr (els align-opt))))
+     (define size (stx-e (cadr (syntax-list-elements size-opt))))
+     (define align (stx-e (cadr (syntax-list-elements align-opt))))
      (define fields
-       (for/list ([fld (in-list (els fields-form))])
-         (match (els fld)
+       (for/list ([fld (in-list (syntax-list-elements fields-form))])
+         (match (syntax-list-elements fld)
            [(list fname ftype off)
             (unless (and (identifier? fname) (exact-nonnegative-integer? (stx-e off)))
               (rt-fail 'rt-declare "layout field must be (name type offset)"

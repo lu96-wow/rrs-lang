@@ -65,6 +65,7 @@
  datum->syntax)
 
 (require racket/list
+         "sexp.rkt"
          "syntax.rkt"
          "phase.rkt")
 
@@ -84,13 +85,11 @@
    (bitwise-xor (+ (* x #x9e3779b1) (arithmetic-shift id -11)) #x5bd1e995)
    #x3fffffff))
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-
 ;; Scope objects are printable data; the mutable binding tables are runtime
 ;; expander state kept in a side table keyed by the stable scope id.
 (define scope-tables (make-hash))
 
-(define (scope? x) (tagged? x 'scope))
+(define (scope? x) (tagged-list? x 'scope))
 (define (scope id key kind interned?) (list 'scope id key kind interned?))
 (define (scope-id s) (list-ref s 1))
 (define (scope-key s) (list-ref s 2))
@@ -113,7 +112,7 @@
 ;; ---------------------------------------------------------------------------
 ;; immutable scope sets
 
-(define (scope-set? x) (tagged? x 'scope-set))
+(define (scope-set? x) (tagged-list? x 'scope-set))
 (define (scope-set scopes ids count code)
   (list 'scope-set scopes ids count code))
 (define (scope-set-scopes s) (list-ref s 1))
@@ -204,7 +203,7 @@
 
 ;; A fresh local binding key.  Two local binders always allocate different
 ;; keys, even when their source spelling is the same.
-(define (key? x) (tagged? x 'key))
+(define (key? x) (tagged-list? x 'key))
 (define (key name id) (list 'key name id))
 (define (key-name k) (list-ref k 1))
 (define (key-id k) (list-ref k 2))
@@ -220,7 +219,7 @@
 ;; otherwise a generated symbol such as `x.1`.  `phase` is normally a named
 ;; phase symbol; exact integers are accepted only for the legacy reference
 ;; pages.
-(define (module-id? x) (tagged? x 'module-id))
+(define (module-id? x) (tagged-list? x 'module-id))
 (define (module-id path phase defined-sym) (list 'module-id path phase defined-sym))
 (define (module-id-path x) (list-ref x 1))
 (define (module-id-phase x) (list-ref x 2))
@@ -278,7 +277,7 @@
   chosen)
 
 ;; The universal binding identity.
-(define (hname? x) (tagged? x 'hname))
+(define (hname? x) (tagged-list? x 'hname))
 (define (hname space id spelling) (list 'hname space id spelling))
 (define (hname-space h) (list-ref h 1))
 (define (hname-id h) (list-ref h 2))
@@ -307,7 +306,7 @@
 ;; ---------------------------------------------------------------------------
 ;; bindings
 
-(define (binding? x) (tagged? x 'binding))
+(define (binding? x) (tagged-list? x 'binding))
 (define (binding kind payload hname) (list 'binding kind payload hname))
 (define raw-binding binding)
 (define (binding-kind b) (list-ref b 1))

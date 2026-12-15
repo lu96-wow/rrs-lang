@@ -27,13 +27,13 @@
  stx-property
  stx-property-set
  stx-track-origin
- stx-map)
+ stx-map
+ syntax-head-symbol)
 
-(require racket/list)
+(require racket/list
+         "sexp.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-
-(define (srcloc? x) (tagged? x 'srcloc))
+(define (srcloc? x) (tagged-list? x 'srcloc))
 (define (srcloc source start end) (list 'srcloc source start end))
 (define (srcloc-source l) (list-ref l 1))
 (define (srcloc-start l) (list-ref l 2))
@@ -47,7 +47,7 @@
     [(list? p) p]
     [else '()]))
 
-(define (stx? x) (tagged? x 'stx))
+(define (stx? x) (tagged-list? x 'stx))
 (define (stx e scopes srcloc props)
   (list 'stx e scopes srcloc (normalize-props props)))
 (define (stx-e x) (list-ref x 1))
@@ -58,6 +58,11 @@
 (define (identifier? x)
   ;; `nil` is the empty list, not an identifier, even though it is a symbol.
   (and (stx? x) (symbol? (stx-e x)) (not (eq? (stx-e x) 'nil))))
+
+;; Return the leading identifier symbol of a proper syntax list, or #f.
+(define (syntax-head-symbol x)
+  (define elems (stx->list x))
+  (and elems (identifier? (car elems)) (stx-e (car elems))))
 
 ;; The canonical empty list.
 (define (syntax-nil? x)

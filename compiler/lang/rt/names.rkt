@@ -71,9 +71,7 @@
      (list 'src (srcloc-source loc) (srcloc-start loc) (srcloc-end loc))]
     [else fallback]))
 
-(define (syntax-head s)
-  (define els (and (stx? s) (syntax-list-elements s)))
-  (and els (identifier? (car els)) (stx-e (car els))))
+(define (syntax-head s) (syntax-head-symbol s))
 
 (define (syntax-list s)
   (and (stx? s) (syntax-list-elements s)))

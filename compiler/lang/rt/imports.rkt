@@ -22,10 +22,6 @@
 ;; ---------------------------------------------------------------------------
 ;; require forms in language-facing syntax
 
-(define (syntax-head-name s)
-  (define es (and (stx? s) (syntax-list-elements s)))
-  (and es (identifier? (car es)) (stx-e (car es))))
-
 ;; Flatten the require forms preserved in a macro-module into
 ;; (list (cons parsed-spec replace?)), retaining source order.  Only runtime
 ;; phase items are projected here; syntax/meta phases belong to the macro

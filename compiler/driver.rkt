@@ -40,13 +40,10 @@
          "flow/api.rkt"
          "core/api.rkt")
 
-(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
-(define (field x key) (cadr (assq key (cdr x))))
-
 ;; ---------------------------------------------------------------------------
 ;; compilation result
 
-(define (compilation? x) (tagged? x 'compilation))
+(define (compilation? x) (tagged-list? x 'compilation))
 (define (make-compilation source module-path entry-function core-module
                           final-module asm image)
   (list 'compilation
@@ -57,13 +54,13 @@
         (list 'final-module final-module)
         (list 'asm asm)
         (list 'image image)))
-(define (compilation-source c) (field c 'source))
-(define (compilation-module-path c) (field c 'module-path))
-(define (compilation-entry-function c) (field c 'entry-function))
-(define (compilation-core-module c) (field c 'core-module))
-(define (compilation-final-module c) (field c 'final-module))
-(define (compilation-asm c) (field c 'asm))
-(define (compilation-image c) (field c 'image))
+(define (compilation-source c) (tagged-field c 'source))
+(define (compilation-module-path c) (tagged-field c 'module-path))
+(define (compilation-entry-function c) (tagged-field c 'entry-function))
+(define (compilation-core-module c) (tagged-field c 'core-module))
+(define (compilation-final-module c) (tagged-field c 'final-module))
+(define (compilation-asm c) (tagged-field c 'asm))
+(define (compilation-image c) (tagged-field c 'image))
 
 (define (compilation->datum c)
   (list 'compilation

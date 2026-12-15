@@ -18,8 +18,6 @@
          "../common/error.rkt"
          "syntax-pattern.rkt")
 
-(define (els s) (syntax-list-elements s))
-
 (define (form head args loc)
   (make-form-syntax (make-introduced-id head loc) loc empty-scope-set args))
 
@@ -36,7 +34,7 @@
   (datum->syntax #f sym))
 
 (define (head-symbol s)
-  (define e (els s))
+  (define e (syntax-list-elements s))
   (and e (identifier? (car e)) (stx-e (car e))))
 
 (define (qq-error msg form)
@@ -91,7 +89,7 @@
 (define (qq-list elems tail level loc)
   (define parts
     (for/list ([el (in-list elems)])
-      (define e (els el))
+      (define e (syntax-list-elements el))
       (define head (and e (identifier? (car e)) (stx-e (car e))))
       (cond
         [(and (= level 1) (eq? head 'unquote-splicing))
@@ -121,7 +119,7 @@
      (append-form args loc)]))
 
 (define (transformer-quasiquote stx)
-  (define e (els stx))
+  (define e (syntax-list-elements stx))
   (unless (and e (= (length e) 2))
     (raise-syntax-error 'quasiquote "expected (quasiquote template)" stx))
   (qq-expand (cadr e) 1 (stx-srcloc stx) 'value))
