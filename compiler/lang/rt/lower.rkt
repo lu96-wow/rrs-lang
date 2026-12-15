@@ -49,8 +49,18 @@
   (define p (assoc key env))
   (and p (cdr p)))
 
+(define (form-loc form)
+  (cond
+    [(ast? form) (src->srcloc (ast-src form))]
+    [(place? form) (src->srcloc (place-src form))]
+    [(let-binding? form) (src->srcloc (binding-src form))]
+    [(typed-fun? form) (src->srcloc (typed-fun-src form))]
+    [(and (rt-global? form) (rt-global-init form))
+     (src->srcloc (ast-src (rt-global-init form)))]
+    [else (src->srcloc form)]))
+
 (define (diag who msg form)
-  (make-diagnostic who msg form))
+  (make-diagnostic who msg form #:srcloc (form-loc form)))
 
 (define (add-diag st msg form)
   (struct-copy lstate st
@@ -1432,7 +1442,8 @@
     (for/fold ([st st] [bid '()] [bcore '()] [mm '()] [first #f] [ds '()] [post '()])
               ([b (in-list bind-spec)])
       (define bad
-        (make-diagnostic 'rt-lower "malformed asm bind entry" b))
+        (make-diagnostic 'rt-lower "malformed asm bind entry" b
+                         #:srcloc (src->srcloc src)))
       (cond
         [(not (and (list? b)
                    (= 4 (length b))
@@ -1484,7 +1495,8 @@
                        (cons (make-diagnostic
                               'rt-lower
                               "asm in/out binding must be a scalar vreg"
-                              b)
+                              b
+                              #:srcloc (src->srcloc src))
                              ds)
                        post)])]
            [(temp)
@@ -1497,7 +1509,8 @@
            [else
             (values st bid bcore mm first
                     (cons (make-diagnostic
-                           'rt-lower "unknown asm binding mode" b)
+                           'rt-lower "unknown asm binding mode" b
+                           #:srcloc (src->srcloc src))
                           ds)
                     post)])])))
 
@@ -1505,7 +1518,8 @@
     (for/fold ([fc '()] [fn '()] [ds diags])
               ([f (in-list fixed-spec)])
       (define bad
-        (make-diagnostic 'rt-lower "malformed asm fixed-reg entry" f))
+        (make-diagnostic 'rt-lower "malformed asm fixed-reg entry" f
+                         #:srcloc (src->srcloc src)))
       (cond
         [(not (and (list? f)
                    (= 2 (length f))
@@ -1520,7 +1534,8 @@
            [(not p)
             (values fc fn
                     (cons (make-diagnostic
-                           'rt-lower "asm fixed-reg names an unbound asm-name" f)
+                           'rt-lower "asm fixed-reg names an unbound asm-name" f
+                           #:srcloc (src->srcloc src))
                           ds))]
            [else
             (values (cons (list (cdr p) preg) fc)
@@ -1528,7 +1543,8 @@
                     ds)])])))
 
   (define-values (reads writes asm-diags)
-    (asm-check bind-id fixed-names mode-map effects instrs))
+    (asm-check bind-id fixed-names mode-map effects instrs
+               #:srcloc (src->srcloc src)))
   (define st2 (add-diagnostics st1 (append diags diags2 asm-diags)))
   (define core-asm
     (list 'asm src
@@ -1613,7 +1629,9 @@
                           (not (translate-global-init (rt-global-init g)))
                           (not (ast? (rt-global-init g)))))
      (make-diagnostic 'rt-lower "global initializer is not a constant"
-                      (rt-global-init g)))))
+                      (rt-global-init g)
+                      #:srcloc (and (ast? (rt-global-init g))
+                                    (src->srcloc (ast-src (rt-global-init g))))))))
 
 ;; Convenience for a single-module slice.
 (define (lower-module path tf plan decls)
@@ -1662,7 +1680,8 @@
                  (append ds (list (make-diagnostic
                                    'rt-lower
                                    "missing storage-plan for function"
-                                   (typed-fun-label tf)))))]
+                                   (typed-fun-label tf)
+                                   #:srcloc (src->srcloc (typed-fun-src tf))))))]
         [else
          (define-values (cf cg cd) (lower-fun* tf p decls))
          (values (append fs (list cf))

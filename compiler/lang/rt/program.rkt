@@ -21,6 +21,7 @@
 (require racket/list
          "../../common/api.rkt"
          "../../common/diagnostic.rkt"
+         "../../common/error.rkt"
          "../../common/module-graph.rkt"
          "../../macro/model.rkt"
          "../../macro/accessors.rkt"
@@ -129,10 +130,7 @@
                     (with-handlers
                         ([exn:fail?
                           (lambda (e)
-                            (values #f
-                                    (list (make-diagnostic
-                                           'driver (exn-message e)
-                                           (list 'modules runtime-paths)))))])
+                            (values #f (exn->diagnostics e)))])
                       (values (runtime-order program runtime-paths) '()))])
         (if (pair? order-diags)
             (values #f order-diags)
@@ -155,10 +153,7 @@
          (with-handlers
              ([exn:fail?
                (lambda (e)
-                 (values #f
-                         (list (make-diagnostic
-                                'rt-require (exn-message e)
-                                (list 'module path)))))])
+                 (values #f (exn->diagnostics e)))])
            (project-rt-imports mm decls)))
        (cond
          [(pair? import-diags)

@@ -190,7 +190,7 @@ pass : input × options -> (values output (listof diagnostic))
 ```
 
 - 不读全局状态，不修改输入；
-- 诊断是数据：`(diagnostic who message src form)`；
+- 诊断是数据：`(diagnostic kind who message srcloc form)`（见 `diagnostics.md`）；
 - 只有 driver 边界把 diagnostics 变成异常；
 - 需要的 "next id" 属于显式状态，随输出返回。
 

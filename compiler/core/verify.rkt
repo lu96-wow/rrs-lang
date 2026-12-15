@@ -17,8 +17,15 @@
          "asm-analysis.rkt"
          "types.rkt")
 
+(define (form-loc form)
+  (cond
+    [(core-instr? form) (src->srcloc (core-instr-src form))]
+    [(core-block? form) (src->srcloc (core-block-src form))]
+    [(core-fun? form) (src->srcloc (core-fun-src form))]
+    [else (src->srcloc form)]))
+
 (define (diag msg form)
-  (make-diagnostic 'core-verify msg form))
+  (make-diagnostic 'core-verify msg form #:srcloc (form-loc form)))
 
 (define (known-op? op)
   (or (memq op '(call tailcall)) (eq? op 'asm) (and (assq op op-schema) #t)))
@@ -171,7 +178,8 @@
          (filter values (asm-fixed-id->name fixed bind)))
        (define-values (reads writes diags)
          (asm-check name->id fixed-names name->mode
-                    (core-asm-effects instr) (core-asm-instrs instr)))
+                    (core-asm-effects instr) (core-asm-instrs instr)
+                    #:srcloc (src->srcloc (core-instr-src instr))))
        (set! ds (append diags ds))
        (unless (equal? reads (core-asm-reads instr))
          (set! ds (cons (diag "asm reads do not match raw instructions"

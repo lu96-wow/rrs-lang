@@ -69,7 +69,8 @@
 (define (lookup-type-key-in c id)
   (define b (resolve id phase-runtime 'type (lambda (_p _s _n) #f)))
   (cond
-    [(eq? b 'ambiguous) (rt-fail 'rt-parse "ambiguous type name" (stx->datum id))]
+    [(eq? b 'ambiguous) (rt-fail 'rt-parse "ambiguous type name"
+                                 (stx->datum id) (src-of id))]
     [(binding? b)
      (define p (binding-payload b))
      (cond

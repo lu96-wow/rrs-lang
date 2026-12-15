@@ -62,6 +62,9 @@ refs/         本机资料（不入库）
 
 ## 跑
 
+编译报错默认显示错误类型和源码位置；加 `--debug-errors` 附加编译器内部
+报错位置用于调试，规范见 `design/diagnostics.md`。
+
 ```sh
 # compiler 测试：按 manifest 分类、raco make 预编译、多进程并行
 # 每个测试独立进程，30s 超时；--list 查看分类，-c/-j/-t 调整

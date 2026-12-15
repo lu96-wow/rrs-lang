@@ -133,23 +133,27 @@
 (define (compile-rt-file path
                          #:base [base default-image-base]
                          #:image-init? [image-init? #t])
-  (define-values (modules entry-module)
-    (read-program-file path))
-  (define program (expand-program modules #:load-module load-module-form))
-  (compile-expanded-program program entry-module path
-                            #:base base
-                            #:image-init? image-init?))
+  (with-diagnostic-boundary
+   (lambda ()
+     (define-values (modules entry-module)
+       (read-program-file path))
+     (define program (expand-program modules #:load-module load-module-form))
+     (compile-expanded-program program entry-module path
+                               #:base base
+                               #:image-init? image-init?))))
 
 (define (compile-rt-source source [name '<source>]
                            #:module-path [module-path #f]
                            #:base [base default-image-base]
                            #:image-init? [image-init? #t])
-  (define modules
-    (read-program-string source name #:module-path module-path))
-  (define program (expand-program modules #:load-module load-module-form))
-  (compile-expanded-program program #f name
-                            #:base base
-                            #:image-init? image-init?))
+  (with-diagnostic-boundary
+   (lambda ()
+     (define modules
+       (read-program-string source name #:module-path module-path))
+     (define program (expand-program modules #:load-module load-module-form))
+     (compile-expanded-program program #f name
+                               #:base base
+                               #:image-init? image-init?))))
 
 ;; ---------------------------------------------------------------------------
 ;; output

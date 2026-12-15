@@ -59,7 +59,9 @@
   (hash-set! (tc-ivars st) id t))
 
 (define (fail who msg form src)
-  (rt-fail who msg form src))
+  ;; All type-check diagnostics share the checker as their source; operator
+  ;; names stay in the message text so error kind/source remain stable.
+  (rt-fail 'rt-check msg form src))
 
 ;; If a and b are compatible composite types, unify their element types and
 ;; return the merged type; otherwise #f.

@@ -195,9 +195,13 @@
 ;; effects    : (effect ...)
 ;; instrs     : ((datum src) ...)
 ;; -> (values reads writes diags)
-(define (asm-check bind-id fixed name->mode effects instrs)
+(define (asm-check bind-id fixed name->mode effects instrs
+                    #:srcloc [default-loc #f])
   (define ds '())
-  (define (diag! msg form) (set! ds (cons (make-diagnostic 'asm-verify msg form) ds)))
+  (define (diag! msg form)
+    (set! ds (cons (make-diagnostic 'asm-verify msg form
+                                    #:srcloc default-loc)
+                   ds)))
   (define-values (read-names write-names order required _scan-ds)
     (scan-instrs instrs diag!))
 

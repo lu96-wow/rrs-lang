@@ -723,20 +723,22 @@
   (define (export-for-def export-name space key)
     (make-export-decl export-name space key))
 
-  (define (expand-provide-name name space)
+  (define (expand-provide-name name space [src #f])
     (cond
       [(eq? space 'value)
        (define d (or (lookup-local 'value name)
                      (lookup-imported 'value name)))
        (if d
            (list (export-for-def name 'value (caddr d)))
-           (rt-fail 'rt-declare (format "undefined value export: ~a" name) name))]
+           (rt-fail 'rt-declare (format "undefined value export: ~a" name)
+                    name src))]
       [(eq? space 'type)
        (define d (or (lookup-local 'type name)
                      (lookup-imported 'type name)))
        (if d
            (list (export-for-def name 'type (caddr d)))
-           (rt-fail 'rt-declare (format "undefined type export: ~a" name) name))]
+           (rt-fail 'rt-declare (format "undefined type export: ~a" name)
+                    name src))]
       [else
        (define ds (append (lookup-local-bare name)
                           (filter (lambda (d)
@@ -745,13 +747,15 @@
        (if (pair? ds)
            (for/list ([d (in-list ds)])
              (export-for-def name (cadr d) (caddr d)))
-           (rt-fail 'rt-declare (format "undefined export: ~a" name) name))]))
+           (rt-fail 'rt-declare (format "undefined export: ~a" name)
+                    name src))]))
   (define (resolve-spec spec)
     (cond
       [(provide-name? spec)
        (define id (provide-name-id spec))
        (define name (if (stx? id) (stx->datum id) id))
-       (expand-provide-name name (provide-name-space spec))]
+       (expand-provide-name name (provide-name-space spec)
+                            (and (stx? id) (syntax-src id)))]
       [(provide-all-defined? spec)
        (for/list ([d (in-list defs)])
          (make-export-decl (car d) (cadr d) (caddr d)))]
@@ -775,7 +779,8 @@
               [(provide-name? old-spec)
                (define id (provide-name-id old-spec))
                (define n (if (stx? id) (stx->datum id) id))
-               (expand-provide-name n (provide-name-space old-spec))]
+               (expand-provide-name n (provide-name-space old-spec)
+                                    (and (stx? id) (syntax-src id)))]
               [else (resolve-spec old-spec)]))
           (for/list ([e (in-list old-exports)])
             (make-export-decl new-name (export-decl-space e) (export-decl-key e)))))]

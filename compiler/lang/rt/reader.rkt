@@ -60,6 +60,8 @@
          racket/path
          racket/runtime-path
          "../../common/api.rkt"
+         "../../common/diagnostic.rkt"
+         "../../common/error.rkt"
          "../../common/protocol-path.rkt")
 
 ;; Reader-level normalization heads.  These are compiler-evaluation forms,
@@ -79,7 +81,13 @@
 (define default-module-file-paths
   (list (build-path lang-lib-dir "rt-default-syntax.rt")))
 
-(struct reader-error exn:fail (srcloc) #:transparent)
+;; Reader errors are part of the unified diagnostic exception hierarchy.
+;; The diagnostic records kind=reader, source=reader, and the source srcloc.
+(struct reader-error diagnostic-exn (srcloc) #:transparent)
+
+(define (raise-reader-error msg loc)
+  (define d (make-diagnostic 'reader msg #f #:srcloc loc #:kind 'reader))
+  (raise (reader-error msg (current-continuation-marks) (list d) loc)))
 
 ;; ---------------------------------------------------------------------------
 ;; cursor
@@ -102,9 +110,7 @@
   (srcloc (rstate-name st) start (rstate-pos st)))
 
 (define (reader-fail st start fmt . args)
-  (raise (reader-error (apply format fmt args)
-                       (current-continuation-marks)
-                       (r-loc st start))))
+  (raise-reader-error (apply format fmt args) (r-loc st start)))
 
 ;; ---------------------------------------------------------------------------
 ;; core syntax construction
@@ -543,19 +549,18 @@
   (define abs (absolute-file-path path))
   (define name (path->string abs))
   (unless (file-exists? abs)
-    (raise (reader-error (format "default syntax module file not found: ~a" abs)
-                         (current-continuation-marks)
-                         (srcloc name 0 0))))
+    (raise-reader-error
+     (format "default syntax module file not found: ~a" abs)
+     (srcloc name 0 0)))
   (define forms
     (call-with-input-file abs
       (lambda (in) (read-datum-forms in name))))
   (define-values (modules _deps)
     (normalize-program-forms forms name (file-path->module-path abs) '()))
   (unless (and (= (length modules) 1) (module-form-syntax? (car modules)))
-    (raise (reader-error
-            "default syntax module file must contain exactly one rt module (module ... or rt shorthand)"
-            (current-continuation-marks)
-            (srcloc name 0 0))))
+    (raise-reader-error
+     "default syntax module file must contain exactly one rt module (module ... or rt shorthand)"
+     (srcloc name 0 0)))
   (define module-stx (car modules))
   (define mp (module-form-path-datum module-stx))
   (list abs mp module-stx))
@@ -564,14 +569,13 @@
   (define infos (for/list ([p (in-list paths)]) (read-default-module-info p)))
   (define mps (map cadr infos))
   (unless (= (length mps) (length (remove-duplicates mps)))
-    (raise (reader-error
-            (format "duplicate default syntax module path: ~a"
-                    (remove-duplicates
-                     (for/list ([mp (in-list mps)]
-                                #:when (> (count equal? mps mp) 1))
-                       mp)))
-            (current-continuation-marks)
-            (srcloc '<default-modules> 0 0))))
+    (raise-reader-error
+     (format "duplicate default syntax module path: ~a"
+             (remove-duplicates
+              (for/list ([mp (in-list mps)]
+                         #:when (> (count equal? mps mp) 1))
+                mp)))
+     (srcloc '<default-modules> 0 0)))
   infos)
 
 (define (read-program-syntax in [name '<rt>]
@@ -609,9 +613,8 @@
   (define-values (modules source-deps)
     (normalize-program-forms forms name (file-path->module-path abs) infos))
   (unless (= (length modules) 1)
-    (raise (reader-error "file must contain exactly one module"
-                         (current-continuation-marks)
-                         (srcloc name 0 0))))
+    (raise-reader-error "file must contain exactly one module"
+                        (srcloc name 0 0)))
   (define module-stx (car modules))
   (define default-file-abs (map car infos))
   (define default-mpaths (map cadr infos))

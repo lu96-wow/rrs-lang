@@ -38,7 +38,7 @@
 ;; tag     : core-form tag for kind = core
 
 (define (head-diagnostic head msg)
-  (diagnostic 'head msg #f (stx->datum head)))
+  (make-diagnostic 'head msg (stx->datum head)))
 
 ;; classify-head : head-stx x bindings x initial-env x phase x context
 ;;                 -> (values head-ref (listof diagnostic))
