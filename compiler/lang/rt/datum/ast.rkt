@@ -72,7 +72,7 @@
 (define (ast-let src type bindings body) (list 'ast 'let src type bindings body))
 (define (ast-call src type label rands) (list 'ast 'call src type label rands))
 (define (ast-lambda-ptr src type target) (list 'ast 'lambda-ptr src type target))
-(define (ast-call-ptr src type target rands) (ast-call src type target rands))
+(define (ast-call-ptr src type target rands) (list 'ast 'call-ptr src type target rands))
 (define (ast-prim src type name rands) (list 'ast 'prim src type name rands))
 (define (ast-void src type) (ast-block src type '()))
 (define (ast-define-var src key btype init)
@@ -165,6 +165,7 @@
     [(let) (append (map binding-init (ast-ref e 0))
                    (list (ast-ref e 1)))]
     [(call) (ast-ref e 1)]
+    [(call-ptr) (cons (ast-ref e 0) (ast-ref e 1))]
     [(prim) (filter ast? (ast-ref e 1))]
     [(addr-of read) '()]
     [(make) (map cdr (ast-ref e 1))]
@@ -175,7 +176,7 @@
   (define tag (ast-tag e))
   (case tag
     [(set addr-of read) (list (ast-ref e 0))]
-    [(literal var define-var if when while return block let call
+    [(literal var define-var if when while return block let call call-ptr
        lambda-ptr prim make zero array-of vector-literal asm)
      '()]
     [else (error 'rt-datum "unknown ast tag in ast-child-places: ~a" tag)]))

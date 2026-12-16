@@ -20,6 +20,7 @@
          "ir.rkt"
          "schema.rkt"
          "asm.rkt"
+         "asm-upstream.rkt"
          "frame.rkt"
          "registers.rkt"
          "types.rkt"
@@ -43,6 +44,8 @@
   (cond
     [(eq? op 'tailcall)
      (emit-tailcall fun layout globals code-info instr tid)]
+    [(eq? op 'tailcall-ptr)
+     (emit-tailcall-ptr fun layout instr tid)]
     [else
      (define insns
        (case op
@@ -80,6 +83,7 @@
           (emit-global-set layout globals (instr-arg instr 0)
                            (instr-arg instr 1))]
          [(call) (emit-call fun layout globals code-info instr)]
+         [(call-ptr) (emit-call-ptr fun layout instr)]
          [(jump) (list (asm-insn 'j (target (instr-arg instr 0))))]
          [(brz)
           (define-values (pre r) (value->reg (instr-arg instr 0) 'x31))
@@ -152,23 +156,52 @@
 ;; ---------------------------------------------------------------------------
 ;; module global data items
 
-(define (emit-module-data module)
-  (append*
-   (for/list ([g (in-list (core-module-globals module))])
-     (define t (core-global-type g))
-     (define init (core-global-init g))
-     (define agg? (type-aggregate? t))
-     (define size (if agg? (type-size t) (type-width t)))
-     (define align (if agg? (type-align t) (max 1 (min 8 size))))
-     (define payload
-       (cond
-         [agg? (list 'reserve size)]
-         [(and (pair? init) (eq? (car init) 'bytes))
-          (list 'bytes (apply bytes (cadr init)))]
-         [(and (core-operand-imm? init)
-               (exact-integer? (core-operand-imm-value init)))
-          (list 'value size (core-operand-imm-value init))]
-         [else (list 'reserve size)]))
-     (list (list 'align align)
-           (asm-label (core-global-label g))
-           payload))))
+(define (emit-module-data module [frame-map #f])
+  (define globals
+    (append*
+     (for/list ([g (in-list (core-module-globals module))])
+       (define t (core-global-type g))
+       (define init (core-global-init g))
+       (define agg? (type-aggregate? t))
+       (define size (if agg? (type-size t) (type-width t)))
+       (define align (if agg? (type-align t) (max 1 (min 8 size))))
+       (define payload
+         (cond
+           [agg? (list 'reserve size)]
+           [(and (pair? init) (eq? (car init) 'bytes))
+            (list 'bytes (apply bytes (cadr init)))]
+           [(and (core-operand-imm? init)
+                 (exact-integer? (core-operand-imm-value init)))
+            (list 'value size (core-operand-imm-value init))]
+           [(and (core-operand-global? init) (= size 8))
+            (list 'value 8
+                  (asm-label-chain (core-operand-global-label init)))]
+           [else (list 'reserve size)]))
+       (list (list 'align align)
+             (asm-label (core-global-label g))
+             payload))))
+  (define descriptors
+    (if (not frame-map)
+        '()
+        (append*
+         (for/list ([f (in-list (core-module-funs module))])
+           (define label (core-fun-label f))
+           (define layout (frame-map-layout frame-map label))
+           (unless layout
+             (errorf 'emit "no frame layout for descriptor ~a" label))
+           (define param-offsets
+             (map cadr (frame-layout-params layout)))
+           (define desc-label (call-desc-label label))
+           (append
+            (list (list 'align 8)
+                  (asm-label desc-label)
+                  ;; Position-independent entry offset: entry - descriptor.
+                  ;; la of a data label is PC-relative, so adding this offset
+                  ;; rescues the absolute code address regardless of load base.
+                  (list 'value 8
+                        (list '- (asm-label-chain label)
+                              (asm-label-chain desc-label)))
+                  (list 'value 8 (frame-layout-size layout)))
+            (for/list ([off (in-list param-offsets)])
+              (list 'value 8 off)))))))
+  (append globals descriptors))

@@ -68,6 +68,7 @@
      (lower-place ctx env st (ast-ref e 0)
                   (lambda (addr st1) (deliver k addr st1)))]
     [(call) (lower-call-cps ctx env st e k)]
+    [(call-ptr) (lower-call-ptr-cps ctx env st e k)]
     [(define-var)
      (define st1 (lower-define-var ctx env st e))
      (deliver k (core-i 0) st1)]
@@ -79,7 +80,8 @@
      (define type (ast-type e))
      (define target (ast-ref e 0))
      (define-values (id st1) (new-vreg st type 'temp "lptr"))
-     (define st2 (emit-const st1 (ast-src e) (core-v id) (core-c target)))
+     (define st2 (emit-const st1 (ast-src e) (core-v id)
+                             (core-g (call-desc-label target))))
      (deliver k (core-v id) st2)]
     [(prim)
      (deliver-leaf k (lambda () (lower-prim ctx env st e lower-expr)))]
@@ -638,7 +640,7 @@
          st1)]))
 
 (define (tail-call-expr? e)
-  (and (pair? e) (eq? (ast-tag e) 'call)))
+  (and (pair? e) (memq (ast-tag e) '(call call-ptr))))
 
 (define (emit-tail-return ctx src st v ret-type)
   (cond
@@ -665,38 +667,69 @@
           (lambda (v st1)
             (emit-tail-return ctx (ast-src e) st1 v ret-type)))])]))
 
+(define (abi-param-shape ctx t)
+  (if (aggregate? t)
+      (list 'agg (type-size-in ctx t))
+      (list 'raw (type-width (project-type t (lctx-decls ctx))))))
+
+(define (abi-sig-for-target ctx target-type ret-aggregate?)
+  (define ptypes (cadr target-type))
+  (append (for/list ([p (in-list ptypes)]) (abi-param-shape ctx p))
+          (if ret-aggregate? (list (list 'raw 8)) '())))
+
 (define (lower-tail-call-cps ctx env st e)
   (define src (ast-src e))
   (define type (ast-type e))
+  (define tag (ast-tag e))
   (define target (ast-ref e 0))
   (define rands (ast-ref e 1))
-  (lower-exprs-cps ctx env st rands
-    (lambda (ops st1)
-      (cond
-        [(aggregate? type)
-         (define sret-ids (storage-plan-sret (lctx-plan ctx)))
-         (cond
-           [(null? sret-ids)
-            (add-diag st1 "missing sret slot for aggregate tailcall" e)]
-           [else
-            (define sid (car sret-ids))
-            (define ptr-type (rt:make-ptr type))
-            (define-values (sret-v st2)
-              (new-vreg st1 ptr-type 'temp "sret"))
-            (define st3
-              (emit-load st2 src (project-type ptr-type (lctx-decls ctx))
-                         (core-v sret-v) (core-s sid) (core-i 0)))
-            (define instr
-              (apply core-instr
-                     (append (list 'tailcall src (core-c target))
-                             ops
-                             (list (core-v sret-v)))))
-            (emit-term st3 instr)])]
-        [else
-         (define instr
-           (apply core-instr
-                  (append (list 'tailcall src (core-c target)) ops)))
-         (emit-term st1 instr)]))))
+  (define target-type (and (eq? tag 'call-ptr) (ast-type target)))
+  (define (finish target-op ops st1)
+    (cond
+      [(aggregate? type)
+       (define sret-ids (storage-plan-sret (lctx-plan ctx)))
+       (cond
+         [(null? sret-ids)
+          (add-diag st1 "missing sret slot for aggregate tailcall" e)]
+         [else
+          (define sid (car sret-ids))
+          (define ptr-type (rt:make-ptr type))
+          (define-values (sret-v st2)
+            (new-vreg st1 ptr-type 'temp "sret"))
+          (define st3
+            (emit-load st2 src (project-type ptr-type (lctx-decls ctx))
+                       (core-v sret-v) (core-s sid) (core-i 0)))
+          (define instr
+            (if (eq? tag 'call)
+                (apply core-instr
+                       (append (list 'tailcall src (core-c target))
+                               ops
+                               (list (core-v sret-v))))
+                (apply core-instr
+                       (append (list 'tailcall-ptr src target-op
+                                     (abi-sig-for-target ctx target-type #t))
+                               ops
+                               (list (core-v sret-v))))))
+          (emit-term st3 instr)])]
+      [else
+       (define instr
+         (if (eq? tag 'call)
+             (apply core-instr
+                    (append (list 'tailcall src (core-c target)) ops))
+             (apply core-instr
+                    (append (list 'tailcall-ptr src target-op
+                                  (abi-sig-for-target ctx target-type #f))
+                            ops))))
+       (emit-term st1 instr)]))
+  (cond
+    [(eq? tag 'call)
+     (lower-exprs-cps ctx env st rands
+       (lambda (ops st1) (finish #f ops st1)))]
+    [else
+     (lower-expr-cps ctx env st target
+       (lambda (target-op st0)
+         (lower-exprs-cps ctx env st0 rands
+           (lambda (ops st1) (finish target-op ops st1)))))]))
 
 (define (lower-call-cps ctx env st e k)
   (define src (ast-src e))
@@ -731,3 +764,44 @@
          (define st4
            (emit-call st3 src dst-op (core-c target) ops ret-label))
          (deliver k (or dst-op (core-i 0)) st4)]))))
+
+(define (lower-call-ptr-cps ctx env st e k)
+  (define src (ast-src e))
+  (define type (ast-type e))
+  (define target-e (ast-ref e 0))
+  (define rands (ast-ref e 1))
+  (define target-type (ast-type target-e))
+  (define ret-agg? (aggregate? type))
+  (define sig (abi-sig-for-target ctx target-type ret-agg?))
+  (lower-expr-cps ctx env st target-e
+    (lambda (target-op st0)
+      (lower-exprs-cps ctx env st0 rands
+        (lambda (ops st1)
+          (cond
+            [ret-agg?
+             (define-values (sid st2) (new-slot st1 type 'aggregate "callret"))
+             (define-values (sret-arg st3)
+               (slot-address-vreg st2 src sid type "sret-arg"))
+             (define-values (ret-label st4) (fresh-ret st3))
+             (define st5
+               (emit-instr st4
+                           (apply core-instr
+                                  (append (list 'call-ptr src #f target-op sig)
+                                          ops
+                                          (list sret-arg ret-label)))))
+             (define-values (result-ptr st6)
+               (slot-address-vreg st5 src sid type "callret"))
+             (deliver k result-ptr st6)]
+            [else
+             (define dst? (not (void-or-never? type)))
+             (define-values (dst st2)
+               (if dst? (new-vreg st1 type 'temp "ret") (values #f st1)))
+             (define-values (ret-label st3) (fresh-ret st2))
+             (define dst-op (if dst? (core-v dst) #f))
+             (define st4
+               (emit-instr st3
+                           (apply core-instr
+                                  (append (list 'call-ptr src dst-op target-op sig)
+                                          ops
+                                          (list ret-label)))))
+             (deliver k (or dst-op (core-i 0)) st4)]))))))

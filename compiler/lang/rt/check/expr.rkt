@@ -118,40 +118,42 @@
     [(call)
      (define callee (ast-ref e 0))
      (define rands (ast-ref e 1))
-     (define-values (label fd)
-       (cond
-         [(ast? callee)
-          ;; raw lambda-ptr-call: resolve the static lambda-ptr type to a label.
-          (define target* (check-expr c callee))
-          (define tt (deref (expr-type target*) (cctx-st c)))
-          (unless (type-lambda-ptr? tt)
-            (fail 'rt-check
-                  (format "lambda-ptr-call target must be lambda-ptr, got ~a"
-                          (type->string tt))
-                  e src))
-          (define l (cadr tt))
-          (define f (hash-ref (cctx-funs-by-label c) l #f))
-          (unless f
-            (fail 'rt-check
-                  (format "lambda-ptr-call target not found: ~a" l) e src))
-          (values l f)]
-         [else
-          (define f (hash-ref (cctx-funs-by-key c) callee #f))
-          (unless f
-            (fail 'rt-check (format "call to unknown function: ~a" callee) e src))
-          (values (fun-decl-label f) f)]))
+     (define f (hash-ref (cctx-funs-by-key c) callee #f))
+     (unless f
+       (fail 'rt-check (format "call to unknown function: ~a" callee) e src))
      (define checked (for/list ([r (in-list rands)]) (check-expr c r)))
-     (unless (= (length checked) (length (fun-decl-param-types fd)))
+     (unless (= (length checked) (length (fun-decl-param-types f)))
        (fail 'rt-check "arity mismatch" e src))
-     (for ([r (in-list checked)] [p (in-list (fun-decl-param-types fd))])
+     (for ([r (in-list checked)] [p (in-list (fun-decl-param-types f))])
        (unify! p (expr-type r) (cctx-st c) 'rt-check 'call src))
-     (ast-call src (fun-decl-ret fd) label checked)]
+     (ast-call src (fun-decl-ret f) (fun-decl-label f) checked)]
+    [(call-ptr)
+     (define target* (check-expr c (ast-ref e 0)))
+     (define tt (deref (expr-type target*) (cctx-st c)))
+     (unless (type-lambda-ptr? tt)
+       (fail 'rt-check
+             (format "lambda-ptr-call target must be lambda-ptr, got ~a"
+                     (type->string tt))
+             e src))
+     (define ptypes (cadr tt))
+     (define ret-type (caddr tt))
+     (define checked
+       (for/list ([r (in-list (ast-ref e 1))]) (check-expr c r)))
+     (unless (= (length checked) (length ptypes))
+       (fail 'rt-check "arity mismatch" e src))
+     (for ([r (in-list checked)] [p (in-list ptypes)])
+       (unify! p (expr-type r) (cctx-st c) 'rt-check 'call-ptr src))
+     (ast-call-ptr src ret-type target* checked)]
     [(lambda-ptr)
      (define target (ast-ref e 0))
-     (define type (ast-type e))
-     (unless (fun-decl-by-label? c target)
+     (define fd (hash-ref (cctx-funs-by-label c) target #f))
+     (unless fd
        (fail 'rt-check (format "lambda-ptr target not found: ~a" target) e src))
-     (ast-lambda-ptr src type target)]
+     (ast-lambda-ptr src
+                     (list 'lambda-ptr
+                           (fun-decl-param-types fd)
+                           (fun-decl-ret fd))
+                     target)]
 
     [(prim) (check-prim c e check-expr)]
     [(addr-of)

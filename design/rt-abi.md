@@ -36,8 +36,9 @@ rt ABI 保留：
 rt 自己的差异：
 
 - rt 没有 GC、closure、apply/case-lambda/continuation/prompt/trap；
-- rt 没有运行时动态调用目标读取和 arity 检查：直接调用和 `lambda-ptr` 调用的
-  目标在编译期确定；
+- rt 没有 closure/arity 运行期检查：直接调用目标编译期确定；`lambda-ptr-call`
+  通过运行期 call-descriptor 读取 entry/frame-size/param offsets 完成同签名
+  函数的间接调用；
 - rt 类型包括 `(ptr τ)`、`addr`、`b8..s64`、`bool`、`lambda-ptr`、`struct`、
   `array`、`val` 等；`val` 只是 8 字节 opaque word，不是 GC 追踪根；
 - `struct`/`array` 是值聚合，按字节复制/清零，不参与寄存器分配；
@@ -83,15 +84,18 @@ v1 rt ABI 不做：
 - `sp`/`ra` 不是 ABI 角色。
 - 候选寄存器：`x8 x9 x10 x11..x22 x28`（16 个）；spill scratch：`x5 x6 x7`；
   emitter scratch：`x29 x30 x31`。
-- inline asm 的 `fixed-reg` 不得占用 `x23..x27` 这些 ABI 固定角色寄存器。
+- inline asm 的 `fixed-reg` 可预着色任意可写 GPR `x1..x31`，包括 `x23..x27`
+  这些 ABI 固定角色寄存器（供 runtime helper 读写 `seg/slim/seg-ap/seg-lim/sfp`）；
+  `x0` 只能作为常量零读，不能钉为 fixed-reg。修改固定角色即修改 ABI 状态，由 runtime
+  使用者保证语义；别名（如 `s7..s11`）在 lower 时规范化为 `xN`。
 
 ### 2.2 rt 源语言寄存器约束
 
 - raw 标量、`addr`、`(ptr τ)`、`lambda-ptr`、`val` 可参与寄存器分配；
 - 聚合（`struct`/`array`/`vector`）和取地址槽走帧槽，不参与寄存器分配；
-- asm 块通过 `fixed-reg` 接触非 ABI 固定角色寄存器时，必须遵守本 ABI；
-- `x0/x1(ra)/x2(sp)` 的 `fixed-reg` 限制沿用现有 rt 规则；这不把 `ra/sp`
-  变成调用 ABI。
+- asm 块通过 `fixed-reg` 接触任意 GPR 时，必须遵守本 ABI；
+- `x1(ra)/x2(sp)` 可作为普通物理寄存器使用，但这不把 `ra/sp` 变成调用 ABI；
+- `x0` 不可作为 `fixed-reg`。
 
 ### 2.3 caller-saved / callee-saved
 
@@ -119,7 +123,7 @@ rt 默认 ABI 没有 callee-saved scratch：
     | val
     | bool | void | never
     | char | string | bytes
-    | (lambda-ptr f)
+    | (lambda-ptr (τ ...) τ)
     | (struct <label-chain>)
     | (array τ n)
     | (vector τ n)
@@ -128,7 +132,8 @@ rt 默认 ABI 没有 callee-saved scratch：
 - `b*`/`s*`：机器整数；
 - `addr`、`(ptr τ)`：8 字节 raw 指针/地址；
 - `char`：4 字节 raw Unicode scalar；`string`/`bytes`：8 字节 raw handle；
-- `lambda-ptr f`：8 字节 raw 代码入口地址，目标函数由类型携带；
+- `(lambda-ptr (τ ...) τ)`：8 字节 call-descriptor 指针；类型携带静态签名，
+  同签名函数类型相等；
 - `struct`/`array`/`vector`：值聚合，raw 存储；
 - `val`：8 字节 opaque word；rt 不解释它、不追踪它，也不因 GC 把它固定在槽里。
 
@@ -177,7 +182,9 @@ struct/array/vector/取地址局部                       -> raw 槽，不参与
 
 ### 4.1 帧头
 
-rt 保留和 scheme 相同的 24 字节帧头骨架，用于分段栈/返回/可选边界 walker：
+rt 保留 24 字节 3 字 raw 帧头，用于分段栈/返回/可选边界 walker。
+（scheme 后续设计已改为 2 字帧头 + 代码侧 live-map，见 `scheme-abi.md`；
+两个世界不混排帧，rt 的 3 字 raw 帧保持不变。）
 
 ```text
 SFP[0]  返回地址（raw code）
@@ -235,7 +242,7 @@ boundary adapter 生成，不属于普通 rt 函数产物：
 
 ### 5.1 直接调用（rt 主路径）
 
-`f(arg ...)` 或 `(lambda-ptr-call p arg ...)` 的目标由编译期确定。设目标函数
+`f(arg ...)` 直接调用，目标由编译期确定。设目标函数
 `f` 的源级有 `N` 个形参，返回类型决定是否有 `sret` 隐藏参数：
 
 ```text
@@ -261,6 +268,35 @@ boundary adapter 生成，不属于普通 rt 函数产物：
 - 第 3 步到第 6 步之间没有分配/GC/safepoint；实参必须先落到调用者槽里；
 - 实参只经帧参数槽传递，没有参数寄存器数量上限/溢出区；
 - 聚合传参按字节复制，被调修改独立副本，调用者实参不受影响。
+
+### 5.1b 间接调用（`lambda-ptr-call`）
+
+函数指针值是 **rt call-descriptor** 地址：
+
+```text
+align 8
++0              entry - descriptor 的代码地址偏移（8B，位置无关）
++8              frame-size（8B）
++16             abi param offset 0（8B）
++24             abi param offset 1（8B）
+...             （源参数之后若有 hidden sret 则最后一个）
+```
+
+- descriptor 每个函数一个，由 `emit-module-data` 和数据段 label 生成；
+  entry 存相对 descriptor 的偏移，运行时用 `la` 得到 descriptor 地址后相加，
+  因此不依赖镜像加载基址。
+- core 指令 `(call-ptr src dst target sig args... ret-label)` /
+  `(tailcall-ptr src target sig args...)`：`target` 运行期值指向 descriptor；
+  `sig` 静态列出每个 ABI 参数的 `(raw width)` / `(agg size)`，最后可含 hidden
+  sret 的 `(raw 8)`。
+- 建帧前从 descriptor 读 frame-size 做栈检查；fast path 建帧、按 descriptor
+  param offset 复制参数、写 `SFP`、读 entry 后间接 `jalr`。
+- 栈溢出 slow path 用运行期 frame-size 计算
+  `max(4096, align16(64 + callee-size))`，从 `seg-ap/seg-lim` 分配新段并写段头/
+  underflow 记录。
+- `tailcall-ptr` v1 退化为间接普通 call + 当前帧返回；语义是尾调用，但暂不保证
+  O(1) 栈。后续可做动态重叠安全的原地重建。
+- 不做 closure/arity/空指针检查；静态签名保证实参形状一致。
 
 ### 5.2 聚合返回（hidden sret）
 
@@ -372,7 +408,7 @@ jmp target-entry                     ; sfp 不变
 
 | 维度 | scheme | rt |
 |---|---|---|
-| 调用目标 | closure -> `code-desc`；动态读取 entry/layout/arity | `define-fun`/`lambda-ptr` 编译期确定；直接 label |
+| 调用目标 | closure -> `code-desc`；动态读取 entry/layout/arity | 直接调用编译期 label；`lambda-ptr-call` 读 rt call-descriptor（无 arity/GC 信息） |
 | 运行时检查 | closure 类型检查 + arity 检查 | 无（静态类型已保证） |
 | 参数值 | v1 都是 tagged `value` word | 类型化 raw/`val`/聚合 |
 | 参数传递 | 全栈参数槽 | 全栈参数槽（按宽度/字节复制） |
@@ -383,7 +419,7 @@ jmp target-entry                     ; sfp 不变
 | safepoint | 编译器插入 | 编译器不插入；边界层显式 root |
 | GC | runtime 按 scheme frame layout 扫描 | rt 帧 no-scan；GC 不扫描 rt 帧 |
 | 分段栈/溢出/underflow | 有 | 共享骨架；段 arena 由运行时提供 |
-| 帧头 SFP[1] | `layout` 指针 | no-scan/reserved 标记（rt 写 0） |
+| 帧头 | 2 字：`SFP[0]` 返回地址、`SFP[1]` 父帧偏移；代码侧 live-map/frame-layout | 3 字：`SFP[0]` 返回地址、`SFP[1]` no-scan/reserved、`SFP[2]` 父帧偏移 |
 
 ---
 
@@ -393,7 +429,7 @@ jmp target-entry                     ; sfp 不变
 |---|---|
 | RTA1 | rt 与 scheme 共用帧头骨架、固定角色寄存器、返回序列、分段栈和 underflow 协议 |
 | RTA2 | rt ABI 不包含 C 参数/返回/callee-save/C 栈/FFI 规则；`sp`/`ra` 不是 ABI 角色 |
-| RTA3 | rt 直接调用/lambda-ptr 调用的目标、frame-size、param slots 在编译期确定；无 closure/arity 运行期检查 |
+| RTA3 | rt 直接调用目标/frame-size/param slots 编译期确定；`lambda-ptr-call` 在运行期从 call-descriptor 读取 entry/frame-size/param offsets，仍无 closure/arity 检查 |
 | RTA4 | rt 参数只经 callee 帧参数槽传递；无参数寄存器上限/溢出区 |
 | RTA5 | rt 聚合参数按字节复制到 raw 参数槽；聚合返回使用 hidden sret 指针，追加在源级 formals 之后 |
 | RTA6 | rt 所有帧槽都是 raw 存储；`(ptr τ)`/`addr`/聚合/`val` 都不是 GC 扫描分类 |

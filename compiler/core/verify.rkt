@@ -35,7 +35,7 @@
      #`(diag* msg form (quote #,(syntax->compiler-site stx)))]))
 
 (define (known-op? op)
-  (or (memq op '(call tailcall)) (eq? op 'asm) (and (assq op op-schema) #t)))
+  (or (memq op '(call tailcall call-ptr tailcall-ptr)) (eq? op 'asm) (and (assq op op-schema) #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; shape checks
@@ -66,11 +66,11 @@
                    (core-operand-slot? arg)
                    (and final? (core-operand-preg? arg))
                    (not arg))]
-    [(value) (or (core-operand-vreg? arg)
-                 (core-operand-imm? arg)
-                 (core-operand-global? arg)
-                 (core-operand-code? arg)
-                 (and final? (core-operand-preg? arg)))]
+    [(value target) (or (core-operand-vreg? arg)
+                        (core-operand-imm? arg)
+                        (core-operand-global? arg)
+                        (core-operand-code? arg)
+                        (and final? (core-operand-preg? arg)))]
     [(mem-value) (or (core-operand-vreg? arg)
                      (core-operand-slot? arg)
                      (core-operand-imm? arg)
@@ -89,6 +89,7 @@
     [(global) (core-operand-global? arg)]
     [(label) (core-label? arg)]
     [(type) (type? arg)]
+    [(sig) (call-abi-sig? arg)]
     [(op cc) (symbol? arg)]
     [(asm) #t]
     [else #t]))
@@ -211,6 +212,22 @@
        [(eq? op 'tailcall)
         (when (< nargs 1)
           (add! (diag "tailcall needs a code operand" instr)))]
+       [(eq? op 'call-ptr)
+        (when (< nargs 4)
+          (add! (diag "call-ptr needs dst, target, sig, and ret label" instr)))
+        (when (>= nargs 4)
+          (define sig (instr-arg instr 2))
+          (when (call-abi-sig? sig)
+            (unless (= (length sig) (- nargs 4))
+              (add! (diag "call-ptr argument count does not match sig" instr)))))]
+       [(eq? op 'tailcall-ptr)
+        (when (< nargs 2)
+          (add! (diag "tailcall-ptr needs target and sig" instr)))
+        (when (>= nargs 2)
+          (define sig (instr-arg instr 1))
+          (when (call-abi-sig? sig)
+            (unless (= (length sig) (- nargs 2))
+              (add! (diag "tailcall-ptr argument count does not match sig" instr)))))]
        [else
         (define entry (op-schema-ref op))
         (when entry

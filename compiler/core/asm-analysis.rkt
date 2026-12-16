@@ -11,6 +11,7 @@
 
 (provide asm-analysis
          asm-check
+         canonical-gpr-name
          asm-bind-name->id
          asm-bind-name->mode
          asm-bind-id->name
@@ -203,10 +204,32 @@
 (define (sorted-unique-ids xs)
   (sort (remove-duplicates (filter exact-nonnegative-integer? xs)) <))
 
-(define (valid-fixed-preg? p)
+;; Physical GPR names accepted by inline asm fixed-reg.  Standard RISC-V ABI
+;; aliases are normalized to canonical xN before entering core/final IR; x0 is
+;; readable as zero but cannot be a fixed-reg (writes are ignored).
+(define gpr-alias->number
+  (hash 'zero 0 'ra 1 'sp 2 'gp 3 'tp 4
+        't0 5 't1 6 't2 7
+        's0 8 'fp 8 's1 9
+        'a0 10 'a1 11 'a2 12 'a3 13 'a4 14 'a5 15 'a6 16 'a7 17
+        's2 18 's3 19 's4 20 's5 21 's6 22 's7 23
+        's8 24 's9 25 's10 26 's11 27
+        't3 28 't4 29 't5 30 't6 31))
+
+(define (canonical-gpr-name p)
   (and (symbol? p)
-       (regexp-match? #rx"^x([3-9]|[12][0-9]|3[01])$" (symbol->string p))
-       (not (abi-fixed-role-register? p))))
+       (let ([alias (hash-ref gpr-alias->number p #f)]
+             [xnum (let ([s (symbol->string p)])
+                     (and (regexp-match? #rx"^x([0-9]|[12][0-9]|3[01])$" s)
+                          (string->number (substring s 1))))])
+         (cond
+           [alias (string->symbol (format "x~a" alias))]
+           [xnum (string->symbol (format "x~a" xnum))]
+           [else #f]))))
+
+(define (valid-fixed-preg? p)
+  (define c (canonical-gpr-name p))
+  (and c (not (eq? c 'x0))))
 
 ;; bind-id    : ((name . id) ...)
 ;; fixed      : ((name preg) ...)
@@ -258,11 +281,17 @@
       [(temp) (void)]
       [else (void)]))
 
+  ;; Fixed temps alias machine registers, so their incoming value is defined at
+  ;; asm entry (this lets runtime read seg/slim/sfp/ap/lim or other GPR state).
+  (define fixed-asm-names (map car fixed))
+
   ;; temp must be defined before each read
-  (for/fold ([defined '()]) ([entry (in-list order)])
+  (for/fold ([defined fixed-asm-names]) ([entry (in-list order)])
     (for ([r (in-list (car entry))])
       (define mode (asm-name-mode r name->mode))
-      (when (and (eq? mode 'temp) (not (member r defined)))
+      (when (and (eq? mode 'temp)
+                 (not (member r fixed-asm-names))
+                 (not (member r defined)))
         (diag! "asm temp is read before it is defined" r)))
     (append (cadr entry) defined))
 
@@ -284,7 +313,7 @@
        (unless (eq? mode 'temp)
          (diag! "asm fixed-reg is only allowed on temp" f))
        (unless (valid-fixed-preg? preg)
-         (diag! "asm fixed-reg needs a non-ABI GPR x3..x31" f))
+         (diag! "asm fixed-reg needs a writable GPR x1..x31" f))
        (when (member preg seen-pregs)
          (diag! "asm fixed-reg duplicates a physical register" f))
        (when (member name seen-names)
@@ -300,9 +329,13 @@
       (diag! "asm effects do not cover the raw instructions" e)))
 
   ;; Map to vreg ids, then add fixed temps as writes.  `reads` is the
-  ;; upward-exposed set (read before first write inside the asm).
+  ;; upward-exposed set (read before first write inside the asm), excluding
+  ;; fixed temps: their values are physical register state, not vreg live-ins.
+  (define read-names*
+    (filter (lambda (n) (not (member n fixed-asm-names)))
+            (exposed-read-names order)))
   (define read-ids
-    (asm-names->ids bind-id (exposed-read-names order)))
+    (asm-names->ids bind-id read-names*))
   (define write-ids
     (append (asm-names->ids bind-id write-names)
             (fixed-bound-ids bind-id fixed)))

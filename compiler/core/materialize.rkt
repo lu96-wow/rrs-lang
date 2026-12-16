@@ -193,7 +193,7 @@
         (values (core-p cached-preg) '() '() busy)]
        [remat-op
         (rewrite-remat-arg op src role v remat-op busy)]
-       [(not (memq role '(dst dst-mem value addr mem-value)))
+       [(not (memq role '(dst dst-mem value target addr mem-value)))
         (raise-arguments-error 'materialize
                                "vreg operand in non-value role"
                                "op" op "role" role "arg" arg)]
@@ -208,7 +208,7 @@
 
 (define (rewrite-remat-arg op src role v remat-op busy)
   (case role
-    [(value addr)
+    [(value target addr)
      (define scratch (choose-scratch busy))
      (values (core-p scratch)
              (list (core-instr 'const src (core-p scratch) remat-op))
@@ -234,7 +234,7 @@
              (list (core-instr 'store src ty (core-s sl) (core-i 0)
                                (core-p scratch)))
              (cons scratch busy))]
-    [(value addr)
+    [(value target addr)
      (define scratch (choose-scratch busy))
      (define ty (type-of! types v))
      (define sl (slot-of! spill-slot v))

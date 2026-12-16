@@ -367,11 +367,66 @@
                                 (list '(j done) #f)))
            #rx"control flow"))
 
-(for ([preg (in-list '(x23 x24 x25 x26 x27))])
-  (check-true
-   (has-msg? (diag-messages (list (list 'a 'temp #f b32))
-                            (list (list 'a preg))
-                            '() (list (list '(li a 1) #f)))
-             #rx"non-ABI")))
+;; fixed-reg may precolour any writable GPR, including ABI fixed roles.
+(for ([preg (in-list '(x1 x2 x23 x24 x25 x26 x27))])
+  (define-values (fun ds)
+    (lower (diag-fun (list (list 'a 'temp #f b32))
+                     (list (list 'a preg))
+                     '()
+                     (list (list '(li a 1) #f)))
+           diag-plan))
+  (check-equal? (map diagnostic-msg ds) '())
+  (define a (findf core-asm? (core-fun-instrs fun)))
+  (check-equal? (map cadr (core-asm-fixed a)) (list preg)))
+
+;; ABI aliases are canonicalized before core IR.
+(define-values (alias-fun alias-ds)
+  (lower (diag-fun (list (list 'a 'temp #f b32))
+                   (list (list 'a 's10))
+                   '()
+                   (list (list '(li a 1) #f)))
+         diag-plan))
+(check-equal? (map diagnostic-msg alias-ds) '())
+(check-equal? (map cadr (core-asm-fixed (findf core-asm? (core-fun-instrs alias-fun))))
+              '(x26))
+
+;; x0 cannot be a fixed-reg.
+(check-true
+ (has-msg? (diag-messages (list (list 'a 'temp #f b32))
+                          (list (list 'a 'x0))
+                          '() (list (list '(li a 1) #f)))
+           #rx"writable GPR"))
+
+;; A fixed temp may be read as physical input without becoming a live-in.
+(define-values (readfixed-fun readfixed-ds)
+  (lower (diag-fun (list (list 'v 'out 'x b32)
+                         (list 'sf 'temp #f b32))
+                   (list (list 'sf 'x27))
+                   '()
+                   (list (list '(addi v sf 0) #f)))
+         diag-plan))
+(check-equal? (map diagnostic-msg readfixed-ds) '())
+(define readfixed-mod (make-core-module 'm '() (list readfixed-fun)))
+(check-equal? (verify-core readfixed-mod) '())
+(define readfixed-cfg (build-cfg readfixed-fun))
+(define readfixed-live (liveness readfixed-fun readfixed-cfg))
+(check-equal? (verify-live-info readfixed-fun readfixed-cfg readfixed-live) '())
+(define readfixed-asm (findf core-asm? (core-fun-instrs readfixed-fun)))
+(check-equal? (core-asm-reads readfixed-asm) '())
+(define readfixed-problem
+  (interference readfixed-fun readfixed-cfg readfixed-live
+                (compute-weights readfixed-fun readfixed-cfg readfixed-live)))
+(define-values (readfixed-alloc readfixed-alloc-ds) (allocate readfixed-problem))
+(check-equal? readfixed-alloc-ds '())
+(define readfixed-spill
+  (spill-slots readfixed-fun readfixed-cfg readfixed-alloc readfixed-live '()))
+(define readfixed-final
+  (materialize-fallback-fun readfixed-fun readfixed-cfg readfixed-live
+                            readfixed-alloc readfixed-spill))
+(check-equal? (verify-final readfixed-final) '())
+(define readfixed-final-asm (findf core-asm? (core-fun-instrs readfixed-final)))
+(define readfixed-raw (car (core-asm-raw-instrs readfixed-final-asm)))
+(check-equal? (car readfixed-raw) 'addi)
+(check-equal? (caddr readfixed-raw) 'x27)
 
 (printf "tests/core/asm: ok\n")

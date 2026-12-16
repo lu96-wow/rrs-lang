@@ -61,11 +61,15 @@
     [else #f]))
 
 (define (parse-type-in c form)
+  (define (fun-signature-of key)
+    (define fd (hash-ref (pctx-fun-decl-by-key c) key #f))
+    (and fd (list (fun-decl-param-types fd) (fun-decl-ret fd))))
   (parse-type-syntax form
                      (lambda (id) (lookup-type-key-in c id))
                      (pctx-type-env c)
                      (pctx-fun-by-key c)
-                     (pctx-world c)))
+                     (pctx-world c)
+                     fun-signature-of))
 
 ;; ---------------------------------------------------------------------------
 ;; local bindings

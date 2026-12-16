@@ -28,7 +28,8 @@
              "val cannot be a struct field or array/vector element"
              (stx->datum form) src)))
 
-(define (parse-type-syntax form lookup-type-key type-env fun-by-key world)
+(define (parse-type-syntax form lookup-type-key type-env fun-by-key world
+                            [fun-signature-of #f])
   (define src (syntax-src form))
   (cond
     [(identifier? form)
@@ -54,7 +55,8 @@
              (rt-fail 'rt-declare
                       (format "~a length must be a literal nonnegative integer" head)
                       (stx->datum n) (syntax-src n)))
-           (define elem* (parse-type-syntax elem lookup-type-key type-env fun-by-key world))
+           (define elem* (parse-type-syntax elem lookup-type-key type-env
+                                            fun-by-key world fun-signature-of))
            (check-no-val-aggregate! elem* elem (syntax-src elem))
            (if (eq? head 'vector)
                (make-vector elem* n*)
@@ -64,13 +66,14 @@
        [(ptr)
         (match e
           [(list _ target)
-           (make-ptr (parse-type-syntax target lookup-type-key type-env fun-by-key world))]
+           (make-ptr (parse-type-syntax target lookup-type-key type-env
+                                         fun-by-key world fun-signature-of))]
           [_ (rt-fail 'rt-declare "bad ptr type" (stx->datum form) src)])]
        [(lambda-ptr)
         (match e
           [(list _ fname)
            (unless (identifier? fname)
-             (rt-fail 'rt-declare "lambda-ptr target must be a function name"
+             (rt-fail 'rt-declare "lambda-ptr target must be a function name or signature"
                       (stx->datum fname) (syntax-src fname)))
            (define b (resolve world fname phase-runtime 'value (lambda (_p _s _n) #f)))
            (define payload (and (binding? b) (binding-payload b)))
@@ -80,12 +83,25 @@
                               (stx->datum fname))
                       (stx->datum form) src))
            (define key (rt-binding-key payload))
-           (define rec (hash-ref fun-by-key key #f))
-           (define label (and rec (cadr rec)))
-           (unless label
+           (define sig (and fun-signature-of (fun-signature-of key)))
+           (unless sig
              (rt-fail 'rt-declare "lambda-ptr target is not a known function"
                       (stx->datum form) src))
-           (list 'lambda-ptr label)]
+           (list 'lambda-ptr (car sig) (cadr sig))]
+          [(list _ params ret)
+           (define pforms (syntax-list-elements params))
+           (unless (list? pforms)
+             (rt-fail 'rt-declare
+                      "lambda-ptr parameters must be a type list"
+                      (stx->datum form) src))
+           (define ptypes
+             (for/list ([p (in-list pforms)])
+               (parse-type-syntax p lookup-type-key type-env
+                                  fun-by-key world fun-signature-of)))
+           (define rtype
+             (parse-type-syntax ret lookup-type-key type-env
+                                fun-by-key world fun-signature-of))
+           (list 'lambda-ptr ptypes rtype)]
           [_ (rt-fail 'rt-declare "bad lambda-ptr type" (stx->datum form) src)])]
        [else (rt-fail 'rt-declare "bad type expression" (stx->datum form) src)])]
     [else (rt-fail 'rt-declare "bad type expression" (stx->datum form) src)]))
@@ -94,7 +110,8 @@
 ;; struct declarations
 
 (define (parse-struct-form f name key lookup-type-key type-env
-                           fun-by-key structs world)
+                           fun-by-key structs world
+                           [fun-signature-of #f])
   (define e (syntax-list-elements f))
   (define src (syntax-src f))
   (case (stx-e (car e))
@@ -107,7 +124,7 @@
             (unless (identifier? fname)
               (rt-fail 'rt-declare "field name must be an identifier"
                        (stx->datum fname) (syntax-src fname)))
-            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key world))
+            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key world fun-signature-of))
             (check-no-val-aggregate! ft fld (syntax-src ftype))
             (list (make-field-key fname) ft)]
            [_ (rt-fail 'rt-declare "struct field must be (name type)"
@@ -138,7 +155,7 @@
             (unless (and (identifier? fname) (exact-nonnegative-integer? (stx-e off)))
               (rt-fail 'rt-declare "layout field must be (name type offset)"
                        (stx->datum fld) (syntax-src fld)))
-            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key world))
+            (define ft (parse-type-syntax ftype lookup-type-key type-env fun-by-key world fun-signature-of))
             (check-no-val-aggregate! ft fld (syntax-src ftype))
             (list (make-field-key fname) ft (stx-e off))]
            [_ (rt-fail 'rt-declare "layout field must be (name type offset)"

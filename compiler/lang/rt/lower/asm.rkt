@@ -113,7 +113,10 @@
          (values fc fn (cons bad ds))]
         [else
          (define name (car f))
-         (define preg (cadr f))
+         (define preg0 (cadr f))
+         ;; Canonicalize ABI aliases (s7..s11, a0, ...) to xN at the core
+         ;; boundary; invalid names stay as-is and are diagnosed by asm-check.
+         (define preg (or (canonical-gpr-name preg0) preg0))
          (define p (assoc name bind-id))
          (cond
            [(not p)

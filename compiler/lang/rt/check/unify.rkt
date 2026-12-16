@@ -103,4 +103,9 @@
     [(type-ptr? t*) (make-ptr (resolve-type-final (cadr t*) st))]
     [(type-array? t*) (make-array (resolve-type-final (cadr t*) st) (caddr t*))]
     [(type-vector? t*) (make-vector (resolve-type-final (cadr t*) st) (caddr t*))]
+    [(type-lambda-ptr? t*)
+     (list 'lambda-ptr
+           (for/list ([p (in-list (cadr t*))])
+             (resolve-type-final p st))
+           (resolve-type-final (caddr t*) st))]
     [else t*]))

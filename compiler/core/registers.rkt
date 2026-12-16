@@ -17,6 +17,7 @@
          allocation-registers
          spill-scratch-registers
          emitter-scratch-registers
+         call-scratch-registers
          relax-scratch
          candidate-registers?
          register-sets-disjoint?)
@@ -45,6 +46,8 @@
 
 (define spill-scratch-registers '(x5 x6 x7))
 (define emitter-scratch-registers '(x29 x30 x31))
+;; Non-ABI scratch reserved for dynamic call descriptor/frame work.
+(define call-scratch-registers '(x1 x2 x3 x4))
 
 ;; Scratch register used by relaxed long branches/jumps.  It is an emitter
 ;; scratch, so it is never allocated to a live vreg across a control transfer.

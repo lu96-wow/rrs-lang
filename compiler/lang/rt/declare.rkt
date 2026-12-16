@@ -133,7 +133,7 @@
      ;; and lambda-ptr targets; resolve-provides filters records by length.
      (for ([fd (in-list import-funs)])
        (hash-set! fun-by-key (fun-decl-key fd)
-                  (list (fun-decl-key fd) (fun-decl-label fd))))
+                  (list (fun-decl-key fd) (fun-decl-label fd) fd)))
      (define fun-headers*
        (for/list ([pair (in-list fun-headers)])
          (define h (car pair))
@@ -181,6 +181,17 @@
                            hn #f (src-of f) f)
          (list name-id name key hn f)))
 
+     ;; Preinstall all local struct type names as identity placeholders so
+     ;; lambda-ptr signatures can mention types while struct layouts are still
+     ;; being resolved.  Actual layout dependency ordering uses parsed-type-keys.
+     (for ([entry (in-list type-entries)])
+       (define key (list-ref entry 2))
+       (hash-set! type-env key (list 'struct key)))
+     (define parsed-type-keys (make-hash))
+     (for ([td (in-list import-types)])
+       (when (type-decl? td)
+         (hash-set! parsed-type-keys (type-decl-key td) #t)))
+
      ;; 4) parse type forms in dependency order
      (define (lookup-type-key id)
        (define b (resolve scope-world id phase-runtime 'type (lambda (_p _s _n) #f)))
@@ -195,13 +206,63 @@
             [else (hname->datum (binding-hname b))])]
          [else #f]))
 
+     (define fun-sig-cache (make-hash))
+     (define fun-sig-busy (make-hash))
+
      (define (parse-type-expr-syntax t)
-       (parse-type-syntax t lookup-type-key type-env fun-by-key scope-world))
+       (parse-type-syntax t lookup-type-key type-env fun-by-key scope-world
+                          fun-signature-of))
+
+     (define (rec-fun-decl rec)
+       (cond
+         [(and (list? rec) (>= (length rec) 9)
+               (fun-decl? (list-ref rec 8)))
+          (list-ref rec 8)]
+         [(and (list? rec) (= (length rec) 3)
+               (fun-decl? (list-ref rec 2)))
+          (list-ref rec 2)]
+         [else #f]))
+
+     (define (fun-signature-of key)
+       (or (hash-ref fun-sig-cache key #f)
+           (let ([rec (hash-ref fun-by-key key #f)])
+             (cond
+               [(not rec) #f]
+               [(rec-fun-decl rec)
+                => (lambda (fd)
+                     (define sig
+                       (list (fun-decl-param-types fd) (fun-decl-ret fd)))
+                     (hash-set! fun-sig-cache key sig)
+                     sig)]
+               [(hash-has-key? fun-sig-busy key)
+                (rt-fail 'rt-declare
+                         "recursive lambda-ptr signature"
+                         key #f)]
+               [else
+                ;; Local header before step 5:
+                ;; (key label name name-id formals ret body form)
+                (define formals (list-ref rec 4))
+                (define ret (list-ref rec 5))
+                (hash-set! fun-sig-busy key #t)
+                (dynamic-wind
+                  void
+                  (lambda ()
+                    (define ptypes
+                      (for/list ([fm (in-list (syntax-list-elements formals))])
+                        (match (syntax-list-elements fm)
+                          [(list t v) (parse-type-expr-syntax t)]
+                          [_ (rt-fail 'rt-declare "bad formal"
+                                      (stx->datum fm) (syntax-src fm))])))
+                    (define rtype (parse-type-expr-syntax ret))
+                    (define sig (list ptypes rtype))
+                    (hash-set! fun-sig-cache key sig)
+                    sig)
+                  (lambda () (hash-remove! fun-sig-busy key)))]))))
 
      (define (type-dep-ready? dep)
        (or (builtin-type-name? (stx-e dep))
            (and (lookup-type-key dep)
-                (hash-has-key? type-env (lookup-type-key dep)))))
+                (hash-has-key? parsed-type-keys (lookup-type-key dep)))))
 
      (define pending type-entries)
      (let loop ([pending pending])
@@ -225,8 +286,9 @@
            (define f (list-ref entry 4))
            (define-values (t sd)
              (parse-struct-form f name key lookup-type-key type-env
-                                fun-by-key structs scope-world))
+                                fun-by-key structs scope-world fun-signature-of))
            (hash-set! type-env key t)
+           (hash-set! parsed-type-keys key #t)
            (set! structs (append structs (list sd))))
          (loop rest)))
 
@@ -251,6 +313,7 @@
          (define ret-t (parse-type-expr-syntax ret))
          (define fd (make-fun-decl key label ret-t formal-types))
          (hash-set! fun-by-key key (list key label name name-id formals ret body form fd))
+         (hash-set! fun-sig-cache key (list formal-types ret-t))
          fd))
 
      ;; 6) module variables (globals)

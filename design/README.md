@@ -34,7 +34,10 @@
 
 | 文件 | 状态 | 内容 |
 |---|---|---|
-| `scheme-abi.md` | 设计稿，尚未实现 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、3 字帧头、分段栈、safepoint、continuation/prompt |
+| `scheme-overall.md` | 设计稿，尚未实现 | **scheme consumer 总入口**：基于 rt 的复用边界、两个世界/GC 边界、v1 语言范围、前端与 core IR 规划、实施阶段与待决议 |
+| `scheme-control.md` | 设计稿，尚未实现 | **控制模型**：以有界（delimited）延续为基础原语，`call/cc` 由有界延续 + root prompt 构造，prompt/abort/capture/resume 语义与 Chez 借鉴 |
+| `scheme-runtime.md` | 设计稿，尚未实现 | **scheme 运行时**：主要借鉴 `refs/chez` 的堆分配分段栈、2 字帧头、代码侧 return-point live-map、overflow/underflow、continuation 复制恢复、栈段精确 GC 扫描与 world context；`refs/chibi-scheme` 作简单栈复制/dynamic-wind/GC 接缝参考 |
+| `scheme-abi.md` | 设计稿，尚未实现 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、分段栈、safepoint、有界 continuation/prompt |
 | `scheme-gc.md` | 设计稿，尚未实现 | Chez GC 参考、tag/type-desc 指针判定、本项目精确 STW semispace copying GC、栈扫描 |
 
 ### 历史归档
@@ -71,7 +74,7 @@
   require 投影、拓扑排序与合并 core module 已接入）；
 - 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
 - hole/bss 正式段、code-map、正式 boot；
-- scheme consumer（可选 boundary adapter/root table）、asm module。
+- scheme consumer（总体设计见 `scheme-overall.md`；可选 boundary adapter/root table）、asm module。
 
 ## 文档约定
 

@@ -59,6 +59,11 @@
     [(call)
      (ast-call src (ft (ast-type e)) (ast-ref e 0)
                (for/list ([x (in-list (ast-ref e 1))]) (finalize-expr x st)))]
+    [(call-ptr)
+     (ast-call-ptr src (ft (ast-type e))
+                   (finalize-expr (ast-ref e 0) st)
+                   (for/list ([x (in-list (ast-ref e 1))])
+                     (finalize-expr x st)))]
     [(lambda-ptr) (ast-lambda-ptr src (ft (ast-type e)) (ast-ref e 0))]
 
     [(prim)

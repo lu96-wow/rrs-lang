@@ -52,7 +52,7 @@ literal var define-var set if when while return block let
 call lambda-ptr prim addr-of read make zero array-of vector-literal asm
 ```
 
-typed AST 中 `begin`/`void`/`call-ptr` 已分别归一成 `block`/空 `block`/`call`。
+typed AST 中 `begin`/`void` 归一成 `block`/空 `block`；直接 `call` 与间接 `call-ptr` 分开保留。
 lower 入口使用 `lower-expr` / `lower-discard` / `lower-tail` / `lower-place`
 四上下文 continuation 协议；环境是函数入口一次构建的扁平 `key -> location` 映射。
 
@@ -156,7 +156,7 @@ return        -> lower value, emit ret
 begin         -> block 内前面的表达式 lower-stmt，末尾 tail
 if            -> 两支各自 tail（不需要 join）
 when/while    -> lower-stmt 后隐式 ret
-tail call     -> 标量直接/`lambda-ptr` 调用降成 tailcall
+tail call     -> 标量直接调用降成 tailcall；lambda-ptr-call 降成 tailcall-ptr
 其他          -> lower-expr；按返回类型决定 ret value 或 void ret
 ```
 
@@ -200,7 +200,7 @@ when:
 ```text
 rands 从左到右 lower
 直接调用：由 declarations 查 callee label
-call-ptr：target 由静态类型确定，同样是 code label
+call-ptr：target 是运行期 call-descriptor 指针；core 发射 `call-ptr` / `tailcall-ptr` 并携带静态 ABI sig
 标量返回：新 vreg dst
 ret-label = (ret N)
 emit (call src dst (c callee) rands ret-label)

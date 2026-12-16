@@ -233,7 +233,7 @@ rt **没有** quote / quasiquote / unquote：
     | string
     | bytes                    ; 表面别名 bytevector
     | (ptr τ)
-    | (lambda-ptr f)           ; f 是函数名
+    | (lambda-ptr (τ ...) τ)   ; 函数签名；旧 (lambda-ptr f) 为签名糖
     | T                        ; 用户声明的 struct/layout-struct 类型名（nominal）
     | (array τ n)              ; n 为字面非负整数
     | (vector τ n)
@@ -245,8 +245,10 @@ rt **没有** quote / quasiquote / unquote：
 - 整数之间必须 width/signedness 完全一致才相同；没有隐式提升/截断/符号转换。
 - `addr` 与 `b64`：检查层可比较，但前端类型身份不同；`addr` 用于裸地址。
 - `(ptr τ)` 是 raw typed pointer，保留 pointee；`(ptr S)` ≠ `(ptr T)`。
-- `(lambda-ptr f)` 是 8 字节代码入口地址，目标函数 f 在类型中确定；
-  rt 无 GC、无闭包环境；聚合只是 raw 字节存储。
+- `(lambda-ptr (τ ...) τ)` 是 8 字节 call-descriptor 指针；类型按源级签名结构
+  相等，不绑定具体目标函数；同签名的不同函数指针可互相赋值/传参/存储。
+  旧写法 `(lambda-ptr f)` 解析成 f 的签名类型。rt 无 GC、无闭包环境；
+  聚合只是 raw 字节存储。
 - `val` 是 8 字节 opaque word；编译器不解释其指针语义；
   `val` 只允许赋值/传参/返回/tag检查/无分配区借用，禁止算术、比较、字段访问；
   `val` 不能作为 struct 字段或 array/vector 元素；`val` 可像其他 raw scalar
@@ -334,8 +336,8 @@ rt **没有** quote / quasiquote / unquote：
 同一个头在两种位置：
 
 ```scheme
-(lambda-ptr p f)      ; 声明糖：定义变量 p，类型 (lambda-ptr f)
-(lambda-ptr f)        ; 表达式：取函数 f 的代码地址
+(lambda-ptr p f)      ; 声明糖：定义变量 p，类型 = f 的签名
+(lambda-ptr f)        ; 表达式：取函数 f 的 call-descriptor 指针
 ```
 
 声明糖内部归一为：
@@ -344,14 +346,23 @@ rt **没有** quote / quasiquote / unquote：
 (define-var ((lambda-ptr f) p) (lambda-ptr f))
 ```
 
+显式签名类型：
+
+```scheme
+(lambda-ptr (s64 s64) s64)   ; (参数类型 ...) 返回类型
+```
+
 调用：
 
 ```scheme
 (lambda-ptr-call p arg ...)
 ```
 
-`p` 静态类型必须是 `(lambda-ptr f)`；目标函数由类型确定，发射普通直接调用，
-不做运行时 descriptor/arity 查找。
+`p` 静态类型必须是 `(lambda-ptr (τ ...) τ)`；参数个数/类型和结果类型由签名
+检查。调用目标是运行期 `p` 的值：它指向函数 call-descriptor，运行期读取
+entry/frame-size/param offsets 后按 rt ABI 建帧并间接跳转。rt 仍不做 closure/
+arity 运行期检查；空/坏指针是 UB。尾位置的 `lambda-ptr-call` v1 退化为间接
+普通调用 + 返回（语义仍为尾调用，不保证 O(1) 栈）。
 
 ---
 
@@ -629,10 +640,12 @@ object-as-layout layout-as-object
 (fixed-reg asm-name preg)
 ```
 
-- 只接受 GPR；`x0/x1/x2` 是保留寄存器不能钉；
-- `x3`–`x31` 可钉（含 `s7`–`s11` 固定角色，角色一致性由使用者保证）；
+- 只接受 GPR；`x1`–`x31` 可钉（含 `x23`–`x27` 固定角色及 `s7`–`s11` 等别名，
+  lower 时规范化为 `xN`）；`x0` 不能钉；
 - 只钉 `temp`（v1）；同块不得把两个 vreg 钉到同一 preg；
-- fixed 活跃范围是整个 asm，通过 asm all-vreg clique 表达。
+- fixed temp 可读作物理寄存器入口状态，且不产生 vreg live-in；
+- fixed 活跃范围是整个 asm，通过 asm all-vreg clique 表达；
+- 钉到固定角色并修改它等于显式改变 ABI 状态，角色一致性由 runtime 使用者保证。
 
 ### 7.3 `effects`
 
@@ -686,7 +699,7 @@ object-as-layout layout-as-object
 
 - 函数调用：
   - 直接调用 `(f arg ...)` 目标编译期确定；
-  - `lambda-ptr-call` 目标由静态类型确定；
+  - `lambda-ptr-call` 的类型由静态签名确定，运行期目标由 call-descriptor 决定；
   - 参数类型/arity 完全检查；
   - 聚合参数按值复制，聚合返回走 hidden sret；
   - 聚合尾返回转发 sret。

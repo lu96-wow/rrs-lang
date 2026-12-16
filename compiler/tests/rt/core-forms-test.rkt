@@ -52,6 +52,7 @@
          [(set) (list (ast-ref e 1))]
          [(define-var) (let ([i (ast-ref e 2)]) (if i (list i) '()))]
          [(call) (ast-ref e 1)]
+         [(call-ptr) (cons (ast-ref e 0) (ast-ref e 1))]
          [(prim make array-of vector-literal) (filter ast? (if (eq? (ast-tag e) 'prim)
                                                                (ast-ref e 1)
                                                                (if (eq? (ast-tag e) 'make)
@@ -133,7 +134,7 @@
 (check-equal? (ast-tag (ast-define-var-init define-node)) 'literal)
 
 ;; ---------------------------------------------------------------------------
-;; typed calls normalize to code labels; call-ptr does not exist in typed AST
+;; lambda-ptr-call keeps a call-ptr node with a runtime target expression
 
 (define-values (a-call d-call)
   (analyze-src
@@ -152,8 +153,36 @@
 (define ret-call (body-last-expr (ast-ref call-let 1)))
 (check-equal? (ast-tag ret-call) 'return)
 (define call-node (ast-ref ret-call 0))
-(check-equal? (ast-tag call-node) 'call)
-(check-equal? (ast-call-target call-node) '(m callee))
+(check-equal? (ast-tag call-node) 'call-ptr)
+(check-equal? (ast-tag (ast-call-target call-node)) 'var)
+(check-equal? (ast-type call-node) '(bnum 64 #t))
+
+;; same-signature lambdas are compatible; different signatures are rejected
+(define-values (a-fp-ok d-fp-ok)
+  (analyze-src
+   "(module m rt
+      (define (add1 (s64 x)) s64 (return (+ x 1)))
+      (define (sub1 (s64 x)) s64 (return (- x 1)))
+      (define (main) void
+        (let ((((lambda-ptr (s64) s64) fp) (lambda-ptr add1)))
+          (set! fp (lambda-ptr sub1))
+          (return)))
+      (provide add1 sub1 main))"))
+(check-equal? (diag-msgs d-fp-ok) '())
+(check-equal? (verify-core (find-field a-fp-ok 'core-module)) '())
+
+(define-values (a-fp-bad d-fp-bad)
+  (analyze-src
+   "(module m rt
+      (define (add1 (s64 x)) s64 (return (+ x 1)))
+      (define (add2 (s64 x) (s64 y)) s64 (return (+ x y)))
+      (define (main) void
+        (let ((((lambda-ptr (s64) s64) fp) (lambda-ptr add1)))
+          (set! fp (lambda-ptr add2))
+          (return)))
+      (provide add1 add2 main))"))
+(check-true
+ (ormap (lambda (m) (regexp-match? #rx"type mismatch" m)) (diag-msgs d-fp-bad)))
 
 ;; ---------------------------------------------------------------------------
 ;; lowering stops a terminated path instead of emitting an unreachable return

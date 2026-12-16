@@ -87,6 +87,9 @@ asm 后端只负责 raw 指令的 reads/writes/effects
 ```
 
 parse 时从 raw instrs 提升为 asm 的 `fixed` 字段，不进入 raw instrs。
+`preg` 接受 GPR `x1..x31` 及标准 ABI 别名，别名在 lower 时规范化为 `xN`；
+`x0` 不可钉。`fixed` temp 表示对应物理寄存器在 asm 入口的当前状态，可作为输入
+直接读，且不作为 vreg live-in 传播。
 
 ---
 
@@ -422,9 +425,11 @@ rt syntax
 
 4. `fixed-reg`：
    - 只接受 GPR；
-   - `x0/x1/x2` 保留；
-   - `x3–x31` 可钉，包括 `s7–s11`；
-   - 同块 duplicate preg 报错。
+   - `x1–x31` 可钉，包括 `x23–x27` ABI 固定角色和 `s7–s11` 等别名；
+   - `x0` 不可钉；
+   - fixed temp 可作为物理寄存器输入（读前不要求 asm 内先定义）；
+   - 同块 duplicate preg 报错；
+   - 钉到 ABI 固定角色并修改它等于显式改变 ABI 状态，由 runtime 保证语义。
 
 5. effects：
    - parser 接受 `:memory-read` / `:memory-write` / `:memory` / `:trap` /

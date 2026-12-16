@@ -141,6 +141,11 @@
      (ast-call src type (ast-ref e 0)
                (for/list ([x (in-list (ast-ref e 1))])
                  (optimize-expr x structs env unsafe*)))]
+    [(call-ptr)
+     (ast-call-ptr src type
+                   (optimize-expr (ast-ref e 0) structs env unsafe*)
+                   (for/list ([x (in-list (ast-ref e 1))])
+                     (optimize-expr x structs env unsafe*)))]
     [(prim)
      (define rands
        (for/list ([r (in-list (ast-ref e 1))])

@@ -126,8 +126,9 @@ AST：
 | `block` | `expr-list`；表面 `begin`/函数体/`let`/`when`/`while` body 均归一成 `block` |
 | `let` | `bindings body`；bindings = `((binding key type init src) ...)` |
 | `call` | `callee-key rands` |
-| `lambda-ptr` | `target-label` |
-| `call` | `label rands`；typed 阶段直接调用与 `lambda-ptr-call` 都归一成静态 code label |
+| `lambda-ptr` | `target-label`；类型是目标函数签名 `(lambda-ptr (τ ...) τ)` |
+| `call` | 直接调用：`label rands` |
+| `call-ptr` | 间接调用：`target-expr rands`；target 类型是 `lambda-ptr` 签名 |
 | `prim` | `name rands`；表达式操作数是 `ast`，类型实参是 `(type τ)`，字段实参是 `(field-key fk)` |
 | `addr-of` | `place` |
 | `read` | `place` |
@@ -155,7 +156,7 @@ place：
   - 整数字面量先建 fresh integer ivar；
   - 统一约束后仍未约束的 ivar 默认 `s64`；
   - 收口后检查整数字面量是否落在目标 `bnum` 范围内；
-- typed `call` 的 target 是静态确定的 code label（`call-ptr` 已归一）；`return` 类型为 `never`；
+- typed `call` 的 target 是静态确定的 code label；typed `call-ptr` 保留运行期 target 表达式；`return` 类型为 `never`；
 - module globals 是 `rt-global` record，init 是 checked AST（或 `#f`）；
 - `make` 的 field key 已按 struct 声明解析（支持 hygienic scope 子集匹配）。
 
@@ -406,7 +407,7 @@ lstate:
   - string/bytes：确定性 `(const <fun-label> n)` global + `(const (g label))`；
 - 所有插入/生成的指令继承源 AST 的 src。
 - 不可达 block 在输出前 prune；顺序保持源码 block 顺序。
-- 标量 tail 位置的直接/`lambda-ptr` 调用降成 `tailcall`；
+- 标量 tail 位置的直接调用降成 `tailcall`，`lambda-ptr-call` 降成 `tailcall-ptr`（v1 emit fallback 为间接 call + return）；
 - inline `asm` 由 lower 转为 core asm（in/out/inout 复用变量 vreg，temp 新建
   vreg，fixed/effects/reads/writes 校验）；
 - 聚合构造/赋值/读/传参/返回值、sret、vector literal 的 lower 仍留到后续切面

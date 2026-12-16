@@ -176,8 +176,12 @@
      (match e
        [(list _ f)
         (unless (identifier? f) (bad "lambda-ptr needs a function name"))
-        (define-values (_key label _fd) (resolve-function f c))
-        (ast-lambda-ptr src (list 'lambda-ptr label) label)]
+        (define-values (_key label fd) (resolve-function f c))
+        (ast-lambda-ptr src
+                        (list 'lambda-ptr
+                              (fun-decl-param-types fd)
+                              (fun-decl-ret fd))
+                        label)]
        [_ (bad "bad lambda-ptr")])]
     [(lambda-ptr-call)
      (match e

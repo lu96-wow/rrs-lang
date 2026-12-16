@@ -207,8 +207,8 @@
 
 (define (barrier-kind op)
   (cond
-    [(eq? op 'call) 'call]
-    [(eq? op 'tailcall) 'tailcall]
+    [(memq op '(call call-ptr)) 'call]
+    [(memq op '(tailcall tailcall-ptr)) 'tailcall]
     [(eq? op 'asm) 'asm]
     [else #f]))
 

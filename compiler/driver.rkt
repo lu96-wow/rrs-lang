@@ -107,6 +107,7 @@
     (run-backend-module-flow core-module))
   (raise-if-diags! backend-diags)
   (define final-module (flow-result-ref backend-result 'final-module))
+  (define frame-map (flow-result-ref backend-result 'frame-map))
   (define module-asm (flow-result-ref backend-result 'asm))
 
   (define entry-label (entry-function-label entry-function))
@@ -115,7 +116,7 @@
             (asm-items module-asm)))
   (define data-items
     (append (boot-data-items)
-            (emit-module-data final-module)))
+            (emit-module-data final-module frame-map)))
   (define image
     (make-image code-items data-items #:base base))
 

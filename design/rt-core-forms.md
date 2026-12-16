@@ -48,7 +48,7 @@
 - `type`：收口后的 rt 前端类型，不含 `ivar`、不含 `#f`；
   `type` 定义沿用 `compiler/lang/rt/types.rkt`：
   `(bnum w signed?) | bool | void | never | addr | val | char | string | bytes |
-   (ptr τ) | (lambda-ptr label) | (struct key) | (array τ n) | (vector τ n)`；
+   (ptr τ) | (lambda-ptr (τ ...) τ) | (struct key) | (array τ n) | (vector τ n)`；
 - 所有 value/type/function 名字已解析成 key/label；
 - struct 字段已解析成 `field-key`；
 - `let` 绑定为：
@@ -69,8 +69,9 @@
 | `literal` | `datum` | datum = integer / boolean / `(char n)` / `(string b ...)` / `(bytes b ...)` / `(layout-ref name kind)`；`type` 已收口，整数已做范围检查 |
 | `var` | `key` | 读变量；`type` 为绑定类型 |
 | `prim` | `name operands` | operands 元素：`(ast ...)` 表达式，或 `(type τ)` 类型参数，或 `(field-key fk)` 字段参数；只用于同质原语和少量带类型实参的原语 |
-| `call` | `label rands` | **typed AST 已把直接调用与 `lambda-ptr-call` 都归一成 `call`**；`label` 是静态 code label；`rands` 是表达式列表 |
-| `lambda-ptr` | `label` | 类型 `(lambda-ptr label)` |
+| `call` | `label rands` | 直接调用；`label` 是静态 code label；`rands` 是表达式列表 |
+| `call-ptr` | `target-expr rands` | `lambda-ptr-call` 的间接调用；target 是运行期 call-descriptor 值 |
+| `lambda-ptr` | `label` | 函数指针常量；类型是目标函数签名 `(lambda-ptr (τ ...) τ)` |
 | `read` | `place` | 读 place；标量 `load`，聚合值语义复制到临时聚合存储 |
 | `addr-of` | `place` | 结果类型 `(ptr place-type)`；被取地址标量由 storage-plan 保证落在 slot |
 | `make` | `struct-type fields` | `fields` = `((field-key expr) ...)`，源码顺序；`struct-type` 是结果类型 |
@@ -98,7 +99,7 @@
   统一为 `block`。
 - 不再需要单独的 `void` tag：空 `block` 的结果是 unit/`void`；lower 用专门的
   `unit` 操作数表示 void 结果，它不能进入要求真实值的消费位置。
-- `call-ptr` 在 typed AST 消失；check 完成目标 label 解析后统一成 `call`。
+- `call-ptr` 在 typed AST 保留为独立节点；check 只检查签名/实参，不解析静态目标。
 
 ### 2.3 place 子语言
 
@@ -256,7 +257,7 @@ block-open?     st        -> boolean
   - `let`：写绑定后 body tail；
   - `if`：两臂分别 tail，**不建 join**；
   - `return`：直接返回；
-  - `call`：按现有规则生成 tailcall（标量直接/lambda-ptr）或 call+return；
+  - `call`/`call-ptr`：标量尾位置分别生成 tailcall / tailcall-ptr，否则 call / call-ptr；
   - 其他（含 `when`/`while`）：`lower-expr` 后为 void 函数生成 void 返回。
 - 传入 continuation 调用之后若返回的 state 当前 block 已关闭，调用者不再发射指令；
   顺序处理（block/let/bindings）遇到关闭即停止。
@@ -508,7 +509,7 @@ lower-place(place, k):
    `block`（`ast-begin` / `ast-void` 仅保留为构造器兼容别名）。
 3. ✔ `ast-define-var` 的节点 `type` 固定为 `void`，声明类型放入 `btype` 字段；
    storage/check/lower 读 `btype`。
-4. ✔ typed AST 的 `call-ptr` 归并进 `call`（目标为 code label）；raw `lambda-ptr-call`
+4. ✔ typed AST 保留 `call-ptr`；raw `lambda-ptr-call`
    仍以 `call` 节点携带目标表达式进入 check，由 check 收口成 label。
 5. ✔ `lower-define-var` / `lower-let` / `lower-block` 不再 `prebind-block` /
    `env-extend`；lower 入口一次构建扁平 `lower-env`。

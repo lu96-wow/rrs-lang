@@ -61,7 +61,8 @@
  core-fun-nvregs core-fun-nslots
  core-fun-vreg-by-id core-fun-slot-by-id core-fun-block
  core-fun-instrs
- core-fun-with-vregs core-fun-with-slots core-fun-with-blocks)
+ core-fun-with-vregs core-fun-with-slots core-fun-with-blocks
+ call-desc-label call-abi-sig?)
 
 (struct core-error exn:fail (message form) #:transparent)
 
@@ -190,7 +191,7 @@
   (for/list ([pair (in-list (core-asm-instrs x))])
     (if (pair? pair) (car pair) pair)))
 
-(define term-ops '(jump brz brnz ret tailcall))
+(define term-ops '(jump brz brnz ret tailcall tailcall-ptr))
 
 (define (core-term-op? op) (memq op term-ops))
 (define (core-term? x)
@@ -231,3 +232,21 @@
                  (core-fun-params f) (core-fun-ret f)
                  (core-fun-vregs f) (core-fun-slots f) (core-fun-entry f)
                  blocks (core-fun-src f)))
+
+;; Function pointer call descriptors are emitted as ordinary data labels next
+;; to each function's code label.  The descriptor stores entry, frame-size and
+;; one offset per ABI parameter (source params followed by hidden sret).
+(define (call-desc-label fun-label)
+  (append (if (list? fun-label) fun-label (list fun-label))
+          (list '#%call-desc)))
+
+(define (call-abi-param? x)
+  (cond
+    [(and (pair? x) (eq? (car x) 'raw) (= 2 (length x))
+          (memv (cadr x) '(1 2 4 8))) #t]
+    [(and (pair? x) (eq? (car x) 'agg) (= 2 (length x))
+          (exact-positive-integer? (cadr x))) #t]
+    [else #f]))
+
+(define (call-abi-sig? x)
+  (and (list? x) (andmap call-abi-param? x)))

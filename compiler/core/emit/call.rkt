@@ -4,6 +4,8 @@
 
 (provide emit-call
          emit-tailcall
+         emit-call-ptr
+         emit-tailcall-ptr
          emit-ret)
 
 (require racket/list
@@ -292,4 +294,189 @@
                           (asm-sym (core-operand-code-label value))))]
          [else (errorf 'emit "bad ret value: ~a" value)]))
      (append pre (return-seq))]))
+
+;; ---------------------------------------------------------------------------
+;; indirect calls through runtime function-pointer descriptors
+;;
+;; Descriptor layout (emitted in data):
+;;   +0   entry code address
+;;   +8   frame-size
+;;   +16  abi param offset 0
+;;   +24  abi param offset 1 ...
+;; The static sig list mirrors these ABI params: (raw width) or (agg bytes).
+
+(define (move-value-to-reg x scratch who)
+  (cond
+    [(core-operand-preg? x)
+     (define p (core-operand-preg-name x))
+     (if (eq? p scratch) '() (list (asm-insn 'addi scratch p 0)))]
+    [(or (core-operand-imm? x) (core-operand-global? x)
+         (core-operand-code? x))
+     (define-values (ins r) (value->reg x scratch))
+     (if (eq? r scratch) ins
+         (append ins (list (asm-insn 'addi scratch r 0))))]
+    [else (errorf who "bad value operand ~a" x)]))
+
+(define (desc-load-ins dst desc off)
+  (if (fits12? off)
+      (list (asm-insn 'ld dst desc off))
+      (append (address+ dst desc off)
+              (list (asm-insn 'ld dst dst 0)))))
+
+(define (raw-width->bnum w)
+  (case w
+    [(1) (make-bnum 8 #f)]
+    [(2) (make-bnum 16 #f)]
+    [(4) (make-bnum 32 #f)]
+    [(8) (make-bnum 64 #f)]
+    [else (errorf 'emit "bad raw call-ptr width ~a" w)]))
+
+(define (raw-width->store w)
+  (case w
+    [(1) 'sb] [(2) 'sh] [(4) 'sw] [(8) 'sd]
+    [else (errorf 'emit "bad raw call-ptr width ~a" w)]))
+
+(define (emit-dynamic-arg-copies layout sig rands base desc)
+  (unless (= (length sig) (length rands))
+    (errorf 'emit "call-ptr sig/args mismatch"))
+  (append*
+   (for/list ([shape (in-list sig)]
+              [rand (in-list rands)]
+              [i (in-naturals)])
+     (define off-ins (desc-load-ins 'x3 desc (+ 16 (* 8 i))))
+     (case (car shape)
+       [(raw)
+        (define w (cadr shape))
+        (define t (raw-width->bnum w))
+        (define-values (pre r) (operand->reg layout t rand 'x29))
+        (append off-ins pre
+                (list (asm-insn 'add 'x2 base 'x3)
+                      (asm-insn (raw-width->store w) r 'x2 0)))]
+       [(agg)
+        (define size (cadr shape))
+        (define src-pre
+          (cond
+            [(core-operand-preg? rand)
+             (define p (core-operand-preg-name rand))
+             (if (eq? p 'x29) '()
+                 (list (asm-insn 'addi 'x29 p 0)))]
+            [(core-operand-slot? rand)
+             ;; A spilled pointer operand keeps the address in its slot.
+             (emit-load* layout addr-type (core-p 'x29) rand (core-i 0))]
+            [else
+             (define-values (ins r) (value->reg rand 'x29))
+             (if (eq? r 'x29) ins
+                 (append ins (list (asm-insn 'addi 'x29 r 0))))]))
+        (append
+         off-ins src-pre
+         (list (asm-insn 'add 'x2 base 'x3))
+         (append*
+          (for/list ([_ (in-range size)])
+            (list (asm-insn 'lbu 'x31 'x29 0)
+                  (asm-insn 'sb 'x31 'x2 0)
+                  (asm-insn 'addi 'x29 'x29 1)
+                  (asm-insn 'addi 'x2 'x2 1)))))]
+       [else (errorf 'emit "bad call-ptr sig shape ~a" shape)]))))
+
+(define (emit-call-ptr-dst fun layout dst)
+  (cond
+    [(not dst) '()]
+    [(core-operand-preg? dst)
+     (define d (core-operand-preg-name dst))
+     (if (eq? d abi-rv) '() (list (asm-insn 'addi d abi-rv 0)))]
+    [(core-operand-slot? dst)
+     (define id (core-operand-slot-id dst))
+     (define t (slot-type! fun id))
+     (emit-store* layout t (core-s id) (core-i 0) (core-p abi-rv))]
+    [else (errorf 'emit "bad call-ptr dst: ~a" dst)]))
+
+(define (emit-call-ptr fun layout instr)
+  (define args (core-instr-args instr))
+  (define dst (car args))
+  (define target (cadr args))
+  (define sig (caddr args))
+  (define ret-label (last args))
+  (define rands (drop-right (cdddr args) 1))
+  (define self-size (frame-layout-size layout))
+  (define ret-address (qualify fun ret-label))
+  (define slow-label (list 'callptr-overflow ret-address))
+  (define seg-max-label (list 'callptr-segmax ret-address))
+  (define seg-cont-label (list 'callptr-segcont ret-address))
+  (define target-pre (move-value-to-reg target 'x1 'call-ptr))
+  (define callee-size-load (list (asm-insn 'ld 'x2 'x1 8)))
+  (define fast-base (address+ 'x30 abi-sfp self-size))
+  (define stack-check
+    (append fast-base
+            (list (asm-insn 'add 'x3 'x30 'x2)
+                  (asm-insn 'bltu abi-slim 'x3 (asm-sym slow-label)))))
+  (define fast-header
+    (list (asm-insn 'la 'x31 (asm-sym ret-address))
+          (asm-insn 'sd 'x31 'x30 0)
+          (asm-insn 'sd abi-zero 'x30 8)
+          (asm-insn 'sub 'x31 abi-sfp abi-seg)
+          (asm-insn 'sd 'x31 'x30 16)))
+  (define arg-insns
+    (emit-dynamic-arg-copies layout sig rands 'x30 'x1))
+  (define fast-finish
+    (list (asm-insn 'addi abi-sfp 'x30 0)
+          (asm-insn 'ld 'x31 'x1 0)
+          (asm-insn 'add 'x31 'x1 'x31)
+          (asm-insn 'jalr 'x0 'x31 0)))
+  (define slow-seq
+    (append
+     (list
+      (asm-insn 'addi 'x4 'x2 64)
+      (asm-insn 'addi 'x4 'x4 15)
+      (asm-insn 'andi 'x4 'x4 -16)
+      (asm-insn 'li 'x3 4096)
+      (asm-insn 'bltu 'x4 'x3 (asm-sym seg-max-label))
+      (asm-insn 'j (asm-sym seg-cont-label))
+      (asm-label seg-max-label)
+      (asm-insn 'addi 'x4 'x3 0)
+      (asm-label seg-cont-label)
+      (asm-insn 'add 'x3 abi-seg-ap 'x4)
+      (asm-insn 'bltu abi-seg-lim 'x3 (asm-sym 'stack-fault))
+      (asm-insn 'addi 'x30 abi-seg-ap 64)
+      (asm-insn 'addi abi-seg-ap 'x3 0)
+      (asm-insn 'sd abi-seg 'x30 -64)
+      (asm-insn 'sd 'x4 'x30 -48)
+      (asm-insn 'sd abi-zero 'x30 -32)
+      (asm-insn 'la 'x31 (asm-sym ret-address))
+      (asm-insn 'sd 'x31 'x30 -24)
+      (asm-insn 'sub 'x31 abi-sfp abi-seg)
+      (asm-insn 'sd 'x31 'x30 -16)
+      (asm-insn 'la 'x31 (asm-sym 'underflow_entry))
+      (asm-insn 'sd 'x31 'x30 0)
+      (asm-insn 'sd abi-zero 'x30 8)
+      (asm-insn 'sd abi-zero 'x30 16))
+     (emit-dynamic-arg-copies layout sig rands 'x30 'x1)
+     (list
+      (asm-insn 'addi abi-seg 'x30 -64)
+      (asm-insn 'add 'x3 'x30 'x4)
+      (asm-insn 'addi abi-slim 'x3 -64)
+      (asm-insn 'addi abi-sfp 'x30 0)
+      (asm-insn 'ld 'x31 'x1 0)
+      (asm-insn 'add 'x31 'x1 'x31)
+      (asm-insn 'jalr 'x0 'x31 0))))
+  (append target-pre callee-size-load
+          stack-check fast-header arg-insns fast-finish
+          (list (asm-label slow-label))
+          slow-seq
+          (list (asm-label ret-address))
+          (emit-call-ptr-dst fun layout dst)))
+
+(define (emit-tailcall-ptr fun layout instr tid)
+  (define args (core-instr-args instr))
+  (define target (car args))
+  (define sig (cadr args))
+  (define rands (cddr args))
+  (define ret-label (list 'callptr-tailret (core-fun-label fun) tid))
+  (define call-instr
+    (apply core-instr
+           (append (list 'call-ptr (core-instr-src instr) #f target sig)
+                   rands
+                   (list ret-label))))
+  (values
+   (append (emit-call-ptr fun layout call-instr) (return-seq))
+   (add1 tid)))
 

@@ -11,7 +11,7 @@
 ;;       | bool | void | never | addr | val
 ;;       | char | string | bytes
 ;;       | (ptr τ)
-;;       | (lambda-ptr fun-key)
+;;       | (lambda-ptr (τ ...) τret)
 ;;       | (struct type-key)
 ;;       | (array τ n)
 ;;       | (vector τ n)
@@ -39,6 +39,7 @@
  builtin-type-name?)
 
 (require racket/list
+         racket/string
          "../../common/sexp.rkt")
 
 (define (make-bnum width signed?) (list 'bnum width (and signed? #t)))
@@ -130,6 +131,11 @@
     [(type-array? t)
      (make-array (type->lower-type (cadr t) structs) (caddr t))]
     [(type-ptr? t) (make-ptr (type->lower-type (cadr t) structs))]
+    [(type-lambda-ptr? t)
+     (list 'lambda-ptr
+           (for/list ([p (in-list (cadr t))])
+             (type->lower-type p structs))
+           (type->lower-type (caddr t) structs))]
     [(type-struct? t)
      (define sd (struct-decl-for (cadr t) structs))
      (if sd
@@ -211,7 +217,10 @@
     [(type-bnum? t)
      (format "~a~a" (if (caddr t) "s" "b") (cadr t))]
     [(type-ptr? t) (format "(ptr ~a)" (type->string (cadr t)))]
-    [(type-lambda-ptr? t) (format "(lambda-ptr ~a)" (type->string (cadr t)))]
+    [(type-lambda-ptr? t)
+     (format "(lambda-ptr (~a) ~a)"
+             (string-join (map type->string (cadr t)) " ")
+             (type->string (caddr t)))]
     [(type-struct? t) (format "(struct ~s)" (cadr t))]
     [(type-array? t) (format "(array ~a ~a)" (type->string (cadr t)) (caddr t))]
     [(type-vector? t) (format "(vector ~a ~a)" (type->string (cadr t)) (caddr t))]

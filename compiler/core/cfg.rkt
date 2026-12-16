@@ -69,7 +69,7 @@
   (case (core-instr-op t)
     [(jump) (list (instr-arg t 0))]
     [(brz brnz) (list (instr-arg t 1) (instr-arg t 2))]
-    [(ret tailcall) '()]
+    [(ret tailcall tailcall-ptr) '()]
     [else
      (raise-arguments-error 'cfg "block does not end in a terminator"
                             "term" t)]))

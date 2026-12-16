@@ -76,6 +76,18 @@
        [else 'mem-value])]
     [(tailcall)
      (if (= pos 0) 'code 'mem-value)]
+    [(call-ptr)
+     (cond
+       [(= pos 0) 'dst-mem]
+       [(= pos 1) 'target]
+       [(= pos 2) 'sig]
+       [(= pos (sub1 nargs)) 'label]
+       [else 'mem-value])]
+    [(tailcall-ptr)
+     (cond
+       [(= pos 0) 'target]
+       [(= pos 1) 'sig]
+       [else 'mem-value])]
     [(asm)
      ;; Asm operand roles are carried by the asm fields (reads/writes/fixed),
      ;; not by the generic schema; expose value roles for shape diagnostics.
@@ -93,7 +105,7 @@
   (and (memq op '(const mov binop cmp norm lea)) #t))
 
 (define (role-reads? role)
-  (memq role '(value mem-value addr)))
+  (memq role '(value target mem-value addr)))
 
 (define (role-writes? role)
   (memq role '(dst dst-mem)))

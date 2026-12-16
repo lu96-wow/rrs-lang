@@ -227,32 +227,36 @@
    'm
    (list (make-fun-decl 'callee 'callee b32 (list b32)))
    '()))
+(define ptr-type (list 'lambda-ptr (list b32) b32))
 (define ptr-plan
   (make-storage-plan
-   (list (make-plan-vreg 0 'f '(lambda-ptr callee) 'local "f"))
+   (list (make-plan-vreg 0 'f ptr-type 'local "f"))
    '() '() '()))
 (define ptr-tf
   (make-typed-fun 'main "main" '() b32
-                  (begin-e
-                   b32
-                   (list
-                    (ast-let #f void
-                             (list (make-let-binding 'f '(lambda-ptr callee)
-                                                 (ast-lambda-ptr #f '(lambda-ptr callee) 'callee)))
-                             (ast-void #f void))
-                    (ret b32 (ast-call-ptr #f b32 'callee (list (lit b32 5))))))
+                  (ast-let #f b32
+                           (list (make-let-binding
+                                  'f ptr-type
+                                  (ast-lambda-ptr #f ptr-type 'callee)))
+                           (ret b32
+                                (ast-call-ptr #f b32
+                                              (ast-var #f ptr-type 'f)
+                                              (list (lit b32 5)))))
                   #f))
 (define-values (ptr-core ptr-diags)
   (lower-fun ptr-tf ptr-plan ptr-decls))
 (check-lowered ptr-core ptr-diags ptr-decls)
 (check-true
- (ormap (lambda (i) (and (memq (core-instr-op i) '(call tailcall)) #t))
+ (ormap (lambda (i) (and (memq (core-instr-op i)
+                               '(call call-ptr tailcall tailcall-ptr)) #t))
         (core-fun-instrs ptr-core)))
 (check-true
  (ormap (lambda (i)
           (and (eq? (core-instr-op i) 'const)
                (let ([v (list-ref (core-instr-args i) 1)])
-                 (eq? (core-operand-code-label v) 'callee))))
+                 (and (core-operand-global? v)
+                      (equal? (core-operand-global-label v)
+                              (call-desc-label 'callee))))))
         (core-fun-instrs ptr-core)))
 
 ;; ---------------------------------------------------------------------------
