@@ -3,12 +3,13 @@
 > 状态：设计稿，尚未实现代码。目标位置是 `compiler/lang/scheme/`、
 > `compiler/core/` 的 scheme 扩展和 `runtime/` 的 scheme 运行时。
 >
-> 本文是 scheme consumer 的总入口。控制模型见 `scheme-control.md`（以有界
-> 延续为基础），运行时见 `scheme-runtime.md`（借鉴 `refs/chez`），ABI 见
-> `scheme-abi.md`，GC 见 `scheme-gc.md`；rt 侧的既有契约见 `rt-overall.md`、
-> `rt-abi.md`、`compile-flow.md`。冲突时：rt 语法/前端以 rt 文档为准，scheme
-> 语言以本文及后续 `scheme-syntax.md` 为准，控制以 `scheme-control.md` 为准，
-> 机器层共享骨架以本文 §2 的边界修订为准。
+> 本文是 scheme consumer 的总入口。语言核心见 `scheme-syntax.md`（参考
+> `refs/racket`），控制模型见 `scheme-control.md`（Racket 风格有界延续 /
+> prompt，运行时借鉴 `refs/chez`，chibi 作辅助参考），运行时见
+> `scheme-runtime.md`，ABI 见 `scheme-abi.md`，GC 见 `scheme-gc.md`；rt 侧
+> 既有契约见 `rt-overall.md`、`rt-abi.md`、`compile-flow.md`。冲突时：rt
+> 语法/前端以 rt 文档为准，scheme 语言核心以 `scheme-syntax.md` 为准，控制以
+> `scheme-control.md` 为准，机器层共享骨架以本文 §2 的边界修订为准。
 
 ---
 
@@ -27,7 +28,7 @@ scheme  = 独立的 language consumer：tagged value、闭包、移动 GC、
 已经具备的地基：
 
 - 宏前端：reader core / syntax / scope / hygiene / phase / module graph /
-  macro-program 已有独立、可复用的实现；
+  macro-program 已有独立、可复用的实现（Racket 风格 scope/hygiene 模型）；
 - rt 前端：证明 `declare -> parse -> check -> optimize -> storage -> lower`
   的纯 pass、可打印 s-exp、显式 state、诊断短路模式可行；
 - core 后端：verify/dce/cfg/liveness/weights/interference/allocate/spill/
@@ -36,10 +37,12 @@ scheme  = 独立的 language consumer：tagged value、闭包、移动 GC、
   overflow/underflow、tailcall、inline asm 已有实现；scheme 帧头按本文 §2
   独立为 16B（2 字：返回地址 + 父帧偏移）+ 代码侧 live-map/frame-layout；
 - 运行时地基：`mem`、`alloc`、对象头编解码、boot/arena 已有最小实现；
-- ABI/GC/运行时：`scheme-abi.md`、`scheme-gc.md` 已给出纯 Scheme 调用约定和
-  semispace copying GC 方向；`scheme-control.md` 固定“有界延续为基础”，
-  `scheme-runtime.md` 固定借鉴 `refs/chez` 的堆分配分段栈/overflow/underflow/
-  continuation 恢复/栈段 GC 扫描结构。
+- 语言/ABI/GC/运行时：`scheme-syntax.md` 固定 Racket 风格语言核心与 13 个
+  core forms；`scheme-control.md` 固定 Racket prompt/delimited continuation /
+  marks/winders 模型；`scheme-abi.md`、`scheme-gc.md` 给出 2 字帧头、代码侧
+  live-map、精确 GC 与 semispace copying 方向；`scheme-runtime.md` 固定借鉴
+  `refs/chez` 的堆分配分段栈/overflow/underflow/continuation 复制恢复/栈段
+  精确 GC 扫描结构。
 
 当前真正缺的是**scheme 语言/consumer 这一层**：表面语法、前端 pass 划分、
 scheme core IR 形状、与共享后端的接缝、运行时原语目录，以及 scheme/rt
@@ -166,6 +169,8 @@ scheme caller
 
 ### 3.1 表面语法与 core forms
 
+语言核心参考 `refs/racket`：reader/宏前端沿用 Racket 风格 scope/hygiene/phase/
+module 系统，语法糖全部在 prelude 宏中。详见 `scheme-syntax.md`。
 scheme profile 使用 S-expression，`quote`/`quasiquote` 属于 scheme 表面语言
 （这与 rt 明确不同）。展开后的表达式 core forms 维持 13 个：
 
@@ -196,10 +201,12 @@ if  begin  lambda  set!
   per-safepoint/return-point `live-map`（精确活跃性，死槽不保活）；
 - 分段栈、overflow/underflow、尾调用（可先 lower 为普通 call+return，随后
   优化为原地重建）；
-- **有界延续作为基础控制原语**：`call-with-prompt`/`abort-to-prompt` +
-  捕获的 delimited continuation 的 `resume`；`call/cc`/`call/1cc` 由有界延续
-  + 顶层 root prompt 构造，不进入 IR/ABI 原语（见 `scheme-control.md`）；
-- `trap` 走同一 prompt/abort 机制；`call/1cc` 的 one-shot 标记作为优化；
+- **Racket 风格有界延续作为基础控制原语**：prompt tag +
+  `call-with-continuation-prompt` / `abort-current-continuation` /
+  `call-with-composable-continuation` + continuation marks/winders；
+  `call/cc`（non-composable）、`call/ec`（escape）由同一套 prompt/
+  metacontinuation 机制构造，不进入 IR/ABI 独立原语（见 `scheme-control.md`）；
+- `trap` 走同一 prompt/abort 机制；one-shot 标记作为优化；
 - prelude 与运行时原语：谓词、pair/list、fixnum、char、string、symbol、
   vector、bytevector、box、record、过程谓词、I/O、error/trap。
 
@@ -294,7 +301,10 @@ safepoint    ; 标记点；约束活值必须在 home slot，并携带 live-map
 global-get/set
 box-new/box-get/box-set
 prompt-push/prompt-pop
-abort-to-prompt/resume     ; 有界延续基础操作；call/cc 由 prelude 构造
+abort-to-prompt
+capture-to-prompt/resume-continuation  ; kind = composable|non-composable|escape
+mark-push/mark-pop                    ; continuation marks
+winder-push/winder-pop                ; dynamic-wind 边界
 ```
 
 约束：
@@ -320,9 +330,10 @@ abort-to-prompt/resume     ; 有界延续基础操作；call/cc 由 prelude 构�
 
 ## 5. 运行时、ABI 与 GC 的衔接
 
-- **控制**：`scheme-control.md` 是唯一入口：有界延续（prompt/abort/capture/
-  resume）是基础原语，`call/cc`/`call/1cc` 由有界延续 + root prompt 构造，
-  `trap`/异常走同一机制；
+- **控制**：`scheme-control.md` 是唯一入口：语言参考 Racket 的 prompt tag、
+  continuation prompt、abort、composable/non-composable/escape、marks/winders；
+  基础原语是有界 prompt/abort/capture/resume，`call/cc`/`call/ec`/异常由同一
+  机制构造，`trap` 走同一路径；
 - **运行时**：`scheme-runtime.md` 是唯一入口：借鉴 `refs/chez` 的堆分配分段栈、
   SFP 低地址帧、SFP[0] 返回地址、overflow/split/underflow、continuation
   段链复制恢复、栈段 GC 扫描与 world context；
@@ -356,7 +367,7 @@ abort-to-prompt/resume     ; 有界延续基础操作；call/cc 由 prelude 构�
 | S4 | alloc + 对象构造 + runtime raw 原语 + scheme→rt 边界 trampoline | `cons`/vector/string 分配与 raw 边界调用测试 |
 | S5 | 分段栈 overflow/underflow + safepoint + semispace copying GC | GC 压力/保活测试；小段强制溢出 QEMU 测试 |
 | S6 | prelude + 运行时原语库 + `define-struct`/record | 列表/字符串/向量/record 程序 QEMU 跑通 |
-| S7 | 有界 continuation capture/abort/resume 完整实现 + `call/cc`/`call/1cc` 派生 + trap + 尾调用优化 | 多 shot 恢复/截断、`call/cc` 正常/逃逸/多次调用、`call/1cc`、尾递归 O(1) 测试 |
+| S7 | Racket 风格 prompt/abort/composable/`call/cc`/`call/ec` + marks/winders 完整实现 + trap + 尾调用优化 | prompt tag/abort/composable 组合、`call/cc` 正常/逃逸/多次调用、`call/ec`、dynamic-wind、尾递归 O(1) 测试（对齐 Racket `demo/control.ss`） |
 | S8 | REPL/调试输出；可选 C adapter 独立评估 | 端到端示例与回归集 |
 
 每个阶段只扩展必要的 scheme 操作与 backend 切面，保持 rt 回归测试全绿；任何
@@ -378,9 +389,10 @@ abort-to-prompt/resume     ; 有界延续基础操作；call/cc 由 prelude 构�
    extern 声明；是否允许 scheme 直接 require rt 源模块。
 6. **trap 策略**：无 prompt 时退出/abort 的具体路径；`error` 与 `trap` 的
    文案/对象协议。
-7. **有界延续之外的动态状态**：`dynamic-wind`/`parameterize`/continuation mark
-   在 continuation 记录中预留 `winders/attachments` 字段；v1 是否实现
-   `dynamic-wind` 及 marks 留到 S7 后按需要决定（基础 prompt/abort/resume 已定）。
+7. **动态状态实现边界**：`dynamic-wind`/`parameterize`/continuation mark 的
+   语义与 continuation 记录字段已在 `scheme-control.md` 按 Racket 固定；
+   v1 实现阶段按 S7 逐步补齐 marks/winders，不改变基础 prompt/abort/composable
+   协议。
 
 ---
 
@@ -398,6 +410,6 @@ abort-to-prompt/resume     ; 有界延续基础操作；call/cc 由 prelude 构�
 | SC8 | GC 只按当前 safepoint/return-point `live-map` + `frame-layout` + tag + managed heap/immobile 区和 type-desc 扫描活槽；死槽/raw 槽跳过，不保活死槽 |
 | SC9 | 动态调用做 closure/arity 检查；错误经 trap 路径，不静默执行 |
 | SC10 | 所有布局/类型码/编译顺序确定；相同输入产生相同 s-exp/asm 结果 |
-| SC11 | 控制基础是有界（delimited）延续；`call/cc`/`call/1cc` 由有界延续 + root prompt 构造，不进入 IR/ABI 原语 |
+| SC11 | 控制模型参考 Racket：prompt tag/prompt frame/abort/composable capture/marks/winders 为基础；`call/cc`/`call/ec` 由同一机制构造，不进入 IR/ABI 独立原语 |
 | SC12 | scheme 运行时结构借鉴 `refs/chez`：堆分配分段栈、SFP 低地址帧、overflow/split/underflow、continuation 段链恢复、栈段 GC 扫描；不得退回机器栈调用约定 |
 | SC13 | scheme 帧内无 layout 指针；所有 safepoint/return point 必须有代码侧 `frame-layout` + `live-map` 映射；GC/捕获恢复按 live-map 精确重建活槽 |

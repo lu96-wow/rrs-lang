@@ -3,8 +3,9 @@
 > 状态：设计稿，尚未实现代码。本文描述 scheme world 的运行时结构，主要借鉴
 > `refs/chez` 的堆分配分段栈与 continuation 机制，并以 `refs/chibi-scheme`
 > 作为简单连续栈/栈复制/GC 集成/dynamic-wind 的辅助参考；控制语义以
-> `scheme-control.md` 为准，ABI 以 `scheme-abi.md` 为准，GC 算法以
-> `scheme-gc.md` 为准。本文只固定运行时结构/不变量，不重复 GC 算法细节。
+> `scheme-control.md` 的 Racket 风格 prompt/composable/`call/cc`/marks/winders
+> 模型为准，ABI 以 `scheme-abi.md` 为准，GC 算法以 `scheme-gc.md` 为准。
+> 本文只固定运行时结构/不变量，不重复 GC 算法细节。
 
 ---
 
@@ -109,7 +110,8 @@ Chez **并不是不需要帧布局元数据**，而是把元数据放在**代码
   (stack-link ptr)   ; 冻结段链/continuation 链头（类似 Chez stack-link）
   (stack-size raw)   ; 当前段大小
   (prompt-chain ptr) ; prompt 记录链
-  (winders ptr)      ; 可选：dynamic-wind/动态状态链
+  (winders ptr)      ; dynamic-wind winder 链
+  (marks ptr)        ; continuation marks 链
   (root-table ptr)   ; 显式 roots/handles
   (gc-root ptr))     ; GC 当前根/ forwarding 状态
 ```
@@ -251,6 +253,8 @@ jr r
 ```scheme
 (continuation
   (header ...)
+  (kind raw)             ; composable | non-composable | escape
+  (tag value)            ; 目标 prompt tag（GC 字段）
   (prompt-boundary ...)  ; 目标 prompt 边界/内部 prompt 链（GC 字段）
   (stack ptr)            ; 冻结段链/顶部段（GC 字段，段 immobile）
   (length raw)           ; 段/切片长度（raw）
@@ -258,14 +262,16 @@ jr r
   (link ptr)             ; 父段/链（GC 字段）
   (return-address raw)   ; 恢复代码地址/链接期常量（对应代码侧 live-map）
   (top-off raw)          ; 段内捕获点偏移
-  (winders value)        ; 可选动态状态链
-  (attachments value)    ; 可选 continuation marks/attachments
+  (winders value)        ; dynamic-wind winder 链
+  (marks value)          ; continuation marks 链
+  (mark-splice value)    ; composable 组合时的 marks 拼接
   (flags raw))           ; one-shot/multi-shot 等
 ```
 
 - 段 immobile，GC 不移动段地址；帧内 `ptr/value` 槽中的堆指针由 GC 更新；
-- continuation 的 `prompt-boundary`/`winders`/`attachments`/内部 prompt 是 GC
-  字段；`length/clength/return-address/top-off/flags` 是 raw；
+- continuation 的 `tag`/`prompt-boundary`/`winders`/`marks`/`mark-splice`/
+  内部 prompt 是 GC 字段；`kind/length/clength/return-address/top-off/flags`
+  是 raw；
 - 正确性依赖 `scheme-control.md` 的捕获切片定义；GC 只按对象类型扫描，不解释
   控制语义。
 
@@ -320,7 +326,8 @@ scan_segment(seg):
 | one-shot/multi-shot | `s/cmacros.ss` shot flags；`nuate-help` | 默认 multi-shot 复制，one-shot 作为优化 |
 | 栈段 GC 扫描/复制 | `s/mkgc.ss` `trace-stack`；`c/gc.c` `copy_stack` | 采用栈段遍历/活跃前缀复制；扫描用 per-safepoint/return-point `live-map` + 代码侧 `frame-layout` |
 | 运行时上下文 | `IMPLEMENTATION.md` TC；`c/types.h` | 采用最小 scheme-world-context，单线程无 TC 线程结构 |
-| 动态状态/winders | continuation `winders/attachments` 字段 | 保留字段，后续实现 dynamic-wind/marks |
+| 动态状态/winders/marks | continuation `winders/attachments` 字段；Racket `control.ss` `metacontinuation-frame` | 采用字段与语义，后续实现 dynamic-wind/marks |
+| prompt tag/composable/non-composable/escape 语义 | `refs/racket/racket/src/cs/rumble/control.ss`、`src/cs/demo/control.ss` | 语言控制语义主参考；运行时用段切片实现 |
 | C 栈/FFI/longjmp | `IMPLEMENTATION.md`；`c/schsig.c` | 不进入 scheme ABI；未来独立 adapter |
 | 分代 GC/dirty card | `c/gc.c`；`s/mkgc.ss` | v1 不做；见 `scheme-gc.md` |
 | 简单连续栈 + 栈复制 capture/resume | `refs/chibi-scheme/vm.c` | 作为语义 oracle/早期 bring-up 参考；最终用 Chez 段切片 |

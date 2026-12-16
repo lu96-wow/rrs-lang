@@ -607,8 +607,8 @@ scan_object(obj):
 | `bytevector` | 无；raw 字节 |
 | `closure` | `desc-ptr` 是 raw；`free[0..n-free)` 按 `value` 扫描 |
 | `box` | 一个 `value` 槽 |
-| `continuation` | `prompt-boundary, seg-chain, winders, attachments` 等 GC 字段；`top-off/resume-addr/length/clength/flags` raw |
-| `prompt` | `tag, handler, parent` 是 GC 字段；`seg-pos/sfp-off` raw 边界描述 |
+| `continuation` | `tag, prompt-boundary, seg-chain, winders, marks, mark-splice` 等 GC 字段；`kind/top-off/resume-addr/length/clength/flags` raw |
+| `prompt` | `tag, handler, parent, winders, marks` 是 GC 字段；`seg-pos/sfp-off/resume-addr` raw 边界描述 |
 | `segment` | 先扫头 `link/owner`，再按 `used`/活跃 sfp 与每帧 live-map + frame-layout 扫帧区 |
 | `record` | 所有字段都是 tagged `value`；按类型码/字段窗口扫描 |
 

@@ -619,10 +619,13 @@ scheme roots
 
 ### 7.1 基础原语
 
-- ABI/IR 不提供无界 `call/cc`/`call/1cc` 原语；基础控制操作是有界（delimited）
-  延续：`prompt-push` / `prompt-pop` / `abort-to-prompt` / `resume`。
-- `call-with-prompt` 由 prompt 压栈/正常弹出/abort handler 分支组成；
-  `call/cc` 是 prelude 用有界原语 + 顶层 root prompt 构造的过程。
+- 语言语义对齐 Racket：prompt tag、`call-with-continuation-prompt`、
+  `abort-current-continuation`、`call-with-composable-continuation`、
+  marks/winders；`call/cc`（non-composable）、`call/ec`（escape）由同一机制
+  构造，不提供独立的无界 `callcc`/`nuate` ABI 原语。
+- IR/ABI 基础操作：`prompt-push` / `prompt-pop` / `abort-to-prompt` /
+  `capture-to-prompt`（kind = composable | non-composable | escape）/
+  `resume-continuation` / mark/winder 边界操作。
 - 捕获/恢复点是 safepoint 约束点；捕获对象/恢复操作使用 raw 地址/偏移，
   不持有未登记的 scheme 值。
 
@@ -631,14 +634,16 @@ scheme roots
 ```scheme
 prompt :=
   (prompt header (tag value) (handler value) (parent value)
-          (seg-pos raw) (sfp-off raw))
+          (seg-pos raw) (sfp-off raw) (resume-addr raw)
+          (winders value) (marks value) (flags raw))
 ```
 
 - prompt 是独立记录，不占帧槽；`parent` 构成活跃 prompt 链，链是 GC root；
 - 边界用 `(seg-pos, sfp-off)` 表示段内相对位置，不用可移动/可复制的绝对帧地址；
-- `call-with-prompt` 压入记录，正常返回弹出；
-- `abort-to-prompt` 查找到匹配 tag 的 prompt，捕获该 prompt 边界到当前点的栈切片
-  和切片内 prompt 链，截断活跃栈/prompt 链后调用 handler `(handler k value)`；
+- `call-with-continuation-prompt` 压入记录，正常返回弹出；
+- `abort-current-continuation` 查找到匹配 tag 的 prompt，截断活跃栈/prompt 链
+  （运行 winders），调用 handler 并传入 abort 参数；需要 continuation 时在
+  handler 内用 composable capture/`call/cc` 获取（Racket 语义）；
 - `trap` 复用同一 prompt/abort 路径；无 prompt 时进入 root 终止路径；不重置 `sp`。
 
 ### 7.3 有界 continuation 对象
@@ -647,30 +652,38 @@ prompt :=
 continuation :=
   (continuation
     (header ...)
-    (prompt-boundary ...)   ; 目标边界/内部 prompt 链（GC 字段）
-    (seg-chain    ...)      ; 冻结的栈切片段链（GC 字段）
-    (top-off      <bytes>)  ; 顶层冻结段内捕获点偏移，不是绝对地址
+    (kind         <raw>)     ; composable | non-composable | escape
+    (tag          <value>)   ; 目标 prompt tag（GC 字段）
+    (prompt-boundary ...)    ; 目标边界/内部 prompt 链（GC 字段）
+    (seg-chain    ...)       ; 冻结的栈切片段链（GC 字段）
+    (top-off      <bytes>)   ; 顶层冻结段内捕获点偏移，不是绝对地址
     (resume-addr  <code-addr>) ; 捕获点代码地址/链接期常量
-    (flags        <raw>))   ; one-shot/multi-shot 等
+    (winders      <value>)   ; 捕获时 winder 链（GC 字段）
+    (marks        <value>)   ; 捕获时 continuation marks（GC 字段）
+    (flags        <raw>))    ; one-shot/multi-shot 等
 ```
 
 - continuation 对象本身可在 scheme heap 上移动；其段链是 immobile scheme 栈段；
 - `resume-addr` 是代码地址/链接期常量，不是堆指针；它是捕获点的代码侧
   return-point/safepoint 标识，GC 由此找到顶层冻结帧的 `live-map`；帧内不再
   保存 layout 指针；
-- 默认 multi-shot：每次 `resume` 都从冻结段链复制切片；`call/1cc` 的 one-shot
-  标记只作为优化。
+- 默认 multi-shot：每次应用都从冻结段链复制切片；`kind` 决定应用语义：
+  composable 与当前 continuation 组合，non-composable 截断到目标 prompt 且
+  不调其 handler，escape 只允许单向逃逸；
+- one-shot 只作为显式优化并需 trap 检测。
 
 ### 7.4 capture / resume（ABI 展开边界）
 
 - capture：在匹配 prompt 边界处按帧边界分裂段（若边界位于段中间），冻结
-  从 prompt 边界到当前点的段切片；当前执行继续所需的活跃帧复制到新段；
+  从 prompt 边界到当前点的段切片（含内部 prompt、winders、marks）；当前执行
+  继续所需的活跃帧复制到新段；
 - 段头记录 `link`、`ur.ret-addr`、`ur.parent-sfp` 与冻结 `used`；
 - resume：把冻结段链按最老到最新复制到活跃段栈，重写各段 `link` 为父段新基址，
   `sfp = new_top + top-off`，按 resume point 对应的 `live-map` 重建活跃视图，
-  `jr resume-addr`；
+  恢复 prompt 链/winders/marks，`jr resume-addr`；
 - 复制/恢复机制借鉴 `refs/chez` 的 `S_overflow`/`split`/`nuate-help` 与
-  `copy_stack`；具体算法见 `scheme-runtime.md`。
+  `copy_stack`；语义/测试对齐 `refs/racket/racket/src/cs/demo/control.ss`；
+  具体算法见 `scheme-runtime.md`。
 
 ---
 
@@ -766,7 +779,7 @@ jalr x0, x30, 0
 | SA9 | 溢出分配新段并写 underflow 记录；跨段返回统一经 underflow entry |
 | SA10 | safepoint 上所有 `value`/`ptr` 活值在帧槽；寄存器不承载 GC root |
 | SA11 | GC 只按当前 safepoint/return-point `live-map` 扫描活的 value/ptr 槽，跳过 raw 与死槽；不扫描机器栈 |
-| SA12 | 基础控制是有界延续：prompt 边界 + 冻结栈切片 + 段内 offset + 链接期 resume-addr；`call/cc` 由有界原语 + root prompt 构造，不进入 ABI 原语 |
+| SA12 | 基础控制模型对齐 Racket：prompt tag/prompt frame/abort/composable capture/marks/winders；`call/cc`/`call/ec` 由同一机制构造，不进入 ABI 独立原语；continuation 由冻结栈切片 + 段内 offset + 代码侧 live-map 恢复 |
 | SA13 | 任何 C/FFI 支持只能通过独立 adapter 层；不得改变 Scheme 帧、返回、段、GC 协议 |
 | SA14 | `sp`/`ra` 不是 Scheme ABI 角色；`rv` 是 Scheme 返回寄存器，不是 C 寄存器别名 |
 | SA15 | 被去掉/隔离的 Chez 寄存器功能（`%tc/%trap/%eap/%esp/%ac0/%ac1/%cp/%xp/%yp/%ts/%td/%ret/%Carg*/%Cfparg*/%sp/%ra` 等）必须作为保留设计项记录；当前不固定占寄存器，未来可自由设计，但启用时须显式修订 ABI 与分配约束 |
@@ -784,7 +797,7 @@ jalr x0, x30, 0
 | S3 | 帧 frame-layout / live-map / code-desc / 栈检查 | 手写 layout/live-map golden + 精确死槽不保活测试 |
 | S4 | 分段栈溢出/underflow | 小段强制溢出 QEMU 测试 |
 | S5 | safepoint + live-map + moving GC 精确扫描 | GC 压力/死槽不保活/保活测试 |
-| S6 | 有界 continuation prompt/abort/capture/resume + call/cc 派生 | 多 shot 复制、截断、trap、call/cc 正常/逃逸/多次调用测试 |
+| S6 | Racket 风格 prompt/abort/composable/call/cc/call/ec + marks/winders | prompt tag/abort/composable 组合、call/cc 正常/逃逸/多次调用、call/ec、dynamic-wind 测试 |
 | S7 | 尾调用优化 | 尾递归 O(1) 栈测试 |
 | S8 | 独立 C adapter（可选，非本 ABI 一部分） | FFI 样例不改变 Scheme ABI |
 

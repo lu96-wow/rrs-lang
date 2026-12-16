@@ -1,244 +1,273 @@
-# scheme 控制：以有界延续为基础延续
+# scheme 控制：Racket 风格的有界延续与 prompt
 
 > 状态：设计稿，尚未实现代码。本文是 scheme 控制语义与运行时表示的唯一入口；
-> `scheme-abi.md §7` 与 `scheme-gc.md` 引用本文。运行时栈/段/复制机制见
-> `scheme-runtime.md`，其机器层细节借鉴 `refs/chez`。
+> 语言语义参考 `refs/racket` 的 continuation prompt / metacontinuation / marks /
+> winders 模型（`src/cs/rumble/control.ss`、`src/cs/demo/control.ss`），机器层
+> 栈/段/复制机制借鉴 `refs/chez`（`refs/chez/c/schsig.c`、`s/cpnanopass.ss`），
+> 简单栈复制语义与 prelude 写法参考 `refs/chibi-scheme`。
+> ABI 见 `scheme-abi.md`，运行时见 `scheme-runtime.md`，GC 见 `scheme-gc.md`。
 
 ---
 
 ## 0. 结论
 
-- **基础延续是有界（delimited）延续**：`prompt` 建立边界，`abort` 捕获从当前点到
-  匹配 prompt 的有界延续并转到 handler，`resume` 调用捕获到的有界延续。
-- **`call/cc` / `call/1cc` 不是 IR/ABI 原语**：由有界延续 + 顶层 root prompt 在
-  prelude/运行时中构造；`call/cc` 是“捕获到 root prompt 的 delimited
-  continuation”的用法。
-- **trap/异常/escape 等控制也建立在同一套 prompt/abort 机制上**：不单独引入一套
-  无界延续或长跳转原语。
-- **运行时实现借鉴 Chez**：堆分配分段栈、SFP 指向帧低地址、SFP[0] 返回地址/
-  返回点信息、caller 建帧并跳转、栈溢出时切分/复制栈段、underflow 入口恢复、
-  continuation 记录保存段链与恢复地址、GC 按帧遍历栈段。具体映射见
-  `scheme-runtime.md`。
+- **基础控制模型是 Racket 风格的有界（delimited）延续**：
+  - prompt tag（`make-continuation-prompt-tag` / `default-continuation-prompt-tag`）；
+  - prompt 建立：`call-with-continuation-prompt`；
+  - abort：`abort-current-continuation`；
+  - 有界/可组合捕获：`call-with-composable-continuation`；
+  - continuation marks：`with-continuation-mark`；
+  - winders：`dynamic-wind`。
+- **其他延续由有界 continuation 机制构造**：
+  - `call/cc` / `call-with-current-continuation`：捕获到 prompt 边界的
+    non-composable continuation；
+  - `call/ec` / `call-with-escape-continuation`：fresh prompt + escape
+    continuation；
+  - 异常、generator、engine 等由 prompt/composable/marks/winders 组合构造；
+- **IR/ABI 不提供独立的无界 `callcc`/`nuate` 原语**：底层只有 prompt 帧、
+  abort、delimiter capture/resume、marks/winders 操作；`call/cc` 等由 runtime/
+  prelude 在同一套 metacontinuation 帧机制上实现；
+- **运行时实现借鉴 Chez**：堆分配分段栈、SFP 低地址、SFP[0] 返回地址、
+  overflow/split/underflow、continuation 段链复制/恢复、栈段 GC 扫描；
+- **精确 GC**：每帧按 `live-map` 扫描活槽（见 `scheme-gc.md`），不保留死槽。
 
 ---
 
-## 1. 控制原语
+## 1. 表面 API（对齐 Racket）
 
-### 1.1 表面/前端
-
-scheme prelude 对外提供：
+scheme prelude/运行时提供以下接口（名称和基本语义对齐 Racket）：
 
 ```scheme
-(call-with-prompt <tag> <handler> <thunk>)
-(abort-to-prompt <tag> <value>)
-(call/cc <proc>)          ; 派生
-(call/1cc <proc>)         ; 派生，可选 one-shot 优化
-(trap <code>)             ; 运行时 trap，走同一 abort 机制
+(make-continuation-prompt-tag [name])     ; 返回唯一 tag
+(default-continuation-prompt-tag)         ; 默认 prompt tag
+
+(call-with-continuation-prompt proc [tag handler arg ...])
+(abort-current-continuation tag arg ...)
+(call-with-composable-continuation proc [tag])
+
+(call/cc proc [tag])                      ; non-composable，界定于 prompt
+(call-with-current-continuation proc [tag])
+(call/ec proc)                            ; escape continuation
+(call-with-escape-continuation proc)
+
+(with-continuation-mark key val body ...)
+(dynamic-wind pre thunk post)
 ```
 
-`call-with-prompt`：
+### 1.1 `call-with-continuation-prompt`
 
-1. 在当前 `(seg, sfp)` 位置压入 prompt 记录 `P = (tag, handler, parent, ...)`；
-2. 调用 `thunk`；
-3. 正常返回：弹出 `P`，返回 `thunk` 的值；
-4. 若内部发生 `abort-to-prompt` 且 tag 匹配 `P`：
-   - 捕获从 `P` 边界到 abort 点的有界延续 `k`（包含其中的内部 prompt）；
-   - 从活跃 prompt 链移除 `P` 及其上的 prompt（内部 prompt 收入 `k`）；
-   - 调用 `(handler k value)`；
-   - handler 的返回值为 `call-with-prompt` 的结果；若 handler 调用 `(k v)`，
-     `k` 将控制转回捕获时的切片并把结果交付给 prompt 的继续部分（即
-     `call-with-prompt` 的返回位置）。
+- 在当前位置压入一个 prompt 帧，保存 `tag`、`handler`、父 prompt 链和边界
+  `(seg-pos, sfp-off)`；
+- 以给定参数调用 `proc`；
+- `proc` 正常返回：弹出 prompt，返回结果；
+- 若内部发生 `abort-current-continuation` 且匹配本 prompt：
+  - 从活跃栈/prompt 链截断到本 prompt 边界（丢弃内部 prompt，运行对应
+    winders）；
+  - 调用 `handler`，参数是 abort 传入的 `arg ...`（Racket 语义）；
+  - handler 的返回值作为本 prompt 表达式的结果；
+- handler 为 `#f`/省略时使用默认 abort handler（Racket 风格：把 abort 参数
+  当作 thunk 调用/报告 arity 错误；v1 可按运行时约定实现）。
 
-`abort-to-prompt`：
+### 1.2 `abort-current-continuation`
 
-- 沿活跃 prompt 链查找 tag；找不到是运行时错误（进入 trap/root 处理）；
-- 找到后捕获匹配范围内栈切片和内部 prompt 链，截断活跃栈/prompt 链到 prompt
-  边界，再调用 handler。
+- `tag` 必须是可用 prompt tag；
+- 沿活跃 prompt 链查找匹配 tag；找不到进入错误路径（对应 Racket 的
+  continuation-prompt-available? 检查失败）；
+- 找到后截断到该 prompt，运行 winder 的 out/in 转移，调用对应 handler；
+- abort 不直接把 continuation `k` 交给 handler；需要 continuation 时由 handler
+  内部用 `call-with-composable-continuation` 或 `call/cc` 捕获。
 
-`k` 是一等 scheme 值（procedure）：
+### 1.3 `call-with-composable-continuation`
 
-```text
-(k v)
-  = 中止当前上下文到 k 的 prompt 边界
-  + 把 k 捕获的栈切片/prompt 链恢复到活跃世界
-  + 把 v 交付到捕获点（abort 表达式的位置）
-  + 切片执行完后的结果作为 prompt 边界处的结果返回
-```
+- 捕获从当前点到 tag 对应 prompt 边界的有界 continuation，**不中止**当前执行；
+- 把捕获到的 composable continuation `k` 传给 `proc`；
+- `k` 是 procedure：应用 `(k arg ...)` 时：
+  - 把捕获的栈切片/prompt 链/winders/marks 组合到当前 continuation 中；
+  - 执行捕获切片，结果返回到 `k` 的调用者（composable 语义）；
+  - 默认 multi-shot：每次应用都从冻结切片复制，原 `k` 不消耗；
+- 捕获点可在帧内任意偏移；恢复按 `resume-addr/offset` + `live-map` 精确重建
+  活槽。
 
-- **multi-shot**：`k` 可以被调用多次；每次调用都从冻结的捕获数据复制出新的
-  活跃栈切片，再次调用不会消耗原 `k`（v1 默认语义）；
-- **one-shot 优化**：`call/1cc` 可把 `k` 标记为 one-shot；若实现选择原地复用
-  栈段，第二次调用进入 trap。是否启用优化不改变 multi-shot 默认语义；
-- 捕获点可以在帧内任意偏移，不要求位于调用边界；恢复按代码侧 `frame-layout`
-  与 return-point `live-map` 复制/重建帧，再按 continuation 记录的
-  `resume-addr/offset` 跳到精确控制点。
+### 1.4 `call/cc` / `call-with-current-continuation`
 
-### 1.2 IR/后端操作
+- 捕获到指定 tag（默认 default tag）prompt 边界的 **non-composable**
+  continuation；
+- 应用 `k` 时：
+  - 中止当前上下文到其目标 prompt 边界（不调用该 prompt 的 abort handler）；
+  - 恢复捕获切片并交付值；
+  - 目标 prompt 本身保留在 continuation 中；
+- `call/cc` 是普通 prelude/运行时过程，不新增独立 ABI 原语；底层复用 prompt 帧、
+  capture 与 metacontinuation 链机制；
+- 语义/边界测试对齐 Racket `src/cs/demo/control.ss`：正常返回、逃逸调用、
+  多次调用、嵌套 prompt、与 marks/winders 的交互。
 
-scheme core IR 提供显式控制操作（形状最终由 `scheme-core-ir.md` 固定）：
+### 1.5 `call/ec` / `call-with-escape-continuation`
+
+- 创建一个 fresh prompt tag，在该 prompt 内调用 `proc`，传入 escape
+  continuation；
+- escape continuation 只能向该 prompt 逃逸一次/单向；逃逸范围外调用进入错误
+  路径；
+- 用 prompt + abort/capture 机制实现，不引入单独的控制原语。
+
+### 1.6 continuation marks 与 winders
+
+- `with-continuation-mark key val body ...`：在当前 continuation frame 上挂
+  mark；marks 是帧/元继续链的一部分，随 continuation 捕获/恢复复制；
+- `dynamic-wind pre thunk post`：winder 记录 `(depth, pre, post, parent)` 或
+  Racket 风格 winder 链；continuation 跳转/abort 时按目标与当前 winder 链的
+  共同祖先执行 post/pre 转移（参考 Racket `current-winders` 与 chibi
+  `travel-to-point!` 思路）；
+- prompt 帧/continuation 对象保存 marks、winders、mark-splice 等字段，使
+  `parameterize`、异常 handler 等动态状态能随 continuation 正确恢复。
+
+---
+
+## 2. 基础 IR 操作
+
+核心 IR 只暴露有界机制的通用操作，不出现 `callcc`/`call-ec` 专用操作码：
 
 ```text
 (prompt-push src tag handler)
 (prompt-pop  src)
-(abort-to-prompt src tag value)
-(resume src k value)
+(abort-to-prompt src tag args...)     ; 截断 + 调 handler
+(capture-to-prompt src tag kind)      ; kind = composable | non-composable | escape
+(resume-continuation src k args...)   ; 应用 continuation（按 kind 语义）
+(mark-push src key val) (mark-pop src)
+(winder-push src pre post) (winder-pop src)
 (trap src code)
 ```
 
-- `call-with-prompt` 由 `prompt-push` / 调用 thunk / 正常路径 `prompt-pop` /
-  abort handler 分支组成；
-- `call/cc` / `call/1cc` 不进入 IR；它们是 prelude 在 `revert-to-root-prompt`
-  约定之上的普通 scheme 过程；
-- `prompt-push/pop/abort/resume` 是控制边界，不是普通函数调用；emit 展开为
-  `scheme-runtime.md` 的段冻结/复制/underflow 恢复序列或 runtime helper 调用；
-- 这些操作都是 safepoint 约束点：活着的 `value`/`ptr` 必须在帧槽 home，寄存器
-  不是 GC root；捕获/恢复本身使用 raw 地址/偏移，不持有未登记的 scheme 值。
+- `call-with-continuation-prompt` 展开为 `prompt-push` + 调用 proc + 正常返回
+  `prompt-pop` + abort/handler 分支；
+- `call-with-composable-continuation` / `call/cc` / `call/ec` 由 runtime/prelude
+  基于 `capture-to-prompt` + `resume-continuation` 组合，`kind` 决定
+  composable / non-composable / escape 行为；
+- `capture`/`resume`/`abort` 是 safepoint 约束点：活着的 `value`/`ptr` 在帧槽
+  home，寄存器不是 GC root；live-map 描述当前点精确活槽；
+- 控制操作 emit 为 `scheme-runtime.md` 的段切片冻结/复制/underflow 恢复序列
+  或 runtime helper 调用；
+- `trap` 复用同一 prompt/abort 路径：截断到最近 prompt，无 prompt 时进入
+  root/终止路径；不重置机器 `sp`（scheme ABI 不使用机器栈）。
 
 ---
 
-## 2. call/cc 如何由有界延续构造
+## 3. 与 Racket metacontinuation 的映射
 
-顶层启动时安装一个 **root prompt**（tag 为内部保留值，handler 由 runtime 提供）。
-`call/cc` 在 prelude 中按有界延续定义：
+Racket `control.ss` 的模型是：完整 continuation 是一条 **metacontinuation
+frame 链**，每个 prompt 位于两个 metacontinuation frame 的边界；每个 frame 有
+`tag / resume-k / handler / marks / winders / mark-splice / mark-chain` 等字段。
+本项目的对应：
 
-```scheme
-;; 概念定义，最终形式由 prelude/runtime 约定
-(define (call/cc f)
-  (abort-to-root-prompt (make-callcc-request f)))
-```
+| Racket 概念 | 本项目 |
+|---|---|
+| `metacontinuation-frame` | scheme prompt frame / continuation 边界记录 |
+| `tag` | `value` tag（`eq?` 匹配） |
+| `handler` | `value` closure |
+| `resume-k` | 恢复边界 `(seg-pos, sfp-off)` + `resume-addr/offset`（不保存宿主闭包） |
+| `marks` / `mark-splice` | continuation mark 链（GC 字段） |
+| `winders` | `dynamic-wind` winder 点链（GC 字段） |
+| composable continuation | `kind = composable` 的 continuation 对象；应用时组合当前上下文 |
+| non-composable continuation (`call/cc`) | `kind = non-composable`；应用时截断到目标 prompt，不调 handler |
+| escape continuation (`call/ec`) | `kind = escape` + fresh prompt tag；单向逃逸 |
+| `abort-current-continuation` | `abort-to-prompt` 截断并调用 handler |
 
-root handler 收到匹配到 root prompt 的 `k` 和请求：
+Racket 的 `control.ss` 注释还明确：
 
-```text
-root-handler(k, (callcc-request f)):
-  ;; f 收到一个 procedure：调用它即以 v 恢复 k
-  (let ((v (f (lambda (v) (resume k v)))))
-    ;; f 正常返回：让 call/cc 返回 v，并继续 k 之后的程序
-    (resume k v))
-```
+- abort 到 prompt 时，中间 metacontinuation frames 逐个移除并运行 winders；
+- 应用 non-composable continuation 类似 abort，但不调用目标 prompt 的 handler，
+  并在目标 prompt frame 前停止解栈（目标 prompt 被保留）；
+- composable continuation 应用时与当前 continuation 组合，marks 通过
+  `mark-splice` 正确拼接，winders 随 frame 恢复；
+- winders 与 marks 必须一起随 frame 保存/恢复，避免动态状态与 prompt 边界错位。
 
-性质：
-
-- `f` 调用 `(k' v)` 时，`resume k v` 将控制交给捕获切片，`f` 当前剩余上下文被
-  放弃；这正是 `call/cc` 的逃逸语义；
-- `f` 正常返回 `v` 时，`resume k v` 使 `(call/cc f)` 返回 `v` 并继续调用者；
-- `k` 是 root prompt 界定的有界延续，捕获了从程序入口/root 到 call/cc 点的
-  栈切片、内部 prompt 链和动态状态；多次调用 `k` 等价于 multi-shot call/cc；
-- `call/1cc` 使用同一构造，只把 continuation 标记为 one-shot 供运行时优化。
-
-约束：
-
-- 不新增 `callcc`/`nuate` 这类 IR/ABI 原语；底层只有有界延续机制；
-- `call/cc` 的语义测试必须覆盖：正常返回、逃逸调用、多次调用、与内部 prompt
-  共存、与 trap 的交互；
-- 如果 root prompt 被 `call/cc` 捕获并逃逸，内部 prompt 必须随 continuation
-  一并保存/恢复，不能丢失。
+本项目直接采用这些语义；运行时对象布局按 Chez 的段/underflow 机制实现。
 
 ---
 
-## 3. prompt 链与 continuation 表示
+## 4. prompt 记录与 continuation 对象
 
-### 3.1 prompt 记录
+### 4.1 prompt frame
 
 ```scheme
-(prompt
-  (header ...)       ; GC 对象头 / type=prompt
-  (tag value)        ; 匹配用 tag（eq?）
-  (handler value)    ; scheme closure
-  (parent value)     ; 外层 prompt 记录或 #f
-  (seg-pos raw)      ; 边界所在段（活跃时可为段对象/链深度）
-  (sfp-off raw))     ; 边界帧的段内偏移（不是绝对栈地址）
+(prompt-frame
+  (header ...)         ; GC 对象头 / type=prompt
+  (tag value)          ; prompt tag（eq?）
+  (handler value)      ; abort handler（closure 或 #f/default）
+  (parent value)       ; 外层 prompt frame / #f
+  (seg-pos raw)        ; 边界所在段（活跃时为段对象/链深度）
+  (sfp-off raw)        ; 边界帧的段内偏移
+  (resume-addr raw)    ; 边界恢复代码点/链接期常量
+  (winders value)      ; 边界处 winder 链
+  (marks value)        ; 边界处 mark 链
+  (flags raw))         ; prompt 种类/保留位
 ```
 
-- prompt 链属于 scheme world 的可变状态，是 GC root 的一部分；
-- 边界用 `(seg, sfp-offset)` 表示，保存相对偏移而非可移动/可复制的绝对帧地址，
-  以便 continuation 复制段后仍能定位边界；
-- prompt 不是栈帧，也不强制成为段边界；它与 `(seg, sfp-offset)` 对应即可；
-- 捕获到内层 prompt 时，匹配 prompt 上方的 prompt 记录随栈切片一起收入
-  continuation；恢复到新栈后这些内部 prompt 记录重新挂回活跃链。
+- prompt frame 链属于 scheme world 状态，是 GC root；
+- 边界使用段内偏移而非可移动绝对栈地址，兼容 continuation 复制/恢复；
+- 内部 prompt 链随捕获切片一起保存在 continuation 中，恢复时重新挂回活跃链。
 
-### 3.2 有界 continuation 对象
+### 4.2 continuation 对象
 
 ```scheme
-(delimited-continuation
+(continuation
   (header ...)         ; type=continuation
-  (prompt-boundary ...) ; 目标 prompt 的边界描述/内部 prompt 链
-  (seg-chain ...)      ; 冻结的栈段链
-  (top-off raw)        ; 捕获点在顶层冻结段内的偏移
-  (resume-addr raw)    ; 捕获点代码地址（链接期常量，不是堆指针）
-  (winders value)      ; 可选：dynamic-wind / 动态状态链（后续阶段）
-  (flags ...))         ; multi-shot / one-shot 等
+  (kind raw)           ; composable | non-composable | escape
+  (tag value)          ; 目标 prompt tag
+  (boundary ...)       ; 目标 prompt 边界/内部 prompt 链（GC 字段）
+  (seg-chain ...)      ; 冻结的栈切片段链（GC 字段）
+  (top-off raw)        ; 顶层冻结段内捕获点偏移
+  (resume-addr raw)    ; 捕获点代码地址（代码侧 live-map 索引）
+  (winders value)      ; 捕获时 winder 链（GC 字段）
+  (marks value)        ; 捕获时 mark 链（GC 字段）
+  (flags raw))         ; one-shot/multi-shot 等
 ```
 
-- `seg-chain` 参考 Chez continuation 的 `stack/length/clength/link/return-address`
-  思想：保存的是捕获范围内的栈切片（不是无条件保存整个程序栈）；
-- 捕获/恢复使用代码侧 `frame-layout` 做帧复制、用 return-point/safepoint
-  `live-map` 精确重建活槽，`resume-addr` 编码控制恢复点；不携带
-  per-instruction 栈映射（live-map 本身是位图，存活信息精确）；
-- 目标 prompt 本身不放进 continuation；scope 外部的 prompt 保持在活跃链；
-- GC 扫描 continuation 的 `prompt-boundary`、`seg-chain`/内部 prompt 等 GC
-  字段；raw 偏移/代码地址不扫描。
+- continuation 对象本身可在 scheme heap 上移动；段链是 immobile scheme 栈段；
+- `resume-addr` 是代码地址/链接期常量，不是堆指针；GC 由它找到顶层冻结帧的
+  `live-map`；帧内没有 layout 指针；
+- 默认 multi-shot：每次应用复制冻结段链切片；one-shot 只作为显式优化并需 trap
+  检测；
+- `winders`/`marks`/内部 prompt 链是 GC 字段；`top-off/resume-addr/length/flags`
+  是 raw。
 
 ---
 
-## 4. 与 trap / 异常 / 动态状态的关系
+## 5. 捕获/恢复算法（语义层）
 
-- `trap` 通过同一套 prompt 搜索/abort 机制截断到最近 prompt：
-  - 有 prompt：把 trap 信息作为 abort payload，调用 handler（具体 handler 协议
-    由运行时/prelude 约定）；
-  - 无 prompt：进入 root/trap 终止路径；
-  - 不重置机器 `sp`（scheme ABI 不使用机器栈做 scheme 控制流）。
-- 异常系统（`raise`/`guard`/`with-exception-handler`）以后用 prompt 构造；
-  v1 只要求 `trap` 路径可用，不要求完整异常层次。
-- `dynamic-wind` / `parameterize` 如果实现，其 winders/动态绑定链必须像 Chez
-  continuation 一样随 continuation 捕获/恢复（见 continuation 的 `winders`
-  字段）；v1 可先只保留字段，不实现完整 `dynamic-wind`。
-- `with-continuation-mark` 若以后需要，作为 continuation mark 链附加在帧/世界
-  状态上，不改变基础 prompt/abort 协议。
-
----
-
-## 5. 运行时恢复算法（语义层）
-
-捕获与恢复的精确实现见 `scheme-runtime.md`；语义层保证：
-
-1. `abort-to-prompt` 找到匹配 prompt 后，先固定匹配范围的栈切片（从 prompt 边界
-   到当前点），包括切片内 prompt 链；
-2. 从活跃世界截断该切片及匹配 prompt，回到 prompt 边界之前的上下文；
-3. 调用 handler `(handler k value)`；
-4. 恢复 `k` 时把冻结切片复制到活跃栈（multi-shot 每次复制），按各帧
-   return-point 的 `live-map`/代码侧 `frame-layout` 恢复活槽，并把 prompt 链
-   恢复到切片内对应位置；
-5. `resume` 按 `resume-addr` 跳转到捕获点，把值交付到 abort 表达式结果位置；
-6. 切片执行结束到达其边界时，结果成为 `call-with-prompt`/`resume` 的结果。
+1. `abort-to-prompt` 找到匹配 tag 的 prompt frame 后，先确定从 prompt 边界到当前
+   点的栈切片，同时收集切片内 prompt frame、winders、marks；
+2. 截断活跃段链/prompt 链回到边界，按 winder 链执行 post/pre 转移；
+3. 调用 handler `(handler arg ...)`（non-composable continuation 应用不调
+   handler，直接恢复目标上下文）；
+4. `capture-to-prompt` 生成 `kind` 指定的 continuation，冻结切片（multi-shot
+   每次复制）；
+5. `resume-continuation` 把冻结段链复制到活跃段栈，按各帧 return-point 的
+   `live-map`/代码侧 `frame-layout` 恢复活槽，恢复内部 prompt 链、winders 与
+   marks，再按 `resume-addr/offset` 跳转到捕获点并交付参数；
+6. composable continuation 应用时把切片组合到当前 continuation，结果返回调用者；
+   non-composable continuation 应用时截断当前上下文到目标 prompt 边界；
+7. 切片执行结束到达其边界时，结果交付给 prompt 的继续部分。
 
 ---
 
-## 6. 与 Chez 的对应关系
+## 6. 与 Chez / chibi / Racket 三方对照
 
-Chez 没有内建 `call-with-prompt`/`abort-to-prompt` 原语，但它提供了我们需要的
-全部机器层机制；本项目在其上增加有界 prompt 协议：
-
-| 本项目 | refs/chez 参考 | 采用方式 |
+| 关注点 | 参考 | 本项目采用方式 |
 |---|---|---|
-| 堆分配分段栈、SFP 低地址、SFP[0] 返回地址、caller 建帧跳转 | `refs/chez/IMPLEMENTATION.md` “Functions and Calls”；`refs/chez/c/schsig.c` | 采用同一骨架；scheme 帧头压缩为 2 字（返回地址 + 父帧偏移），无 layout 指针 |
-| 栈溢出切分/复制、underflow 入口、`nuate` 恢复 | `refs/chez/c/schsig.c` `S_overflow`/`split`；`refs/chez/s/cpnanopass.ss` `nuate-help`/`callcc` | 采用；有界捕获只切分到 prompt 边界 |
-| continuation 记录保存 `stack/length/clength/link/return-address` | `refs/chez/s/cmacros.ss` continuation 结构；`refs/chez/s/cpnanopass.ss` `reify-cc-help` | 采用段链+长度+偏移思想，增加 prompt 边界 |
-| one-shot / multi-shot 标记与缓存栈 | `refs/chez/s/cmacros.ss` `shot-1-shot-flag`/`stack-cache`；`nuate-help` | v1 默认 multi-shot 复制；one-shot 作为优化 |
-| 栈段 GC 扫描/复制 | `refs/chez/c/gc.c` `copy_stack`；`refs/chez/s/mkgc.ss` `trace-stack` | 采用堆上段对象 + per-return-point `live-map` 精确扫描；段 immobile 方案按 `scheme-gc.md` |
-| `winders`/`attachments` 随 continuation 保存 | `refs/chez/s/cmacros.ss` continuation 字段 | 保留 `winders` 扩展位，后续实现 |
-| 栈复制式 capture/resume 的朴素语义参照 | `refs/chibi-scheme/vm.c` `sexp_save_stack`/`sexp_restore_stack`/`SEXP_OP_CALLCC`/`SEXP_OP_RESUMECC` | 作为 delimited capture/abort/resume 的语义 oracle/早期参考；最终用 Chez 段切片 |
-| `dynamic-wind` 点链/travel 算法 | `refs/chibi-scheme/lib/init-7.scm` `%make-point`/`%dk`/`travel-to-point!` | 参考 prelude 的 winder 链实现，适配 prompt/continuation |
-| 异常 handler/protect 的 continuation 构造 | `refs/chibi-scheme/lib/init-7.scm` `with-exception-handler`/`protect` | 参考后续异常/prelude 实现；v1 先做 trap |
+| 语言控制语义、prompt tags、composable/non-composable/escape、marks/winders | `refs/racket/racket/src/cs/rumble/control.ss`、`src/cs/demo/control.ss` | **主要语言参考**；API 与语义对齐 |
+| 代码侧 rp-header/livemask、frame-size | `refs/chez/s/cmacros.ss`、`s/mkgc.ss` `trace-stack` | 采用为 `live-map` + `frame-layout`（精确 GC） |
+| 堆分配分段栈、overflow/split/underflow、nuate 恢复 | `refs/chez/c/schsig.c`、`s/cpnanopass.ss` `nuate-help` | 采用为栈/段/capture/resume 机器机制 |
+| continuation 记录段链/长度/恢复地址/winders | `refs/chez/s/cmacros.ss` continuation | 采用并扩展 prompt 边界/marks/kind |
+| 栈复制式 capture/resume 朴素模型 | `refs/chibi-scheme/vm.c` `sexp_save_stack`/`sexp_restore_stack`/`CALLCC`/`RESUMECC` | 作为语义 oracle 和早期参考，不作为最终栈形态 |
+| `dynamic-wind` 点链/travel | `refs/chibi-scheme/lib/init-7.scm`；`refs/racket/.../control.ss` | 参考实现 winder 链 |
+| 异常 handler/protect 构造 | `refs/chibi-scheme/lib/init-7.scm`；`refs/racket/.../more-scheme.rkt` | 后续异常 prelude 参考；v1 先做 trap |
 
-不照搬 Chez 的部分：
+不照搬：
 
 - 不引入 C ABI/FFI、`setjmp/longjmp`、C 栈；
-- Chez 的 per-return-point `rp-header`/live mask **直接采用**：本项目 v1 在代码侧
-  发射 per-safepoint/return-point `live-map` + `frame-layout`，配合
-  `resume-addr/offset` 做精确捕获/恢复；帧内不存 layout 指针；
-- Chez 的分代/dirty-card GC 不是 v1 目标；GC 的 semispace copying 设计见
-  `scheme-gc.md`。
+- 不把无界 `call/cc` 作为独立 IR/ABI 原语；
+- 不采用 chibi 的连续栈整栈复制和 mark-sweep GC；
+- 不照搬 Chez 的 C 运行时、分代 GC；只采用其栈/段/continuation 复制扫描结构。
 
 ---
 
@@ -246,12 +275,12 @@ Chez 没有内建 `call-with-prompt`/`abort-to-prompt` 原语，但它提供了�
 
 | ID | 不变量 |
 |---|---|
-| SC-C1 | 基础控制原语是 delimited continuation：prompt 建立边界，abort 捕获到匹配 prompt，resume 恢复捕获切片；不把无界 call/cc 作为 IR/ABI 原语 |
-| SC-C2 | `call/cc`/`call/1cc` 在 prelude/运行时由 delimited continuation + root prompt 构造；底层 IR 不出现 callcc/nuate 专用原语 |
-| SC-C3 | 捕获点由 `(live-map/frame-layout, resume-addr/offset)` 精确描述，不要求位于帧边界，不携带 per-instruction 栈映射；恢复按 live-map 精确重建活槽 |
-| SC-C4 | 捕获切片包含其内部 prompt 链；abort/resume 必须一致地截断/恢复 prompt 链，root prompt 与内部 prompt 不丢失 |
-| SC-C5 | 有界 continuation 默认 multi-shot：每次调用复制冻结切片；one-shot 只作为显式优化并需 trap 检测 |
-| SC-C6 | prompt 边界/continuation 保存段内偏移与代码地址，不保存可移动堆对象的裸地址 |
-| SC-C7 | trap 走 prompt/abort 机制；无 prompt 时进入 root 终止路径；不使用机器 `sp` 重置 |
+| SC-C1 | 基础控制模型对齐 Racket：prompt tag、prompt 帧、abort、capture/resume 是基础；`call/cc`/`call/ec` 由同一机制构造，不当成独立 IR/ABI 原语 |
+| SC-C2 | `abort-current-continuation` handler 接收 abort 参数；需要 continuation 时用 composable/`call/cc` 捕获，语义对齐 Racket `control.ss` |
+| SC-C3 | `call-with-composable-continuation` 捕获的 continuation 是 composable，multi-shot 默认复制；`call/cc` 是 non-composable；`call/ec` 是 escape |
+| SC-C4 | 捕获点由 `(live-map/frame-layout, resume-addr/offset)` 精确描述，不要求帧边界，不携带 per-instruction 栈映射 |
+| SC-C5 | 捕获切片包含内部 prompt 链、winders、marks；abort/resume 必须一致截断/恢复，目标 prompt 对 non-composable 保留 |
+| SC-C6 | prompt 边界/continuation 保存段内偏移与代码地址，不保存可移动堆对象裸地址 |
+| SC-C7 | `trap` 走 prompt/abort 机制；无 prompt 时进入 root 终止路径；不使用机器 `sp` 重置 |
 | SC-C8 | 控制捕获/恢复点是 safepoint 约束点：活值在 home 帧槽，寄存器不是 GC root |
 | SC-C9 | 运行时栈段/帧/capture/restore/GC 扫描遵循 `scheme-runtime.md` 的 Chez 借鉴方案 |
