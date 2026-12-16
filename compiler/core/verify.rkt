@@ -35,7 +35,7 @@
      #`(diag* msg form (quote #,(syntax->compiler-site stx)))]))
 
 (define (known-op? op)
-  (or (memq op '(call tailcall call-ptr tailcall-ptr)) (eq? op 'asm) (and (assq op op-schema) #t)))
+  (or (memq op '(call tailcall call-ptr tailcall-ptr app)) (eq? op 'asm) (and (assq op op-schema) #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; shape checks
@@ -209,6 +209,9 @@
        [(eq? op 'call)
         (when (< nargs 3)
           (add! (diag "call needs dst, code, and ret label" instr)))]
+       [(eq? op 'app)
+        (when (< nargs 3)
+          (add! (diag "app needs dst, rator, and ret label" instr)))]
        [(eq? op 'tailcall)
         (when (< nargs 1)
           (add! (diag "tailcall needs a code operand" instr)))]
@@ -326,6 +329,26 @@
         ds
         (cons (diag "vreg has no definition" v) ds))))
 
+(define (verify-scheme-fun fun)
+  (define ds '())
+  (define (add! msg form)
+    (set! ds (cons (diag msg form) ds)))
+  (define meta (core-fun-scheme-meta fun))
+  (unless meta
+    (add! "malformed scheme metadata" (core-fun-meta fun)))
+  (when meta
+    (define n-param (core-scheme-meta-n-param meta))
+    (define n-env (core-scheme-meta-n-env meta))
+    (unless (= (+ n-param n-env) (length (core-fun-params fun)))
+      (add! "scheme n-param + n-env does not match params" meta)))
+  (for ([sl (in-list (core-fun-slots fun))])
+    (unless (memq (core-slot-kind sl) '(raw value ptr))
+      (add! "scheme slot kind must be raw/value/ptr" sl)))
+  (for ([vr (in-list (core-fun-vregs fun))])
+    (unless (memq (core-vreg-kind vr) '(value ptr raw))
+      (add! "scheme vreg kind must be value/ptr/raw" vr)))
+  (reverse ds))
+
 (define (verify-fun fun final?)
   (define n (core-fun-nvregs fun))
   (define nslots (core-fun-nslots fun))
@@ -335,6 +358,9 @@
    (verify-fun-slots fun)
    (verify-fun-blocks fun)
    (if final? '() (verify-defs fun))
+   (if (and (not final?) (core-fun-scheme? fun))
+       (verify-scheme-fun fun)
+       '())
    (append*
     (for/list ([instr (in-list (core-fun-instrs fun))])
       (check-instr-shape instr n nslots labels final?)))))

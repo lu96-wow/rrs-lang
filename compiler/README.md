@@ -5,13 +5,20 @@ boundary exchanges printable s-exp data.
 
 设计记录在 `../design/`。
 
-当前工作范围是**宏前端 + rt 后端垂直片 + rt 前端 v1**。
+当前工作范围是**宏前端 + rt 后端垂直片 + rt 前端 v1 + scheme v1 垂直片**。
 rt 前端 `declare / parse / check / storage / lower` 已实现为纯 s-exp pass
 （`lang/rt/frontend.rkt`），支持 `char/string/bytes` literal、顺序 `let`、
 block `define-var`、struct/place、asm；多模块 value/type require 投影与
 模块顺序已接入（`lang/rt/imports.rkt` + `lang/rt/program.rkt`），顶层 driver
 把各模块 core IR 合并后接入 flat image：`compiler/driver.rkt` /
 `compiler/main.rkt`。
+
+scheme v1 垂直片（`lang/scheme/` + core scheme 切面）已可把单模块 `.scm`
+编译为 flat image：共享 reader 的 scheme policy（quote + 默认宏模块）、
+declare/parse/lower（module/define/lambda/if/begin/let/set!/常量/直接/动态调用、
+flat closure/box/fixnum 原语）、16B 方案帧头、溢出/underflow、精确槽级
+live-map/frame-layout/code-desc/code-map rodata；CLI 为
+`compiler/scheme-main.rkt`。堆目前是临时 bump arena；GC/continuation 尚未实现。
 
 ## Current slice
 
@@ -126,6 +133,17 @@ compiler/
     syntax-case.rkt          syntax-case / with-syntax
     quasiquote.rkt           quasiquote
 
+  lang/scheme/
+    api.rkt                  scheme 语言门面
+    reader.rkt               scheme reader policy（复用 rt 词法/加载，开 quote）
+    datum.rkt                declarations / raw AST / analysis 数据形状
+    names.rkt                绑定 payload / tagged immediate / fixnum 原语表
+    declare.rkt              macro-module -> scheme-declarations
+    parse.rkt                declarations -> raw scheme-module（名字解析成 key）
+    closure.rkt              自由变量 / 捕获+修改 -> boxed? 与 closure 表
+    lower.rkt                raw AST -> core-module（scheme fun/槽/safepoint/closure）
+    frontend.rkt             analyze/compile-scheme-module
+    program.rkt              v1 单 runtime module program analysis
   lang/rt/
     api.rkt                  rt 语言门面
     reader.rkt               rt reader 门面
@@ -208,9 +226,14 @@ compiler/
       memory.rkt         address / load / store / lea / value operands / byte copy
       ops.rkt            binop / cmp / norm / const / mov / global
       call.rkt           call / tailcall / stack check / overflow / return
+      data.rkt           image 数据项（u64 / word / label / base-relative pointer）
+      scheme.rkt         scheme alloc bump / app 动态 closure 调用 / trap helper
+      scheme-data.rkt    scheme frame-layout / live-map / code-desc / code-map rodata
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
     image.rkt            asm/data -> core-flow -> build -> flat image
     boot.rkt             固定 boot：初始化 seg/slim/sfp/seg-arena、假调用帧、UART OK
+    scheme-live-map.rkt  scheme 槽级 liveness + per-point live-map/code-desc
+    scheme-boot.rkt      scheme boot：seg/slim/sfp/lim/ap、2 字假调用帧、UART OK
     backend-flow.rkt     后端 flow：单函数 stages + 模块 stages 的数据依赖编排
     pipeline.rkt         legacy 结果视图 facade：run-backend / run-module-backend
     registers.rkt        ABI 角色名 / 候选寄存器 / spill scratch / emitter scratch
@@ -226,6 +249,7 @@ compiler/
     graph/               module-graph 投影测试
     core/                后端垂直片：bitset/cfg/liveness/RA/spill/materialize/frame/emit/image/asm
     rt/                  rt 前端 / typed AST / storage-plan / lower 测试
+    scheme/              scheme 前端 golden + 后端/QEMU 垂直片测试
     driver/              driver 测试
     common/              公共层测试
     flow/                flow 测试
@@ -364,4 +388,6 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 - hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
 - label 的 module-graph 投影
-- scheme consumer（可选 boundary adapter/root table）、asm module
+- scheme 后续：GC/精确扫描、pair/vector/string/record 等堆对象、world context
+  trampoline、prompt/abort/composable/call/cc/marks/winders、prelude 扩展、
+  REPL；asm module

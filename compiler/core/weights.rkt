@@ -91,10 +91,10 @@
           (hash-set! move-weights key
                      (+ (hash-ref move-weights key 0) 2))))))
 
-  ;; save-weight: v in a call barrier site gets 2 * block-weight(call).
+  ;; save-weight: v in a call/safepoint barrier site gets 2 * block-weight.
   (for ([site (in-list (live-info-barrier-sites live))])
     (match-define (list pos kind vs) site)
-    (when (eq? kind 'call)
+    (when (memq kind '(call safepoint))
       (define w (* 2 (if (and (< pos npos)) (vector-ref pos-weight pos) 1)))
       (for ([v (in-list vs)])
         (vector-set! save v (+ (vector-ref save v) w)))))

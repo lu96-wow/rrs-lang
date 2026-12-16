@@ -182,6 +182,15 @@
       (hash-set! homes (car sv) sl)))
   homes)
 
+(define (scheme-kind-of v)
+  (and (memq v '(value ptr raw)) v))
+
+(define (scheme-spill-slot-kind fun v)
+  (and (core-fun-scheme? fun)
+       (let* ([vr (core-fun-vreg-by-id fun v)]
+              [k (and vr (core-vreg-kind vr))])
+         (and (scheme-kind-of k) k))))
+
 (define (spill-slots fun cfg allocation live moves)
   (define n (core-fun-nvregs fun))
   (define existing (core-fun-slots fun))
@@ -205,6 +214,9 @@
       (define remat-op
         (and (= (length vdefs) 1)
              (not (member v asm-bound))
+             ;; Scheme value/ptr vregs must keep a frame home so live-maps can
+             ;; name them precisely; only raw scalars may rematerialize.
+             (not (memq (scheme-spill-slot-kind fun v) '(value ptr)))
              (remat-const-operand (car vdefs))))
       (if remat-op
           (values (cons (list v remat-op) remat) slot-vs)
@@ -231,9 +243,12 @@
       (for/list ([other (in-list (hash-ref move-map v '()))]
                  #:when (hash-has-key? assigned other))
         (hash-ref assigned other)))
+    (define want-kind (scheme-spill-slot-kind fun v))
     (define allowed?
       (lambda (s)
         (and (slot-class-compatible? s ty)
+             (or (not want-kind)
+                 (eq? (core-slot-kind s) want-kind))
              (not (member (core-slot-id s) used-ids)))))
     (define reusable
       (or (findf allowed? move-slots)
@@ -244,7 +259,8 @@
     (define chosen
       (or param-home
           reusable
-          (let ([s (make-core-slot next-id ty 'spill
+          (let ([s (make-core-slot next-id ty
+                                   (or want-kind 'spill)
                                    (or (core-vreg-name vr) 'spill))])
             (set! next-id (add1 next-id))
             (set! created-rev (cons s created-rev))

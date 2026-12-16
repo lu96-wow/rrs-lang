@@ -1,6 +1,9 @@
 # scheme ABI：纯 Scheme 调用约定、帧与栈
 
-> 状态：设计稿，尚未实现。目标位置是 `compiler/` 的 scheme consumer。
+> 状态：设计稿 + v1 垂直片已实现（2 字帧头、直接/动态调用与返回、溢出/underflow、
+> 精确 live-map/frame-layout/code-desc/code-map、closure/box/bump alloc、
+> scheme boot）。GC/continuation 仍待实现。目标位置是 `compiler/` 的
+> scheme consumer。
 > 本文只定义 **纯 Scheme ABI**：不继承 C ABI、FFI ABI、C 栈或 C callee-save 约定。
 > rt 与 scheme 共用同一套帧/调用/段协议；scheme 额外拥有 closure、safepoint、
 > GC 和以有界延续为基础的控制（见 `scheme-control.md`）。物理寄存器与展开序列
@@ -334,9 +337,9 @@ layout 指针；帧大小、槽 kind、参数偏移在代码侧 `frame-layout`/`
   GC 扫描；bit=0 的槽（包括已死但仍存合法堆指针的槽）完全跳过；
 - `frame-layout` 给出槽 kind、frame-size、params 偏移；caller、动态调用、
   closure `code-desc` 读它；
-- `live-map` 由返回地址/代码点索引：Chez 风格可放在返回地址前的 header 中，
-  或放在 rodata 表并由代码侧 `return-point` 描述符/`code-map` 指向；形状和
-  链接方式在 `scheme-runtime.md` 固定；
+- `live-map` 由返回地址/代码点索引：v1 采用代码侧 rodata
+  `frame-layout`/`live-map`/`code-desc` + `scheme-code-map` 精确地址查找；
+  s-exp/二进制编码和标签规则冻结在 `scheme-core-ir.md §4–§5`；
 - `live-map` 放在 `rodata`/只读数据中，immutable；GC 不修改它。
 
 ### 3.5 `code-desc`（s-exp）
@@ -363,13 +366,15 @@ layout 指针；帧大小、槽 kind、参数偏移在代码侧 `frame-layout`/`
 ### 3.6 closure
 
 ```scheme
-closure := { header, desc-ptr, free... }
+closure := { header (type=7, immutable), desc-ptr, free... }
 ```
 
-- `desc-ptr` 指向只读 `code-desc`。
-- `free...` 是 flat closure 的自由变量槽；被捕获且被 `set!` 的变量存 box 指针。
-- 动态调用前必须检查目标对象是 closure；否则 trap（非过程调用）。
-- closure 布局是 Scheme 对象布局的一部分，不是 C ABI 布局。
+- `desc-ptr` 指向只读 `code-desc`；v1 `free...` 是 flat 值或 box 指针，
+  动态调用时复制到 callee 的隐藏 env frame 参数槽（`code-desc.n-env`）。
+- 动态调用前做 tag=000 + header type=7 + arity 检查；失败进入 scheme-trap。
+- 被捕获且被 `set!` 的变量存 box（type=8）指针；box 内容在 `+8`。
+- 元数据布局见 `scheme-core-ir.md §4–§5`；closure 布局是 Scheme 对象布局的
+  一部分，不是 C ABI 布局。
 
 ---
 

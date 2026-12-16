@@ -1,0 +1,213 @@
+#lang racket/base
+
+;; Scheme source -> core IR -> 2-word-frame backend -> image -> QEMU smoke.
+
+(current-check-handler (lambda (ci) (raise ci)))
+
+(require rackunit
+         racket/list
+         racket/port
+         racket/path
+         "../../common/api.rkt"
+         "../../macro/api.rkt"
+         "../../core/api.rkt"
+         "../../lang/scheme/api.rkt")
+
+(define (compile-scheme-image src expected-tagged)
+  (define forms (read-program-string src))
+  (define world (make-scope-world))
+  (define p (expand-program forms #:scope-world world))
+  (define mm (program-module p 'm))
+  (define-values (analysis diags)
+    (analyze-scheme-module mm #:scope-world world))
+  (check-equal? (map diagnostic->datum diags) '())
+  (define core (s-analysis-core analysis))
+  (check-equal? (verify-core core) '())
+  (define r (run-module-backend core))
+  (check-equal? (cadr (assq 'diagnostics (cdr r))) '())
+  (define final (cadr (assq 'final (cdr r))))
+  (define fm (cadr (assq 'frame-map (cdr r))))
+  (define asm (cadr (assq 'asm (cdr r))))
+  (define entry (s-entry-label (s-analysis-entry analysis)))
+  (check-equal? entry '(m main))
+  (define code-items
+    (append (scheme-boot-items entry 'scheme-halt #:expected expected-tagged)
+            (asm-items asm)))
+  (define data-items
+    (append (scheme-boot-data-items)
+            (emit-module-data final fm)))
+  (make-image code-items data-items))
+
+(define (run-qemu image)
+  (define path
+    (build-path (find-system-path 'temp-dir) "rt-compiler-scheme-qemu.bin"))
+  (call-with-output-file path
+    #:exists 'replace
+    (lambda (out) (write-bytes (image->bytes image) out)))
+  (define qemu-exe
+    (or (find-executable-path "qemu-system-riscv64")
+        (error 'qemu "qemu-system-riscv64 not found")))
+  (define-values (proc stdout stdin stderr)
+    (parameterize ([subprocess-group-enabled #t])
+      (subprocess #f #f #f
+                  qemu-exe
+                  "-machine" "virt"
+                  "-nographic"
+                  "-bios" "none"
+                  "-kernel" (path->string path))))
+  (close-output-port stdin)
+  (define out-box (box ""))
+  (define done (make-semaphore))
+  (thread (lambda ()
+            (with-handlers ([exn? (lambda (_e) (void))])
+              (let loop ()
+                (define c (read-char stdout))
+                (unless (eof-object? c)
+                  (set-box! out-box (string-append (unbox out-box) (string c)))
+                  (loop))))
+            (semaphore-post done)))
+  (define err-box (box ""))
+  (define edone (make-semaphore))
+  (thread (lambda ()
+            (with-handlers ([exn? (lambda (_e) (void))])
+              (let loop ()
+                (define c (read-char stderr))
+                (unless (eof-object? c)
+                  (set-box! err-box (string-append (unbox err-box) (string c)))
+                  (loop))))
+            (semaphore-post edone)))
+  ;; Wait briefly for the expected UART output instead of always sleeping 2s.
+  (let loop ([n 0])
+    (define o (unbox out-box))
+    (unless (or (regexp-match? #rx"OK" o)
+                (regexp-match? #rx"TRAP" o)
+                (>= n 40))
+      (sleep 0.05)
+      (loop (add1 n))))
+  (when (eq? 'running (subprocess-status proc))
+    (subprocess-kill proc #t))
+  (subprocess-wait proc)
+  (sync/timeout 5 (semaphore-peek-evt done))
+  (sync/timeout 5 (semaphore-peek-evt edone))
+  (string-append (unbox out-box) (unbox err-box)))
+
+(define (check-program src value)
+  (define output (run-qemu (compile-scheme-image src (scheme-tag-fixnum value))))
+  (check-regexp-match #rx"AOK" output))
+
+(define (check-trap src)
+  (define output (run-qemu (compile-scheme-image src #f)))
+  (check-regexp-match #rx"TRAP" output))
+
+;; direct call + let-based lambda application + if/and/or/equality
+(check-program
+ "(module m scheme
+    (define (add x y) (+ x y))
+    (define (main)
+      (let ((a (add 40 2)))
+        (if (= a 42) (and (< 1 2) (or #f a)) 0))))"
+ 42)
+
+;; cond / not / comparisons
+(check-program
+ "(module m scheme
+    (define (main)
+      (cond
+        ((not #t) 0)
+        ((>= 1 2) 1)
+        (else 42))))"
+ 42)
+
+;; module global read + set!
+(check-program
+ "(module m scheme
+    (define g 1)
+    (define (main)
+      (begin (set! g (+ g 41)) g)))"
+ 42)
+
+;; direct recursion
+(check-program
+ "(module m scheme
+    (define (sum n)
+      (if (zero? n) 0 (+ n (sum (- n 1)))))
+    (define (main) (sum 6)))"
+ 21)
+
+;; deep recursion crosses a segmented-stack overflow and returns via underflow
+(check-program
+ "(module m scheme
+    (define (sum n)
+      (if (zero? n) 0 (+ n (sum (- n 1)))))
+    (define (main) (sum 200)))"
+ 20100)
+
+;; closures: no free vars, captured immutable value, captured mutable box,
+;; shared box between two closures, and box primitives
+(check-program
+ "(module m scheme
+    (define (main)
+      (let ((f (lambda (x) (+ x 1))))
+        (f 41))))"
+ 42)
+
+(check-program
+ "(module m scheme
+    (define (make-adder n) (lambda (x) (+ x n)))
+    (define (main) ((make-adder 40) 2)))"
+ 42)
+
+(check-program
+ "(module m scheme
+    (define (make-counter n)
+      (lambda () (begin (set! n (+ n 1)) n)))
+    (define (main) (let ((c (make-counter 40))) (c))))"
+ 41)
+
+(check-program
+ "(module m scheme
+    (define (make-pair-counter n)
+      (let ((inc (lambda () (set! n (+ n 1)) n))
+            (get (lambda () n)))
+        (begin (inc) (inc) (get))))
+    (define (main) (make-pair-counter 40)))"
+ 42)
+
+(check-program
+ "(module m scheme
+    (define (main)
+      (let ((b (box 40)))
+        (set-box! b (+ (unbox b) 2))
+        (unbox b))))"
+ 42)
+
+;; self-recursive closure through a box; n=200 also crosses segmented-stack
+;; overflow through the dynamic closure call slow path and returns via underflow.
+(check-program
+ "(module m scheme
+    (define (make-sum)
+      (let ((f #f))
+        (set! f (lambda (n) (if (zero? n) 0 (+ n (f (- n 1))))))
+        f))
+    (define (main) ((make-sum) 6)))"
+ 21)
+
+(check-program
+ "(module m scheme
+    (define (make-sum)
+      (let ((f #f))
+        (set! f (lambda (n) (if (zero? n) 0 (+ n (f (- n 1))))))
+        f))
+    (define (main) ((make-sum) 200)))"
+ 20100)
+
+;; dynamic call checks: non-procedure rator and arity mismatch both trap
+(check-trap
+ "(module m scheme
+    (define (main) (let ((x 42)) (x))))")
+
+(check-trap
+ "(module m scheme
+    (define (main) (let ((f (lambda (x) x))) (f 1 2))))")
+
+(printf "tests/scheme/backend-qemu: ok\n")

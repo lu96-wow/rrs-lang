@@ -34,6 +34,11 @@
  core-fun? make-core-fun
  core-fun-label core-fun-name core-fun-params core-fun-ret
  core-fun-vregs core-fun-slots core-fun-entry core-fun-blocks core-fun-src
+ core-fun-meta core-fun-with-meta core-fun-scheme? core-fun-scheme-meta
+ core-scheme-meta? make-core-scheme-meta
+ core-scheme-meta-n-param core-scheme-meta-n-env core-scheme-meta-flags
+ scheme-frame-layout-label scheme-code-desc-label scheme-live-map-label
+ scheme-point-label
  core-param? make-core-param
  core-param-slot
  core-vreg? make-core-vreg
@@ -85,8 +90,11 @@
 (define (core-global-init g) (list-ref g 3))
 
 (define (core-fun? x) (tagged-list? x 'fun))
-(define (make-core-fun label name params ret vregs slots entry blocks src)
-  (list 'fun label name params ret vregs slots entry blocks src))
+(define (make-core-fun label name params ret vregs slots entry blocks src
+                       [meta #f])
+  (if meta
+      (list 'fun label name params ret vregs slots entry blocks src meta)
+      (list 'fun label name params ret vregs slots entry blocks src)))
 (define (core-fun-label f) (list-ref f 1))
 (define (core-fun-name f) (list-ref f 2))
 (define (core-fun-params f) (list-ref f 3))
@@ -96,6 +104,46 @@
 (define (core-fun-entry f) (list-ref f 7))
 (define (core-fun-blocks f) (list-ref f 8))
 (define (core-fun-src f) (list-ref f 9))
+(define (core-fun-meta f)
+  (and (>= (length f) 11) (list-ref f 10)))
+
+;; Optional scheme metadata: (scheme (n-param n) (n-env m) (flags ...)).
+;; n-param is the user-visible arity; n-env is the number of hidden closure
+;; free-variable frame params (0 for top-level functions).
+(define (core-scheme-meta? x) (tagged-list? x 'scheme))
+(define (make-core-scheme-meta n-param [n-env 0] [flags '()])
+  (list 'scheme
+        (list 'n-param n-param)
+        (list 'n-env n-env)
+        (list 'flags flags)))
+(define (core-scheme-meta-n-param m) (tagged-field m 'n-param))
+(define (core-scheme-meta-n-env m)
+  (let ([p (assq 'n-env (cdr m))]) (if p (cadr p) 0)))
+(define (core-scheme-meta-flags m) (tagged-field m 'flags))
+(define (core-fun-scheme-meta f)
+  (define m (core-fun-meta f))
+  (and (core-scheme-meta? m) m))
+(define (core-fun-scheme? f)
+  (and (core-fun? f) (core-fun-scheme-meta f) #t))
+
+(define (label-chain x)
+  (cond
+    [(symbol? x) (list x)]
+    [(string? x) (list x)]
+    [(exact-integer? x) (list x)]
+    [(pair? x) (append* (map label-chain x))]
+    [else (list x)]))
+
+;; Deterministic code/data metadata labels derived from a function label.
+(define (scheme-frame-layout-label fun-label)
+  (append (label-chain fun-label) (list 'frame-layout)))
+(define (scheme-code-desc-label fun-label)
+  (append (label-chain fun-label) (list 'code-desc)))
+(define (scheme-point-label fun-label point-label)
+  (append (label-chain fun-label) (label-chain point-label)))
+(define (scheme-live-map-label fun-label point-label)
+  (append (label-chain fun-label) (list 'live-map)
+          (label-chain point-label)))
 
 (define (core-param? x) (tagged-list? x 'param))
 (define (make-core-param slot-id) (list 'param slot-id))
@@ -219,19 +267,29 @@
   (make-core-fun (core-fun-label f) (core-fun-name f)
                  (core-fun-params f) (core-fun-ret f)
                  vregs (core-fun-slots f) (core-fun-entry f)
-                 (core-fun-blocks f) (core-fun-src f)))
+                 (core-fun-blocks f) (core-fun-src f)
+                 (core-fun-meta f)))
 
 (define (core-fun-with-slots f slots)
   (make-core-fun (core-fun-label f) (core-fun-name f)
                  (core-fun-params f) (core-fun-ret f)
                  (core-fun-vregs f) slots (core-fun-entry f)
-                 (core-fun-blocks f) (core-fun-src f)))
+                 (core-fun-blocks f) (core-fun-src f)
+                 (core-fun-meta f)))
 
 (define (core-fun-with-blocks f blocks)
   (make-core-fun (core-fun-label f) (core-fun-name f)
                  (core-fun-params f) (core-fun-ret f)
                  (core-fun-vregs f) (core-fun-slots f) (core-fun-entry f)
-                 blocks (core-fun-src f)))
+                 blocks (core-fun-src f)
+                 (core-fun-meta f)))
+
+(define (core-fun-with-meta f meta)
+  (make-core-fun (core-fun-label f) (core-fun-name f)
+                 (core-fun-params f) (core-fun-ret f)
+                 (core-fun-vregs f) (core-fun-slots f) (core-fun-entry f)
+                 (core-fun-blocks f) (core-fun-src f)
+                 meta))
 
 ;; Function pointer call descriptors are emitted as ordinary data labels next
 ;; to each function's code label.  The descriptor stores entry, frame-size and

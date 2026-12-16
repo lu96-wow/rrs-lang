@@ -75,7 +75,7 @@
 ;; x30 is not yet defined;
 ;; on return x30 = new frame base and x23/x24 still describe the old segment.
 ;; `ur-insns` fills the underflow record at -24(x30) / -16(x30).
-(define (emit-overflow-prologue ur-insns segment-size)
+(define (emit-overflow-prologue ur-insns segment-size header-size)
   (append
    (list (asm-insn 'li 'x31 segment-size)
          (asm-insn 'add 'x29 abi-seg-ap 'x31)
@@ -87,10 +87,13 @@
          (asm-insn 'sd 'x31 'x30 -48)         ; limit
          (asm-insn 'sd abi-zero 'x30 -32))    ; flags
    ur-insns
-   (list (asm-insn 'la 'x31 (asm-sym 'underflow_entry))
-         (asm-insn 'sd 'x31 'x30 0)
-         (asm-insn 'sd abi-zero 'x30 8)
-         (asm-insn 'sd abi-zero 'x30 16))))
+   (append
+    (list (asm-insn 'la 'x31 (asm-sym 'underflow_entry))
+          (asm-insn 'sd 'x31 'x30 0)
+          (asm-insn 'sd abi-zero 'x30 8))
+    (if (= header-size 24)
+        (list (asm-insn 'sd abi-zero 'x30 16))
+        '()))))
 
 (define (emit-overflow-finish callee-label segment-size)
   (list (asm-insn 'addi abi-seg 'x30 -64)
@@ -121,14 +124,20 @@
             (list (asm-insn 'li 'x31 callee-size)
                   (asm-insn 'add 'x31 'x30 'x31)
                   (asm-insn 'bltu abi-slim 'x31 (asm-sym slow-label)))))
+  (define header-size (frame-layout-header callee-layout))
   (define fast-header
-    (list (asm-insn 'la 'x31 (asm-sym ret-address))
-          (asm-insn 'sd 'x31 'x30 0)
-          ;; SFP[1]: rt frame no-scan/reserved marker.  rt has no GC and does
-          ;; not emit per-frame layout data.
-          (asm-insn 'sd abi-zero 'x30 8)
-          (asm-insn 'sub 'x31 abi-sfp abi-seg)
-          (asm-insn 'sd 'x31 'x30 16)))
+    (if (= header-size 16)
+        ;; Scheme 2-word header: SFP[0]=return address, SFP[1]=parent offset.
+        (list (asm-insn 'la 'x31 (asm-sym ret-address))
+              (asm-insn 'sd 'x31 'x30 0)
+              (asm-insn 'sub 'x31 abi-sfp abi-seg)
+              (asm-insn 'sd 'x31 'x30 8))
+        ;; rt 3-word raw header: SFP[1]=no-scan marker, SFP[2]=parent offset.
+        (list (asm-insn 'la 'x31 (asm-sym ret-address))
+              (asm-insn 'sd 'x31 'x30 0)
+              (asm-insn 'sd abi-zero 'x30 8)
+              (asm-insn 'sub 'x31 abi-sfp abi-seg)
+              (asm-insn 'sd 'x31 'x30 16))))
   (define arg-insns
     (emit-arg-copies layout callee callee-layout rands 'x30 code-label))
 
@@ -139,7 +148,7 @@
           (asm-insn 'sd 'x31 'x30 -16)))
   (define segment-size (overflow-segment-size callee-size))
   (define slow-seq
-    (append (emit-overflow-prologue slow-ur segment-size)
+    (append (emit-overflow-prologue slow-ur segment-size header-size)
             arg-insns
             (emit-overflow-finish code-label segment-size)))
 
@@ -230,19 +239,24 @@
        (list (asm-insn 'li 'x31 callee-size)
              (asm-insn 'add 'x31 abi-sfp 'x31)
              (asm-insn 'bltu abi-slim 'x31 (asm-sym slow-label))))
+     (define caller-header (frame-layout-header layout))
+     (define callee-header (frame-layout-header callee-layout))
      (define fast
        (append
-        (list (asm-insn 'sd abi-zero abi-sfp 8)) ; no-scan marker
+        (if (= caller-header 16)
+            '() ; scheme tailcall keeps SFP[0] and SFP[1] unchanged
+            (list (asm-insn 'sd abi-zero abi-sfp 8))) ; rt no-scan marker
         (emit-arg-copies layout callee callee-layout rands abi-sfp code-label)
         (list (asm-insn 'j (asm-sym code-label)))))
+     (define parent-offset (- caller-header 8))
      (define slow-ur
        (list (asm-insn 'ld 'x31 abi-sfp 0)
              (asm-insn 'sd 'x31 'x30 -24)
-             (asm-insn 'ld 'x31 abi-sfp 16)
+             (asm-insn 'ld 'x31 abi-sfp parent-offset)
              (asm-insn 'sd 'x31 'x30 -16)))
      (define segment-size (overflow-segment-size callee-size))
      (define slow
-       (append (emit-overflow-prologue slow-ur segment-size)
+       (append (emit-overflow-prologue slow-ur segment-size callee-header)
                (emit-arg-copies layout callee callee-layout rands 'x30 code-label)
                (emit-overflow-finish code-label segment-size)))
      (values
@@ -258,22 +272,24 @@
                       (list ret-label))))
      (values
       (append (emit-call fun layout globals code-info call-instr)
-              (return-seq))
+              (return-seq (frame-layout-header layout)))
       (add1 tid))]))
 
 ;; ---------------------------------------------------------------------------
 ;; return
 
-(define (return-seq)
+(define (return-seq [header-size 24])
+  (define parent-offset (if (= header-size 16) 8 16))
   (list (asm-insn 'ld 'x30 abi-sfp 0)
-        (asm-insn 'ld 'x31 abi-sfp 16)
+        (asm-insn 'ld 'x31 abi-sfp parent-offset)
         (asm-insn 'add abi-sfp abi-seg 'x31)
         (asm-insn 'jalr 'x0 'x30 0)))
 
 (define (emit-ret fun layout value)
   (define t (core-fun-ret fun))
+  (define header-size (frame-layout-header layout))
   (cond
-    [(not value) (return-seq)]
+    [(not value) (return-seq header-size)]
     [(and t (or (type-struct? t) (type-array? t)))
      (errorf 'emit "aggregate return must copy to sret before ret")]
     [else
@@ -293,7 +309,7 @@
           (list (asm-insn 'la abi-rv
                           (asm-sym (core-operand-code-label value))))]
          [else (errorf 'emit "bad ret value: ~a" value)]))
-     (append pre (return-seq))]))
+     (append pre (return-seq header-size))]))
 
 ;; ---------------------------------------------------------------------------
 ;; indirect calls through runtime function-pointer descriptors
@@ -477,6 +493,7 @@
                    rands
                    (list ret-label))))
   (values
-   (append (emit-call-ptr fun layout call-instr) (return-seq))
+   (append (emit-call-ptr fun layout call-instr)
+           (return-seq (frame-layout-header layout)))
    (add1 tid)))
 

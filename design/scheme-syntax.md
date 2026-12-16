@@ -1,8 +1,10 @@
 # scheme 语言核心：Racket 参考的表面语法与展开边界
 
-> 状态：设计稿，尚未实现代码。语言核心参考 `refs/racket`（Racket 的 expander /
-> core-syntax / module 系统）；控制语义见 `scheme-control.md`，运行时见
-> `scheme-runtime.md`，ABI 见 `scheme-abi.md`。
+> 状态：设计稿 + v1 垂直片部分实现。语言核心参考 `refs/racket`（Racket 的
+> expander / core-syntax / module 系统）；控制语义见 `scheme-control.md`，
+> 运行时见 `scheme-runtime.md`，ABI 见 `scheme-abi.md`。当前已实现共享 reader
+> 的 scheme policy、默认 prelude 宏模块（define/let/let*/cond/when/unless/and/
+> or）和 v1 core-form 子集；quasiquote/`define-struct`/repl 等后续补齐。
 >
 > 与 rt 的区别：rt 是静态类型 raw 语言；scheme 是 Racket 风格的动态语言
 > consumer，核心只负责展开后的 13 个 core forms 与模块/绑定边界，语法糖全部

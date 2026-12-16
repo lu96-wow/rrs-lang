@@ -4,6 +4,7 @@
 ;; and protocol path resolution.
 
 (provide default-module-file-paths
+         current-reader-language
          module-form-syntax?
          module-form-path-datum
          absolute-file-path
@@ -114,15 +115,19 @@
                     loc))
         (list-stx (append header (list injected) body) (nil-stx loc) loc)])]))
 
+;; Reader language policy: rt is the default; scheme reader binds 'scheme.
+(define current-reader-language (make-parameter 'rt))
+
 (define (shorthand-tag? s)
-  (and (stx? s) (identifier? s) (eq? (stx-e s) 'rt)))
+  (and (stx? s) (identifier? s)
+       (eq? (stx-e s) (current-reader-language))))
 
 (define (wrap-shorthand forms module-path)
   (define tag (car forms))
   (define body (cdr forms))
   (define loc (stx-srcloc tag))
   (define path-s (module-path-stx module-path loc))
-  (define lang-s (atom-stx 'rt loc))
+  (define lang-s (atom-stx (current-reader-language) loc))
   (form-stx 'module (cons path-s (cons lang-s body)) loc))
 
 (define (default-shorthand-module-path name)

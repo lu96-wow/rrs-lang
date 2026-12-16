@@ -70,7 +70,8 @@
 (define (path-like-symbol? sym)
   (define s (symbol->string sym))
   (or (string-contains? s "/")
-      (string-suffix? s ".rt")))
+      (string-suffix? s ".rt")
+      (string-suffix? s ".scm")))
 
 (define (rebuild-form form elems)
   (syntax-list-rebuild elems

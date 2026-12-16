@@ -69,9 +69,15 @@ refs/          本机参考资料（不入库）
 - ✔ 默认语法模块 `lang-lib/rt-default-syntax.rt`：`cond`/`when`/`unless`；
   reader 自动注入并解析依赖文件。
 - ✔ `racket compiler/tests/run.rkt` 并行测试与 QEMU smoke 测试。
+- ✔ scheme v1 垂直片（`compiler/lang/scheme/` + core scheme 切面）：reader
+  quote policy、默认 prelude 宏模块、declare/parse/lower 单模块子集、16B
+  帧头 call/return/overflow/underflow、closure/box/动态 `#%app`、精确槽级
+  live-map/frame-layout/code-desc/code-map rodata、`compiler/scheme-main.rkt`
+  CLI 与 QEMU smoke（bump allocator，GC 尚未实现）。
 - ✘ `layout-bind`/`bind-rt-entry` 的 driver/link 消费、label space module-graph 投影。
 - ✘ code-map、hole/bss 正式段、完整运行时栈段服务。
-- ✘ scheme consumer / scheme GC（设计稿见 `design/scheme-*.md`）。
+- ✘ scheme GC/更多堆对象类型/continuation/marks/winders/REPL（设计稿见
+  `design/scheme-*.md`，core IR 契约见 `design/scheme-core-ir.md`）。
 
 ## 跑
 
@@ -91,6 +97,11 @@ timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/a
 # 查看 core IR / asm
 racket compiler/main.rkt path.rt --core
 racket compiler/main.rkt path.rt --asm
+
+# scheme v1 单模块垂直片：.scm -> flat image
+racket compiler/scheme-main.rkt path.scm -o /tmp/app.bin
+racket compiler/scheme-main.rkt path.scm --core
+racket compiler/scheme-main.rkt path.scm --asm
 ```
 
 `tests/syntax/` 是按 `design/rt-syntax.md` 组织的完整语法与负例，运行约定见

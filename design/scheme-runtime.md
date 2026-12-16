@@ -1,6 +1,8 @@
 # scheme 运行时：基于 Chez 的分段栈、堆与 GC 接缝
 
-> 状态：设计稿，尚未实现代码。本文描述 scheme world 的运行时结构，主要借鉴
+> 状态：设计稿 + v1 垂直片已实现部分（堆分段栈、2 字帧头、overflow/underflow、
+> 代码侧 live-map/code-map 结构与 scheme boot、bump 分配 closure/box）。
+> GC/continuation 复制恢复和 world-context trampoline 尚未实现。本文描述 scheme world 的运行时结构，主要借鉴
 > `refs/chez` 的堆分配分段栈与 continuation 机制，并以 `refs/chibi-scheme`
 > 作为简单连续栈/栈复制/GC 集成/dynamic-wind 的辅助参考；控制语义以
 > `scheme-control.md` 的 Racket 风格 prompt/composable/`call/cc`/marks/winders
@@ -65,6 +67,11 @@ Chez **并不是不需要帧布局元数据**，而是把元数据放在**代码
   不产生 retention；不再需要 prologue 初始化整个 value/ptr 区；
 - 不采用帧内 layout 指针的折中方案（C）；直接按 B 路线执行，与 Chez 的
   精确栈扫描一致。
+- **最终存储/查找已冻结**（v1 垂直片实现）：`frame-layout`/`live-map`/`code-desc`
+  都以确定性 rodata 字表发射；`live-map` 同时携带 frame-layout 指针与
+  frame-size；返回地址/恢复点到 live-map 的映射由只读 `scheme-code-map`
+  表做精确地址匹配（v1 线性查找，后续可改二分）。s-exp 形状、二进制字段偏移
+  和标签规则见 `scheme-core-ir.md §4–§5`。
 
 ### 0.2 chibi-scheme 参考：连续栈、栈复制与 dynamic-wind
 

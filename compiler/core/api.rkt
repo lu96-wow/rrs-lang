@@ -28,6 +28,8 @@
          (all-from-out "emit.rkt")
          (all-from-out "image.rkt")
          (all-from-out "boot.rkt")
+         (all-from-out "scheme-live-map.rkt")
+         (all-from-out "scheme-boot.rkt")
          (all-from-out "backend-flow.rkt")
          (all-from-out "pipeline.rkt"))
 
@@ -54,5 +56,7 @@
          "emit.rkt"
          "image.rkt"
          "boot.rkt"
+         "scheme-live-map.rkt"
+         "scheme-boot.rkt"
          "backend-flow.rkt"
          "pipeline.rkt")

@@ -1,7 +1,14 @@
 # scheme consumer 总体设计（基于 rt）
 
-> 状态：设计稿，尚未实现代码。目标位置是 `compiler/lang/scheme/`、
-> `compiler/core/` 的 scheme 扩展和 `runtime/` 的 scheme 运行时。
+> 状态：设计稿 + v1 垂直片已实现（S1/S2 子集）。目标位置是
+> `compiler/lang/scheme/`、`compiler/core/` 的 scheme 扩展和 `runtime/` 的
+> scheme 运行时。当前已落地：scheme reader policy（quote + scheme 默认语法
+> 模块）、declare/parse/lower 的 v1 子集（module/define/lambda/if/begin/let/
+> set!/常量/直接调用/fixnum 原语）、scheme core IR 元数据、2 字帧头
+> call/return/overflow/underflow、精确 live-map/frame-layout/code-desc/
+> code-map 发射、closure/box/动态 `#%app`（tag/type/arity 检查 + trap）与 QEMU
+> smoke；堆目前是单 bump arena，GC/continuation/marks/winders 仍待实现。
+> core IR 契约见 `scheme-core-ir.md`。
 >
 > 本文是 scheme consumer 的总入口。语言核心见 `scheme-syntax.md`（参考
 > `refs/racket`），控制模型见 `scheme-control.md`（Racket 风格有界延续 /
@@ -279,16 +286,20 @@ source (.scm)
   (imports ...))
 ```
 
-scheme core-module 复用 core 的外层形状：
+scheme core-module 复用 core 的外层形状（最终形状已冻结在 `scheme-core-ir.md`）：
 
 ```scheme
 (module path globals funs)
-(global label kind init)          ; kind = value | raw | descriptor
-(fun label name formals ret frame-layout safepoints entry blocks src)
+(global label type init)          ; v1 scheme 值为 8B val 槽
+(fun label name params ret vregs slots entry blocks src
+     (scheme (n-param n) (flags ...)))   ; rt 函数无第 10 个字段
 (block label instrs term src)
 ```
 
-scheme 额外指令/标记（最终形状在 `scheme-core-ir.md` 细化）：
+代码侧 `frame-layout`/`live-map`/`code-desc` 由 frame/emit 阶段从 final IR 与
+槽级 liveness 生成，不占帧内字，也不改变 scheme fun 的 core 形状。
+
+scheme 额外指令/标记（v1 已实现 `safepoint`；其余在后续阶段加入）：
 
 ```text
 alloc        ; 分配对象（size/type，慢路径进入 GC helper）

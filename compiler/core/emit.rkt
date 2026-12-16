@@ -17,16 +17,21 @@
          emit-module-data)
 
 (require racket/list
+         "../common/sexp.rkt"
          "ir.rkt"
          "schema.rkt"
          "asm.rkt"
          "asm-upstream.rkt"
          "frame.rkt"
          "registers.rkt"
+         "bitset.rkt"
          "types.rkt"
          "emit/memory.rkt"
          "emit/ops.rkt"
-         "emit/call.rkt")
+         "emit/call.rkt"
+         "emit/data.rkt"
+         "emit/scheme.rkt"
+         "emit/scheme-data.rkt")
 
 ;; The materialized asm already contains pregs, so emit only wraps each raw
 ;; native datum; image passes it upstream unchanged.
@@ -83,7 +88,11 @@
           (emit-global-set layout globals (instr-arg instr 0)
                            (instr-arg instr 1))]
          [(call) (emit-call fun layout globals code-info instr)]
+         [(app) (emit-app fun layout instr)]
+         [(alloc) (emit-alloc fun layout instr)]
          [(call-ptr) (emit-call-ptr fun layout instr)]
+         [(safepoint)
+          (list (asm-label (qualify fun (instr-arg instr 0))))]
          [(jump) (list (asm-insn 'j (target (instr-arg instr 0))))]
          [(brz)
           (define-values (pre r) (value->reg (instr-arg instr 0) 'x31))
@@ -131,7 +140,9 @@
       (unless layout
         (errorf 'emit "no frame layout for ~a" label))
       (values label (cons f layout))))
-  (define runtime-helpers
+  (define scheme-module?
+    (for/or ([f (in-list funs)]) (core-fun-scheme? f)))
+  (define base-helpers
     (list
      (asm-label 'underflow_entry)
      (asm-insn 'ld 'x30 abi-seg 40)
@@ -145,6 +156,10 @@
      (asm-insn 'jalr 'x0 'x30 0)
      (asm-label 'stack-fault)
      (asm-insn 'j (asm-sym 'stack-fault))))
+  (define runtime-helpers
+    (if scheme-module?
+        (append base-helpers (scheme-runtime-helpers))
+        base-helpers))
   (make-asm
    (append
     (append*
@@ -155,6 +170,24 @@
 
 ;; ---------------------------------------------------------------------------
 ;; module global data items
+
+;; rt call descriptors are emitted only for rt functions (no scheme meta).
+(define (rt-call-desc-items f frame-map)
+  (define label (core-fun-label f))
+  (define layout (frame-map-layout frame-map label))
+  (unless layout
+    (errorf 'emit "no frame layout for descriptor ~a" label))
+  (define param-offsets (map cadr (frame-layout-params layout)))
+  (define desc-label (call-desc-label label))
+  (append
+   (list (list 'align 8)
+         (asm-label desc-label)
+         (list 'value 8
+               (list '- (asm-label-chain label)
+                     (asm-label-chain desc-label)))
+         (list 'value 8 (frame-layout-size layout)))
+   (for/list ([off (in-list param-offsets)])
+     (list 'value 8 off))))
 
 (define (emit-module-data module [frame-map #f])
   (define globals
@@ -172,7 +205,7 @@
             (list 'bytes (apply bytes (cadr init)))]
            [(and (core-operand-imm? init)
                  (exact-integer? (core-operand-imm-value init)))
-            (list 'value size (core-operand-imm-value init))]
+            (list 'value size (u64 (core-operand-imm-value init)))]
            [(and (core-operand-global? init) (= size 8))
             (list 'value 8
                   (asm-label-chain (core-operand-global-label init)))]
@@ -183,25 +216,16 @@
   (define descriptors
     (if (not frame-map)
         '()
-        (append*
-         (for/list ([f (in-list (core-module-funs module))])
-           (define label (core-fun-label f))
-           (define layout (frame-map-layout frame-map label))
-           (unless layout
-             (errorf 'emit "no frame layout for descriptor ~a" label))
-           (define param-offsets
-             (map cadr (frame-layout-params layout)))
-           (define desc-label (call-desc-label label))
-           (append
-            (list (list 'align 8)
-                  (asm-label desc-label)
-                  ;; Position-independent entry offset: entry - descriptor.
-                  ;; la of a data label is PC-relative, so adding this offset
-                  ;; rescues the absolute code address regardless of load base.
-                  (list 'value 8
-                        (list '- (asm-label-chain label)
-                              (asm-label-chain desc-label)))
-                  (list 'value 8 (frame-layout-size layout)))
-            (for/list ([off (in-list param-offsets)])
-              (list 'value 8 off)))))))
+        (let ([scheme? (for/or ([f (in-list (core-module-funs module))])
+                         (core-fun-scheme? f))])
+          (if scheme?
+              (append
+               (append*
+                (for/list ([f (in-list (core-module-funs module))]
+                           #:unless (core-fun-scheme? f))
+                  (rt-call-desc-items f frame-map)))
+               (scheme-module-metadata-items module frame-map))
+              (append*
+               (for/list ([f (in-list (core-module-funs module))])
+                 (rt-call-desc-items f frame-map)))))))
   (append globals descriptors))

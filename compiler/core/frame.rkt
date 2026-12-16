@@ -22,11 +22,15 @@
 
 (provide frame-layout?
          make-frame-layout
+         make-scheme-frame-layout
          frame-layout-size
          frame-layout-align
          frame-layout-header
+         frame-layout-n-param
          frame-layout-params
          frame-layout-slots
+         frame-layout-flags
+         frame-layout-scheme?
          frame-layout-slot-offset
          frame-layout-param-offset
          frame-fun
@@ -34,12 +38,16 @@
          make-frame-map
          frame-map-entries
          frame-map-layout
+         frame-map-live-maps
+         frame-map-code-desc
+         frame-map-scheme?
          frame-module)
 
 (require racket/list
          "../common/sexp.rkt"
          "ir.rkt"
-         "types.rkt")
+         "types.rkt"
+         "scheme-live-map.rkt")
 
 (define frame-header-size 24)
 (define frame-min-align 8)
@@ -53,11 +61,26 @@
         (list 'header header)
         (list 'params params)
         (list 'slots slots)))
+(define (make-scheme-frame-layout size align n-param params slots flags)
+  (list 'frame-layout
+        (list 'size size)
+        (list 'align align)
+        (list 'header 16)
+        (list 'n-param n-param)
+        (list 'params params)
+        (list 'slots slots)
+        (list 'flags flags)))
 (define (frame-layout-size l) (tagged-field l 'size))
 (define (frame-layout-align l) (tagged-field l 'align))
 (define (frame-layout-header l) (tagged-field l 'header))
+(define (frame-layout-n-param l)
+  (let ([p (assq 'n-param (cdr l))]) (and p (cadr p))))
 (define (frame-layout-params l) (tagged-field l 'params))
 (define (frame-layout-slots l) (tagged-field l 'slots))
+(define (frame-layout-flags l)
+  (let ([p (assq 'flags (cdr l))]) (and p (cadr p))))
+(define (frame-layout-scheme? l)
+  (equal? (frame-layout-header l) 16))
 
 (define (frame-layout-slot-offset l slot-id)
   (define p (assv slot-id (frame-layout-slots l)))
@@ -104,7 +127,64 @@
               #:unless (memv (core-slot-id s) param-ids))
      s)))
 
+;; ---------------------------------------------------------------------------
+;; scheme 16-byte-header frame layout
+;;
+;; Slots are ordered params-first (signature order) then by remaining slot
+;; order.  Slot kind is raw/value/ptr and is carried into the code-side layout.
+
+(define (scheme-slot-size s)
+  (define t (slot-type! s))
+  (if (type-aggregate? t) (type-size t) (type-width t)))
+
+(define (scheme-slot-kind! s)
+  (define k (core-slot-kind s))
+  (unless (memq k '(raw value ptr))
+    (raise-arguments-error 'frame
+                           "scheme slot kind must be raw/value/ptr"
+                           "slot" (core-slot-id s)
+                           "kind" k))
+  k)
+
+(define (scheme-frame-fun fun)
+  (define slots (core-fun-slots fun))
+  (define params (core-fun-params fun))
+  (define slot-by-id (slot-table slots))
+  (define ordered (ordered-slots slots params slot-by-id))
+  (define offsets (make-hash))
+  (define end
+    (for/fold ([cursor 16]) ([s (in-list ordered)])
+      (define a (slot-align s))
+      (define at (align-up cursor a))
+      (hash-set! offsets (core-slot-id s) at)
+      (+ at (scheme-slot-size s))))
+  (define align
+    (for/fold ([m frame-min-align]) ([s (in-list ordered)])
+      (max m (slot-align s))))
+  (define size (align-up (max 16 end) align))
+  (define param-entries
+    (for/list ([p (in-list params)] [i (in-naturals)])
+      (define id (core-param-slot p))
+      (define slot (hash-ref slot-by-id id))
+      (define kind (scheme-slot-kind! slot))
+      (list i (hash-ref offsets id) kind
+            (scheme-slot-size slot) (slot-align slot))))
+  (define slot-entries
+    (for/list ([s (in-list (sort slots < #:key core-slot-id))])
+      (list (core-slot-id s)
+            (hash-ref offsets (core-slot-id s))
+            (scheme-slot-kind! s)
+            (scheme-slot-size s)
+            (slot-align s))))
+  (make-scheme-frame-layout size align (length params)
+                            param-entries slot-entries '(scheme)))
+
 (define (frame-fun fun)
+  (if (core-fun-scheme? fun)
+      (scheme-frame-fun fun)
+      (frame-fun-rt fun)))
+
+(define (frame-fun-rt fun)
   (define slots (core-fun-slots fun))
   (define params (core-fun-params fun))
   (define slot-by-id (slot-table slots))
@@ -152,8 +232,22 @@
 (define (frame-map-layout m label)
   (define p (assoc label (frame-map-entries m)))
   (and p (cadr p)))
+(define (frame-map-live-maps m label)
+  (define p (assoc label (frame-map-entries m)))
+  (and p (>= (length p) 3) (caddr p)))
+(define (frame-map-code-desc m label)
+  (define p (assoc label (frame-map-entries m)))
+  (and p (>= (length p) 4) (cadddr p)))
+(define (frame-map-scheme? m)
+  (for/or ([e (in-list (frame-map-entries m))]) (>= (length e) 4)))
 
 (define (frame-module module)
   (make-frame-map
    (for/list ([f (in-list (core-module-funs module))])
-     (list (core-fun-label f) (frame-fun f)))))
+     (define label (core-fun-label f))
+     (define layout (frame-fun f))
+     (if (core-fun-scheme? f)
+         (let* ([live-maps (scheme-live-maps-for-fun f layout)]
+                [code-desc (scheme-code-desc-for-fun f layout live-maps)])
+           (list label layout live-maps code-desc))
+         (list label layout)))))

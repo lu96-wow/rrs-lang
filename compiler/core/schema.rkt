@@ -55,6 +55,8 @@
     (brz        (0 value) (1 label) (2 label))
     (brnz       (0 value) (1 label) (2 label))
     (ret        (0 mem-value))
+    (safepoint  (0 label))
+    (alloc      (0 dst-mem) (1 imm) (2 imm) (3 imm))
     (jump       (0 label))))
 
 (define (op-schema-ref op)
@@ -72,6 +74,12 @@
      (cond
        [(= pos 0) 'dst-mem]
        [(= pos 1) 'code]
+       [(= pos (sub1 nargs)) 'label]
+       [else 'mem-value])]
+    [(app)
+     ;; Dynamic scheme closure call: (app dst rator arg ... ret-label).
+     (cond
+       [(= pos 0) 'dst-mem]
        [(= pos (sub1 nargs)) 'label]
        [else 'mem-value])]
     [(tailcall)

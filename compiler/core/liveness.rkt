@@ -198,16 +198,17 @@
 ;; barrier sites / call-live
 ;;
 ;; A barrier site records the vregs that are live across an instruction whose
-;; side effects/clobbers invalidate register contents.  For rt v1 the kinds are
-;; `call` (all candidate registers are clobbered) and `asm` (raw asm boundary;
-;; a segment cannot span it even though asm vregs are handled by their local
-;; clique).  The `call-live` set remains the union of all `call` sites for
-;; compatibility with the forced-spill allocator; `spill-plan` consumes the
-;; per-site information for local register caching.
+;; side effects/clobbers invalidate register contents.  Kinds are `call` (all
+;; candidate registers are clobbered), `safepoint` (scheme GC point; live
+;; value/ptr vregs must be materialized in frame slots), `tailcall`, and `asm`.
+;; The `call-live` union includes both call and safepoint sites so the forced
+;; spill allocator gives scheme safepoints the same home-slot guarantee;
+;; `spill-plan` consumes per-site information for local register caching.
 
 (define (barrier-kind op)
   (cond
-    [(memq op '(call call-ptr)) 'call]
+    [(memq op '(call call-ptr app)) 'call]
+    [(eq? op 'safepoint) 'safepoint]
     [(memq op '(tailcall tailcall-ptr)) 'tailcall]
     [(eq? op 'asm) 'asm]
     [else #f]))
@@ -232,7 +233,7 @@
                (cons (list pos kind (bits->ids after-defs)) sites)
                sites))
          (define call*
-           (if (eq? kind 'call)
+           (if (memq kind '(call safepoint))
                (bits-union call-bits after-defs)
                call-bits))
          (define dead*

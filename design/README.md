@@ -34,12 +34,13 @@
 
 | 文件 | 状态 | 内容 |
 |---|---|---|
-| `scheme-overall.md` | 设计稿，尚未实现 | **scheme consumer 总入口**：基于 rt 的复用边界、两个世界/GC 边界、v1 语言范围、前端与 core IR 规划、实施阶段与待决议 |
-| `scheme-syntax.md` | 设计稿，尚未实现 | **语言核心（参考 `refs/racket`）**：reader/宏前端、13 core forms、prelude 宏、模块/letrec、值域与 Racket 偏离 |
+| `scheme-overall.md` | 设计稿 + v1 垂直片已实现 | **scheme consumer 总入口**：基于 rt 的复用边界、两个世界/GC 边界、v1 语言范围、前端与 core IR 规划、实施阶段与待决议 |
+| `scheme-core-ir.md` | v1 垂直片契约已实现 | **scheme core IR**：scheme fun 元数据、槽类别、safepoint、frame-layout/live-map/code-desc/code-map 的 s-exp 与 rodata 编码、槽级 live-map 算法 |
+| `scheme-syntax.md` | 设计稿 + v1 子集已实现 | **语言核心（参考 `refs/racket`）**：reader/宏前端、13 core forms、prelude 宏、模块/letrec、值域与 Racket 偏离 |
 | `scheme-control.md` | 设计稿，尚未实现 | **控制模型（参考 `refs/racket`）**：prompt tag、call-with-continuation-prompt/abort、composable/non-composable/escape、marks/winders；运行时机借 Chez、chibi 作辅助参考 |
-| `scheme-runtime.md` | 设计稿，尚未实现 | **scheme 运行时**：主要借鉴 `refs/chez` 的堆分配分段栈、2 字帧头、代码侧 return-point live-map、overflow/underflow、continuation 复制恢复、栈段精确 GC 扫描与 world context；`refs/chibi-scheme` 作简单栈复制/dynamic-wind/GC 接缝参考 |
-| `scheme-abi.md` | 设计稿，尚未实现 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、分段栈、safepoint、有界 continuation/prompt |
-| `scheme-gc.md` | 设计稿，尚未实现 | Chez GC 参考、tag/type-desc 指针判定、本项目精确 STW semispace copying GC、栈扫描 |
+| `scheme-runtime.md` | 设计稿 + 栈/元数据部分已实现 | **scheme 运行时**：主要借鉴 `refs/chez` 的堆分配分段栈、2 字帧头、代码侧 return-point live-map、overflow/underflow、continuation 复制恢复、栈段精确 GC 扫描与 world context；`refs/chibi-scheme` 作简单栈复制/dynamic-wind/GC 接缝参考 |
+| `scheme-abi.md` | 设计稿 + v1 垂直片已实现 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、分段栈、safepoint、有界 continuation/prompt |
+| `scheme-gc.md` | 设计稿；元数据已实现 | Chez GC 参考、tag/type-desc 指针判定、本项目精确 STW semispace copying GC、栈扫描 |
 
 ### 历史归档
 
@@ -66,7 +67,13 @@
 - ABI/后端切面：3 字帧头、`ptr/raw/value` 分区、call 展开、固定返回序列、
   分段栈 stack check / overflow / underflow、tailcall 原地重建与重叠 fallback、
   inline asm（fixed precolor/clique/spill scratch/raw item）。
-- 测试：`compiler/tests/` 下 macro / graph / rt / core / legacy。
+- scheme 垂直片：`compiler/lang/scheme/`（reader policy + 默认宏模块 +
+  declare/parse/lower）、`compiler/core/scheme-live-map.rkt` /
+  `scheme-boot.rkt` 与 core/scheme 切面；module/define/lambda/if/begin/let/
+  set!/常量/直接/动态调用、closure/box/fixnum 原语、16B 帧头、溢出/underflow、
+  精确槽级 live-map/frame-layout/code-desc/code-map rodata、scheme driver/CLI
+  已接入；对象分配为临时 bump arena（GC 未实现）。
+- 测试：`compiler/tests/` 下 macro / graph / rt / core / legacy / scheme。
 
 尚未接入/未实现：
 
@@ -75,7 +82,9 @@
   require 投影、拓扑排序与合并 core module 已接入）；
 - 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
 - hole/bss 正式段、code-map、正式 boot；
-- scheme consumer（总体设计见 `scheme-overall.md`；可选 boundary adapter/root table）、asm module。
+- scheme 后续阶段：GC/精确扫描、堆对象扩展（pair/vector/string/record）、
+  world context trampoline、prompt/abort/composable/call/cc/marks/winders、
+  prelude 扩展与 REPL；asm module。
 
 ## 文档约定
 
