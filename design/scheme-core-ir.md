@@ -1,6 +1,8 @@
 # scheme core IR：可打印 s-exp、代码侧元数据与精确 live-map
 
-> 状态：v1 垂直片契约（已开始实现）。目标位置是 `compiler/lang/scheme/`、
+> 状态：v1 垂直片契约已实现（含精确 GC v1 / alloc 慢路径 / global roots /
+> 控制对象布局与 state-get）。
+> 目标位置是 `compiler/lang/scheme/`、
 > `compiler/core/` 的 scheme 切面与 `compiler/core/scheme-live-map.rkt`。
 >
 > 本文冻结 scheme consumer 的 core IR 形状、槽类别、代码侧
@@ -134,6 +136,7 @@ asm
 safepoint        ; 无机器字节，只发代码侧标签与 live-map
 alloc            ; (alloc src dst size type flags)：ap/lim bump 分配，返回原始堆指针
 app              ; (app src dst rator arg... ret-label)：动态 closure 调用
+state-get        ; (state-get src kind dst)：读 seg/sfp-off/slim 到 raw vreg
 ```
 
 `safepoint` 形式：
@@ -149,9 +152,12 @@ app              ; (app src dst rator arg... ret-label)：动态 closure 调用
 
 `alloc`：
 - `dst` 是 `value` 槽/vreg（写入未标记的 8B 对齐堆指针，低 3 位 `000`）；
-- `size/type/flags` 是立即数；emit 按 8B 对齐推进 scheme `ap` (`x26`)，超过
-  `lim` (`x25`) 走 `scheme-trap`（慢路径/GC 后续替换）；
-- 对象头与字段由 lower 用 `store` 写入；分配点前 lower 发 `safepoint`。
+- `size/type/flags` 是立即数；emit 按 8B 对齐推进 scheme `ap` (`x26`)；
+  超过 `lim` (`x25`) 时慢路径把前导 safepoint 的 live-map 地址写入
+  `scheme-current-live-map`，调用 `scheme-gc`，GC 返回后重试一次；
+  重试仍放不下则走 `scheme-trap`；
+- 对象头与字段由 lower 用 `store` 写入；分配点前 lower 发 `safepoint`
+  （emitter 用该 safepoint 的 label 作为 `scheme-live-map` 顶层帧根）。
 
 `app`（动态 closure 调用）：
 - `rator` 是任意 tagged value 操作数；先检查低 3 位 tag `000`，再按对象头
@@ -171,13 +177,46 @@ closure 对象布局（type = 7，immutable flag = 1）：
 +16  free[0] ... free[n-env-1]（tagged value：普通值或 box 指针）
 ```
 
+box 对象布局（type = 8，size = 16）：`+0 header`、`+8 value`。
+
+控制对象布局（v1 已冻结；type 9..12）：
+
+```text
+prompt (type 9, size 80):
+  +0 header
+  +8 tag value, +16 handler value, +24 parent value,
+  +32 winders value, +40 marks value
+  +48 seg raw, +56 sfp-off raw, +64 resume-addr raw, +72 flags raw
+
+continuation (type 10, size 88):
+  +0 header
+  +8 tag value, +16 prompt-boundary value, +24 winders value,
+  +32 marks value, +40 mark-splice value
+  +48 kind raw, +56 stack raw, +64 top-off raw,
+  +72 resume-addr raw, +80 flags raw
+
+winder (type 11, size 40):
+  +0 header, +8 pre value, +16 post value, +24 parent value, +32 depth raw
+
+continuation-mark (type 12, size 32):
+  +0 header, +8 key value, +16 val value, +24 parent value
+```
+
+v1 控制表面原语（`call-with-continuation-prompt` 正常返回路径、
+`continuation-prompt-available?`、`with-continuation-mark`/marks 查找、
+`dynamic-wind` 正常路径、prompt tag 分配）在 lower 中用 `alloc`/`store`/
+`global-get`/`global-set`/`state-get`/`app` 组合表达，不新增专用控制 opcode；
+abort/capture/resume 及内部 control globals 的完整语义在后续阶段加入。
+
 v1 语言核心后续阶段会增加并在此文档增补的操作（当前未实现）：
 
 ```text
 check trap
 box-new/box-get/box-set（v1 在 lower 中直接用 alloc + offset 8 的 load/store 表达）
-prompt-push/prompt-pop abort-to-prompt capture-to-prompt resume-continuation
-mark-push/mark-pop winder-push/winder-pop
+abort-to-prompt capture-to-prompt resume-continuation
+prompt-push/prompt-pop（当前用 lower 内联 alloc/store/global/app 表达正常路径）
+mark-push/mark-pop（当前同上）
+winder-push/winder-pop（当前同上）
 ```
 
 ### 3.2 scheme 调用展开（v1 直接调用）
@@ -359,6 +398,17 @@ scheme-code-map: (global data label)
   的条目并取 live-map 地址；不靠地址范围猜、不做保守近似；
 - 后续可把同一表按地址排序改为二分查找，不改变语义。
 
+### 5.4.1 scheme-global-roots
+
+```text
+scheme-global-roots:
+  +0   n-globals
+  +8   global cell offsets (每个 8B，相对 scheme-global-roots label)
+```
+
+- 每个 global cell 是 8B `value` 槽；GC 读取 cell、按 value 规则追踪并写回；
+- 全局 cell 本身在 data 段原地不动，表中只存标签差偏移，保证镜像位置无关。
+
 ### 5.5 帧内不变量
 
 - 帧内只有 `SFP[0]`、`SFP[1]` 和槽；**不存 frame-layout/live-map/code-desc 指针**；
@@ -430,9 +480,14 @@ v1 垂直片语言子集（已实现 S2 + 部分 S3）：
 - 每次调用/分配前发 `safepoint`；参数先落到 caller 帧槽/temp；
 - 变量/参数/临时/结果都使用显式 frame 槽（`value` 槽），vreg 只承担短生命期
   计算；这样 slot liveness 直接对应 GC 根；
-- v1 临时把 scheme 堆对象与栈段都放进同一 `ap/lim` bump arena（boot 预留
-  64KB），GC/immutable segment 区/world-context 在后续阶段替换；堆耗尽与
-  `scheme-trap` 目前已可观测；
+- v1 已把 scheme 栈段与 GC 堆分离：栈段从 immobile 段 arena
+  (`scheme-seg-arena/ap/lim`) 分配；堆对象从两块 semispace (`scheme-heap-a/b`)
+  分配，`x26/x25` 是当前 from-space 的 `ap/lim`；GC v1 精确扫描 closure/box/
+  prompt/continuation/winder/mark 对象、活动段链（当前 safepoint +
+  `scheme-code-map` live-map）、continuation 指向的冻结段链（按 raw `stack`
+  指针专门扫描）和 module globals（含内部 control globals）；
+  `scheme-current-live-map` 传递顶层帧 map；world-context trampoline 与完整
+  capture/abort/resume 语义在后续阶段加入；
 - continuation/marks/winders 在后续阶段加入，不改变 frame/live-map/code-map
   协议。
 

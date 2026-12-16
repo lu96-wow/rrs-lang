@@ -135,6 +135,18 @@
                     (core-scheme-meta-n-env meta)
                     live-maps)))
 
+;; Global roots table: count followed by one base-relative cell offset per
+;; module global.  GC scans each cell as a Scheme `value` slot and writes the
+;; relocated pointer back in place.
+(define (global-root-items module)
+  (define globals (core-module-globals module))
+  (append
+   (list (list 'align 8)
+         (data-label-def 'scheme-global-roots)
+         (data-word (length globals)))
+   (for/list ([g (in-list globals)])
+     (data-rel-ref (core-global-label g) 'scheme-global-roots))))
+
 (define (scheme-module-metadata-items module frame-map)
   (define funs (core-module-funs module))
   (append
@@ -142,4 +154,5 @@
     (for/list ([f (in-list funs)]
                #:when (core-fun-scheme? f))
       (fun-metadata-items f frame-map)))
-   (code-map-items (code-map-entry-points funs frame-map))))
+   (code-map-items (code-map-entry-points funs frame-map))
+   (global-root-items module)))

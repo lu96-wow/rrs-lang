@@ -3,7 +3,7 @@
 `compiler/` 的设计记录。旧实现文档归档在 `history-log/`；这里只保留当前设计、
 未来方案和明确标注的历史草案。
 
-本目录同时包含**已落地方案的契约**、**尚未实现的 scheme/GC 设计稿**和**历史草案**。
+本目录同时包含**已落地方案的契约**、**部分落地/尚未实现的 scheme 设计稿**和**历史草案**。
 阅读和修改时先看下表的状态列；历史文件只作背景记录，不作为实现依据。
 
 ## 文档地图
@@ -30,17 +30,17 @@
 | `module-names.md` | 设计约束（已落地到宏前端 + rt declare） | 模块名字：space 内部化、用户只写裸名字、冲突即错误、显式 `replace` |
 | `module-letrec.md` | 设计约束（已落地） | 模块局部名字 letrec：宏前端只负责宏/phase；rt declare 负责 value/type/label |
 
-### 未来 consumer（设计稿，尚未实现代码）
+### scheme consumer（设计稿 + 部分已实现）
 
 | 文件 | 状态 | 内容 |
 |---|---|---|
-| `scheme-overall.md` | 设计稿 + v1 垂直片已实现 | **scheme consumer 总入口**：基于 rt 的复用边界、两个世界/GC 边界、v1 语言范围、前端与 core IR 规划、实施阶段与待决议 |
+| `scheme-overall.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1） | **scheme consumer 总入口**：基于 rt 的复用边界、两个世界/GC 边界、v1 语言范围、前端与 core IR 规划、实施阶段与待决议 |
 | `scheme-core-ir.md` | v1 垂直片契约已实现 | **scheme core IR**：scheme fun 元数据、槽类别、safepoint、frame-layout/live-map/code-desc/code-map 的 s-exp 与 rodata 编码、槽级 live-map 算法 |
 | `scheme-syntax.md` | 设计稿 + v1 子集已实现 | **语言核心（参考 `refs/racket`）**：reader/宏前端、13 core forms、prelude 宏、模块/letrec、值域与 Racket 偏离 |
-| `scheme-control.md` | 设计稿，尚未实现 | **控制模型（参考 `refs/racket`）**：prompt tag、call-with-continuation-prompt/abort、composable/non-composable/escape、marks/winders；运行时机借 Chez、chibi 作辅助参考 |
-| `scheme-runtime.md` | 设计稿 + 栈/元数据部分已实现 | **scheme 运行时**：主要借鉴 `refs/chez` 的堆分配分段栈、2 字帧头、代码侧 return-point live-map、overflow/underflow、continuation 复制恢复、栈段精确 GC 扫描与 world context；`refs/chibi-scheme` 作简单栈复制/dynamic-wind/GC 接缝参考 |
-| `scheme-abi.md` | 设计稿 + v1 垂直片已实现 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、分段栈、safepoint、有界 continuation/prompt |
-| `scheme-gc.md` | 设计稿；元数据已实现 | Chez GC 参考、tag/type-desc 指针判定、本项目精确 STW semispace copying GC、栈扫描 |
+| `scheme-control.md` | 设计稿 + v1 控制对象/正常路径已实现 | **控制模型（参考 `refs/racket`）**：prompt tag、call-with-continuation-prompt/abort、composable/non-composable/escape、marks/winders；运行时机借 Chez、chibi 作辅助参考 |
+| `scheme-runtime.md` | 设计稿 + 栈/元数据/GC v1 部分已实现 | **scheme 运行时**：主要借鉴 `refs/chez` 的堆分配分段栈、2 字帧头、代码侧 return-point live-map、overflow/underflow、continuation 复制恢复、栈段精确 GC 扫描与 world context；`refs/chibi-scheme` 作简单栈复制/dynamic-wind/GC 接缝参考 |
+| `scheme-abi.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1） | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、分段栈、safepoint、有界 continuation/prompt |
+| `scheme-gc.md` | v1 精确 GC 已实现（closure/box；元数据/栈扫描/全局根/半空间复制） | Chez GC 参考、tag/type-desc 指针判定、本项目精确 STW semispace copying GC、栈扫描 |
 
 ### 历史归档
 
@@ -72,7 +72,8 @@
   `scheme-boot.rkt` 与 core/scheme 切面；module/define/lambda/if/begin/let/
   set!/常量/直接/动态调用、closure/box/fixnum 原语、16B 帧头、溢出/underflow、
   精确槽级 live-map/frame-layout/code-desc/code-map rodata、scheme driver/CLI
-  已接入；对象分配为临时 bump arena（GC 未实现）。
+  已接入；独立不移动栈段 arena + 精确 STW semispace copying GC（closure/box、
+  栈段 live-map 扫描、全局根、forwarding/Cheney）已接通。
 - 测试：`compiler/tests/` 下 macro / graph / rt / core / legacy / scheme。
 
 尚未接入/未实现：
@@ -82,9 +83,9 @@
   require 投影、拓扑排序与合并 core module 已接入）；
 - 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
 - hole/bss 正式段、code-map、正式 boot；
-- scheme 后续阶段：GC/精确扫描、堆对象扩展（pair/vector/string/record）、
-  world context trampoline、prompt/abort/composable/call/cc/marks/winders、
-  prelude 扩展与 REPL；asm module。
+- scheme 后续阶段：堆对象扩展（pair/vector/string/record）与相应精确对象扫描/
+  type-desc、world context trampoline、prompt/abort/composable/call/cc/marks/
+  winders、prelude 扩展与 REPL；asm module。
 
 ## 文档约定
 

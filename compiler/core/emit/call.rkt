@@ -95,6 +95,35 @@
         (list (asm-insn 'sd abi-zero 'x30 16))
         '()))))
 
+;; Scheme stack segments live in the immobile segment arena (the memory
+;; variables scheme-seg-ap/scheme-seg-lim), not in the heap semispace that
+;; occupies x25/x26.
+(define (emit-scheme-overflow-prologue ur-insns segment-size header-size)
+  (append
+   (list
+    (asm-insn 'la 'x29 (asm-sym 'scheme-seg-ap))
+    (asm-insn 'ld 'x30 'x29 0)          ; old arena ap
+    (asm-insn 'li 'x31 segment-size)
+    (asm-insn 'add 'x31 'x30 'x31)      ; new arena ap
+    (asm-insn 'la 'x29 (asm-sym 'scheme-seg-lim))
+    (asm-insn 'ld 'x29 'x29 0)
+    (asm-insn 'bltu 'x29 'x31 (asm-sym 'stack-fault))
+    (asm-insn 'la 'x29 (asm-sym 'scheme-seg-ap))
+    (asm-insn 'sd 'x31 'x29 0)
+    (asm-insn 'addi 'x30 'x30 64)       ; new frame base
+    (asm-insn 'sd abi-seg 'x30 -64)     ; link = parent seg
+    (asm-insn 'li 'x31 segment-size)
+    (asm-insn 'sd 'x31 'x30 -48)        ; segment limit
+    (asm-insn 'sd abi-zero 'x30 -32))   ; flags
+   ur-insns
+   (append
+    (list (asm-insn 'la 'x31 (asm-sym 'underflow_entry))
+          (asm-insn 'sd 'x31 'x30 0)
+          (asm-insn 'sd abi-zero 'x30 8))
+    (if (= header-size 24)
+        (list (asm-insn 'sd abi-zero 'x30 16))
+        '()))))
+
 (define (emit-overflow-finish callee-label segment-size)
   (list (asm-insn 'addi abi-seg 'x30 -64)
         (asm-insn 'li 'x31 (- segment-size 64))
@@ -148,7 +177,9 @@
           (asm-insn 'sd 'x31 'x30 -16)))
   (define segment-size (overflow-segment-size callee-size))
   (define slow-seq
-    (append (emit-overflow-prologue slow-ur segment-size header-size)
+    (append (if (= header-size 16)
+                (emit-scheme-overflow-prologue slow-ur segment-size header-size)
+                (emit-overflow-prologue slow-ur segment-size header-size))
             arg-insns
             (emit-overflow-finish code-label segment-size)))
 
@@ -256,7 +287,9 @@
              (asm-insn 'sd 'x31 'x30 -16)))
      (define segment-size (overflow-segment-size callee-size))
      (define slow
-       (append (emit-overflow-prologue slow-ur segment-size callee-header)
+       (append (if (= callee-header 16)
+                   (emit-scheme-overflow-prologue slow-ur segment-size callee-header)
+                   (emit-overflow-prologue slow-ur segment-size callee-header))
                (emit-arg-copies layout callee callee-layout rands 'x30 code-label)
                (emit-overflow-finish code-label segment-size)))
      (values

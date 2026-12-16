@@ -53,4 +53,9 @@
       [(_ e) e]
       [(_ e rest ...) (let ((t e)) (if t t (or rest ...)))]))
 
-  (provide define let let* cond when unless and or))
+  (define-syntax with-continuation-mark
+    (syntax-rules ()
+      [(_ key val body ...)
+       (%with-continuation-mark key val (lambda () body ...))]))
+
+  (provide define let let* cond when unless and or with-continuation-mark))

@@ -78,7 +78,12 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
 | `asm.rkt` | asm s-exp（label/insn/sym/raw） |
 | `emit/memory.rkt` | address / load / store / lea / value operand / byte copy 发射辅助 |
 | `emit/ops.rkt` | 算术 / 比较 / 归一化 / const / mov / global 发射辅助 |
-| `emit/call.rkt` | call / tailcall / 栈检查 / overflow / return 发射 |
+| `emit/call.rkt` | call / tailcall / 栈检查 / overflow / return 发射（rt 3 字 / scheme 2 字分支） |
+| `emit/scheme.rkt` | scheme alloc（GC 慢路径）/ 动态 closure `app` / trap helper |
+| `emit/scheme-gc.rkt` | scheme 精确 STW semispace GC raw asm：栈/全局根扫描、forwarding、Cheney |
+| `emit/scheme-data.rkt` | scheme frame-layout/live-map/code-desc/code-map/global-roots rodata |
+| `scheme-live-map.rkt` | scheme 槽级 liveness 与 per-safepoint/return-point 精确 live-map |
+| `scheme-boot.rkt` | scheme QEMU boot：段 arena、双 semispace、全局/分配状态初始化 |
 | `asm-upstream.rkt` | asm s-exp -> upstream program item 形状与尺寸的唯一转换点 |
 | `relax.rkt` | 长跳转/分支松弛：显式 site/form 状态 + 单调升级定点 |
 | `asm-analysis.rkt` | inline asm 的 effects/方向/fixed 校验 |
@@ -134,7 +139,8 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
   `allocation-registers` 互不相交。
 - **ABI 角色**：`abi-zero/rv/seg/slim/seg-lim/seg-ap/sfp` 在 `registers.rkt` 集中定义。rt 帧没有 GC `layout`，`SFP[1]` 是 no-scan/reserved 标记（写 0）。
 - **runtime helper**：`emit-module` 统一输出 `underflow_entry` / `stack-fault`；
-  boot 只初始化初始段与假调用帧。
+  scheme 模块额外输出 trap 与精确 GC collector（`emit/scheme-gc.rkt`）；
+  scheme boot 初始化独立段 arena、双 semispace、global/current-live-map 数据变量。
 - **长跳转/分支松弛**：`relax.rkt` 在 image 之前按当前布局距离单调升级：
   `j` -> `jump-auipc-jalr`，`b-type` -> `branch-jal` -> `branch-auipc-jalr`；
   显式长形式的目标与 scratch 作为可打印 asm 数据传给 `asm-upstream.rkt`。

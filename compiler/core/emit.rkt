@@ -42,7 +42,7 @@
 ;; ---------------------------------------------------------------------------
 ;; dispatch
 
-(define (emit-instr fun layout globals code-info instr tid)
+(define (emit-instr fun layout globals code-info instr tid point-box)
   (define op (core-instr-op instr))
   (define args (core-instr-args instr))
   (define (target label) (asm-sym (qualify fun label)))
@@ -89,9 +89,17 @@
                            (instr-arg instr 1))]
          [(call) (emit-call fun layout globals code-info instr)]
          [(app) (emit-app fun layout instr)]
-         [(alloc) (emit-alloc fun layout instr)]
+         [(alloc)
+          (define point (unbox point-box))
+          (unless point
+            (errorf 'emit "scheme alloc in ~a has no preceding safepoint"
+                    (core-fun-label fun)))
+          (emit-alloc fun layout instr point)]
+         [(state-get)
+          (emit-state-get (instr-arg instr 0) (instr-arg instr 1))]
          [(call-ptr) (emit-call-ptr fun layout instr)]
          [(safepoint)
+          (set-box! point-box (instr-arg instr 0))
           (list (asm-label (qualify fun (instr-arg instr 0))))]
          [(jump) (list (asm-insn 'j (target (instr-arg instr 0))))]
          [(brz)
@@ -111,6 +119,7 @@
 
 (define (emit-fun fun layout globals code-info)
   (define blocks (core-fun-blocks fun))
+  (define point-box (box #f))
   (define fn-label-chunk (list (asm-label (core-fun-label fun))))
   (define-values (chunks-rev _tid)
     (for/fold ([chunks (list fn-label-chunk)] [tid 0]) ([b (in-list blocks)])
@@ -119,11 +128,14 @@
       (define-values (block-chunks-rev tid*)
         (for/fold ([cs (cons block-label chunks)] [t tid])
                   ([instr (in-list (core-block-instrs b))])
-          (define-values (out t*) (emit-instr fun layout globals code-info instr t))
+          (define-values (out t*)
+            (emit-instr fun layout globals code-info instr t point-box))
           (values (cons out cs) t*)))
       (define term (core-block-term b))
       (if term
-          (let-values ([(out t*) (emit-instr fun layout globals code-info term tid*)])
+          (let-values ([(out t*)
+                        (emit-instr fun layout globals code-info term tid*
+                                    point-box)])
             (values (cons out block-chunks-rev) t*))
           (values block-chunks-rev tid*))))
   (append* (reverse chunks-rev)))

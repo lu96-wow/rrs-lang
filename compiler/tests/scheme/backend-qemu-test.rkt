@@ -201,6 +201,128 @@
     (define (main) ((make-sum) 200)))"
  20100)
 
+;; GC: live closure/box survive at least one semispace flip during deep
+;; recursion with garbage boxes; pointers in stack slots/closure/box update.
+(check-program
+ "(module m scheme
+    (define (make-counter n)
+      (lambda () (begin (set! n (+ n 1)) n)))
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+            (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+            (churn (- n 1)))))
+    (define (main)
+      (let ((c (make-counter 41)))
+        (begin (churn 300) (c)))))"
+ 42)
+
+;; GC: module global cell is a precise root and is updated after moving.
+(check-program
+ "(module m scheme
+    (define g #f)
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+            (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+            (churn (- n 1)))))
+    (define (main)
+      (begin
+        (set! g (box 41))
+        (churn 300)
+        (+ (unbox g) 1))))"
+ 42)
+
+;; GC across dynamic closure recursion and segmented-stack underflow:
+;; the self-recursive closure and its captured box move during collection.
+(check-program
+ "(module m scheme
+    (define (make-sum)
+      (let ((f #f))
+        (begin
+          (set! f (lambda (n)
+                    (if (zero? n)
+                        0
+                        (begin
+                          (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+                          (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+                          (+ n (f (- n 1)))))))
+          f)))
+    (define (main) ((make-sum) 200)))"
+ 20100)
+
+;; Control objects v1: prompt/winder/mark objects are precise GC roots/fields.
+;; Prompt chain survives moving GC; nested prompt pops restore the outer chain.
+(check-program
+ "(module m scheme
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+            (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+            (churn (- n 1)))))
+    (define (main)
+      (let ((outer (make-continuation-prompt-tag))
+            (inner (make-continuation-prompt-tag)))
+        (if (eq? outer inner)
+            0
+            (call-with-continuation-prompt
+             (lambda ()
+               (let ((a (call-with-continuation-prompt
+                         (lambda ()
+                           (churn 300)
+                           (if (continuation-prompt-available? inner) 40 0))
+                         inner
+                         (lambda (x) 0))))
+                 (if (continuation-prompt-available?
+                      (default-continuation-prompt-tag))
+                     0
+                     (+ a (if (continuation-prompt-available? outer) 2 0)))))
+             outer
+             (lambda (x) 0))))))"
+ 42)
+
+;; Continuation marks survive moving GC: key/value boxes and the mark chain
+;; are updated; head-first lookup returns the matching value.
+(check-program
+ "(module m scheme
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+            (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+            (churn (- n 1)))))
+    (define (main)
+      (let ((k (box 7)))
+        (with-continuation-mark k (box 1)
+          (with-continuation-mark k (box 35)
+            (begin
+              (churn 300)
+              (let ((v (continuation-mark-set-first k (box 0))))
+                (+ (unbox v) 7))))))))"
+ 42)
+
+;; dynamic-wind normal path runs pre/thunk/post in order; winder object and
+;; captured pre/post closures are precise GC fields.
+(check-program
+ "(module m scheme
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+            (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+            (churn (- n 1)))))
+    (define (main)
+      (let ((log (box 0)))
+        (let ((v (dynamic-wind
+                   (lambda () (set-box! log (+ (unbox log) 1)))
+                   (lambda () (begin (churn 300) 40))
+                   (lambda () (set-box! log (+ (unbox log) 2))))))
+          (+ v (unbox log))))))"
+ 43)
+
 ;; dynamic call checks: non-procedure rator and arity mismatch both trap
 (check-trap
  "(module m scheme

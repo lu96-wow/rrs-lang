@@ -1,9 +1,9 @@
 # scheme ABI：纯 Scheme 调用约定、帧与栈
 
 > 状态：设计稿 + v1 垂直片已实现（2 字帧头、直接/动态调用与返回、溢出/underflow、
-> 精确 live-map/frame-layout/code-desc/code-map、closure/box/bump alloc、
-> scheme boot）。GC/continuation 仍待实现。目标位置是 `compiler/` 的
-> scheme consumer。
+> 精确 live-map/frame-layout/code-desc/code-map、closure/box、独立栈段 arena、
+> 精确 STW semispace GC v1、scheme boot）。continuation/后续对象类型仍待实现。
+> 目标位置是 `compiler/` 的 scheme consumer。
 > 本文只定义 **纯 Scheme ABI**：不继承 C ABI、FFI ABI、C 栈或 C callee-save 约定。
 > rt 与 scheme 共用同一套帧/调用/段协议；scheme 额外拥有 closure、safepoint、
 > GC 和以有界延续为基础的控制（见 `scheme-control.md`）。物理寄存器与展开序列

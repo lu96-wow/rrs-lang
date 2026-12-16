@@ -1,6 +1,8 @@
 # scheme 控制：Racket 风格的有界延续与 prompt
 
-> 状态：设计稿，尚未实现代码。本文是 scheme 控制语义与运行时表示的唯一入口；
+> 状态：设计稿 + v1 控制对象/正常路径已实现（prompt 压栈/弹出、marks 压栈/
+> 查找、dynamic-wind 正常路径、tag 分配、GC 精确扫描 prompt/winder/mark/
+> continuation 布局；abort/capture/resume 仍待实现）。本文是 scheme 控制语义与运行时表示的唯一入口；
 > 语言语义参考 `refs/racket` 的 continuation prompt / metacontinuation / marks /
 > winders 模型（`src/cs/rumble/control.ss`、`src/cs/demo/control.ss`），机器层
 > 栈/段/复制机制借鉴 `refs/chez`（`refs/chez/c/schsig.c`、`s/cpnanopass.ss`），
@@ -188,19 +190,24 @@ Racket 的 `control.ss` 注释还明确：
 
 ### 4.1 prompt frame
 
-```scheme
-(prompt-frame
-  (header ...)         ; GC 对象头 / type=prompt
-  (tag value)          ; prompt tag（eq?）
-  (handler value)      ; abort handler（closure 或 #f/default）
-  (parent value)       ; 外层 prompt frame / #f
-  (seg-pos raw)        ; 边界所在段（活跃时为段对象/链深度）
-  (sfp-off raw)        ; 边界帧的段内偏移
-  (resume-addr raw)    ; 边界恢复代码点/链接期常量
-  (winders value)      ; 边界处 winder 链
-  (marks value)        ; 边界处 mark 链
-  (flags raw))         ; prompt 种类/保留位
+v1 冻结布局（type = 9，size = 80，immutable flag 0）：
+
+```text
++0   header (size = 80, type = 9)
++8   tag value          ; prompt tag（eq?；v1 为 immediate fixnum）
++16  handler value      ; abort handler（closure 或 #f/default）
++24  parent value       ; 外层 prompt frame / #f
++32  winders value      ; 边界处 winder 链
++40  marks value        ; 边界处 mark 链
++48  seg raw            ; 边界段基址（immobile segment 指针）
++56  sfp-off raw        ; 边界帧段内偏移
++64  resume-addr raw    ; 边界恢复代码地址/link 期常量
++72  flags raw          ; prompt 种类/保留位
 ```
+
+prompt 的前 5 个字段是连续 value 窗口 `+8..+40`，GC 只扫这 5 个槽；
+`+48..+72` 是 raw 字段。v1 正常路径通过模块内部 control globals 维护活跃
+prompt/marks/winders 链（这些 globals 进入标准 `scheme-global-roots`）。
 
 - prompt frame 链属于 scheme world 状态，是 GC root；
 - 边界使用段内偏移而非可移动绝对栈地址，兼容 continuation 复制/恢复；
@@ -208,19 +215,26 @@ Racket 的 `control.ss` 注释还明确：
 
 ### 4.2 continuation 对象
 
-```scheme
-(continuation
-  (header ...)         ; type=continuation
-  (kind raw)           ; composable | non-composable | escape
-  (tag value)          ; 目标 prompt tag
-  (boundary ...)       ; 目标 prompt 边界/内部 prompt 链（GC 字段）
-  (seg-chain ...)      ; 冻结的栈切片段链（GC 字段）
-  (top-off raw)        ; 顶层冻结段内捕获点偏移
-  (resume-addr raw)    ; 捕获点代码地址（代码侧 live-map 索引）
-  (winders value)      ; 捕获时 winder 链（GC 字段）
-  (marks value)        ; 捕获时 mark 链（GC 字段）
-  (flags raw))         ; one-shot/multi-shot 等
+v1 冻结布局（type = 10，size = 88，immutable flag 0）：
+
+```text
++0   header (size = 88, type = 10)
++8   tag value          ; 目标 prompt tag
++16  prompt-boundary value ; 目标 prompt 边界/内部 prompt 链
++24  winders value      ; 捕获时 winder 链
++32  marks value        ; 捕获时 mark 链
++40  mark-splice value  ; composable 组合 mark 拼接
++48  kind raw           ; 0 composable / 1 non-composable / 2 escape
++56  stack raw          ; 冻结段链顶部 immobile segment 指针（GC 专门扫描）
++64  top-off raw        ; 顶层冻结帧在段内偏移
++72  resume-addr raw    ; 捕获点代码地址（scheme-code-map -> live-map）
++80  flags raw          ; one-shot/multi-shot 等
 ```
+
+continuation 前 5 个字段是连续 value 窗口 `+8..+40`，由普通字段扫描；
+`stack` 是 raw 段指针，GC 从 `stack+top-off` 用 `resume-addr` 对应 live-map
+扫描冻结段帧区，不把段地址当可移动堆指针。`kind/tag/winders/marks` 语义见
+§1.4/§3。捕获/恢复实现时保证 `resume-addr` 指向有 live-map 的 safepoint 点。
 
 - continuation 对象本身可在 scheme heap 上移动；段链是 immobile scheme 栈段；
 - `resume-addr` 是代码地址/链接期常量，不是堆指针；GC 由它找到顶层冻结帧的
@@ -229,6 +243,29 @@ Racket 的 `control.ss` 注释还明确：
   检测；
 - `winders`/`marks`/内部 prompt 链是 GC 字段；`top-off/resume-addr/length/flags`
   是 raw。
+
+### 4.3 winder / continuation mark 对象
+
+v1 冻结布局：
+
+```text
+winder (type = 11, size = 40):
+  +0 header
+  +8 pre value
+  +16 post value
+  +24 parent value      ; 外层 winder 链 / #f
+  +32 depth raw
+
+continuation-mark (type = 12, size = 32):
+  +0 header
+  +8 key value
+  +16 val value
+  +24 parent value      ; 外层 mark 链 / #f
+```
+
+GC 对 winder 扫 `+8..+24` 三个 value 槽，对 mark 扫 `+8..+24` 三个 value 槽；
+`depth` 是 raw。活跃 prompt/winders/marks 根在 v1 是模块内部 control globals
+（`(%scheme-control prompt-chain/winders/marks)`），由全局根表精确扫描。
 
 ---
 

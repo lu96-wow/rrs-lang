@@ -17,8 +17,11 @@ scheme v1 垂直片（`lang/scheme/` + core scheme 切面）已可把单模块 `
 编译为 flat image：共享 reader 的 scheme policy（quote + 默认宏模块）、
 declare/parse/lower（module/define/lambda/if/begin/let/set!/常量/直接/动态调用、
 flat closure/box/fixnum 原语）、16B 方案帧头、溢出/underflow、精确槽级
-live-map/frame-layout/code-desc/code-map rodata；CLI 为
-`compiler/scheme-main.rkt`。堆目前是临时 bump arena；GC/continuation 尚未实现。
+live-map/frame-layout/code-desc/code-map rodata；独立不移动栈段 arena 与双
+semispace 精确 GC（closure/box、live-map 栈扫描、全局根、forwarding/Cheney）已接入；
+CLI 为 `compiler/scheme-main.rkt`。控制对象 v1（prompt/mark/winder 正常路径、
+continuation 对象布局与 GC 冻结段扫描接缝）已接入；完整 abort/capture/resume
+与后续对象类型尚未实现。
 
 ## Current slice
 

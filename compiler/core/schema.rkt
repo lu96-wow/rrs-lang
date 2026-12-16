@@ -57,6 +57,7 @@
     (ret        (0 mem-value))
     (safepoint  (0 label))
     (alloc      (0 dst-mem) (1 imm) (2 imm) (3 imm))
+    (state-get  (0 op) (1 dst))
     (jump       (0 label))))
 
 (define (op-schema-ref op)

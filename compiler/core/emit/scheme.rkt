@@ -7,10 +7,12 @@
 
 (provide emit-alloc
          emit-app
+         emit-state-get
          scheme-runtime-helpers)
 
 (require racket/list
          "memory.rkt"
+         "scheme-gc.rkt"
          "../ir.rkt"
          "../asm.rkt"
          "../frame.rkt"
@@ -20,7 +22,9 @@
 ;; Emitted only when a module contains scheme functions.  Dynamic call checks
 ;; and allocation failures jump here; "TRAP" is visible on the QEMU UART.
 (define (scheme-runtime-helpers)
-  (list
+  (append
+   (scheme-gc-items)
+   (list
    (asm-label 'scheme-trap)
    (asm-insn 'li 'x31 #x10000000)
    (asm-insn 'li 'x30 84) (asm-insn 'sb 'x30 'x31 0) ; T
@@ -32,7 +36,7 @@
    (asm-insn 'li 'x10 0)
    (asm-insn 'ecall)
    (asm-label 'scheme-trap-spin)
-   (asm-insn 'j (asm-sym 'scheme-trap-spin))))
+   (asm-insn 'j (asm-sym 'scheme-trap-spin)))))
 
 (define (align-up n a)
   (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
@@ -51,21 +55,43 @@
     [else (list (asm-insn 'li dst n)
                 (asm-insn 'add dst src dst))]))
 
-(define (emit-alloc _fun layout instr)
+(define (emit-alloc fun layout instr point-label)
   ;; type/flags operands are carried for metadata/diagnostics; lower stores the
   ;; object header explicitly, so emit only allocates `size` bytes here.
   (define args (core-instr-args instr))
   (define dst (car args))
   (define size (core-operand-imm-value (cadr args)))
   (define aligned (align-up size 8))
+  (define slow-label (list 'alloc-slow (core-fun-label fun) point-label))
+  (define done-label (list 'alloc-done (core-fun-label fun) point-label))
+  (define gc-ret-label (list 'alloc-gc-ret (core-fun-label fun) point-label))
+  (define lm-label (scheme-live-map-label (core-fun-label fun) point-label))
+  (define alloc-seq
+    (list
+     (asm-insn 'li 'x30 aligned)
+     ;; end = ap + size
+     (asm-insn 'add 'x31 'x26 'x30)
+     (asm-insn 'bltu 'x25 'x31 (asm-sym slow-label))
+     (asm-insn 'addi 'x29 'x26 0)
+     (asm-insn 'addi 'x26 'x31 0)
+     (asm-insn 'j (asm-sym done-label))
+     (asm-label slow-label)
+     ;; Record the top frame's current safepoint live-map, then collect.
+     (asm-insn 'la 'x29 (asm-sym lm-label))
+     (asm-insn 'la 'x31 (asm-sym 'scheme-current-live-map))
+     (asm-insn 'sd 'x29 'x31 0)
+     (asm-insn 'la 'x1 (asm-sym gc-ret-label))
+     (asm-insn 'j (asm-sym 'scheme-gc))
+     (asm-label gc-ret-label)
+     ;; Retry once after GC; a still-full semispace is a hard heap fault.
+     (asm-insn 'li 'x30 aligned)
+     (asm-insn 'add 'x31 'x26 'x30)
+     (asm-insn 'bltu 'x25 'x31 (asm-sym 'scheme-trap))
+     (asm-insn 'addi 'x29 'x26 0)
+     (asm-insn 'addi 'x26 'x31 0)
+     (asm-label done-label)))
   (append
-   (list (asm-insn 'li 'x30 aligned)
-         ;; end = ap + size
-         (asm-insn 'add 'x31 'x26 'x30)
-         ;; if lim < end -> trap (ap overflow / future GC slow path)
-         (asm-insn 'bltu 'x25 'x31 (asm-sym 'scheme-trap))
-         (asm-insn 'addi 'x29 'x26 0)
-         (asm-insn 'addi 'x26 'x31 0))
+   alloc-seq
    (cond
      [(not dst) '()]
      [(core-operand-preg? dst)
@@ -74,6 +100,16 @@
      [(core-operand-slot? dst)
       (emit-store* layout 'val dst (core-i 0) (core-p 'x29))]
      [else (errorf 'emit "bad alloc dst: ~a" dst)])))
+
+;; Read a fixed scheme machine-state register into a destination register.
+;; Used by control-object lowering for prompt boundary fields.
+(define (emit-state-get kind dst)
+  (define d (preg! dst 'state-get))
+  (case kind
+    [(seg) (list (asm-insn 'addi d abi-seg 0))]
+    [(sfp-off) (list (asm-insn 'sub d abi-sfp abi-seg))]
+    [(slim) (list (asm-insn 'addi d abi-slim 0))]
+    [else (errorf 'emit "bad state-get kind: ~a" kind)]))
 
 ;; ---------------------------------------------------------------------------
 ;; dynamic closure call
@@ -189,10 +225,17 @@
       (asm-insn 'bgeu 'x4 'x31 (asm-sym size-ok-label))
       (asm-insn 'addi 'x4 'x31 0)
       (asm-label size-ok-label)
-      (asm-insn 'add 'x29 'x26 'x4)
-      (asm-insn 'bltu 'x25 'x29 (asm-sym 'stack-fault))
-      (asm-insn 'addi 'x30 'x26 64)
-      (asm-insn 'addi 'x26 'x29 0)
+      ;; scheme stack segments come from the immobile segment arena, not the
+      ;; GC semispace (x26/x25 are the heap ap/lim).
+      (asm-insn 'la 'x29 (asm-sym 'scheme-seg-ap))
+      (asm-insn 'ld 'x30 'x29 0)
+      (asm-insn 'add 'x31 'x30 'x4)
+      (asm-insn 'la 'x29 (asm-sym 'scheme-seg-lim))
+      (asm-insn 'ld 'x29 'x29 0)
+      (asm-insn 'bltu 'x29 'x31 (asm-sym 'stack-fault))
+      (asm-insn 'la 'x29 (asm-sym 'scheme-seg-ap))
+      (asm-insn 'sd 'x31 'x29 0)
+      (asm-insn 'addi 'x30 'x30 64)
       (asm-insn 'sd abi-seg 'x30 -64)
       (asm-insn 'sd 'x4 'x30 -48)
       (asm-insn 'sd 'x0 'x30 -32)

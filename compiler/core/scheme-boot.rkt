@@ -2,8 +2,10 @@
 
 ;; Fixed boot stub for the scheme consumer's QEMU smoke tests.
 ;;
-;; Scheme world owns its own segment chain and GC semispace registers:
-;;   x23 seg, x24 slim, x27 sfp, x25 lim, x26 ap, x10 rv.
+;; The scheme world owns two independent memory regions:
+;;   - an immobile stack-segment arena (scheme-seg-arena/ap/lim);
+;;   - two GC semispaces (scheme-heap-a/b) selected by from/to variables.
+;; Fixed roles: x23 seg, x24 slim, x27 sfp, x25 heap lim, x26 heap ap, x10 rv.
 ;; The initial segment has the standard 64-byte header and a fake caller frame
 ;; with the scheme 2-word header (SFP[0]=scheme-halt, SFP[1]=0).
 ;; At scheme-halt rv holds main's tagged value.  If an expected immediate is
@@ -21,6 +23,9 @@
 (define (char-insns ch)
   (list (asm-insn 'li 'x30 ch)
         (asm-insn 'sb 'x30 'x31 0)))
+
+(define segment-arena-size 131072)
+(define semispace-size 16384)
 
 (define (scheme-boot-items [entry-label 'main]
                            [halt-label 'scheme-halt]
@@ -44,19 +49,45 @@
   (append
    (list
     (asm-label 'scheme-boot)
-    (asm-insn 'la abi-seg (asm-sym 'scheme-arena))
+    ;; Initial immobile segment.
+    (asm-insn 'la abi-seg (asm-sym 'scheme-seg-arena))
     (asm-insn 'addi abi-sfp abi-seg 64)
-    (asm-insn 'la abi-slim (asm-sym 'scheme-arena-end))
-    ;; Scheme world x25/x26 are GC allocation limit/pointer (semispace).
-    (asm-insn 'la 'x25 (asm-sym 'scheme-heap-end))
-    (asm-insn 'la 'x26 (asm-sym 'scheme-heap))
-    ;; segment header: link=0, limit=4096, flags=bottom
+    (asm-insn 'li 'x31 4096)
+    (asm-insn 'add abi-slim abi-seg 'x31)
+    ;; Segment-arena bump pointer/limit live in data memory.
+    (asm-insn 'la 'x31 (asm-sym 'scheme-seg-arena))
+    (asm-insn 'li 'x30 4096)
+    (asm-insn 'add 'x31 'x31 'x30)
+    (asm-insn 'la 'x29 (asm-sym 'scheme-seg-ap))
+    (asm-insn 'sd 'x31 'x29 0)
+    (asm-insn 'la 'x31 (asm-sym 'scheme-seg-arena-end))
+    (asm-insn 'la 'x29 (asm-sym 'scheme-seg-lim))
+    (asm-insn 'sd 'x31 'x29 0)
+    ;; Initial GC semispaces: from = A, to = B.
+    (asm-insn 'la 'x31 (asm-sym 'scheme-heap-a))
+    (asm-insn 'la 'x30 (asm-sym 'scheme-heap-a-end))
+    (asm-insn 'la 'x29 (asm-sym 'scheme-heap-from))
+    (asm-insn 'sd 'x31 'x29 0)
+    (asm-insn 'la 'x29 (asm-sym 'scheme-heap-from-end))
+    (asm-insn 'sd 'x30 'x29 0)
+    (asm-insn 'la 'x31 (asm-sym 'scheme-heap-b))
+    (asm-insn 'la 'x30 (asm-sym 'scheme-heap-b-end))
+    (asm-insn 'la 'x29 (asm-sym 'scheme-heap-to))
+    (asm-insn 'sd 'x31 'x29 0)
+    (asm-insn 'la 'x29 (asm-sym 'scheme-heap-to-end))
+    (asm-insn 'sd 'x30 'x29 0)
+    ;; Heap allocation pointer/limit for the mutator.
+    (asm-insn 'la 'x26 (asm-sym 'scheme-heap-a))
+    (asm-insn 'la 'x25 (asm-sym 'scheme-heap-a-end))
+    (asm-insn 'la 'x29 (asm-sym 'scheme-current-live-map))
+    (asm-insn 'sd 'x0 'x29 0)
+    ;; Segment header: link=0, limit=4096, flags=bottom.
     (asm-insn 'sd 'x0 abi-seg 0)
     (asm-insn 'li 'x31 4096)
     (asm-insn 'sd 'x31 abi-seg 16)
     (asm-insn 'li 'x31 1)
     (asm-insn 'sd 'x31 abi-seg 32)
-    ;; fake caller frame with scheme 2-word header
+    ;; Fake caller frame with scheme 2-word header.
     (asm-insn 'la 'x31 (asm-sym halt-label))
     (asm-insn 'sd 'x31 abi-sfp 0)
     (asm-insn 'sd 'x0 abi-sfp 8)
@@ -80,10 +111,24 @@
 (define (scheme-boot-data-items)
   (list
    (list 'align 8)
-   (asm-label 'scheme-arena)
-   (list 'reserve 4096)
-   (asm-label 'scheme-arena-end)
+   (asm-label 'scheme-seg-arena)
+   (list 'reserve segment-arena-size)
+   (asm-label 'scheme-seg-arena-end)
    (list 'align 8)
-   (asm-label 'scheme-heap)
-   (list 'reserve 65536)
-   (asm-label 'scheme-heap-end)))
+   (asm-label 'scheme-heap-a)
+   (list 'reserve semispace-size)
+   (asm-label 'scheme-heap-a-end)
+   (list 'align 8)
+   (asm-label 'scheme-heap-b)
+   (list 'reserve semispace-size)
+   (asm-label 'scheme-heap-b-end)
+   (list 'align 8)
+   (asm-label 'scheme-seg-ap) (list 'reserve 8)
+   (asm-label 'scheme-seg-lim) (list 'reserve 8)
+   (asm-label 'scheme-heap-from) (list 'reserve 8)
+   (asm-label 'scheme-heap-from-end) (list 'reserve 8)
+   (asm-label 'scheme-heap-to) (list 'reserve 8)
+   (asm-label 'scheme-heap-to-end) (list 'reserve 8)
+   (asm-label 'scheme-current-live-map) (list 'reserve 8)
+   (asm-label 'scheme-gc-ret) (list 'reserve 8)
+   (asm-label 'scheme-gc-subret) (list 'reserve 8)))

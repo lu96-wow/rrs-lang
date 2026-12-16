@@ -30,6 +30,17 @@
 ;; allocation type codes (history-log/stable/05-objects.md)
 (define type-closure 7)
 (define type-box 8)
+(define type-prompt 9)
+(define type-continuation 10)
+(define type-winder 11)
+(define type-mark 12)
+
+;; Internal control-state globals are ordinary module value globals so the
+;; existing global-roots table scans/updates them without a separate root list.
+(define control-prompt-chain-label '(%scheme-control prompt-chain))
+(define control-winders-label '(%scheme-control winders))
+(define control-marks-label '(%scheme-control marks))
+(define control-next-tag-label '(%scheme-control next-prompt-tag))
 
 (struct lstate
   (fun-label next-vreg next-slot next-block next-point next-ret
@@ -121,6 +132,32 @@
   (emit! st 'store #f raw-type ptr (core-i 0)
          (core-i (object-header-word size type flags)))
   ptr)
+
+(define (emit-store-field! st type ptr off value)
+  (emit! st 'store #f type ptr (core-i off) value))
+
+(define (emit-control-global-get! st label name)
+  (define id (new-vreg! st val-type 'value name))
+  (emit! st 'global-get #f (core-v id) (core-g label))
+  (core-v id))
+
+(define (emit-control-global-set! st label value)
+  (emit! st 'global-set #f (core-g label) value))
+
+(define (emit-state-vreg! st kind name)
+  (define id (new-vreg! st raw-type 'raw name))
+  (emit! st 'state-get #f kind (core-v id))
+  (core-v id))
+
+;; Call a closure value held in a frame slot with zero or more slot args.
+(define (emit-app-slots! st rator-slot arg-slots name)
+  (emit-safepoint! st)
+  (define result-slot (new-temp-slot! st (string->symbol name)))
+  (define ret-label (fresh-ret! st))
+  (apply emit! st 'app #f
+         (core-s result-slot) (core-s rator-slot)
+         (append (map core-s arg-slots) (list ret-label)))
+  result-slot)
 
 ;; ---------------------------------------------------------------------------
 ;; tagged constants and operand helpers
@@ -462,6 +499,184 @@
      (define box-v (load-slot! st (car arg-slots) val-type 'value "setbox-box"))
      (emit! st 'store #f val-type box-v (core-i 8) (core-s (cadr arg-slots)))
      (core-i scheme-imm-unspecified)]
+    [(make-continuation-prompt-tag)
+     (need 0)
+     (define old-id (new-vreg! st val-type 'value "prompt-tag"))
+     (emit! st 'global-get #f (core-v old-id) (core-g control-next-tag-label))
+     (define next-id (new-vreg! st val-type 'value "next-prompt-tag"))
+     (emit! st 'binop #f 'add (core-v next-id) (core-v old-id) (core-i 8))
+     (emit-control-global-set! st control-next-tag-label (core-v next-id))
+     (core-v old-id)]
+    [(default-continuation-prompt-tag)
+     (need 0)
+     (core-i (scheme-tag-fixnum 0))]
+    [(call-with-continuation-prompt)
+     (need 3)
+     (define proc-slot (car arg-slots))
+     (define tag-slot (cadr arg-slots))
+     (define handler-slot (caddr arg-slots))
+     ;; Prompt layout: +8 tag, +16 handler, +24 parent, +32 winders,
+     ;; +40 marks (value fields); +48 seg, +56 sfp-off, +64 resume-addr,
+     ;; +72 flags (raw fields).
+     (define parent-v (emit-control-global-get! st control-prompt-chain-label
+                                                "prompt-parent"))
+     (define winders-v (emit-control-global-get! st control-winders-label
+                                                 "prompt-winders"))
+     (define marks-v (emit-control-global-get! st control-marks-label
+                                               "prompt-marks"))
+     (define ptr (emit-alloc-object! st 80 type-prompt 0))
+     (emit-store-field! st val-type ptr 8 (core-s tag-slot))
+     (emit-store-field! st val-type ptr 16 (core-s handler-slot))
+     (emit-store-field! st val-type ptr 24 parent-v)
+     (emit-store-field! st val-type ptr 32 winders-v)
+     (emit-store-field! st val-type ptr 40 marks-v)
+     (define seg-v (emit-state-vreg! st 'seg "prompt-seg"))
+     (define sfp-v (emit-state-vreg! st 'sfp-off "prompt-sfp-off"))
+     (emit-store-field! st raw-type ptr 48 seg-v)
+     (emit-store-field! st raw-type ptr 56 sfp-v)
+     (emit-store-field! st raw-type ptr 64 (core-i 0))
+     (emit-store-field! st raw-type ptr 72 (core-i 0))
+     (define prompt-slot (new-temp-slot! st 'prompt-obj))
+     (store-slot! st prompt-slot ptr)
+     (emit-control-global-set! st control-prompt-chain-label ptr)
+     (define result-slot (emit-app-slots! st proc-slot '() "prompt-result"))
+     ;; Normal return: pop this prompt and deliver proc's value.
+     (define obj-v (load-slot! st prompt-slot val-type 'value "prompt-obj"))
+     (define parent-out (new-vreg! st val-type 'value "prompt-parent-out"))
+     (emit! st 'load #f val-type (core-v parent-out) obj-v (core-i 24))
+     (emit-control-global-set! st control-prompt-chain-label
+                               (core-v parent-out))
+     (core-s result-slot)]
+    [(continuation-prompt-available?)
+     (need 1)
+     (define tag-slot (car arg-slots))
+     (define result-slot (new-temp-slot! st 'prompt-available))
+     (define cur-slot (new-temp-slot! st 'prompt-cur))
+     (define loop-label (fresh-block-label! st))
+     (define body-label (fresh-block-label! st))
+     (define match-label (fresh-block-label! st))
+     (define next-label (fresh-block-label! st))
+     (define done-label (fresh-block-label! st))
+     (store-slot! st result-slot (core-i scheme-imm-false))
+     (define chain-v (emit-control-global-get! st control-prompt-chain-label
+                                               "prompt-chain"))
+     (store-slot! st cur-slot chain-v)
+     (emit-term! st 'jump #f loop-label)
+     (start-block! st loop-label)
+     (define cur-v (load-slot! st cur-slot val-type 'value "prompt-cur"))
+     (define live-flag (new-vreg! st raw-type 'raw "prompt-live"))
+     (emit! st 'cmp #f 'ne (core-v live-flag) cur-v
+            (core-i scheme-imm-false))
+     (emit-term! st 'brnz #f (core-v live-flag) body-label done-label)
+     (start-block! st body-label)
+     (define cur-b (load-slot! st cur-slot val-type 'value "prompt-cur"))
+     (define tag-field (new-vreg! st val-type 'value "prompt-tag"))
+     (emit! st 'load #f val-type (core-v tag-field) cur-b (core-i 8))
+     (define tag-v (load-slot! st tag-slot val-type 'value "prompt-tag-query"))
+     (define eq-flag (new-vreg! st raw-type 'raw "prompt-tag-eq"))
+     (emit! st 'cmp #f 'eq (core-v eq-flag)
+            (core-v tag-field) tag-v)
+     (emit-term! st 'brnz #f (core-v eq-flag) match-label next-label)
+     (start-block! st match-label)
+     (store-slot! st result-slot (core-i scheme-imm-true))
+     (emit-term! st 'jump #f done-label)
+     (start-block! st next-label)
+     (define cur-n (load-slot! st cur-slot val-type 'value "prompt-cur"))
+     (define parent-field (new-vreg! st val-type 'value "prompt-parent"))
+     (emit! st 'load #f val-type (core-v parent-field) cur-n (core-i 24))
+     (store-slot! st cur-slot (core-v parent-field))
+     (emit-term! st 'jump #f loop-label)
+     (start-block! st done-label)
+     (core-s result-slot)]
+    [(%with-continuation-mark)
+     (need 3)
+     (define key-slot (car arg-slots))
+     (define val-slot (cadr arg-slots))
+     (define thunk-slot (caddr arg-slots))
+     ;; Mark layout: +8 key, +16 val, +24 parent.
+     (define parent-v (emit-control-global-get! st control-marks-label
+                                                "mark-parent"))
+     (define ptr (emit-alloc-object! st 32 type-mark 0))
+     (emit-store-field! st val-type ptr 8 (core-s key-slot))
+     (emit-store-field! st val-type ptr 16 (core-s val-slot))
+     (emit-store-field! st val-type ptr 24 parent-v)
+     (define mark-slot (new-temp-slot! st 'mark-obj))
+     (store-slot! st mark-slot ptr)
+     (emit-control-global-set! st control-marks-label ptr)
+     (define result-slot (emit-app-slots! st thunk-slot '() "mark-result"))
+     (define obj-v (load-slot! st mark-slot val-type 'value "mark-obj"))
+     (define parent-out (new-vreg! st val-type 'value "mark-parent-out"))
+     (emit! st 'load #f val-type (core-v parent-out) obj-v (core-i 24))
+     (emit-control-global-set! st control-marks-label (core-v parent-out))
+     (core-s result-slot)]
+    [(continuation-mark-set-first)
+     (need 2)
+     (define key-slot (car arg-slots))
+     (define default-slot (cadr arg-slots))
+     (define result-slot (new-temp-slot! st 'mark-result))
+     (define cur-slot (new-temp-slot! st 'mark-cur))
+     (define loop-label (fresh-block-label! st))
+     (define body-label (fresh-block-label! st))
+     (define match-label (fresh-block-label! st))
+     (define next-label (fresh-block-label! st))
+     (define done-label (fresh-block-label! st))
+     (store-slot! st result-slot (core-s default-slot))
+     (define chain-v (emit-control-global-get! st control-marks-label "marks"))
+     (store-slot! st cur-slot chain-v)
+     (emit-term! st 'jump #f loop-label)
+     (start-block! st loop-label)
+     (define cur-v (load-slot! st cur-slot val-type 'value "mark-cur"))
+     (define live-flag (new-vreg! st raw-type 'raw "mark-live"))
+     (emit! st 'cmp #f 'ne (core-v live-flag) cur-v
+            (core-i scheme-imm-false))
+     (emit-term! st 'brnz #f (core-v live-flag) body-label done-label)
+     (start-block! st body-label)
+     (define cur-b (load-slot! st cur-slot val-type 'value "mark-cur"))
+     (define key-field (new-vreg! st val-type 'value "mark-key"))
+     (emit! st 'load #f val-type (core-v key-field) cur-b (core-i 8))
+     (define key-v (load-slot! st key-slot val-type 'value "mark-key-query"))
+     (define eq-flag (new-vreg! st raw-type 'raw "mark-key-eq"))
+     (emit! st 'cmp #f 'eq (core-v eq-flag)
+            (core-v key-field) key-v)
+     (emit-term! st 'brnz #f (core-v eq-flag) match-label next-label)
+     (start-block! st match-label)
+     (define cur-m (load-slot! st cur-slot val-type 'value "mark-cur"))
+     (define val-field (new-vreg! st val-type 'value "mark-val"))
+     (emit! st 'load #f val-type (core-v val-field) cur-m (core-i 16))
+     (store-slot! st result-slot (core-v val-field))
+     (emit-term! st 'jump #f done-label)
+     (start-block! st next-label)
+     (define cur-n (load-slot! st cur-slot val-type 'value "mark-cur"))
+     (define parent-field (new-vreg! st val-type 'value "mark-parent"))
+     (emit! st 'load #f val-type (core-v parent-field) cur-n (core-i 24))
+     (store-slot! st cur-slot (core-v parent-field))
+     (emit-term! st 'jump #f loop-label)
+     (start-block! st done-label)
+     (core-s result-slot)]
+    [(dynamic-wind)
+     (need 3)
+     (define pre-slot (car arg-slots))
+     (define thunk-slot (cadr arg-slots))
+     (define post-slot (caddr arg-slots))
+     (emit-app-slots! st pre-slot '() "wind-pre")
+     ;; Winder layout: +8 pre, +16 post, +24 parent, +32 depth(raw).
+     (define parent-v (emit-control-global-get! st control-winders-label
+                                                "winder-parent"))
+     (define ptr (emit-alloc-object! st 40 type-winder 0))
+     (emit-store-field! st val-type ptr 8 (core-s pre-slot))
+     (emit-store-field! st val-type ptr 16 (core-s post-slot))
+     (emit-store-field! st val-type ptr 24 parent-v)
+     (emit-store-field! st raw-type ptr 32 (core-i 0))
+     (define winder-slot (new-temp-slot! st 'winder-obj))
+     (store-slot! st winder-slot ptr)
+     (emit-control-global-set! st control-winders-label ptr)
+     (define result-slot (emit-app-slots! st thunk-slot '() "wind-result"))
+     (define obj-v (load-slot! st winder-slot val-type 'value "winder-obj"))
+     (define parent-out (new-vreg! st val-type 'value "winder-parent-out"))
+     (emit! st 'load #f val-type (core-v parent-out) obj-v (core-i 24))
+     (emit-control-global-set! st control-winders-label (core-v parent-out))
+     (emit-app-slots! st post-slot '() "wind-post")
+     (core-s result-slot)]
     [else
      (scheme-fail 'scheme-lower
                   (format "unsupported primitive: ~a" name)
@@ -557,10 +772,19 @@
      (define closure-funs
        (for/list ([entry (in-list (closure-entries ctx))])
          (lower-closure-fun ctx entry)))
-     (define globals
+     (define user-globals
        (for/list ([g (in-list (scheme-module-globals mod))])
          (lower-global g)))
+     (define control-globals
+       (list (make-core-global control-prompt-chain-label val-type
+                               (core-i scheme-imm-false))
+             (make-core-global control-winders-label val-type
+                               (core-i scheme-imm-false))
+             (make-core-global control-marks-label val-type
+                               (core-i scheme-imm-false))
+             (make-core-global control-next-tag-label val-type
+                               (core-i (scheme-tag-fixnum 2)))))
      (values (make-core-module (scheme-module-path mod)
-                               globals
+                               (append user-globals control-globals)
                                (append funs closure-funs))
              '()))))

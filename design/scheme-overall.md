@@ -7,7 +7,9 @@
 > set!/常量/直接调用/fixnum 原语）、scheme core IR 元数据、2 字帧头
 > call/return/overflow/underflow、精确 live-map/frame-layout/code-desc/
 > code-map 发射、closure/box/动态 `#%app`（tag/type/arity 检查 + trap）与 QEMU
-> smoke；堆目前是单 bump arena，GC/continuation/marks/winders 仍待实现。
+> smoke；堆已拆为独立 stack-segment arena + GC semispace，并实现 closure/box
+> 精确 STW semispace copying GC（栈段 live-map 扫描、全局根、forwarding）；
+> continuation/marks/winders、扩展对象与 world-context trampoline 仍待实现。
 > core IR 契约见 `scheme-core-ir.md`。
 >
 > 本文是 scheme consumer 的总入口。语言核心见 `scheme-syntax.md`（参考
@@ -351,8 +353,10 @@ winder-push/winder-pop                ; dynamic-wind 边界
 - **ABI**：`scheme-abi.md` §2–§6 是基础；按本文 §2 增加 world context 与跨
   世界 trampoline；动态调用、栈检查、溢出、underflow、prompt/abort/resume 的
   展开由 emit/helper 负责；
-- **GC**：`scheme-gc.md` §6 的精确 STW semispace Cheney copying 方向不变；
-  GC 入口按本文 §2.2 通过保存的 scheme context/root block 获取 `seg/sfp/ap/lim`，
+- **GC**：`scheme-gc.md` §6 的精确 STW semispace Cheney copying 方向已落地 v1：
+  `compiler/core/emit/scheme-gc.rkt` 发射 scheme 世界内 raw asm collector，
+  以 `x23/x27/x25/x26` 读取当前 scheme 栈/堆状态；后续接入 rt 运行时后，GC 入口
+  按本文 §2.2 通过保存的 scheme context/root block 获取 `seg/sfp/ap/lim`，
   不假设 rt 的 `x25/x26` 就是 GC 分配寄存器；
 - **safepoint**：只在分配点、`#%app` 求值后跳转前、有界延续恢复点设置；
   建帧的检查→复制→推进 `sfp` 区间内没有 safepoint；捕获/恢复使用 raw 地址/
@@ -376,7 +380,7 @@ winder-push/winder-pop                ; dynamic-wind 边界
 | S2 | scheme core IR + lower 标量/控制流/直接调用 + layout/code-desc + prompt/abort IR 骨架 | 手写 core IR golden；直接调用在 QEMU 跑通 |
 | S3 | closure/box/动态 `#%app` + closure 检查/arity trap + 有界延续基础 IR | 闭包捕获、set!、错误调用 trap、prompt/abort 语义测试 |
 | S4 | alloc + 对象构造 + runtime raw 原语 + scheme→rt 边界 trampoline | `cons`/vector/string 分配与 raw 边界调用测试 |
-| S5 | 分段栈 overflow/underflow + safepoint + semispace copying GC | GC 压力/保活测试；小段强制溢出 QEMU 测试 |
+| S5 | 分段栈 overflow/underflow + safepoint + semispace copying GC（v1 已实现：closure/box、精确栈/全局扫描、移动更新） | GC 压力/保活测试；小段强制溢出 QEMU 测试 |
 | S6 | prelude + 运行时原语库 + `define-struct`/record | 列表/字符串/向量/record 程序 QEMU 跑通 |
 | S7 | Racket 风格 prompt/abort/composable/`call/cc`/`call/ec` + marks/winders 完整实现 + trap + 尾调用优化 | prompt tag/abort/composable 组合、`call/cc` 正常/逃逸/多次调用、`call/ec`、dynamic-wind、尾递归 O(1) 测试（对齐 Racket `demo/control.ss`） |
 | S8 | REPL/调试输出；可选 C adapter 独立评估 | 端到端示例与回归集 |

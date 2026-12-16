@@ -1,8 +1,10 @@
 # scheme GC：Chez 参考、精确指针判定与移动 GC 设计
 
-> 状态：设计稿；GC 本体尚未实现。精确槽级 live-map 与 frame-layout/code-map
-> 元数据已随 v1 后端垂直片落地（见 `scheme-core-ir.md`）；closure/box 对象布局
-> 与 bump 分配已落地。目标位置是 `compiler/` 的 scheme consumer。
+> 状态：设计稿 + v1 精确 GC 已实现（closure/box/prompt/continuation/winder/
+> mark 对象扫描、精确栈/全局根扫描、冻结段链扫描、moving 更新、独立栈段
+> arena + 双 semispace）。精确槽级 live-map 与 frame-layout/code-map 元数据见
+> `scheme-core-ir.md`；generation/weak 与 rt world-context trampoline 仍待后续阶段。
+> 目标位置是 `compiler/` 的 scheme consumer。
 > 本文分两部分：
 > 1. 记录 Chez Scheme 的 GC 工作方式与指针判定机制（源码依据）；
 > 2. 给出本项目纯 Scheme ABI 下的 GC 设计：精确、stop-the-world、单线程、
@@ -710,8 +712,9 @@ alloc:
   p = ap
   ap += align8(size)
   if p + size <= lim: return p
+  save-current-safepoint-live-map()
   call gc-collect()       ; 在 safepoint 进入
-  retry
+  retry once; if still no room -> scheme-trap
 ```
 
 - `ap/lim` 指向当前 semispace；
@@ -797,6 +800,51 @@ gc-collect(scheme-context ptr)
 - raw 地址；
 - forwarding 表/Cheney scan 指针；
 - 显式 root block（在 rt 栈或静态区，按 `ptr`/`value` 槽规则标注）。
+
+---
+
+## 6.11 v1 实现落地
+
+当前落地位置与具体约定：
+
+- `compiler/core/emit/scheme-gc.rkt` 发射 `scheme-gc`、`gc_relocate`、
+  `gc_lookup_live_map` 等 raw asm helper；
+- 独立内存区域：`compiler/core/scheme-boot.rkt` 预留
+  `scheme-seg-arena`（不移动栈段 arena）与 `scheme-heap-a/b` 两块 semispace；
+  `scheme-seg-ap/lim` 存在 data 变量中（不占 scheme 寄存器）；
+  `scheme-heap-from/to` 及 end 变量由 boot 初始化、GC 翻转；
+- `x26/x25` 只表示当前 from-space 的 `ap/lim`；`x23/x24/x27` 继续表示
+  `seg/slim/sfp`；分配慢路径把前导 safepoint 的 live-map 地址写入
+  `scheme-current-live-map` 后调用 `scheme-gc`，返回后重试一次，仍不足则 trap；
+- forwarding 记录只用旧 semispace 的 header：`new-address | 1`（原 header
+  低 3 位恒 0）；对象复制按 header 的 size 复制 header+payload，随后扫描新对象
+  字段；
+- v1 对象扫描窗口：
+  - closure (`type=7`)：`+8 code-desc` 为 raw，仅扫 `+16..` free 字段；
+  - box (`type=8`)：扫 `+8`；
+  - prompt (`type=9`)：扫连续 value 窗口 `+8..+40`；`+48..` raw；
+  - continuation (`type=10`)：扫 `+8..+40`；`stack` raw 指针 `+56` 指向冻结
+    段链，GC 用 `top-off(+64)` 与 `resume-addr(+72)` -> `live-map` 走
+    `gc_scan_stack` 扫描冻结段帧区（不移动段）；
+  - winder (`type=11`)：扫 `+8..+24`，`+32 depth` raw；
+  - mark (`type=12`)：扫 `+8..+24`；
+- 活跃 prompt/winders/marks 链通过模块内部 control globals
+  (`(%scheme-control prompt-chain/winders/marks)`) 进入
+  `scheme-global-roots`，因此移动 GC 自动更新根指针；
+- 栈根扫描从当前 `sfp` 开始：顶层帧用 `scheme-current-live-map`，随后每帧用
+  `SFP[0]` 返回地址经 `scheme-code-map` 精确查 `live-map`；
+  `SFP[0] == underflow_entry` 时按段头 `ur.ret-addr/ur.parent-sfp` 跨段到父段，
+  其余按 `SFP[1]` 父帧偏移前进，`SFP[1] == 0` 到主帧底部结束；
+- 全局根由 `scheme-module-metadata-items` 发射 `scheme-global-roots`
+  （count + 相对 cell offset 表），GC 逐个 value 追踪并写回；
+- 当前 v1 对 tag `000` 但不在本轮 from-space 的地址直接透传，暂不报
+  corruption trap（待 immobile 对象/rt 边界加入后收紧）；`ptr` 槽低 3 位非 0
+  仍直接 trap；
+- `compiler/tests/scheme/backend-qemu-test.rkt` 已加入 GC 压力测试：
+  跨 semispace 移动后的闭包/box 存活与调用、全局根更新、动态闭包递归 +
+  多段栈 overflow/underflow 下跨多次 GC 的指针更新；控制对象 v1 增加
+  prompt 链/嵌套 prompt、continuation marks key/value、dynamic-wind 正常
+  路径在 GC 压测下的存活与查找测试。
 
 ---
 

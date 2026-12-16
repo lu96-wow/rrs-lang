@@ -1,8 +1,10 @@
 # scheme 运行时：基于 Chez 的分段栈、堆与 GC 接缝
 
-> 状态：设计稿 + v1 垂直片已实现部分（堆分段栈、2 字帧头、overflow/underflow、
-> 代码侧 live-map/code-map 结构与 scheme boot、bump 分配 closure/box）。
-> GC/continuation 复制恢复和 world-context trampoline 尚未实现。本文描述 scheme world 的运行时结构，主要借鉴
+> 状态：设计稿 + v1 垂直片已实现部分（不移动栈段 arena、2 字帧头、
+> overflow/underflow、代码侧 live-map/code-map 结构、scheme boot、
+> 双 semispace 精确 GC、closure/box 分配与移动更新、prompt/winder/mark/
+> continuation 对象布局与冻结段扫描接缝）。完整 abort/capture/resume 语义和
+> world-context trampoline 尚未实现。本文描述 scheme world 的运行时结构，主要借鉴
 > `refs/chez` 的堆分配分段栈与 continuation 机制，并以 `refs/chibi-scheme`
 > 作为简单连续栈/栈复制/GC 集成/dynamic-wind 的辅助参考；控制语义以
 > `scheme-control.md` 的 Racket 风格 prompt/composable/`call/cc`/marks/winders

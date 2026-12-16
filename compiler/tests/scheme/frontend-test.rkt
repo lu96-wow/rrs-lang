@@ -132,6 +132,7 @@
 (check-true (has-data-label? '(m main code-desc)))
 (check-true (has-data-label? '(m main live-map sp 0)))
 (check-true (has-data-label? 'scheme-code-map))
+(check-true (has-data-label? 'scheme-global-roots))
 
 ;; ---------------------------------------------------------------------------
 ;; precise live-map: dead value slot and live raw slot are excluded
