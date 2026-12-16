@@ -26,6 +26,18 @@ vasm 的 `fixed-reg` 与 `layout-bind` 已经可用；仍缺的是段分配 / GC
 模块 `__init` 的提取。静态段头/首帧/arena/heap 由 `backend/sections.rkt` 生成，
 boot asm 只负责装入固定寄存器。
 
+> 跨世界调用协议（world-context、trampoline、runtime entry、boot/链接）见
+> `../design/scheme-rt-boundary.md`；当前 scheme 内联 asm GC 是 bring-up
+> 临时实现，按该文档 RB1–RB5 迁回 rt。
+>
+> 按该文档 §0.1：先不改 rt 编译流，先在 `runtime/scheme/` 用普通 rt 模块 +
+> 内嵌 asm 相对独立实现 scheme 需要的 runtime/原语与 `scheme-init`，用 rt-only
+> 测试程序验证；两个世界在编译器上的配合后续再讨论。
+>
+> RB1 首片已落地：`runtime/scheme/{abi,context,init,alloc,segment,meta,trap,gc}.rt`，
+> 测试见 `compiler/tests/scheme/runtime-rt-qemu-test.rkt` 与压力测试
+> `compiler/tests/scheme/runtime-rt-stress-qemu-test.rkt`。
+
 ## 下一阶段顺序（scheme 运行时）
 
 先写“裸运行时”，不要先写 `map`/`assoc`/`write` 这类 Scheme 库函数。

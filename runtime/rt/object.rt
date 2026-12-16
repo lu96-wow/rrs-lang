@@ -5,6 +5,7 @@
   (provide type-pair type-string type-string-zero type-symbol
            type-vector type-bytevector type-closure type-box
            type-continuation type-prompt type-segment type-record
+           type-winder type-mark
            object-header object-size object-type object-gc object-flags object-tag)
 
   (define (type-pair) b64 (return 1))
@@ -19,6 +20,8 @@
   (define (type-prompt) b64 (return 10))
   (define (type-segment) b64 (return 11))
   (define (type-record) b64 (return 12))
+  (define (type-winder) b64 (return 13))
+  (define (type-mark) b64 (return 14))
 
   ;; header layout:
   ;;   [63:40] size  [39:16] type  [15:8] gc  [7:3] flags  [2:0] 000

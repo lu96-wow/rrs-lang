@@ -1,0 +1,55 @@
+(module scheme.meta rt
+  ;; Binary metadata offsets consumed by the rt GC/stack scanner.
+  ;; Layouts are frozen in design/scheme-core-ir.md §5.
+
+  (provide
+   ;; live-map
+   lm-frame-layout-off lm-frame-size lm-nslots lm-mask-words lm-mask
+   ;; frame-layout
+   fl-size fl-align fl-header fl-n-param fl-n-slots fl-params
+   fl-param-entry-size fl-slot-entry-size
+   fl-slot-id-off fl-slot-offset-off fl-slot-kind-off
+   ;; code-map
+   cm-count cm-entries cm-entry-size cm-point-off cm-lm-off
+   ;; global-roots table
+   gr-count gr-entries gr-entry-size
+   ;; segment header
+   seg-link seg-owner seg-limit seg-used seg-flags
+   seg-ur-ret seg-ur-parent seg-first-frame)
+
+  (define (lm-frame-layout-off) b64 (return 0))
+  (define (lm-frame-size) b64 (return 8))
+  (define (lm-nslots) b64 (return 16))
+  (define (lm-mask-words) b64 (return 24))
+  (define (lm-mask) b64 (return 32))
+
+  (define (fl-size) b64 (return 0))
+  (define (fl-align) b64 (return 8))
+  (define (fl-header) b64 (return 16))
+  (define (fl-n-param) b64 (return 24))
+  (define (fl-n-slots) b64 (return 32))
+  (define (fl-params) b64 (return 40))
+  (define (fl-param-entry-size) b64 (return 32))
+  (define (fl-slot-entry-size) b64 (return 40))
+  (define (fl-slot-id-off) b64 (return 0))
+  (define (fl-slot-offset-off) b64 (return 8))
+  (define (fl-slot-kind-off) b64 (return 16))
+
+  (define (cm-count) b64 (return 0))
+  (define (cm-entries) b64 (return 8))
+  (define (cm-entry-size) b64 (return 16))
+  (define (cm-point-off) b64 (return 0))
+  (define (cm-lm-off) b64 (return 8))
+
+  (define (gr-count) b64 (return 0))
+  (define (gr-entries) b64 (return 8))
+  (define (gr-entry-size) b64 (return 8))
+
+  (define (seg-link) b64 (return 0))
+  (define (seg-owner) b64 (return 8))
+  (define (seg-limit) b64 (return 16))
+  (define (seg-used) b64 (return 24))
+  (define (seg-flags) b64 (return 32))
+  (define (seg-ur-ret) b64 (return 40))
+  (define (seg-ur-parent) b64 (return 48))
+  (define (seg-first-frame) b64 (return 64)))

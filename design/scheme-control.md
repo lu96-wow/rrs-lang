@@ -190,10 +190,10 @@ Racket 的 `control.ss` 注释还明确：
 
 ### 4.1 prompt frame
 
-v1 冻结布局（type = 9，size = 80，immutable flag 0）：
+v1 冻结布局（type = 10，size = 80，immutable flag 0）：
 
 ```text
-+0   header (size = 80, type = 9)
++0   header (size = 80, type = 10)
 +8   tag value          ; prompt tag（eq?；v1 为 immediate fixnum）
 +16  handler value      ; abort handler（closure 或 #f/default）
 +24  parent value       ; 外层 prompt frame / #f
@@ -215,10 +215,10 @@ prompt/marks/winders 链（这些 globals 进入标准 `scheme-global-roots`）�
 
 ### 4.2 continuation 对象
 
-v1 冻结布局（type = 10，size = 88，immutable flag 0）：
+v1 冻结布局（type = 9，size = 88，immutable flag 0）：
 
 ```text
-+0   header (size = 88, type = 10)
++0   header (size = 88, type = 9)
 +8   tag value          ; 目标 prompt tag
 +16  prompt-boundary value ; 目标 prompt 边界/内部 prompt 链
 +24  winders value      ; 捕获时 winder 链
@@ -249,14 +249,14 @@ continuation 前 5 个字段是连续 value 窗口 `+8..+40`，由普通字段�
 v1 冻结布局：
 
 ```text
-winder (type = 11, size = 40):
+winder (type = 13, size = 40):
   +0 header
   +8 pre value
   +16 post value
   +24 parent value      ; 外层 winder 链 / #f
   +32 depth raw
 
-continuation-mark (type = 12, size = 32):
+continuation-mark (type = 14, size = 32):
   +0 header
   +8 key value
   +16 val value

@@ -313,6 +313,10 @@ scan_segment(seg):
 
 ## 5. 运行时入口与 rt 世界
 
+> 跨世界 raw ABI、world-context、trampoline 与 runtime entry 目录已单独冻结在
+> `scheme-rt-boundary.md`；当前内联 asm GC/segment helper 是该文档 RB2/RB3 的
+> 迁移对象。
+
 - runtime helper（`stack-overflow`、GC、段分配、allocator 慢路径、syscall 封装）
   用 rt 实现；进入 rt 前按 `scheme-overall.md §2` 保存/恢复 world context；
 - GC 入口不假设 rt 的 `x25/x26` 是 scheme 的 `ap/lim`：由边界把 scheme context

@@ -1,0 +1,307 @@
+(module scheme.gc rt
+  ;; Raw precise semispace copying GC core for scheme runtime.
+  ;; Covers object layout scanning, semispace copy/forwarding, stack frame
+  ;; scanning through code-map/live-map/frame-layout, frozen continuation
+  ;; segment chains, segment header fields, and global-root tables.
+
+  (require scheme.abi scheme.meta scheme.trap rt.object)
+  (provide gc-relocate
+           gc-scan-object
+           gc-lookup-live-map
+           gc-scan-frame
+           gc-scan-stack
+           gc-scan-globals
+           gc-collect
+           gc-collect-stack)
+
+  (define (gc-relocate ((ptr b8) state) (b64 v)) b64
+    (if (!= (band v 7) 0)
+        (return v)
+        (let (((b64 from) (load b64 state (state-heap-from)))
+              ((b64 from-end) (load b64 state (state-heap-from-end))))
+          (if (< v from)
+              (return v)
+              (if (>= v from-end)
+                  (return v)
+                  (let ((((ptr b8) old) (b64->ptr v)))
+                    (let (((b64 header) (load b64 old 0)))
+                      (if (!= (band header 7) 0)
+                          (return (band header (bnot 7)))
+                          (let (((b64 raw-size) (object-size header)))
+                            (if (< raw-size 8)
+                                (begin (scheme-runtime-trap) (return 0))
+                                (let (((b64 size)
+                                       (band (+ raw-size 7) (bnot 7)))
+                                      ((b64 alloc) (load b64 state (state-gc-alloc)))
+                                      ((b64 to-end)
+                                       (load b64 state (state-heap-to-end)))
+                                      ((b64 end) (+ alloc size)))
+                                  (if (> end to-end)
+                                      (begin (scheme-runtime-trap) (return 0))
+                                      (let ((((ptr b8) newp) (b64->ptr alloc)))
+                                        ;; copy header + payload words; padding in
+                                        ;; the last word is copied with the object
+                                        (let (((b64 i) 0))
+                                          (while (< i size)
+                                            (store b64 newp i (load b64 old i))
+                                            (set! i (+ i 8))))
+                                        ;; forwarding marker new-address | 1
+                                        (store b64 old 0 (bor alloc 1))
+                                        (store b64 state (state-gc-alloc) end)
+                                        (return alloc))))))))))))))
+
+  (define (gc-scan-fields ((ptr b8) state)
+                          (b64 obj)
+                          (b64 start)
+                          (b64 end)) void
+    (let ((((ptr b8) p) (b64->ptr obj)))
+      (let (((b64 off) start))
+        (while (< off end)
+          (let (((b64 v) (load b64 p off)))
+            (when (= (band v 7) 0)
+              (store b64 p off (gc-relocate state v))))
+          (set! off (+ off 8)))
+        (return))))
+
+  ;; Scan one heap object in to-space.  code-map/underflow-entry are needed
+  ;; when a continuation object freezes a segment chain whose frame slots may
+  ;; hold heap pointers.
+  (define (gc-scan-object ((ptr b8) state)
+                          (b64 obj)
+                          (b64 code-map)
+                          (b64 underflow-entry)) void
+    (let ((((ptr b8) p) (b64->ptr obj)))
+      (let (((b64 header) (load b64 p 0))
+            ((b64 size) (object-size header))
+            ((b64 type) (object-type header)))
+        (if (= type 7)
+            (gc-scan-fields state obj 16 size)
+            (if (= type 8)
+                (gc-scan-fields state obj 8 size)
+                (if (= type 9)
+                    (begin
+                      ;; continuation: +8..+40 value fields, +48.. raw
+                      (gc-scan-fields state obj 8 48)
+                      ;; +56 frozen stack segment, +64 top-frame offset,
+                      ;; +72 capture/resume code point -> live-map
+                      (let (((b64 stack) (load b64 p 56)))
+                        (when (!= stack 0)
+                          (let (((b64 top-off) (load b64 p 64))
+                                ((b64 resume) (load b64 p 72)))
+                            (if (= code-map 0)
+                                (begin (scheme-runtime-trap) 0)
+                                (let (((b64 lm)
+                                       (gc-lookup-live-map
+                                        (b64->ptr code-map) resume)))
+                                  (if (= lm 0)
+                                      (begin (scheme-runtime-trap) 0)
+                                      (let (((b64 top-frame) (+ stack top-off)))
+                                        (gc-scan-stack state stack top-frame
+                                                       lm code-map
+                                                       underflow-entry)))))))))
+                    (if (= type 10)
+                        (gc-scan-fields state obj 8 48)
+                        (if (= type 13)
+                            (gc-scan-fields state obj 8 32)
+                            (if (= type 14)
+                                (gc-scan-fields state obj 8 size)
+                                ;; pair / vector / record / symbol value windows
+                                (if (= type 1)
+                                    (gc-scan-fields state obj 8 size)
+                                    (if (= type 5)
+                                        (gc-scan-fields state obj 8 size)
+                                        (if (= type 4)
+                                            ;; symbol: one value field at +8 (name)
+                                            (gc-scan-fields state obj 8 16)
+                                            (if (= type 12)
+                                                (gc-scan-fields state obj 8 size)
+                                                (when #t 0))))))))))))
+      (return)))
+
+  ;; Exact linear lookup in the code-map table:
+  ;;   code-map: count, entries [point-code-offset, live-map-offset] relative
+  ;;   to the code-map label.  Returns 0 if not found.
+  (define (gc-lookup-live-map ((ptr b8) code-map) (b64 code-addr)) b64
+    (let (((b64 map-base) (ptr->b64 code-map))
+          ((b64 count) (load b64 code-map (cm-count)))
+          ((b64 i) 0))
+      (while (< i count)
+        (let (((b64 entry) (+ (cm-entries) (* i (cm-entry-size)))))
+          (let (((b64 point) (+ map-base (load b64 code-map (+ entry (cm-point-off))))))
+            (when (= point code-addr)
+              (return (+ map-base (load b64 code-map (+ entry (cm-lm-off))))))))
+        (set! i (+ i 1)))
+      (return 0)))
+
+  ;; Scan one frame slot selected by a live-map bit.
+  (define (gc-scan-slot ((ptr b8) state)
+                        (b64 frame)
+                        (b64 entry)) void
+    (let (((b64 kind) (load b64 (b64->ptr entry) (fl-slot-kind-off)))
+          ((b64 off) (load b64 (b64->ptr entry) (fl-slot-offset-off)))
+          ((b64 slot) (+ frame off)))
+      (if (= kind 0)
+          (return)
+          (let (((b64 v) (load b64 (b64->ptr slot) 0)))
+            (if (= kind 1)
+                (when (= (band v 7) 0)
+                  (store b64 (b64->ptr slot) 0 (gc-relocate state v)))
+                (if (= kind 2)
+                    (if (= (band v 7) 0)
+                        (store b64 (b64->ptr slot) 0
+                               (gc-relocate state v))
+                        (begin (scheme-runtime-trap) 0))
+                    (begin (scheme-runtime-trap) 0)))
+            (return)))))
+
+  ;; Scan one frame selected by a live-map descriptor.
+  (define (gc-scan-frame ((ptr b8) state)
+                         (b64 frame)
+                         (b64 lm)) void
+    (let (((b64 lm-base) lm)
+          ((b64 layout) (+ lm-base (load b64 (b64->ptr lm-base) (lm-frame-layout-off))))
+          ((b64 nslots) (load b64 (b64->ptr lm-base) (lm-nslots)))
+          ((b64 nparams) (load b64 (b64->ptr layout) (fl-n-param)))
+          ((b64 slot-table)
+           (+ layout (fl-params) (* nparams (fl-param-entry-size))))
+          ((b64 i) 0))
+      (while (< i nslots)
+        ;; mask bit i (64-bit mask words starting at lm+32)
+        (let (((b64 word-index) (shr i 6))
+              ((b64 bit-index) (band i 63))
+              ((b64 mask-addr) (+ lm-base (lm-mask) (* word-index 8)))
+              ((b64 mask-word) (load b64 (b64->ptr mask-addr) 0))
+              ((b64 bit) (band (shr mask-word bit-index) 1)))
+          (when (= bit 1)
+            (let (((b64 entry) (+ slot-table (* i (fl-slot-entry-size)))))
+              (gc-scan-slot state frame entry))))
+        (set! i (+ i 1)))
+      (return)))
+
+  ;; Scan the GC pointer window at the front of a segment header:
+  ;; seg+0 link (immobile parent segment), seg+8 owner (continuation or 0).
+  (define (gc-scan-segment-fields ((ptr b8) state) (b64 seg)) void
+    (gc-scan-fields state seg 0 16)
+    (return))
+
+  ;; Scan active/frozen segment stack from top frame, following SFP[0]/SFP[1]
+  ;; and underflow records across segments.
+  (define (gc-scan-stack ((ptr b8) state)
+                         (b64 seg)
+                         (b64 frame)
+                         (b64 lm)
+                         (b64 code-map)
+                         (b64 underflow-entry)) void
+    (let (((b64 cur-seg) seg)
+          ((b64 cur-frame) frame)
+          ((b64 cur-lm) lm)
+          ((bool done) #f))
+      (gc-scan-segment-fields state cur-seg)
+      (while (lnot done)
+        (gc-scan-frame state cur-frame cur-lm)
+        (let (((b64 ret) (load b64 (b64->ptr cur-frame) 0))
+              ((b64 parent-off) (load b64 (b64->ptr cur-frame) 8)))
+          (if (= ret underflow-entry)
+              (let (((b64 link) (load b64 (b64->ptr cur-seg) (seg-link)))
+                    ((b64 ur-ret) (load b64 (b64->ptr cur-seg) (seg-ur-ret)))
+                    ((b64 ur-parent) (load b64 (b64->ptr cur-seg) (seg-ur-parent))))
+                (if (= link 0)
+                    (set! done #t)
+                    (begin
+                      (set! cur-seg link)
+                      (set! cur-frame (+ cur-seg ur-parent))
+                      (gc-scan-segment-fields state cur-seg)
+                      (let (((b64 next-lm)
+                             (gc-lookup-live-map (b64->ptr code-map) ur-ret)))
+                        (if (= next-lm 0)
+                            (begin (scheme-runtime-trap) (set! done #t))
+                            (set! cur-lm next-lm))))))
+              (if (= parent-off 0)
+                  (set! done #t)
+                  (begin
+                    (set! cur-frame (+ cur-seg parent-off))
+                    (let (((b64 next-lm)
+                           (gc-lookup-live-map (b64->ptr code-map) ret)))
+                      (if (= next-lm 0)
+                          (begin (scheme-runtime-trap) (set! done #t))
+                          (set! cur-lm next-lm))))))))
+      (return)))
+
+  ;; Scan module global root table: count + relative offsets to value cells.
+  (define (gc-scan-globals ((ptr b8) state) ((ptr b8) table)) void
+    (let (((b64 base) (ptr->b64 table))
+          ((b64 count) (load b64 table (gr-count)))
+          ((b64 i) 0))
+      (while (< i count)
+        (let (((b64 entry) (+ (gr-entries) (* i (gr-entry-size)))))
+          (let (((b64 cell) (+ base (load b64 table entry))))
+            (let (((b64 v) (load b64 (b64->ptr cell) 0)))
+              (when (= (band v 7) 0)
+                (store b64 (b64->ptr cell) 0 (gc-relocate state v))))))
+        (set! i (+ i 1)))
+      (return)))
+
+  ;; Cheney scan and semispace flip after all roots have been relocated.
+  (define (gc-finish ((ptr b8) ctx)
+                     ((ptr b8) state)
+                     (b64 code-map)
+                     (b64 underflow-entry)) void
+    (let (((b64 from) (load b64 state (state-heap-from)))
+          ((b64 from-end) (load b64 state (state-heap-from-end)))
+          ((b64 to) (load b64 state (state-heap-to)))
+          ((b64 to-end) (load b64 state (state-heap-to-end))))
+      ;; Cheney scan of to-space
+      (let (((b64 scan) to))
+        (while (< scan (load b64 state (state-gc-alloc)))
+          (let ((((ptr b8) sp) (b64->ptr scan)))
+            (let (((b64 header) (load b64 sp 0))
+                  ((b64 raw-size) (object-size header)))
+              (if (< raw-size 8)
+                  (begin (scheme-runtime-trap) (set! scan (load b64 state (state-gc-alloc))))
+                  (let (((b64 size) (band (+ raw-size 7) (bnot 7))))
+                    (gc-scan-object state scan code-map underflow-entry)
+                    (set! scan (+ scan size))))))))
+      ;; flip semispaces
+      (store b64 state (state-heap-from) to)
+      (store b64 state (state-heap-from-end) to-end)
+      (store b64 state (state-heap-to) from)
+      (store b64 state (state-heap-to-end) from-end)
+      ;; update scheme heap ap/lim in context
+      (let (((b64 new-ap) (load b64 state (state-gc-alloc))))
+        (store b64 ctx (wc-scheme-heap-ap) new-ap)
+        (store b64 ctx (wc-scheme-heap-lim) to-end))
+      (return)))
+
+  ;; Root-array collector (RB1 core test entry).
+  (define (gc-collect ((ptr b8) ctx)
+                      ((ptr b8) state)
+                      ((ptr b8) roots)
+                      (b64 root-bytes)
+                      (b64 code-map)
+                      (b64 underflow-entry)) void
+    (let (((b64 to) (load b64 state (state-heap-to))))
+      (store b64 state (state-gc-alloc) to)
+      (let (((b64 off) 0))
+        (while (< off root-bytes)
+          (let (((b64 v) (load b64 roots off)))
+            (when (= (band v 7) 0)
+              (store b64 roots off (gc-relocate state v))))
+          (set! off (+ off 8))))
+      (gc-finish ctx state code-map underflow-entry)
+      (return)))
+
+  ;; Full connected-root collector (RB1.2): stack chain + global table.
+  (define (gc-collect-stack ((ptr b8) ctx)
+                            ((ptr b8) state)
+                            (b64 seg)
+                            (b64 frame)
+                            (b64 live-map)
+                            ((ptr b8) code-map)
+                            (b64 underflow-entry)
+                            ((ptr b8) global-table)) void
+    (let (((b64 to) (load b64 state (state-heap-to))))
+      (store b64 state (state-gc-alloc) to)
+      (gc-scan-stack state seg frame live-map (ptr->b64 code-map) underflow-entry)
+      (gc-scan-globals state global-table)
+      (gc-finish ctx state (ptr->b64 code-map) underflow-entry)
+      (return))))

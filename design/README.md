@@ -41,6 +41,7 @@
 | `scheme-runtime.md` | 设计稿 + 栈/元数据/GC v1 部分已实现 | **scheme 运行时**：主要借鉴 `refs/chez` 的堆分配分段栈、2 字帧头、代码侧 return-point live-map、overflow/underflow、continuation 复制恢复、栈段精确 GC 扫描与 world context；`refs/chibi-scheme` 作简单栈复制/dynamic-wind/GC 接缝参考 |
 | `scheme-abi.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1） | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、分段栈、safepoint、有界 continuation/prompt |
 | `scheme-gc.md` | v1 精确 GC 已实现（closure/box；元数据/栈扫描/全局根/半空间复制） | Chez GC 参考、tag/type-desc 指针判定、本项目精确 STW semispace copying GC、栈扫描 |
+| `scheme-rt-boundary.md` | 设计稿 + RB1 首片已实现 | **scheme ↔ rt 跨世界调用**：对照 Chez C kernel 的职责划分、world-context、trampoline、runtime-entry 描述符、raw 类型/对象契约、boot/链接与 GC/segment 迁移顺序 |
 
 ### 历史归档
 

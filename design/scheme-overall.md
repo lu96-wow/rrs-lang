@@ -15,7 +15,8 @@
 > 本文是 scheme consumer 的总入口。语言核心见 `scheme-syntax.md`（参考
 > `refs/racket`），控制模型见 `scheme-control.md`（Racket 风格有界延续 /
 > prompt，运行时借鉴 `refs/chez`，chibi 作辅助参考），运行时见
-> `scheme-runtime.md`，ABI 见 `scheme-abi.md`，GC 见 `scheme-gc.md`；rt 侧
+> `scheme-runtime.md`，跨世界调用/边界设计见 `scheme-rt-boundary.md`，ABI 见
+> `scheme-abi.md`，GC 见 `scheme-gc.md`；rt 侧
 > 既有契约见 `rt-overall.md`、`rt-abi.md`、`compile-flow.md`。冲突时：rt
 > 语法/前端以 rt 文档为准，scheme 语言核心以 `scheme-syntax.md` 为准，控制以
 > `scheme-control.md` 为准，机器层共享骨架以本文 §2 的边界修订为准。
@@ -379,7 +380,7 @@ winder-push/winder-pop                ; dynamic-wind 边界
 | S1 | scheme reader policy + 共享宏前端接入 + declare/parse/static | typed/raw module golden；quote/prelude 宏展开测试 |
 | S2 | scheme core IR + lower 标量/控制流/直接调用 + layout/code-desc + prompt/abort IR 骨架 | 手写 core IR golden；直接调用在 QEMU 跑通 |
 | S3 | closure/box/动态 `#%app` + closure 检查/arity trap + 有界延续基础 IR | 闭包捕获、set!、错误调用 trap、prompt/abort 语义测试 |
-| S4 | alloc + 对象构造 + runtime raw 原语 + scheme→rt 边界 trampoline | `cons`/vector/string 分配与 raw 边界调用测试 |
+| S4 | alloc + 对象构造 + runtime raw 原语 + scheme→rt 边界 trampoline（边界冻结见 `scheme-rt-boundary.md`，实现分 RB0–RB3） | `cons`/vector/string 分配与 raw 边界调用测试 |
 | S5 | 分段栈 overflow/underflow + safepoint + semispace copying GC（v1 已实现：closure/box、精确栈/全局扫描、移动更新） | GC 压力/保活测试；小段强制溢出 QEMU 测试 |
 | S6 | prelude + 运行时原语库 + `define-struct`/record | 列表/字符串/向量/record 程序 QEMU 跑通 |
 | S7 | Racket 风格 prompt/abort/composable/`call/cc`/`call/ec` + marks/winders 完整实现 + trap + 尾调用优化 | prompt tag/abort/composable 组合、`call/cc` 正常/逃逸/多次调用、`call/ec`、dynamic-wind、尾递归 O(1) 测试（对齐 Racket `demo/control.ss`） |

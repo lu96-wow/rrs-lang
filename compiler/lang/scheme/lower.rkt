@@ -30,10 +30,10 @@
 ;; allocation type codes (history-log/stable/05-objects.md)
 (define type-closure 7)
 (define type-box 8)
-(define type-prompt 9)
-(define type-continuation 10)
-(define type-winder 11)
-(define type-mark 12)
+(define type-continuation 9)
+(define type-prompt 10)
+(define type-winder 13)
+(define type-mark 14)
 
 ;; Internal control-state globals are ordinary module value globals so the
 ;; existing global-roots table scans/updates them without a separate root list.

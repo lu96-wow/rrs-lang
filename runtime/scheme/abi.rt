@@ -1,0 +1,46 @@
+(module scheme.abi rt
+  ;; Scheme runtime raw ABI constants and pointer helpers.
+  ;; All addresses are 64-bit; this module defines no Scheme tagged values.
+
+  (provide b64->ptr ptr->b64
+           wc-scheme-seg wc-scheme-slim wc-scheme-sfp
+           wc-scheme-heap-lim wc-scheme-heap-ap wc-scheme-live-map
+           wc-rt-seg wc-rt-slim wc-rt-sfp wc-rt-arena-lim wc-rt-arena-ap
+           wc-scheme-resume wc-rt-entry wc-rt-rv wc-argc wc-flags wc-size
+           state-heap-from state-heap-from-end state-heap-to state-heap-to-end
+           state-seg-arena-ap state-seg-arena-lim state-gc-alloc state-size)
+
+  (define (b64->ptr (b64 a)) (ptr b8)
+    (return (bitcast (ptr b8) a)))
+
+  (define (ptr->b64 ((ptr b8) p)) b64
+    (return (bitcast b64 p)))
+
+  ;; world-context offsets (design/scheme-rt-boundary.md §3.1)
+  (define (wc-scheme-seg) b64 (return 0))
+  (define (wc-scheme-slim) b64 (return 8))
+  (define (wc-scheme-sfp) b64 (return 16))
+  (define (wc-scheme-heap-lim) b64 (return 24))
+  (define (wc-scheme-heap-ap) b64 (return 32))
+  (define (wc-scheme-live-map) b64 (return 40))
+  (define (wc-rt-seg) b64 (return 48))
+  (define (wc-rt-slim) b64 (return 56))
+  (define (wc-rt-sfp) b64 (return 64))
+  (define (wc-rt-arena-lim) b64 (return 72))
+  (define (wc-rt-arena-ap) b64 (return 80))
+  (define (wc-scheme-resume) b64 (return 88))
+  (define (wc-rt-entry) b64 (return 96))
+  (define (wc-rt-rv) b64 (return 104))
+  (define (wc-argc) b64 (return 112))
+  (define (wc-flags) b64 (return 120))
+  (define (wc-size) b64 (return 128))
+
+  ;; runtime-state offsets (rt-private raw state)
+  (define (state-heap-from) b64 (return 0))
+  (define (state-heap-from-end) b64 (return 8))
+  (define (state-heap-to) b64 (return 16))
+  (define (state-heap-to-end) b64 (return 24))
+  (define (state-seg-arena-ap) b64 (return 32))
+  (define (state-seg-arena-lim) b64 (return 40))
+  (define (state-gc-alloc) b64 (return 48))
+  (define (state-size) b64 (return 64)))

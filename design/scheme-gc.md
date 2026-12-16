@@ -808,7 +808,15 @@ gc-collect(scheme-context ptr)
 当前落地位置与具体约定：
 
 - `compiler/core/emit/scheme-gc.rkt` 发射 `scheme-gc`、`gc_relocate`、
-  `gc_lookup_live_map` 等 raw asm helper；
+  `gc_lookup_live_map` 等 raw asm helper（bring-up 临时实现；按
+  `scheme-rt-boundary.md` RB2 迁到 rt `gc.collect(ctx)`）；
+- `runtime/scheme/gc.rt` 已用普通 rt 模块独立实现同语义 GC core，并修正/补齐
+  了生成 asm bring-up 的若干缺口：对象复制与 Cheney 步进按 8B 对齐、semispace
+  溢出/非法 ptr 槽进入 `scheme-runtime-trap`、对象扫描支持 canonical type
+  1/4/5/7/8/9/10/12/13/14（raw 2/3/6 跳过）、continuation `+56/+64/+72`
+  冻结段链递归扫描、以及 segment header `link/owner` 扫描；压力验证见
+  `runtime-rt-stress-qemu-test.rkt`（50 次 full-heap semispace 翻转 + 精确
+  复制字节/死槽/raw 槽/冻结段/segment.owner 检查）。
 - 独立内存区域：`compiler/core/scheme-boot.rkt` 预留
   `scheme-seg-arena`（不移动栈段 arena）与 `scheme-heap-a/b` 两块 semispace；
   `scheme-seg-ap/lim` 存在 data 变量中（不占 scheme 寄存器）；
@@ -822,15 +830,18 @@ gc-collect(scheme-context ptr)
 - v1 对象扫描窗口：
   - closure (`type=7`)：`+8 code-desc` 为 raw，仅扫 `+16..` free 字段；
   - box (`type=8`)：扫 `+8`；
-  - prompt (`type=9`)：扫连续 value 窗口 `+8..+40`；`+48..` raw；
-  - continuation (`type=10`)：扫 `+8..+40`；`stack` raw 指针 `+56` 指向冻结
+  - prompt (`type=10`)：扫连续 value 窗口 `+8..+40`；`+48..` raw；
+  - continuation (`type=9`)：扫 `+8..+40`；`stack` raw 指针 `+56` 指向冻结
     段链，GC 用 `top-off(+64)` 与 `resume-addr(+72)` -> `live-map` 走
     `gc_scan_stack` 扫描冻结段帧区（不移动段）；
-  - winder (`type=11`)：扫 `+8..+24`，`+32 depth` raw；
-  - mark (`type=12`)：扫 `+8..+24`；
+  - winder (`type=13`)：扫 `+8..+24`，`+32 depth` raw；
+  - mark (`type=14`)：扫 `+8..+24`；
 - 活跃 prompt/winders/marks 链通过模块内部 control globals
   (`(%scheme-control prompt-chain/winders/marks)`) 进入
   `scheme-global-roots`，因此移动 GC 自动更新根指针；
+- 进入每个段时先按 segment header 的 GC 窗口扫描 `+0 link` 与 `+8 owner`
+  （`owner` 指向 continuation 时随移动 GC 更新）；冻结 continuation 的
+  `+56 stack/+64 top-off/+72 resume-addr` 与 active 段链复用同一扫描器；
 - 栈根扫描从当前 `sfp` 开始：顶层帧用 `scheme-current-live-map`，随后每帧用
   `SFP[0]` 返回地址经 `scheme-code-map` 精确查 `live-map`；
   `SFP[0] == underflow_entry` 时按段头 `ur.ret-addr/ur.parent-sfp` 跨段到父段，

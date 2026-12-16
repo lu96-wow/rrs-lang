@@ -179,26 +179,26 @@ closure 对象布局（type = 7，immutable flag = 1）：
 
 box 对象布局（type = 8，size = 16）：`+0 header`、`+8 value`。
 
-控制对象布局（v1 已冻结；type 9..12）：
+控制对象布局（v1 已冻结；canonical type 码见 `scheme-rt-boundary.md §6.1`）：
 
 ```text
-prompt (type 9, size 80):
+prompt (type 10, size 80):
   +0 header
   +8 tag value, +16 handler value, +24 parent value,
   +32 winders value, +40 marks value
   +48 seg raw, +56 sfp-off raw, +64 resume-addr raw, +72 flags raw
 
-continuation (type 10, size 88):
+continuation (type 9, size 88):
   +0 header
   +8 tag value, +16 prompt-boundary value, +24 winders value,
   +32 marks value, +40 mark-splice value
   +48 kind raw, +56 stack raw, +64 top-off raw,
   +72 resume-addr raw, +80 flags raw
 
-winder (type 11, size 40):
+winder (type 13, size 40):
   +0 header, +8 pre value, +16 post value, +24 parent value, +32 depth raw
 
-continuation-mark (type 12, size 32):
+continuation-mark (type 14, size 32):
   +0 header, +8 key value, +16 val value, +24 parent value
 ```
 

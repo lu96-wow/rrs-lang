@@ -17,12 +17,14 @@
 ;; Control object layouts (frozen in design/scheme-core-ir.md):
 ;;   7 closure       : +16.. free value window
 ;;   8 box           : +8  value
-;;   9 prompt        : +8..+40 five value fields, +48.. raw boundary fields
-;;   10 continuation : +8..+40 five value fields, +48.. raw fields;
+;;   9 continuation  : +8..+40 five value fields, +48.. raw fields;
 ;;                     +56 frozen segment chain pointer, +64 top-off,
 ;;                     +72 resume code address (code-map -> live-map)
-;;   11 winder       : +8..+24 three value fields, +32 raw depth
-;;   12 mark         : +8..+24 three value fields
+;;   10 prompt       : +8..+40 five value fields, +48.. raw boundary fields
+;;   11 segment      : immobile runtime container (not scanned as heap value)
+;;   12 record       : future object window; currently absent in v1
+;;   13 winder       : +8..+24 three value fields, +32 raw depth
+;;   14 mark         : +8..+24 three value fields
 ;;
 ;; Register conventions inside the collector:
 ;;   x18 from-base, x19 to-space alloc (updated by relocate), x20 from-end,
@@ -263,19 +265,20 @@
     (i 'srli 'x15 'x12 16)
     (i 'and 'x15 'x15 'x2)             ; object type
     (i 'addi 'x28 'x0 0)               ; x28 = 0: after fields go cheney_next
-    ;; v1 object types:
-    ;; 7 closure, 8 box, 9 prompt, 10 continuation, 11 winder, 12 mark
+    ;; v1 object types (canonical table):
+    ;; 7 closure, 8 box, 9 continuation, 10 prompt,
+    ;; 13 winder, 14 continuation-mark
     (i 'li 'x2 7)
     (i 'beq 'x15 'x2 (sym 'gc_closure_fields))
     (i 'li 'x2 8)
     (i 'beq 'x15 'x2 (sym 'gc_fields_tail))
     (i 'li 'x2 9)
-    (i 'beq 'x15 'x2 (sym 'gc_fields_prefix5))
-    (i 'li 'x2 10)
     (i 'beq 'x15 'x2 (sym 'gc_cont_fields))
-    (i 'li 'x2 11)
+    (i 'li 'x2 10)
+    (i 'beq 'x15 'x2 (sym 'gc_fields_prefix5))
+    (i 'li 'x2 13)
     (i 'beq 'x15 'x2 (sym 'gc_fields_winder))
-    (i 'li 'x2 12)
+    (i 'li 'x2 14)
     (i 'beq 'x15 'x2 (sym 'gc_fields_tail))
     (i 'j (sym 'gc_cheney_next))
     (lab 'gc_closure_fields)
