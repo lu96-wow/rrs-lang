@@ -14,14 +14,21 @@ block `define-var`、struct/place、asm；多模块 value/type require 投影与
 `compiler/main.rkt`。
 
 scheme v1 垂直片（`lang/scheme/` + core scheme 切面）已可把单模块 `.scm`
-编译为 flat image：共享 reader 的 scheme policy（quote + 默认宏模块）、
-declare/parse/lower（module/define/lambda/if/begin/let/set!/常量/直接/动态调用、
-flat closure/box/fixnum 原语）、16B 方案帧头、溢出/underflow、精确槽级
-live-map/frame-layout/code-desc/code-map rodata；独立不移动栈段 arena 与双
-semispace 精确 GC（closure/box、live-map 栈扫描、全局根、forwarding/Cheney）已接入；
-CLI 为 `compiler/scheme-main.rkt`。控制对象 v1（prompt/mark/winder 正常路径、
-continuation 对象布局与 GC 冻结段扫描接缝）已接入；完整 abort/capture/resume
-与后续对象类型尚未实现。
+编译为 flat image：独立 scheme reader（quote + 默认宏模块）、
+declare/parse/closure/lower（module/define/lambda/if/begin/let/set!/常量/
+直接/动态调用、flat closure/box/fixnum 原语）、16B 方案帧头、溢出/underflow、
+精确槽级 live-map/frame-layout/code-desc/code-map rodata；独立不移动栈段
+arena 与双 semispace 精确 GC（closure/box/prompt/winder/mark、栈/全局根/
+冻结快照扫描、forwarding/Cheney）已接入；CLI 为 `compiler/scheme-main.rkt`。
+统一前端首片（独立 rt/scheme 后端 reader + 前端 reader 选择器 +
+frontend-program 图 + entry language/label 选择）已接入，scheme driver 使用
+统一图分析；
+compiler-managed scheme→rt direct boundary（`boundary-call`、per-call
+`boundary-state`、`rt-abi-export`、`x22 ctx`、rt GC alloc slow path）已接入；
+world-artifact/section-table linker、world artifact 文件序列化/独立
+`compiler/link.rkt` CLI、section-aware relaxation、raw `init-desc` 与编译器
+生成 `__init` + rt 双世界 init/entry dispatch 已接入；完整 abort/capture/resume、固定单栈/
+整栈 snapshot 与后续对象类型尚未实现。
 
 ## Current slice
 
@@ -138,24 +145,44 @@ compiler/
 
   lang/scheme/
     api.rkt                  scheme 语言门面
-    reader.rkt               scheme reader policy（复用 rt 词法/加载，开 quote）
+    reader.rkt               scheme 后端 reader 入口（独立实现）
+    reader/
+      error.rkt              scheme reader 诊断异常
+      syntax.rkt             scheme reader syntax 构造 / `#%...` head
+      datum.rkt              独立 scheme datum reader（支持 quote/quasiquote）
+      module.rkt             scheme module/shorthand/scheme 默认语法/路径规范化
+      loader.rkt             scheme 文件/字符串/程序加载与依赖遍历
     datum.rkt                declarations / raw AST / analysis 数据形状
     names.rkt                绑定 payload / tagged immediate / fixnum 原语表
-    declare.rkt              macro-module -> scheme-declarations
+    forms.rkt                顶层 form 规范化（begin/replace/有效定义）
+    imports.rkt              value require 投影 -> scheme-imports
+    provides.rkt             value provide 投影 -> scheme-export-decl
+    declare.rkt              macro-module -> scheme-declarations（安装 imports/letrec/exports）
     parse.rkt                declarations -> raw scheme-module（名字解析成 key）
     closure.rkt              自由变量 / 捕获+修改 -> boxed? 与 closure 表
-    lower.rkt                raw AST -> core-module（scheme fun/槽/safepoint/closure）
+    objects.rkt              对象 type code / header / 控制对象尺寸与字段偏移
+    lower.rkt                raw AST -> core-module 编排（表达式/函数/模块/
+                             每模块 #%module-init/__scheme-start）
+    lower/state.rkt           lstate/slot/block/safepoint/alloc/env helper
+    lower/boundary.rkt       %rt-call manifest 转换与 boundary-call lowering
+    lower/prim.rkt           fixnum/比较/box 值原语
+    lower/control.rkt        prompt/mark/winder 控制对象原语
     frontend.rkt             analyze/compile-scheme-module
-    program.rkt              v1 单 runtime module program analysis
+    program.rkt              多 runtime module 拓扑分析/import 投影/core 合并/
+                             __scheme-start/entry
+  frontend/
+    program.rkt              统一 frontend-program 图：模块语言/角色/依赖边界、
+                             各语言前端 core、entry(scheme|rt) 选择
+    reader.rkt               前端 reader 选择器：按 header 选择 rt/scheme reader
   lang/rt/
     api.rkt                  rt 语言门面
-    reader.rkt               rt reader 门面
+    reader.rkt               rt 后端 reader 入口（独立实现）
     reader/
-      error.rkt              reader 诊断异常
-      syntax.rkt             reader 级 syntax 构造 / `#%...` head
-      datum.rkt              cursor、注释、token、literal、datum 读取
-      module.rkt             module/shorthand/默认语法模块/协议路径规范化
-      loader.rkt             文件、字符串、程序加载与依赖遍历
+      error.rkt              rt reader 诊断异常
+      syntax.rkt             rt reader syntax 构造 / `#%...` head
+      datum.rkt              独立 rt datum reader（拒绝 quote）
+      module.rkt             rt module/shorthand/rt 默认语法/路径规范化
+      loader.rkt             rt 文件/字符串/程序加载与依赖遍历
     declare.rkt              rt declaration pass 门面
     declare/
       forms.rkt              module form 分类、规范化、类型依赖扫描
@@ -230,13 +257,18 @@ compiler/
       ops.rkt            binop / cmp / norm / const / mov / global
       call.rkt           call / tailcall / stack check / overflow / return
       data.rkt           image 数据项（u64 / word / label / base-relative pointer）
-      scheme.rkt         scheme alloc bump / app 动态 closure 调用 / trap helper
+      scheme.rkt         scheme alloc（rt GC 慢路径）/ app 动态 closure / trap helper
+      boundary.rkt       compiler-managed scheme→rt boundary 发射
       scheme-data.rkt    scheme frame-layout / live-map / code-desc / code-map rodata
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
-    image.rkt            asm/data -> core-flow -> build -> flat image
+    image.rkt            asm/data -> core-flow -> build -> flat image（旧二段入口）
+    world.rkt            printable section / world-artifact 数据形状
+    linker.rkt           section 表校验 + 多段 image 组合
+    world-init.rkt       编译器生成 `__init` + raw `init-desc`
     boot.rkt             固定 boot：初始化 seg/slim/sfp/seg-arena、假调用帧、UART OK
+    boundary.rkt         scheme↔rt boundary manifest / 偏移 / rt-abi-export / init-desc 偏移
     scheme-live-map.rkt  scheme 槽级 liveness + per-point live-map/code-desc
-    scheme-boot.rkt      scheme boot：seg/slim/sfp/lim/ap、2 字假调用帧、UART OK
+    scheme-boot.rkt      最小 scheme boot（读 init-desc 跳 __init）+ boot-owned data sections
     backend-flow.rkt     后端 flow：单函数 stages + 模块 stages 的数据依赖编排
     pipeline.rkt         legacy 结果视图 facade：run-backend / run-module-backend
     registers.rkt        ABI 角色名 / 候选寄存器 / spill scratch / emitter scratch
@@ -380,7 +412,7 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 
 - 默认使用全部 CPU 线程
 - 每个测试独立 OS 进程
-- 每个测试 30 秒超时，超时杀进程组
+- 每个测试 60 秒超时，超时杀进程组
 - 先 `raco make -j N` 预编译
 - 不需要命令行参数
 
@@ -391,6 +423,6 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 - hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
 - label 的 module-graph 投影
-- scheme 后续：GC/精确扫描、pair/vector/string/record 等堆对象、world context
-  trampoline、prompt/abort/composable/call/cc/marks/winders、prelude 扩展、
-  REPL；asm module
+- scheme 后续：固定单栈与整栈 snapshot、完整 capture/resume/abort/composable/
+  call/cc、pair/string/vector/record 等堆对象与 prelude、多逻辑进程调度、REPL；
+  asm module

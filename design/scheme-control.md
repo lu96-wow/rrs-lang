@@ -1,8 +1,10 @@
 # scheme 控制：Racket 风格的有界延续与 prompt
 
-> 状态：设计稿 + v1 控制对象/正常路径已实现（prompt 压栈/弹出、marks 压栈/
-> 查找、dynamic-wind 正常路径、tag 分配、GC 精确扫描 prompt/winder/mark/
-> continuation 布局；abort/capture/resume 仍待实现）。本文是 scheme 控制语义与运行时表示的唯一入口；
+> 状态：设计稿 + v1 控制对象/正常路径已实现 + 第一版机器模型冻结见 `scheme-v1.md §4`
+> （prompt 压栈/弹出、marks 压栈/查找、dynamic-wind 正常路径、tag 分配、GC
+> 精确扫描 prompt/winder/mark/continuation 布局已实现；abort/capture/resume
+> 仍待实现）。**v1 continuation 采用固定单栈上的整栈捕获 + 指令偏移/快照恢复**；
+> 旧稿中的段切片/多段冻结作为后续演进。本文是 scheme 控制语义与运行时表示的唯一入口；
 > 语言语义参考 `refs/racket` 的 continuation prompt / metacontinuation / marks /
 > winders 模型（`src/cs/rumble/control.ss`、`src/cs/demo/control.ss`），机器层
 > 栈/段/复制机制借鉴 `refs/chez`（`refs/chez/c/schsig.c`、`s/cpnanopass.ss`），
@@ -29,8 +31,9 @@
 - **IR/ABI 不提供独立的无界 `callcc`/`nuate` 原语**：底层只有 prompt 帧、
   abort、delimiter capture/resume、marks/winders 操作；`call/cc` 等由 runtime/
   prelude 在同一套 metacontinuation 帧机制上实现；
-- **运行时实现借鉴 Chez**：堆分配分段栈、SFP 低地址、SFP[0] 返回地址、
-  overflow/split/underflow、continuation 段链复制/恢复、栈段 GC 扫描；
+- **运行时 v1 机器模型**：固定单栈、SFP 低地址/SFP[0] 返回地址、2 字帧头、
+  整栈快照 continuation（snapshot 段 + top-off + resume 指令点）、
+  恢复零重定位纯字节复制；Chez 的多段栈 split/段链切片作为后续演进；
 - **精确 GC**：每帧按 `live-map` 扫描活槽（见 `scheme-gc.md`），不保留死槽。
 
 ---
@@ -58,8 +61,8 @@ scheme prelude/运行时提供以下接口（名称和基本语义对齐 Racket�
 
 ### 1.1 `call-with-continuation-prompt`
 
-- 在当前位置压入一个 prompt 帧，保存 `tag`、`handler`、父 prompt 链和边界
-  `(seg-pos, sfp-off)`；
+- 在当前位置压入一个 prompt 帧，保存 `tag`、`handler`、父 prompt 链和固定栈边界
+  `(stack-base, sfp-off)` 以及 handler 分发 resume label；
 - 以给定参数调用 `proc`；
 - `proc` 正常返回：弹出 prompt，返回结果；
 - 若内部发生 `abort-current-continuation` 且匹配本 prompt：
@@ -81,14 +84,18 @@ scheme prelude/运行时提供以下接口（名称和基本语义对齐 Racket�
 
 ### 1.3 `call-with-composable-continuation`
 
-- 捕获从当前点到 tag 对应 prompt 边界的有界 continuation，**不中止**当前执行；
-- 把捕获到的 composable continuation `k` 传给 `proc`；
+- 捕获到 tag 对应 prompt 边界的有界 continuation，**不中止**当前执行；
+- v1 机器实现复制**整条当前活跃栈**为 immobile snapshot 段，记录顶层帧偏移
+  `top-off` 与 resume 指令点 `resume-addr`；
+- 把捕获到的 composable continuation `k` 交给 `proc`；
 - `k` 是 procedure：应用 `(k arg ...)` 时：
-  - 把捕获的栈切片/prompt 链/winders/marks 组合到当前 continuation 中；
-  - 执行捕获切片，结果返回到 `k` 的调用者（composable 语义）；
-  - 默认 multi-shot：每次应用都从冻结切片复制，原 `k` 不消耗；
-- 捕获点可在帧内任意偏移；恢复按 `resume-addr/offset` + `live-map` 精确重建
-  活槽。
+  - 先用同一整栈快照机制保存当前调用者继续点（临时 snapshot C）；
+  - 恢复目标 `k` 的 snapshot，并恢复其 prompt 链/winders/marks；
+  - 捕获栈执行到目标 prompt 边界时，通过边界返回路径恢复到 C 并交付结果
+    （composable 语义）；
+  - 默认 multi-shot：目标 snapshot 只读，每次应用复制整栈，原 `k` 不消耗；
+- 捕获点是带 `live-map` 的 safepoint/resume 点；恢复按 `resume-addr` 的
+  `live-map` 精确重建活槽；`rv` 携带交付值。
 
 ### 1.4 `call/cc` / `call-with-current-continuation`
 
@@ -96,8 +103,8 @@ scheme prelude/运行时提供以下接口（名称和基本语义对齐 Racket�
   continuation；
 - 应用 `k` 时：
   - 中止当前上下文到其目标 prompt 边界（不调用该 prompt 的 abort handler）；
-  - 恢复捕获切片并交付值；
-  - 目标 prompt 本身保留在 continuation 中；
+  - 用整栈 snapshot 恢复捕获栈并交付值；
+  - 目标 prompt 本身保留在 continuation/恢复后的控制状态中；
 - `call/cc` 是普通 prelude/运行时过程，不新增独立 ABI 原语；底层复用 prompt 帧、
   capture 与 metacontinuation 链机制；
 - 语义/边界测试对齐 Racket `src/cs/demo/control.ss`：正常返回、逃逸调用、
@@ -146,8 +153,8 @@ scheme prelude/运行时提供以下接口（名称和基本语义对齐 Racket�
   composable / non-composable / escape 行为；
 - `capture`/`resume`/`abort` 是 safepoint 约束点：活着的 `value`/`ptr` 在帧槽
   home，寄存器不是 GC root；live-map 描述当前点精确活槽；
-- 控制操作 emit 为 `scheme-runtime.md` 的段切片冻结/复制/underflow 恢复序列
-  或 runtime helper 调用；
+- 控制操作 emit 为 `scheme-v1.md`/`scheme-runtime.md` 的整栈捕获/恢复 raw
+  helper 调用或 runtime helper 调用；
 - `trap` 复用同一 prompt/abort 路径：截断到最近 prompt，无 prompt 时进入
   root/终止路径；不重置机器 `sp`（scheme ABI 不使用机器栈）。
 
@@ -199,7 +206,7 @@ v1 冻结布局（type = 10，size = 80，immutable flag 0）：
 +24  parent value       ; 外层 prompt frame / #f
 +32  winders value      ; 边界处 winder 链
 +40  marks value        ; 边界处 mark 链
-+48  seg raw            ; 边界段基址（immobile segment 指针）
++48  seg raw            ; 固定 scheme 栈基址（immobile stack base）
 +56  sfp-off raw        ; 边界帧段内偏移
 +64  resume-addr raw    ; 边界恢复代码地址/link 期常量
 +72  flags raw          ; prompt 种类/保留位
@@ -210,8 +217,9 @@ prompt 的前 5 个字段是连续 value 窗口 `+8..+40`，GC 只扫这 5 个�
 prompt/marks/winders 链（这些 globals 进入标准 `scheme-global-roots`）。
 
 - prompt frame 链属于 scheme world 状态，是 GC root；
-- 边界使用段内偏移而非可移动绝对栈地址，兼容 continuation 复制/恢复；
-- 内部 prompt 链随捕获切片一起保存在 continuation 中，恢复时重新挂回活跃链。
+- v1 固定单栈下 `+48 seg` 是固定栈基址（immobile），`+56 sfp-off` 是边界帧
+  段内偏移；`+64 resume-addr` 是边界 handler 分发代码 label；
+- 内部 prompt 链随整栈快照状态保存在 continuation 中，恢复时重新挂回活跃链。
 
 ### 4.2 continuation 对象
 
@@ -225,23 +233,24 @@ v1 冻结布局（type = 9，size = 88，immutable flag 0）：
 +32  marks value        ; 捕获时 mark 链
 +40  mark-splice value  ; composable 组合 mark 拼接
 +48  kind raw           ; 0 composable / 1 non-composable / 2 escape
-+56  stack raw          ; 冻结段链顶部 immobile segment 指针（GC 专门扫描）
-+64  top-off raw        ; 顶层冻结帧在段内偏移
-+72  resume-addr raw    ; 捕获点代码地址（scheme-code-map -> live-map）
++56  stack raw          ; 整栈 snapshot 段指针（immobile；GC 专门扫描其帧区）
++64  top-off raw        ; 捕获顶层帧在 snapshot 内偏移 `sfp - seg`
++72  resume-addr raw    ; 捕获/resume 代码 label 地址（scheme-code-map -> live-map）
 +80  flags raw          ; one-shot/multi-shot 等
 ```
 
 continuation 前 5 个字段是连续 value 窗口 `+8..+40`，由普通字段扫描；
-`stack` 是 raw 段指针，GC 从 `stack+top-off` 用 `resume-addr` 对应 live-map
-扫描冻结段帧区，不把段地址当可移动堆指针。`kind/tag/winders/marks` 语义见
-§1.4/§3。捕获/恢复实现时保证 `resume-addr` 指向有 live-map 的 safepoint 点。
+`stack` 是 raw snapshot 段指针，GC 从 `stack+top-off` 用 `resume-addr` 对应
+live-map 扫描 snapshot 帧区，不把段地址当可移动堆指针。`kind/tag/winders/marks`
+语义见 §1.4/§3。捕获/恢复实现时保证 `resume-addr` 指向有 live-map 的
+safepoint/resume 点。
 
-- continuation 对象本身可在 scheme heap 上移动；段链是 immobile scheme 栈段；
+- continuation 对象本身可在 scheme heap 上移动；snapshot 是 immobile 整栈段；
 - `resume-addr` 是代码地址/链接期常量，不是堆指针；GC 由它找到顶层冻结帧的
   `live-map`；帧内没有 layout 指针；
-- 默认 multi-shot：每次应用复制冻结段链切片；one-shot 只作为显式优化并需 trap
-  检测；
-- `winders`/`marks`/内部 prompt 链是 GC 字段；`top-off/resume-addr/length/flags`
+- 默认 multi-shot：每次应用从只读 snapshot 复制整条栈；one-shot 只作为显式优化
+  并需 trap 检测；
+- `winders`/`marks`/内部 prompt 链是 GC 字段；`kind/stack/top-off/resume-addr/flags`
   是 raw。
 
 ### 4.3 winder / continuation mark 对象
@@ -269,21 +278,32 @@ GC 对 winder 扫 `+8..+24` 三个 value 槽，对 mark 扫 `+8..+24` 三个 val
 
 ---
 
-## 5. 捕获/恢复算法（语义层）
+## 5. 捕获/恢复算法（v1 整栈快照模型）
 
-1. `abort-to-prompt` 找到匹配 tag 的 prompt frame 后，先确定从 prompt 边界到当前
-   点的栈切片，同时收集切片内 prompt frame、winders、marks；
-2. 截断活跃段链/prompt 链回到边界，按 winder 链执行 post/pre 转移；
-3. 调用 handler `(handler arg ...)`（non-composable continuation 应用不调
-   handler，直接恢复目标上下文）；
-4. `capture-to-prompt` 生成 `kind` 指定的 continuation，冻结切片（multi-shot
-   每次复制）；
-5. `resume-continuation` 把冻结段链复制到活跃段栈，按各帧 return-point 的
-   `live-map`/代码侧 `frame-layout` 恢复活槽，恢复内部 prompt 链、winders 与
-   marks，再按 `resume-addr/offset` 跳转到捕获点并交付参数；
-6. composable continuation 应用时把切片组合到当前 continuation，结果返回调用者；
-   non-composable continuation 应用时截断当前上下文到目标 prompt 边界；
-7. 切片执行结束到达其边界时，结果交付给 prompt 的继续部分。
+机器细节（snapshot 段布局/arena/恢复复制）见 `scheme-v1.md §4` 与
+`scheme-runtime.md §3–§4`；本节固定控制层步骤：
+
+1. **capture**：在捕获 safepoint 点，令 `top-end = sfp + current_live_map.frame-size`；
+   在 snapshot arena 分配冻结段（`id=0, owner=continuation, flags=bottom|frozen`,
+   `used=top-end-seg`），把 `[seg+64, top-end)` 原样复制到 snapshot+64；
+   continuation 记录 `stack=snapshot`、`top-off=sfp-seg`、`resume-addr=resume-label`、
+   kind/tag/winders/marks/prompt 边界；
+2. **resume（non-composable / escape）**：丢弃当前上层控制上下文，把
+   snapshot `[+64,+used)` 原样复制回固定活动栈同偏移区；恢复 `sfp=seg+top-off`；
+   恢复 prompt 链/winders/marks；`rv = arg`；按 `resume-addr` 对应 live-map
+   校验并跳转；`resume-label` 把 `rv` 写回捕获表达式结果槽；
+3. **composable apply**：先按同样 capture 机制把当前调用者继续点保存为临时
+   continuation/snapshot C（resume 点在应用调用之后）；恢复目标 `k` 的 snapshot；
+   目标栈执行到它自己的 prompt 边界时，通过边界返回/内部 prompt 协议恢复到 C，
+   把结果放进 `rv` 并跳到 C 的 resume 点；这样结果返回给 `k` 的调用者；
+4. **abort-to-prompt**：沿 prompt 链找到匹配 tag 的 prompt frame；固定单栈下
+   直接把活跃 `sfp` 截断到 `prompt.sfp-off`（低地址帧保持不变，无需复制），
+   恢复该边界的 prompt 链/winders/marks；按 winder 链执行 post/pre 转移；
+   调用 handler `(handler arg ...)`，handler 结果返回到 prompt 的继续点；
+5. **non-composable continuation 应用**：类似 abort，但不调用目标 prompt 的
+   handler，直接恢复目标 snapshot/上下文并交付值；
+6. multi-shot 的 snapshot 只读，每次 capture/apply 需要复制整栈；snapshot arena
+   耗尽按 `scheme-v1.md` fatal 停机；one-shot 仅后续优化检查。
 
 ---
 
@@ -291,11 +311,11 @@ GC 对 winder 扫 `+8..+24` 三个 value 槽，对 mark 扫 `+8..+24` 三个 val
 
 | 关注点 | 参考 | 本项目采用方式 |
 |---|---|---|
-| 语言控制语义、prompt tags、composable/non-composable/escape、marks/winders | `refs/racket/racket/src/cs/rumble/control.ss`、`src/cs/demo/control.ss` | **主要语言参考**；API 与语义对齐 |
+| 语言控制语义、prompt tags、composable/non-composable/escape、marks/winders | `refs/racket/racket/src/cs/rumble/control.ss`、`src/cs/demo/control.ss` | **主要语言参考**；API 与语义对齐；composable 用调用者快照组合实现 |
 | 代码侧 rp-header/livemask、frame-size | `refs/chez/s/cmacros.ss`、`s/mkgc.ss` `trace-stack` | 采用为 `live-map` + `frame-layout`（精确 GC） |
-| 堆分配分段栈、overflow/split/underflow、nuate 恢复 | `refs/chez/c/schsig.c`、`s/cpnanopass.ss` `nuate-help` | 采用为栈/段/capture/resume 机器机制 |
-| continuation 记录段链/长度/恢复地址/winders | `refs/chez/s/cmacros.ss` continuation | 采用并扩展 prompt 边界/marks/kind |
-| 栈复制式 capture/resume 朴素模型 | `refs/chibi-scheme/vm.c` `sexp_save_stack`/`sexp_restore_stack`/`CALLCC`/`RESUMECC` | 作为语义 oracle 和早期参考，不作为最终栈形态 |
+| 堆分配分段栈、overflow/split/underflow、nuate 恢复 | `refs/chez/c/schsig.c`、`s/cpnanopass.ss` `nuate-help` | v1 采用固定单栈 + 整栈快照（Chez 段切片作为后续演进） |
+| continuation 记录 stack/长度/恢复地址/winders | `refs/chez/s/cmacros.ss` continuation | v1 改为 snapshot 段指针 + top-off + resume-addr；保留 prompt 边界/marks/kind |
+| 栈复制式 capture/resume 朴素模型 | `refs/chibi-scheme/vm.c` `sexp_save_stack`/`sexp_restore_stack`/`CALLCC`/`RESUMECC` | v1 实际采用的整栈快照/复制模型参考；不采用其 C VM/mark-sweep |
 | `dynamic-wind` 点链/travel | `refs/chibi-scheme/lib/init-7.scm`；`refs/racket/.../control.ss` | 参考实现 winder 链 |
 | 异常 handler/protect 构造 | `refs/chibi-scheme/lib/init-7.scm`；`refs/racket/.../more-scheme.rkt` | 后续异常 prelude 参考；v1 先做 trap |
 
@@ -315,9 +335,9 @@ GC 对 winder 扫 `+8..+24` 三个 value 槽，对 mark 扫 `+8..+24` 三个 val
 | SC-C1 | 基础控制模型对齐 Racket：prompt tag、prompt 帧、abort、capture/resume 是基础；`call/cc`/`call/ec` 由同一机制构造，不当成独立 IR/ABI 原语 |
 | SC-C2 | `abort-current-continuation` handler 接收 abort 参数；需要 continuation 时用 composable/`call/cc` 捕获，语义对齐 Racket `control.ss` |
 | SC-C3 | `call-with-composable-continuation` 捕获的 continuation 是 composable，multi-shot 默认复制；`call/cc` 是 non-composable；`call/ec` 是 escape |
-| SC-C4 | 捕获点由 `(live-map/frame-layout, resume-addr/offset)` 精确描述，不要求帧边界，不携带 per-instruction 栈映射 |
-| SC-C5 | 捕获切片包含内部 prompt 链、winders、marks；abort/resume 必须一致截断/恢复，目标 prompt 对 non-composable 保留 |
-| SC-C6 | prompt 边界/continuation 保存段内偏移与代码地址，不保存可移动堆对象裸地址 |
-| SC-C7 | `trap` 走 prompt/abort 机制；无 prompt 时进入 root 终止路径；不使用机器 `sp` 重置 |
+| SC-C4 | 捕获点由 `(live-map/frame-layout, resume-addr)` 精确描述；v1 捕获整条活跃栈到 immobile snapshot 并记录顶层 `top-off` 与 resume 指令点 |
+| SC-C5 | 捕获状态包含内部 prompt 链、winders、marks；abort/resume 必须一致截断/恢复，目标 prompt 对 non-composable 保留 |
+| SC-C6 | prompt/continuation 保存固定栈基址/段内偏移与代码 label，不保存可移动堆对象裸地址；恢复为同偏移纯字节复制零重定位 |
+| SC-C7 | `trap` 走 prompt/abort 机制；无 prompt/fatal 时打印固定诊断后停机；不使用机器 `sp` 重置 |
 | SC-C8 | 控制捕获/恢复点是 safepoint 约束点：活值在 home 帧槽，寄存器不是 GC root |
-| SC-C9 | 运行时栈段/帧/capture/restore/GC 扫描遵循 `scheme-runtime.md` 的 Chez 借鉴方案 |
+| SC-C9 | 运行时固定栈/整栈 snapshot/capture/restore/GC 扫描遵循 `scheme-v1.md` 与 `scheme-runtime.md`；composable 通过调用者 snapshot 组合 |

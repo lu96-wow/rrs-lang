@@ -11,6 +11,7 @@
 
 (provide runtime-module?
          analyze-rt-program
+         analyze-rt-runtime-program
          rt-program-analysis?
          rt-program-analysis-runtime-order
          rt-program-analysis-entry-path
@@ -47,6 +48,7 @@
 ;; modules.
 (define (runtime-module? mm)
   (and mm
+       (eq? (macro-module-lang mm) 'rt)
        (or (has-runtime-form? mm)
            (null? (module-definitions mm)))))
 
@@ -90,6 +92,70 @@
 
 ;; ---------------------------------------------------------------------------
 ;; entry
+
+;; Analyze a set of rt runtime modules (no entry module/function required) with
+;; provider-first import projection and return one combined core module.  Used
+;; by the scheme compiler when compiling rt runtime sources as a separate
+;; world artifact.
+(define (analyze-rt-runtime-program program
+                                    #:image-init? [image-init? #f]
+                                    #:scope-world
+                                    [scope-world (make-scope-world)])
+  (define source-order (macro-program-source-order program))
+  (define runtime-paths
+    (for/list ([p (in-list source-order)]
+               #:when (runtime-module? (program-module program p)))
+      p))
+  (if (null? runtime-paths)
+      (values #f
+              (list (make-diagnostic 'driver
+                                     "no runtime module found in program"
+                                     (list 'modules source-order))))
+      (let-values ([(order order-diags)
+                    (with-handlers
+                        ([exn:fail?
+                          (lambda (e)
+                            (values #f (exn->diagnostics e)))])
+                      (values (runtime-order program runtime-paths) '()))])
+        (if (pair? order-diags)
+            (values #f order-diags)
+            (analyze-runtime-in-order program order image-init? scope-world)))))
+
+(define (analyze-runtime-in-order program order image-init? scope-world)
+  (let loop ([paths order] [decls (make-hash)] [cores-rev '()])
+    (cond
+      [(null? paths)
+       (define cores (reverse cores-rev))
+       (values (make-core-module
+                'rt-runtime
+                (append* (map core-module-globals cores))
+                (append* (map core-module-funs cores)))
+               '())]
+      [else
+       (define path (car paths))
+       (define mm (program-module program path))
+       (define-values (imports import-diags)
+         (with-handlers
+             ([exn:fail?
+               (lambda (e)
+                 (values #f (exn->diagnostics e)))])
+           (project-rt-imports mm decls)))
+       (cond
+         [(pair? import-diags) (values #f import-diags)]
+         [else
+          (define-values (analysis analysis-diags)
+            (analyze-rt-module mm
+                               #:imports imports
+                               #:entry-module #f
+                               #:image-init? image-init?
+                               #:scope-world scope-world))
+          (cond
+            [(pair? analysis-diags) (values #f analysis-diags)]
+            [else
+             (hash-set! decls path (tagged-field analysis 'declarations))
+             (loop (cdr paths) decls
+                   (cons (tagged-field analysis 'core-module)
+                         cores-rev))])])])))
 
 (define (analyze-rt-program program
                             [entry-mod-info #f]

@@ -1,19 +1,12 @@
 #lang racket/base
 
-;; rt language reader facade.
+;; Independent rt language reader.
 ;;
-;; The reader owns the tokenizer and normalizes every surface datum into core
-;; s-exp (`nil`/symbol/integer/boolean/pair, plus `#%...` compiler-evaluation
-;; heads).  Quote/quasiquote syntax is rejected.  The file loader resolves
-;; relative requires, loads dependencies, injects default syntax modules, and
-;; identifies the entry module.
-;;
-;; Implementation groups live in `reader/`:
-;;   syntax.rkt  reader-level syntax construction and normalization heads
-;;   error.rkt   reader diagnostic exception boundary
-;;   datum.rkt   cursor, comments, tokens, literals, datum dispatch
-;;   module.rkt  module wrapping, default modules, protocol path normalization
-;;   loader.rkt  program/file loading and dependency traversal
+;; Owns the complete rt reader implementation under `reader/` (tokenizer,
+;; datum/syntax, module normalization, default syntax module loading, file
+;; dependency traversal).  It has no shared reader core and no language-policy
+;; parameters: quote/quasiquote is always rejected, the shorthand language tag
+;; is always `rt`, and only `lang-lib/rt-default-syntax.rt` is injected.
 
 (provide read-program-string
          read-program-syntax

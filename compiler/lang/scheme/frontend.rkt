@@ -16,6 +16,7 @@
 
 (define (analyze-scheme-module macro-module
                                #:imports [imports '()]
+                               #:boundaries [boundaries '()]
                                #:scope-world [scope-world (make-scope-world)])
   (define-values (decls diags)
     (declare-scheme-module macro-module
@@ -30,7 +31,8 @@
      (cond
        [(pair? pdiags) (values #f pdiags)]
        [else
-        (define-values (core ldiags) (lower-scheme-module raw))
+        (define-values (core ldiags)
+          (lower-scheme-module raw #:boundaries boundaries))
         (cond
           [(pair? ldiags) (values #f ldiags)]
           [else
@@ -40,10 +42,12 @@
 
 (define (compile-scheme-module macro-module
                                #:imports [imports '()]
+                               #:boundaries [boundaries '()]
                                #:scope-world [scope-world (make-scope-world)])
   (define-values (analysis diags)
     (analyze-scheme-module macro-module
                            #:imports imports
+                           #:boundaries boundaries
                            #:scope-world scope-world))
   (if (pair? diags)
       (values #f diags)

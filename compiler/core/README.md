@@ -79,11 +79,15 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
 | `emit/memory.rkt` | address / load / store / lea / value operand / byte copy 发射辅助 |
 | `emit/ops.rkt` | 算术 / 比较 / 归一化 / const / mov / global 发射辅助 |
 | `emit/call.rkt` | call / tailcall / 栈检查 / overflow / return 发射（rt 3 字 / scheme 2 字分支） |
-| `emit/scheme.rkt` | scheme alloc（GC 慢路径）/ 动态 closure `app` / trap helper |
-| `emit/scheme-gc.rkt` | scheme 精确 STW semispace GC raw asm：栈/全局根扫描、forwarding、Cheney |
+| `boundary.rkt` | scheme↔rt boundary manifest、`boundary-state`/`world-context`/`init-desc` 偏移、`rt-abi-export` 生成/校验 |
+| `emit/boundary.rkt` | compiler-managed scheme→rt direct boundary 发射（含 alloc 慢路径复用） |
+| `emit/scheme.rkt` | scheme alloc（`boundary-call` 调 rt GC）/ 动态 closure `app` / trap helper |
 | `emit/scheme-data.rkt` | scheme frame-layout/live-map/code-desc/code-map/global-roots rodata |
 | `scheme-live-map.rkt` | scheme 槽级 liveness 与 per-safepoint/return-point 精确 live-map |
-| `scheme-boot.rkt` | scheme QEMU boot：段 arena、双 semispace、全局/分配状态初始化 |
+| `scheme-boot.rkt` | 最小 boot（读 `init-desc` 跳 `__init`）+ boot-owned data sections |
+| `world.rkt` | printable section / world-artifact 数据形状、校验与文件读写 |
+| `linker.rkt` | 确定性 section 表校验、section-aware relaxation 与多段 image 组合 |
+| `world-init.rkt` | 编译器生成 `__init` 与 raw `init-desc` 字表 |
 | `asm-upstream.rkt` | asm s-exp -> upstream program item 形状与尺寸的唯一转换点 |
 | `relax.rkt` | 长跳转/分支松弛：显式 site/form 状态 + 单调升级定点 |
 | `asm-analysis.rkt` | inline asm 的 effects/方向/fixed 校验 |
@@ -137,10 +141,16 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
 - **可打印**：所有中间结果都是 s-exp，可直接 `equal?` golden 或写入调试输出。
 - **scratch 分离**：`spill-scratch-registers`、`emitter-scratch-registers` 与
   `allocation-registers` 互不相交。
-- **ABI 角色**：`abi-zero/rv/seg/slim/seg-lim/seg-ap/sfp` 在 `registers.rkt` 集中定义。rt 帧没有 GC `layout`，`SFP[1]` 是 no-scan/reserved 标记（写 0）。
+- **ABI 角色**：`abi-zero/rv/ctx/seg/slim/seg-lim/seg-ap/sfp` 在 `registers.rkt` 集中定义。rt 帧没有 GC `layout`，`SFP[1]` 是 no-scan/reserved 标记（写 0）。
 - **runtime helper**：`emit-module` 统一输出 `underflow_entry` / `stack-fault`；
-  scheme 模块额外输出 trap 与精确 GC collector（`emit/scheme-gc.rkt`）；
-  scheme boot 初始化独立段 arena、双 semispace、global/current-live-map 数据变量。
+  scheme 模块只额外输出 trap（`scheme-trap`）；alloc slow path 与显式 may-gc
+  边界调用均由 rt `scheme.gc/gc-collect-boundary` 经 `boundary-call` 完成
+  （`alloc` 携带函数级 raw `alloc-boundary-state` 槽，per-call boundary-state
+  保存 live-map/ctx/saved scheme 状态）；
+  scheme boot 初始化独立段 arena、双 semispace、192B `world-context` 与 64B
+  `scheme-runtime-state`，并装入固定角色 `x22 ctx`。
 - **长跳转/分支松弛**：`relax.rkt` 在 image 之前按当前布局距离单调升级：
   `j` -> `jump-auipc-jalr`，`b-type` -> `branch-jal` -> `branch-auipc-jalr`；
   显式长形式的目标与 scratch 作为可打印 asm 数据传给 `asm-upstream.rkt`。
+  `relax-code-sections` 按独立 code section 的 align/start 计算跨 section 距离，
+  包含 section 间对齐填充。

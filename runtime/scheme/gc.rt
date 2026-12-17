@@ -12,7 +12,8 @@
            gc-scan-stack
            gc-scan-globals
            gc-collect
-           gc-collect-stack)
+           gc-collect-stack
+           gc-collect-boundary)
 
   (define (gc-relocate ((ptr b8) state) (b64 v)) b64
     (if (!= (band v 7) 0)
@@ -304,4 +305,25 @@
       (gc-scan-stack state seg frame live-map (ptr->b64 code-map) underflow-entry)
       (gc-scan-globals state global-table)
       (gc-finish ctx state (ptr->b64 code-map) underflow-entry)
+      (return)))
+
+  ;; Compiler-managed boundary entry for scheme allocation slow path.  The
+  ;; hidden trailing raw parameter is the per-call boundary-state pointer.
+  (define (gc-collect-boundary (b64 bstate)) void
+    (let (((b64 ctx) (load b64 bstate (bs-ctx)))
+          ((b64 lm) (load b64 bstate (bs-live-map)))
+          ((b64 seg) (load b64 bstate (bs-scheme-seg)))
+          ((b64 sfp) (load b64 bstate (bs-scheme-sfp)))
+          ((b64 state) (load b64 ctx (wc-scheme-runtime-state)))
+          ((b64 code-map) (load b64 ctx (wc-scheme-code-map)))
+          ((b64 underflow) (load b64 ctx (wc-scheme-underflow-entry)))
+          ((b64 globals) (load b64 ctx (wc-scheme-global-roots))))
+      (gc-collect-stack (b64->ptr ctx) (b64->ptr state) seg sfp lm
+                        (b64->ptr code-map) underflow (b64->ptr globals))
+      ;; Publish the new semispace ap/lim back to the per-call state so the
+      ;; boundary return path restores scheme x25/x26 to the to-space.
+      (store b64 bstate (bs-scheme-heap-lim)
+             (load b64 ctx (wc-scheme-heap-lim)))
+      (store b64 bstate (bs-scheme-heap-ap)
+             (load b64 ctx (wc-scheme-heap-ap)))
       (return))))

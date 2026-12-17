@@ -32,7 +32,8 @@
          relax-info-iterations
          relax-info-converged?
          relax-info-sites
-         relax-code)
+         relax-code
+         relax-code-sections)
 
 (require racket/list
          racket/match
@@ -290,6 +291,87 @@
           (list 'target-offset target-off)
           (list 'distance (and target-off (- target-off offset)))
           (list 'size (asm-item-size (site-item site form))))))
+
+;; ---------------------------------------------------------------------------
+;; section-aware layout for independent code sections
+
+;; Each section is (list align items).  Section starts follow the same
+;; align-up rule as the upstream layout pass, so relaxation sees the exact
+;; distance including inter-section alignment padding.
+(define (layout-section-items sections sites forms)
+  (let loop ([secs sections] [index 0] [sites sites] [forms forms]
+             [cursor 0] [labels '()] [site-offsets '()])
+    (cond
+      [(null? secs)
+       (unless (and (null? sites) (null? forms))
+         (error 'relax "site cursor not exhausted across sections"))
+       (values (reverse labels) (reverse site-offsets))]
+      [else
+       (define align (caar secs))
+       (define its (cadar secs))
+       (define start
+         (if (zero? align)
+             cursor
+             (* align (quotient (+ cursor (sub1 align)) align))))
+       (define-values (index* sites* forms* end-off labels* offsets*)
+         (let item-loop ([its its] [idx index] [sites sites] [forms forms]
+                         [offset start] [labels labels] [offsets site-offsets])
+           (cond
+             [(null? its)
+              (values idx sites forms offset labels offsets)]
+             [else
+              (define it (car its))
+              (define site? (and (pair? sites)
+                                 (= idx (site-index (car sites)))))
+              (define-values (sites* forms* size)
+                (if site?
+                    (values (cdr sites) (cdr forms)
+                            (asm-item-size (site-item (car sites) (car forms))))
+                    (values sites forms (asm-item-size it))))
+              (define labels*
+                (if (asm-label? it)
+                    (cons (cons (asm-label-chain (asm-label-name it)) offset)
+                          labels)
+                    labels))
+              (define offsets*
+                (if site? (cons offset offsets) offsets))
+              (item-loop (cdr its) (add1 idx) sites* forms*
+                         (+ offset size) labels* offsets*)])))
+       (loop (cdr secs) index* sites* forms* end-off labels* offsets*)])))
+
+(define (split-item-chunks items lengths)
+  (let loop ([its items] [ls lengths] [acc '()])
+    (cond
+      [(null? ls)
+       (unless (null? its)
+         (error 'relax "leftover items after section chunk split"))
+       (reverse acc)]
+      [else
+       (define n (car ls))
+       (define-values (head tail) (split-at its n))
+       (loop tail (cdr ls) (cons head acc))])))
+
+(define (relax-code-sections sections)
+  (define flat (append* (map cadr sections)))
+  (define lengths (map (lambda (s) (length (cadr s))) sections))
+  (define sites (collect-sites flat))
+  (define forms0 (map site-form sites))
+  (define xlen (target-xlen riscv-target))
+  (let loop ([forms forms0] [iterations 1])
+    (define-values (labels site-offsets)
+      (layout-section-items sections sites forms))
+    (define next-forms
+      (upgrade-forms sites forms site-offsets labels xlen))
+    (cond
+      [(equal? next-forms forms)
+       (define out (rewrite-items flat sites forms))
+       (define chunks (split-item-chunks out lengths))
+       (define info
+         (make-relax-info iterations #t
+                          (site-report sites forms site-offsets labels)))
+       (values chunks info)]
+      [else
+       (loop next-forms (add1 iterations))])))
 
 ;; ---------------------------------------------------------------------------
 ;; entry

@@ -1,6 +1,9 @@
 #lang racket/base
 
 ;; rt file/string/program loading and dependency traversal.
+;;
+;; Independent rt reader loader: no language-selection parameters; all
+;; modules and dependencies are read with the rt reader.
 
 (provide read-program-string
          read-program-syntax
@@ -15,6 +18,7 @@
          "datum.rkt"
          "error.rkt"
          "module.rkt")
+
 (define (read-program-syntax in [name '<rt>]
                              #:module-path [module-path #f]
                              #:default-module-paths

@@ -39,7 +39,7 @@ syntax 来自宏前端，image 是后端产物；中途的分析数据（`cfg`�
 
 ```text
 源文件 / 源字符串
-  │  reader/loader：rt 独立 reader（#%... 规范化；拒绝 quote）
+  │  reader/loader：独立 rt reader（#%... 规范化；拒绝 quote）
   │    shorthand `rt` 自动包 module；require 解析为绝对 s-exp path
   │    产出：syntax 模块列表 + 依赖 + (entry-module <path>)
   ▼

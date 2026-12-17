@@ -25,7 +25,8 @@
          lambda-entry-info)
 
 (require racket/list
-         "datum.rkt")
+         "datum.rkt"
+         "names.rkt")
 
 (struct lambda-info (label free-keys) #:transparent)
 (struct lambda-entry (node info) #:transparent)
@@ -63,6 +64,8 @@
        (for ([e (in-list (s-call-args x))]) (walk e bound*))]
       [(s-prim? x)
        (for ([e (in-list (s-prim-args x))]) (walk e bound*))]
+      [(s-boundary? x)
+       (for ([e (in-list (s-boundary-args x))]) (walk e bound*))]
       [(s-lambda? x)
        (define inner-bound
          (append (map scheme-formal-key (s-lambda-formals x)) bound*))
@@ -122,6 +125,9 @@
       [(s-prim? e)
        (for ([x (in-list (s-prim-args e))])
          (scan! x owner-label #t))]
+      [(s-boundary? e)
+       (for ([x (in-list (s-boundary-args e))])
+         (scan! x owner-label #t))]
       [(s-app? e)
        (define rator (s-app-rator e))
        (scan! rator owner-label (not (s-lambda? rator)))
@@ -131,6 +137,13 @@
 
   (for ([f (in-list (scheme-module-funs mod))])
     (scan! (scheme-fun-body f) (scheme-fun-label f) #t))
+
+  ;; Module global initializers are lowered into the synthetic module init
+  ;; function.  Lambdas inside initializer expressions belong to that function
+  ;; and get deterministic labels under its owner label.
+  (define init-label (scheme-module-init-label (scheme-module-path mod)))
+  (for ([g (in-list (scheme-module-globals mod))])
+    (scan! (scheme-global-init g) init-label #t))
 
   (define boxed-keys (make-hash))
   (for ([(key _v) (in-hash captured)])

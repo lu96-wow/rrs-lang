@@ -157,3 +157,51 @@
 (check-equal? (site-field (info-row unknown-target-info) 'distance) #f)
 
 (printf "tests/core/relax: ok\n")
+
+;; ---------------------------------------------------------------------------
+;; section-aware relaxation: alignment padding between independent code sections
+;; contributes to branch distance.
+
+(define sec1-items
+  (append
+   (list (asm-label 'sec1-main)
+         (asm-insn 'beq 'x10 'x0 (asm-sym 'sec2-far)))
+   (for/list ([i (in-range 1021)])
+     (asm-insn 'addi 'x1 'x0 0))
+   (list (asm-insn 'jalr 'x0 'x30 0))))
+
+(define sec2-items
+  (list (asm-label 'sec2-far)
+        (asm-insn 'jalr 'x0 'x30 0)))
+
+;; Without the 4-byte alignment gap the distance would be 4092 (short branch);
+;; with section1 (size 4092, align 4) followed by section2 (align 8) the target
+;; starts at 4096, so relaxation must upgrade the branch.
+(define-values (section-chunks section-info)
+  (relax-code-sections (list (list 4 sec1-items) (list 8 sec2-items))))
+(check-equal? (length section-chunks) 2)
+(define sec1-relaxed (car section-chunks))
+(check-false (has-insn? sec1-relaxed 'beq))
+(check-not-false (has-insn? sec1-relaxed 'branch-jal))
+(define sec2-relaxed (cadr section-chunks))
+(check-equal? (asm-items-size sec1-relaxed) 4096)
+(check-equal? (asm-items-size sec2-relaxed) 4)
+
+(define section-image
+  (link-sections
+   (list (make-section 'code-a 'code 4 sec1-items)
+         (make-section 'code-b 'code 8 sec2-items)
+         (make-section 'data-a 'data 8
+                       (list (asm-label 'data-a) (list 'reserve 8))))
+   #:entry-label 'sec1-main))
+(check-true (image? section-image))
+(define section-segs (image-segments section-image))
+(check-equal? (map car section-segs) '(code-a code-b data-a))
+(check-equal? (map caddr section-segs)
+              (list (image-base section-image)
+                    (+ (image-base section-image) 4096)
+                    (+ (image-base section-image) 4104)))
+(check-equal? (cadr (assoc '(sec2-far) (image-symbols section-image)))
+              (+ (image-base section-image) 4096))
+(check-equal? (cadr (assoc '(sec1-main) (image-symbols section-image)))
+              (image-base section-image))

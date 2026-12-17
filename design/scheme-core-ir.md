@@ -1,7 +1,8 @@
 # scheme core IR：可打印 s-exp、代码侧元数据与精确 live-map
 
 > 状态：v1 垂直片契约已实现（含精确 GC v1 / alloc 慢路径 / global roots /
-> 控制对象布局与 state-get）。
+> 控制对象布局与 state-get / compiler-managed `boundary-call`）+ **第一版整体冻结见
+> `scheme-v1.md`**。
 > 目标位置是 `compiler/lang/scheme/`、
 > `compiler/core/` 的 scheme 切面与 `compiler/core/scheme-live-map.rkt`。
 >
@@ -27,7 +28,7 @@
 - frame-layout、live-map、code-desc 同时保留可打印 s-exp 形式（阶段间数据与
   golden 测试）和确定性二进制 rodata 形式（运行时/GC 消费）；
 - scheme 帧头 16B（2 字），rt 帧头 24B（3 字）；两者共享同一套后端流水线与
-  分段栈协议，不引入第二套 MIR/后端。
+  固定单栈机器协议（段头/underflow 字段保留扩展），不引入第二套 MIR/后端。
 
 ---
 
@@ -134,8 +135,9 @@ global-get global-set call call-ptr tailcall tailcall-ptr
 jump brz brnz ret
 asm
 safepoint        ; 无机器字节，只发代码侧标签与 live-map
-alloc            ; (alloc src dst size type flags)：ap/lim bump 分配，返回原始堆指针
+alloc            ; (alloc dst size type flags state)：ap/lim bump 分配；state 为函数级 raw alloc-boundary-state 槽，slow path 调 rt GC
 app              ; (app src dst rator arg... ret-label)：动态 closure 调用
+boundary-call    ; (boundary-call dst code sig flags state arg... ret-label)：compiler-managed scheme→rt raw 调用
 state-get        ; (state-get src kind dst)：读 seg/sfp-off/slim 到 raw vreg
 ```
 
@@ -153,11 +155,40 @@ state-get        ; (state-get src kind dst)：读 seg/sfp-off/slim 到 raw vreg
 `alloc`：
 - `dst` 是 `value` 槽/vreg（写入未标记的 8B 对齐堆指针，低 3 位 `000`）；
 - `size/type/flags` 是立即数；emit 按 8B 对齐推进 scheme `ap` (`x26`)；
-  超过 `lim` (`x25`) 时慢路径把前导 safepoint 的 live-map 地址写入
-  `scheme-current-live-map`，调用 `scheme-gc`，GC 返回后重试一次；
-  重试仍放不下则走 `scheme-trap`；
-- 对象头与字段由 lower 用 `store` 写入；分配点前 lower 发 `safepoint`
-  （emitter 用该 safepoint 的 label 作为 `scheme-live-map` 顶层帧根）。
+  超过 `lim` (`x25`) 时慢路径复用 `emit-boundary-call-sequence` 调用
+  `scheme.gc/gc-collect-boundary`：`state` 是函数级 raw
+  `alloc-boundary-state` 槽，live-map 取前导 safepoint，flags 为 `(may-gc?)`；
+  GC 通过隐藏 `boundary-state*` 参数读取 live-map/ctx/saved scheme 状态并把
+  新的 heap lim/ap 写回 state；返回后重试一次；重试仍放不下则按 v1 打印
+  `GC OVERFLOW` 停机/trap；
+- 对象头与字段由 lower 用 `store` 写入；分配点前 lower 发 `safepoint`。
+
+`boundary-call`（compiler-managed scheme→rt 调用）：
+- 形状 `(boundary-call dst (c <rt-entry-label>) <sig> <flags> <state> arg ... ret-label)`，
+  `sig` 是 raw 形状列表 `(raw width)`（当前只支持 raw 标量参数），`flags` 是
+  `(leaf | may-gc?)` 子集，`state` 是 scheme frame 中静态分配的 raw 64B
+  `boundary-state` 槽；
+- 是 call barrier + return point：liveness 按 call barrier 处理，return label 与
+  safepoint 一样进入 `scheme-code-map` / `live-map`；
+- emit 优先从 `rt-abi-export`（backend `#:boundary-abi` option）取 rt callee
+  frame-size/参数槽；同时在 code-info 中存在目标时校验两者一致，目标不在
+  scheme module code-info 中也能生成外部边界调用；按参数 offset/width 在固定
+  `rt-stack+64` 直接写 rt 帧头与参数槽；把 ctx 与当前 scheme `x23..x27`
+  （及 may-gc? 的 return-point live-map）写入 per-call `boundary-state`，
+  通过 `x22 ctx` 装入 rt 状态后跳 rt entry；
+- `boundary-state` 布局：`+0 live-map`、`+8 ctx`、`+16/+24/+32/+40/+48 =
+  保存的 scheme seg/slim/sfp/heap-lim/heap-ap`、`+56 reserved`；
+  `leaf` 不写 +0，`may-gc?` 写当前 return-point live-map；每个 rt 边界入口末尾
+  隐藏 raw 8B 参数指向该 state；
+- rt 帧 `SFP[0]` 直接写 scheme ret-label；rt 返回序列跳到该 label 后从固定 rt
+  入口帧的隐藏参数槽取回 state 指针，保存 rt arena 状态、从 state 恢复 scheme
+  `x23..x27`，再把 x10 raw rv 写入 `dst`；不写全局 `world-context` 的 per-call
+  字段；无 `boundary-args`/运行期 descriptor/trampoline；
+- 内部表面语法 `(%rt-call <module/fn> arg ...)` 通过 `boundary-entry` manifest
+  做 fixnum/boolean/raw/addr/void 转换；`rt-abi-exports` 生成可打印 rt ABI 元数据
+  （附和 manifest flags）并在 driver 中校验 manifest（入口、参数个数、fixnum 8B
+  槽宽等）；driver 先编译 rt runtime world 得到导出表并作为 `#:boundary-abi`
+  传给 scheme 后端；leaf/may-gc 代码生成已按 flags 区分。
 
 `app`（动态 closure 调用）：
 - `rator` 是任意 tagged value 操作数；先检查低 3 位 tag `000`，再按对象头
@@ -290,6 +321,10 @@ jalr x0, x30, 0
 - 每个 `safepoint` 标签产生一个 `kind=safepoint` 的 live-map；
   每个 `call`/`call-ptr` 的 return label 产生一个 `kind=return-point` 的
   live-map；
+- continuation 捕获/恢复点使用带 `live-map` 的 safepoint/resume point label：
+  捕获时把该 label 地址写入 continuation `resume-addr(+72)`；恢复时 `rv` 携带
+  交付值并跳到该 label，由代码把 `rv` 写入捕获表达式结果槽；GC 用该 label
+  查 live-map 扫描整栈 snapshot 顶层帧；
 - return-point live-map 描述“callee 运行期间 caller 帧仍需要保留的槽”：
   取该 call 点的 slot live-after 去掉 call 写入的槽（call 结果此时尚未写回）；
 - 捕获/恢复点的 live-map 由后续 continuation 阶段复用同一格式。
@@ -406,7 +441,8 @@ scheme-global-roots:
   +8   global cell offsets (每个 8B，相对 scheme-global-roots label)
 ```
 
-- 每个 global cell 是 8B `value` 槽；GC 读取 cell、按 value 规则追踪并写回；
+- 每个 global cell 是 8B `value` 槽（包括模块 globals、隐藏复合常量 globals、
+  control globals）；GC 读取 cell、按 value 规则追踪并写回；
 - 全局 cell 本身在 data 段原地不动，表中只存标签差偏移，保证镜像位置无关。
 
 ### 5.5 帧内不变量
@@ -477,19 +513,22 @@ v1 垂直片语言子集（已实现 S2 + 部分 S3）：
   `box`/`unbox`/`set-box!`；
 - closure：flat free 值拷贝到隐藏 env 参数槽；被捕获且被 `set!` 的局部用
   box（type 8）；动态调用做 tag/type/arity 检查，失败走 `scheme-trap`；
-- 每次调用/分配前发 `safepoint`；参数先落到 caller 帧槽/temp；
+- 每次调用/分配前发 `safepoint`；参数先落到 caller 帧槽/temp；跨世界边界用
+  `boundary-call`（compiler-managed direct boundary，见 §3.1）；
 - 变量/参数/临时/结果都使用显式 frame 槽（`value` 槽），vreg 只承担短生命期
   计算；这样 slot liveness 直接对应 GC 根；
 - v1 已把 scheme 栈段与 GC 堆分离：栈段从 immobile 段 arena
   (`scheme-seg-arena/ap/lim`) 分配；堆对象从两块 semispace (`scheme-heap-a/b`)
   分配，`x26/x25` 是当前 from-space 的 `ap/lim`；GC v1 精确扫描 closure/box/
-  prompt/continuation/winder/mark 对象、活动段链（当前 safepoint +
-  `scheme-code-map` live-map）、continuation 指向的冻结段链（按 raw `stack`
-  指针专门扫描）和 module globals（含内部 control globals）；
-  `scheme-current-live-map` 传递顶层帧 map；world-context trampoline 与完整
-  capture/abort/resume 语义在后续阶段加入；
+  prompt/continuation/winder/mark 对象、固定活动栈（当前 safepoint +
+  `scheme-code-map` live-map）、continuation 指向的整栈 snapshot（按 raw
+  `stack` 指针专门扫描）和 module globals（含隐藏常量/control globals）；
+  第一版 `scheme-live-map` 存在独立 `world-context` 段；
+  compiler-managed `boundary-call` 首片（`core/boundary.rkt` +
+  `emit/boundary.rkt`）已接入；外部 `rt-abi-export`/raw 类型/GC-safe 分类与
+  完整 capture/abort/resume 语义在后续阶段按 `scheme-v1.md` 加入；
 - continuation/marks/winders 在后续阶段加入，不改变 frame/live-map/code-map
-  协议。
+  协议；record 类型 12 与 user `>=32` 全字段 value 扫描，v1 无运行时 type-desc 表。
 
 ---
 
@@ -503,7 +542,7 @@ v1 垂直片语言子集（已实现 S2 + 部分 S3）：
 | SCI4 | 每个 safepoint/call return point 有代码侧 live-map；live-map 精确到位图，raw/死槽永不置位 |
 | SCI5 | live-map 在 materialize 后的 final IR 上按槽级 liveness 计算，不依赖保守扫描 |
 | SCI6 | frame-layout/live-map/code-desc/code-map 都是确定性可打印 s-exp 源与确定性 rodata 编码；顺序不依赖 hash 遍历 |
-| SCI7 | 代码地址到 live-map 的映射只经 `scheme-code-map` 精确匹配；v1 线性查找，语义不做地址范围猜测 |
+| SCI7 | 代码地址到 live-map 的映射只经 `scheme-code-map` 精确匹配；v1 线性查找，语义不做地址范围猜测；continuation `resume-addr` 必须映射到有效 live-map |
 | SCI8 | safepoint 是 liveness barrier；跨 safepoint 活的 vreg 落在帧槽 home，寄存器不是 GC root |
 | SCI9 | 所有阶段数据可打印 s-exp；pass 纯函数；无隐藏可变全局状态 |
-| SCI10 | rt 与 scheme 共用后端流水线，按 `frame-layout.header`/fun 元数据分支；不引入第二套 MIR/后端 |
+| SCI10 | rt 与 scheme 共用后端流水线，按 `frame-layout.header`/fun 元数据分支；不引入第二套 MIR/后端；跨世界调用统一走 `boundary-call` 指令，由 scheme 编译器按 rt ABI 直建帧并管理世界切换 |

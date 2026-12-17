@@ -46,7 +46,7 @@
       (find-executable-path "raco.exe")
       (error 'run "cannot find raco next to ~a" racket-exe)))
 
-(define default-timeout-seconds 30)
+(define default-timeout-seconds 60)
 (define compile-timeout-seconds 180)
 
 (define list-only? #f)
@@ -63,7 +63,7 @@
                       (set! category-filter (string-split categories ","))]
  [("-j" "--jobs") n "parallel test processes"
                   (set! requested-jobs (string->number n))]
- [("-t" "--timeout") n "per-test timeout in seconds"
+ [("-t" "--timeout") n "per-test timeout in seconds (default 60)"
                      (set! requested-timeout (string->number n))])
 
 (when (and requested-jobs

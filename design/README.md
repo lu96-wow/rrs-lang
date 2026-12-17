@@ -13,7 +13,8 @@
 | 文件 | 状态 | 内容 |
 |---|---|---|
 | `rt-syntax.md` | v1 已实现 | **rt 表面语法唯一真源**：reader/literal、类型、模块协议、声明、表达式、place、顺序 `let`、asm、`cond`、类型检查/语义摘要 |
-| `rt-reader.md` | 已实现 | **rt reader 设计整理稿**：分层与边界、词法/datum 规范化、syntax/srcloc、模块路径、默认语法模块注入、依赖加载、评估与改进点 |
+| `rt-reader.md` | 已实现（两个独立后端 reader + 前端选择器） | **reader 设计整理稿**：独立 rt/scheme reader 实现（各自词法/datum/模块/loader，无共享核心/策略参数）、前端 reader 选择器、模块路径、默认语法模块注入、依赖加载 |
+| `frontend-program.md` | 跨语言边界依赖首片已实现 | **统一前端构造**：前端 reader 选择器选择独立 rt/scheme reader → 程序图（boundary 边）→ entry(scheme/rt) → 统一后端；scheme require rt 文件、rt world 合并、入口选择与后续 |
 | `rt-frontend.md` | v1 已实现 | rt 前端每步数据契约与算法：`declare` / `parse` / `check` / `storage` / `lower` + 多模块 value/type 投影与 core 合并 |
 | `rt-lower.md` | v1 已实现（聚合待补） | typed AST + storage-plan → core IR 的边界、状态、控制流、place、call、asm 与当前切面 |
 | `rt-overall.md` | 总入口（与实现同步） | 宏前端 → rt 前端 → core IR → 后端的总流水线、数据契约和设计原则 |
@@ -34,14 +35,16 @@
 
 | 文件 | 状态 | 内容 |
 |---|---|---|
-| `scheme-overall.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1） | **scheme consumer 总入口**：基于 rt 的复用边界、两个世界/GC 边界、v1 语言范围、前端与 core IR 规划、实施阶段与待决议 |
+| `scheme-v1.md` | **第一版设计冻结** + 独立 section/linker、`__init`/`init-desc`、托管边界已实现 | **v1 机器/边界/栈/控制冻结**：独立编译再组合、rt `__init`、独立 section、compiler-managed direct boundary（`world-context` 仅状态/GC 上下文，`boundary-args` 已不参与编译器）、固定单栈、整栈 snapshot、严格精确 GC、record/常量决定 |
+| `scheme-overall.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1） | **scheme consumer 总入口**：基于 rt 的复用边界、两个世界/GC 边界、v1 语言范围、前端与 core IR 规划、实施阶段与冻结决议 |
 | `scheme-core-ir.md` | v1 垂直片契约已实现 | **scheme core IR**：scheme fun 元数据、槽类别、safepoint、frame-layout/live-map/code-desc/code-map 的 s-exp 与 rodata 编码、槽级 live-map 算法 |
 | `scheme-syntax.md` | 设计稿 + v1 子集已实现 | **语言核心（参考 `refs/racket`）**：reader/宏前端、13 core forms、prelude 宏、模块/letrec、值域与 Racket 偏离 |
-| `scheme-control.md` | 设计稿 + v1 控制对象/正常路径已实现 | **控制模型（参考 `refs/racket`）**：prompt tag、call-with-continuation-prompt/abort、composable/non-composable/escape、marks/winders；运行时机借 Chez、chibi 作辅助参考 |
-| `scheme-runtime.md` | 设计稿 + 栈/元数据/GC v1 部分已实现 | **scheme 运行时**：主要借鉴 `refs/chez` 的堆分配分段栈、2 字帧头、代码侧 return-point live-map、overflow/underflow、continuation 复制恢复、栈段精确 GC 扫描与 world context；`refs/chibi-scheme` 作简单栈复制/dynamic-wind/GC 接缝参考 |
-| `scheme-abi.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1） | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、分段栈、safepoint、有界 continuation/prompt |
-| `scheme-gc.md` | v1 精确 GC 已实现（closure/box；元数据/栈扫描/全局根/半空间复制） | Chez GC 参考、tag/type-desc 指针判定、本项目精确 STW semispace copying GC、栈扫描 |
-| `scheme-rt-boundary.md` | 设计稿 + RB1 首片已实现 | **scheme ↔ rt 跨世界调用**：对照 Chez C kernel 的职责划分、world-context、trampoline、runtime-entry 描述符、raw 类型/对象契约、boot/链接与 GC/segment 迁移顺序 |
+| `scheme-modules.md` | 多 runtime module + 模块初始化/`__scheme-start` 已实现 | **scheme 多模块前端**：value require/provide 投影（selector/re-export/冲突/replace）、provider-first 拓扑分析、core 合并、模块 init/`__scheme-start`、entry、跨世界边界与 record/rt-struct 隔离 |
+| `scheme-control.md` | 设计稿 + v1 控制对象/正常路径已实现 + v1 冻结 | **控制模型（参考 `refs/racket`）**：prompt tag、call-with-continuation-prompt/abort、composable/non-composable/escape、marks/winders；v1 用固定栈整栈 snapshot 实现 |
+| `scheme-runtime.md` | 设计稿 + 栈/元数据/GC v1 部分已实现 + v1 冻结 | **scheme 运行时**：2 字帧头、代码侧 return-point live-map、v1 固定单栈+溢出停机、整栈 snapshot continuation 复制恢复、活动栈/snapshot 精确 GC 扫描、独立段 world context；Chez 多段栈 split 作后续演进 |
+| `scheme-abi.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1）；固定单栈/snapshot 待收敛 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、固定单栈、safepoint、整栈 snapshot 有界 continuation/prompt |
+| `scheme-gc.md` | v1 精确 GC 已实现 + v1 冻结（当前活动栈仍为分段栈 arena bring-up） | Chez GC 参考、严格 tag/区间指针判定、精确 STW semispace copying GC、活动栈/整栈 snapshot 扫描设计、record/常量决定 |
+| `scheme-rt-boundary.md` | 已实现契约（direct boundary + per-call state + x22 ctx）+ v1 冻结 | **scheme 侧架构与 scheme ↔ rt 交互**：文件/流水线职责、`world-context`/`boundary-state`/`runtime-state`、compiler-managed direct boundary、rt-abi-export、GC/alloc 契约、rt runtime sources 与后续演进 |
 
 ### 历史归档
 
@@ -68,25 +71,65 @@
 - ABI/后端切面：3 字帧头、`ptr/raw/value` 分区、call 展开、固定返回序列、
   分段栈 stack check / overflow / underflow、tailcall 原地重建与重叠 fallback、
   inline asm（fixed precolor/clique/spill scratch/raw item）。
+- 统一前端：两个独立后端 reader `lang/rt/reader/` 与 `lang/scheme/reader/`
+  （无共享核心/策略参数）+ `frontend/reader.rkt` 前端选择器；
+  `compiler/frontend/program.rkt` 产出可打印 frontend-program 图（模块语言/
+  角色、依赖边 `same-world`/`boundary`、按语言前端 core、entry
+  language=scheme|rt 与 entry label）；支持 scheme require rt 文件/模块并把
+  rt 模块并入 rt world，rt→scheme require 拒绝；scheme driver 已接入图分析。
 - scheme 垂直片：`compiler/lang/scheme/`（reader policy + 默认宏模块 +
-  declare/parse/lower）、`compiler/core/scheme-live-map.rkt` /
+  forms/imports/provides/declare/parse/closure/lower；lower 拆为
+  state/boundary/prim/control、对象布局常量集中在 objects.rkt）；多 runtime
+  module value require/provide 投影、冲突/replace、provider-first 拓扑分析、
+  core 合并、模块 init/`__scheme-start` 与入口选择已接入
+  （`scheme-modules.md`）；`compiler/core/scheme-live-map.rkt` /
   `scheme-boot.rkt` 与 core/scheme 切面；module/define/lambda/if/begin/let/
   set!/常量/直接/动态调用、closure/box/fixnum 原语、16B 帧头、溢出/underflow、
   精确槽级 live-map/frame-layout/code-desc/code-map rodata、scheme driver/CLI
   已接入；独立不移动栈段 arena + 精确 STW semispace copying GC（closure/box、
   栈段 live-map 扫描、全局根、forwarding/Cheney）已接通。
+- compiler-managed scheme→rt 边界：`core/boundary.rkt` +
+  `emit/boundary.rkt`，core `boundary-call` 指令贯穿
+  schema/verify/liveness/live-map/materialize/emit；scheme 编译器按 rt
+  frame-layout 直接建 rt 帧、写参数槽，经 per-call `boundary-state` 与
+  `x22 ctx` 切换/恢复两世界状态，rt 返回到 scheme 调用点 label 恢复世界；
+  `boundary-entry` manifest
+  （fixnum/boolean/raw/addr/void 转换，leaf/may-gc flags）、`rt-abi-exports`
+  生成与校验、`%rt-call` 与 `compile-scheme-source/file
+  #:runtime-sources/#:boundaries` 接入多世界 core 合并；`boundary-qemu-test.rkt`
+  覆盖多参数、fixnum/boolean 转换、递归/闭包/box live 值、重复调用与错误
+  manifest 诊断；同时验证 leaf 跳过 live-map 发布、may-gc 写入 live-map、
+  scheme 后端在目标不在 code-info 时直接消费外部 `rt-abi-export` 生成边界调用；
+  每个调用点在 scheme frame 内分配 raw `boundary-state` 槽并经隐藏尾参数传给 rt；
+  rt runtime sources 支持多模块 require，编译器生成 `__init` 由
+  `runtime/scheme/world_init.rt` 初始化 `scheme-runtime-state` 与 ctx GC 元数据；
+  测试通过 `runtime/scheme/gc.rt` 的 `gc-collect-stack` 连续翻转
+  semispace 两次，验证 live closure/box 搬迁后继续可用；alloc slow path 已迁移
+  到 `scheme.gc/gc-collect-boundary`（`alloc` 携带函数级 raw
+  `alloc-boundary-state` 槽），删除生成 asm 的 `emit/scheme-gc.rkt` 和旧
+  `scheme-heap-from/to`/`scheme-current-live-map` boot 变量；默认 scheme 编译带
+  rt runtime world，driver 缓存 rt world 产物，rt/scheme 各自产出
+  `world-artifact` 后由 `linker.rkt` 按命名 section 组合（artifact 可写文件并由
+  `compiler/link.rkt` 离线链接，relaxation 计入 section align）；`init-desc` 以相对偏移
+  字表发射，boot 跳 `__init` 调双世界 rt init 后 dispatch entry；
+  固定寄存器新增 `x22 ctx`（per-process context 指针），boot 初始化，
+  boundary-state+8 经 x22 保存/恢复，边界代码不再直接引用静态 `world-context`
+  label。
 - 测试：`compiler/tests/` 下 macro / graph / rt / core / legacy / scheme。
 
 尚未接入/未实现：
 
+- 边界后续：固定单栈/整栈 snapshot；独立 section 表/linker、artifact 文件
+  序列化与 `compiler/link.rkt` CLI、section-aware relaxation、`init-desc`、
+  编译器生成 `__init` 与双世界 init 已落地，per-process context register
+  `x22 ctx` 与 per-call `boundary-state` 已落地；
 - `layout-bind` / `bind-rt-entry` 的 driver/link 消费；
 - label space 的 module-graph 投影与完整 runtime graph 接入（当前 value/type
   require 投影、拓扑排序与合并 core module 已接入）；
 - 聚合参数/sret 的 lower/emit、完整运行时栈段服务；
 - hole/bss 正式段、code-map、正式 boot；
 - scheme 后续阶段：堆对象扩展（pair/vector/string/record）与相应精确对象扫描/
-  type-desc、world context trampoline、prompt/abort/composable/call/cc/marks/
-  winders、prelude 扩展与 REPL；asm module。
+  type-desc、prompt/abort/composable/call/cc/marks/winders、prelude 扩展与 REPL；asm module。
 
 ## 文档约定
 

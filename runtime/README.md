@@ -1,13 +1,18 @@
 # runtime/ — 用 rt 写的运行时库
 
-归 `06`/`07`、`T2`/`T3`。当前实现是 runtime 固定源文件列表的一部分。
+归 `06`/`07`、`T2`/`T3`。目录就是 rt 模块树：`runtime/rt/rt.rt` =
+`(module rt rt ...)`，`runtime/rt/mem.rt` = `(module rt.mem rt ...)`；runtime
+是普通 rt 源代码，不是预编译内置库，和用户模块一样走 reader / expander /
+module graph / parse / typecheck / lower / backend 全流程。
 
-- 目录就是 rt 模块树：`runtime/rt/rt.rt` = `(module rt rt ...)`，
-  `runtime/rt/mem.rt` = `(module rt.mem rt ...)`。
-- 它们由 `compiler/driver/runtime-files.rkt` 的固定文件列表加入每次完整编译；和用户模块一样走 reader / expander / module graph / parse / typecheck / lower / backend 全流程。
-- 固定列表包含 `mem.rt`、`object.rt`、`rt.rt`、`alloc.rt`、`boot.asm`；runtime 不是预编译的内置库。
+- rt 可执行程序的 runtime 依赖由 `compiler/driver.rkt` 按入口源文件 require
+  加载；示例/fixture 自行提供入口模块。
+- scheme 镜像由 `compiler/scheme-driver.rkt` 默认组合 `runtime/rt/{mem,rt,object}.rt`
+  与 `runtime/scheme/{abi,meta,trap,gc}.rt`（见 `design/scheme-rt-boundary.md`）。
+- `runtime/alloc/alloc.rt` 与 `runtime/rt/boot.asm` 是独立/参考 runtime 文件，
+  不在默认 scheme rt world 列表中。
 - 用户模块占用同名 path 会按普通重复 module path 报错。
-- runtime 的代码始终在镜像里；使用其导出名仍需显式 `(require rt)` / `(require alloc)`。
+- runtime 的代码始终在镜像里；使用其导出名仍需显式 `(require ...)`。
 
 | 符号 | 状态 |
 |---|---|
@@ -26,17 +31,18 @@ vasm 的 `fixed-reg` 与 `layout-bind` 已经可用；仍缺的是段分配 / GC
 模块 `__init` 的提取。静态段头/首帧/arena/heap 由 `backend/sections.rkt` 生成，
 boot asm 只负责装入固定寄存器。
 
-> 跨世界调用协议（world-context、trampoline、runtime entry、boot/链接）见
-> `../design/scheme-rt-boundary.md`；当前 scheme 内联 asm GC 是 bring-up
-> 临时实现，按该文档 RB1–RB5 迁回 rt。
+> 跨世界调用协议（compiler-managed direct boundary、`world-context`、
+> `boundary-state`、`rt-abi-export`、GC/alloc 契约）见
+> `../design/scheme-rt-boundary.md`，机器/栈冻结见 `../design/scheme-v1.md`。
+> scheme 内联 asm GC 已删除；alloc slow path 与显式 may-gc 边界调用均走
+> `runtime/scheme/gc.rt` 的 `gc-collect-boundary`。
 >
-> 按该文档 §0.1：先不改 rt 编译流，先在 `runtime/scheme/` 用普通 rt 模块 +
-> 内嵌 asm 相对独立实现 scheme 需要的 runtime/原语与 `scheme-init`，用 rt-only
-> 测试程序验证；两个世界在编译器上的配合后续再讨论。
+> scheme 镜像默认 rt world 源文件：
+> `runtime/rt/{mem,rt,object}.rt` + `runtime/scheme/{abi,meta,trap,gc,world_init}.rt`。
 >
-> RB1 首片已落地：`runtime/scheme/{abi,context,init,alloc,segment,meta,trap,gc}.rt`，
-> 测试见 `compiler/tests/scheme/runtime-rt-qemu-test.rkt` 与压力测试
-> `compiler/tests/scheme/runtime-rt-stress-qemu-test.rkt`。
+> RB1 独立 rt-only 运行时模块：`runtime/scheme/{context,init,alloc,segment}.rt`，
+> 仅由 `compiler/tests/scheme/runtime-rt-qemu-test.rkt` 与
+> `runtime-rt-stress-qemu-test.rkt` 组合验证，不在默认 scheme 镜像中。
 
 ## 下一阶段顺序（scheme 运行时）
 

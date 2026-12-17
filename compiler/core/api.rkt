@@ -27,9 +27,13 @@
          (all-from-out "frame.rkt")
          (all-from-out "emit.rkt")
          (all-from-out "image.rkt")
+         (all-from-out "world.rkt")
+         (all-from-out "linker.rkt")
+         (all-from-out "world-init.rkt")
          (all-from-out "boot.rkt")
          (all-from-out "scheme-live-map.rkt")
          (all-from-out "scheme-boot.rkt")
+         (all-from-out "boundary.rkt")
          (all-from-out "backend-flow.rkt")
          (all-from-out "pipeline.rkt"))
 
@@ -55,8 +59,12 @@
          "frame.rkt"
          "emit.rkt"
          "image.rkt"
+         "world.rkt"
+         "linker.rkt"
+         "world-init.rkt"
          "boot.rkt"
          "scheme-live-map.rkt"
          "scheme-boot.rkt"
+         "boundary.rkt"
          "backend-flow.rkt"
          "pipeline.rkt")

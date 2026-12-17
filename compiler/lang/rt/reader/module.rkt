@@ -1,12 +1,17 @@
 #lang racket/base
 
-;; rt module syntax normalization: shorthand wrapping, default syntax modules,
-;; and protocol path resolution.
+;; rt module syntax normalization: shorthand wrapping, default syntax
+;; modules, and protocol path resolution.
+;;
+;; This is the independent rt reader implementation: it always uses
+;; language `rt` and the rt default syntax module; there is no shared
+;; reader core or language-policy parameter.
 
 (provide default-module-file-paths
-         current-reader-language
+         program-forms-language
          module-form-syntax?
          module-form-path-datum
+         module-form-language
          absolute-file-path
          normalize-program-forms
          read-default-module-info
@@ -21,13 +26,12 @@
          "syntax.rkt"
          "datum.rkt")
 
-;; Default syntax modules are ordinary rt modules living outside the compiler.
-;; The reader only knows their file paths; their module paths come from the
-;; same normalization as ordinary modules (shorthand `rt` uses the absolute
-;; file path, a full `(module ... rt ...)` uses its declared path).
 (define-runtime-path lang-lib-dir "../../../../lang-lib")
 (define default-module-file-paths
   (list (build-path lang-lib-dir "rt-default-syntax.rt")))
+
+(define reader-language 'rt)
+(define reader-language-name "rt")
 
 ;; ---------------------------------------------------------------------------
 ;; top-level module and path handling
@@ -58,6 +62,32 @@
 (define (module-form-path-datum m)
   (define elems (syntax-list-elements m))
   (stx->datum (cadr elems)))
+
+(define (module-form-language m)
+  (define elems (syntax-list-elements m))
+  (and elems (>= (length elems) 3)
+       (let ([l (caddr elems)])
+         (cond
+           [(symbol? (stx-e l)) (stx-e l)]
+           [else (stx->datum l)]))))
+
+(define (form-language f)
+  (cond
+    [(not (stx? f)) #f]
+    [(module-form-syntax? f) (module-form-language f)]
+    [(and (symbol? (stx-e f)) (eq? (stx-e f) reader-language))
+     reader-language]
+    [else #f]))
+
+(define (program-forms-language forms)
+  (and (pair? forms) (form-language (car forms))))
+
+(define (check-module-language! module-stx)
+  (unless (eq? (module-form-language module-stx) reader-language)
+    (raise-reader-error
+     (format "~a reader cannot read module language: ~a"
+             reader-language-name (module-form-language module-stx))
+     (stx-srcloc module-stx))))
 
 (define (normalize-body-form f source-dir deps-box)
   (case (syntax-head-symbol f)
@@ -95,14 +125,14 @@
       (normalize-body-form f source-dir deps-box)))
   (list-stx (append header body*) (nil-stx loc) loc))
 
-(define (inject-default-requires s require-mpaths default-mpaths)
+(define (inject-default-requires s default-mpaths)
   (cond
     [(not (module-form-syntax? s)) s]
     [else
      (define mp (module-form-path-datum s))
      (cond
-       [(member mp default-mpaths) s] ; never inject a default module into itself
-       [(null? require-mpaths) s]
+       [(member mp default-mpaths) s]
+       [(null? default-mpaths) s]
        [else
         (define loc (stx-srcloc s))
         (define elems (syntax-list-elements s))
@@ -110,56 +140,50 @@
         (define body (drop elems 3))
         (define injected
           (form-stx 'require
-                    (for/list ([m (in-list require-mpaths)])
+                    (for/list ([m (in-list default-mpaths)])
                       (module-path-stx m loc))
                     loc))
         (list-stx (append header (list injected) body) (nil-stx loc) loc)])]))
 
-;; Reader language policy: rt is the default; scheme reader binds 'scheme.
-(define current-reader-language (make-parameter 'rt))
-
 (define (shorthand-tag? s)
   (and (stx? s) (identifier? s)
-       (eq? (stx-e s) (current-reader-language))))
+       (eq? (stx-e s) reader-language)))
 
 (define (wrap-shorthand forms module-path)
   (define tag (car forms))
   (define body (cdr forms))
   (define loc (stx-srcloc tag))
   (define path-s (module-path-stx module-path loc))
-  (define lang-s (atom-stx (current-reader-language) loc))
+  (define lang-s (atom-stx reader-language loc))
   (form-stx 'module (cons path-s (cons lang-s body)) loc))
 
 (define (default-shorthand-module-path name)
-  (list (if (symbol? name) name '<rt>)))
+  (list (if (symbol? name)
+            name
+            (string->symbol (format "<~a>" reader-language-name)))))
 
 (define (normalize-program-forms forms name module-path default-infos)
   (define deps-box (box '()))
-  (define require-mpaths (map cadr default-infos))
-  (define default-mpaths require-mpaths)
+  (define default-mpaths (map cadr default-infos))
   (cond
     [(and (pair? forms) (shorthand-tag? (car forms)))
      (define mp (or module-path (default-shorthand-module-path name)))
      (define wrapped (inject-default-requires
-                      (wrap-shorthand forms mp) require-mpaths default-mpaths))
+                      (wrap-shorthand forms mp) default-mpaths))
      (define module-stx
        (normalize-module-stx wrapped (module-source-directory mp) deps-box))
      (values (list module-stx) (unbox deps-box))]
     [else
      (define modules
        (for/list ([f (in-list forms)])
-         (define m (inject-default-requires f require-mpaths default-mpaths))
+         (define m (inject-default-requires f default-mpaths))
          (if (module-form-syntax? m)
-             (let ([mp (module-form-path-datum m)])
+             (let* ([_ (check-module-language! m)]
+                    [mp (module-form-path-datum m)])
                (normalize-module-stx m (module-source-directory mp) deps-box))
              m)))
      (values modules (unbox deps-box))]))
 
-;; Each default module is normalized exactly like an ordinary module, except
-;; that no default requires are injected into it (it is itself a default
-;; module).  Both the leading-`rt` shorthand and a full `(module ... rt ...)`
-;; form are accepted.  For the shorthand, the module path is the absolute file
-;; path; for a full module, it is the declared module path.
 (define (read-default-module-info path)
   (define abs (absolute-file-path path))
   (define name (path->string abs))
@@ -174,9 +198,10 @@
     (normalize-program-forms forms name (file-path->module-path abs) '()))
   (unless (and (= (length modules) 1) (module-form-syntax? (car modules)))
     (raise-reader-error
-     "default syntax module file must contain exactly one rt module (module ... or rt shorthand)"
+     "default syntax module file must contain exactly one module (module ... or language shorthand)"
      (srcloc name 0 0)))
   (define module-stx (car modules))
+  (check-module-language! module-stx)
   (define mp (module-form-path-datum module-stx))
   (list abs mp module-stx))
 

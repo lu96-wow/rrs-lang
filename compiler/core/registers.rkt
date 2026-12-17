@@ -10,7 +10,7 @@
 ;; allocator interface supplied by the runtime; they are not a language GC
 ;; allocator.  rt has no GC.
 
-(provide abi-zero abi-rv
+(provide abi-zero abi-rv abi-ctx
          abi-seg abi-slim abi-seg-lim abi-seg-ap abi-sfp
          abi-fixed-role-registers
          abi-fixed-role-register?
@@ -24,6 +24,8 @@
 
 (define abi-zero 'x0)
 (define abi-rv   'x10)
+;; Per-process runtime/world context pointer (scheme/runtime fixed role).
+(define abi-ctx  'x22)
 (define abi-seg  'x23)
 (define abi-slim 'x24)
 (define abi-seg-lim 'x25)
@@ -33,7 +35,7 @@
 ;; Registers that must survive arbitrary rt code and therefore cannot be
 ;; clobbered by inline asm fixed-reg bindings.
 (define abi-fixed-role-registers
-  (list abi-seg abi-slim abi-seg-lim abi-seg-ap abi-sfp))
+  (list abi-ctx abi-seg abi-slim abi-seg-lim abi-seg-ap abi-sfp))
 
 (define (abi-fixed-role-register? p)
   (and (memq p abi-fixed-role-registers) #t))
@@ -41,7 +43,7 @@
 (define allocation-registers
   '(x8 x9
     x10 x11 x12 x13 x14 x15 x16 x17
-    x18 x19 x20 x21 x22
+    x18 x19 x20 x21
     x28))
 
 (define spill-scratch-registers '(x5 x6 x7))

@@ -224,9 +224,12 @@
         (flow-output 'asm
                      (emit-module
                       (flow-data-ref inputs 'final-module)
-                      (flow-data-ref inputs 'frame-map)))
+                      (flow-data-ref inputs 'frame-map)
+                      (flow-option-ref options 'boundary-abi '())))
         '()))))))
 
-(define (run-backend-module-flow module)
+(define (run-backend-module-flow module
+                                 #:boundary-abi [boundary-abi '()])
   (run-flow backend-module-flow
-            (list (cons 'core-module module))))
+            (list (cons 'core-module module))
+            #:options (list (cons 'boundary-abi boundary-abi))))

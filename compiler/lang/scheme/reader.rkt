@@ -1,10 +1,13 @@
 #lang racket/base
 
-;; Scheme language reader policy facade.
+;; Independent scheme language reader.
 ;;
-;; Reuses the shared tokenizer/datum reader and loader from lang/rt/reader,
-;; enabling quote/quasiquote and the `scheme` shorthand language tag.  The
-;; default syntax module is a normal scheme module in lang-lib/.
+;; Owns the complete scheme reader implementation under `reader/` (tokenizer,
+;; datum/syntax, module normalization, default syntax module loading, file
+;; dependency traversal).  It has no shared reader core and no language-policy
+;; parameters: quote/quasiquote is always enabled, the shorthand language tag
+;; is always `scheme`, and only `lang-lib/scheme-default-syntax.scm` is
+;; injected.
 
 (provide read-program-string
          read-program-syntax
@@ -15,47 +18,7 @@
          default-module-file-paths
          entry-module? entry-module entry-module-path)
 
-(require racket/runtime-path
-         racket/path
-         "../../common/api.rkt"
+(require "../../common/api.rkt"
          "../../common/protocol-path.rkt"
-         (prefix-in rt: "../rt/reader/loader.rkt")
-         "../rt/reader/module.rkt"
-         "../rt/reader/datum.rkt")
-
-(define-runtime-path lang-lib-dir "../../../lang-lib")
-(define default-module-file-paths
-  (list (build-path lang-lib-dir "scheme-default-syntax.scm")))
-
-(define (with-scheme-reader thunk)
-  (parameterize ([current-reader-language 'scheme]
-                 [current-reader-allow-quote? #t])
-    (thunk)))
-
-(define (read-program-syntax in [name '<scheme>]
-                             #:module-path [module-path #f])
-  (with-scheme-reader
-   (lambda ()
-     (rt:read-program-syntax in name
-                             #:module-path module-path
-                             #:default-module-paths default-module-file-paths))))
-
-(define (read-program-string str [name '<scheme>]
-                             #:module-path [module-path #f])
-  (with-scheme-reader
-   (lambda ()
-     (rt:read-program-string str name
-                             #:module-path module-path
-                             #:default-module-paths default-module-file-paths))))
-
-(define (read-module-file path)
-  (with-scheme-reader
-   (lambda ()
-     (rt:read-module-file path
-                          #:default-module-paths default-module-file-paths))))
-
-(define (read-program-file path)
-  (with-scheme-reader
-   (lambda ()
-     (rt:read-program-file path
-                           #:default-module-paths default-module-file-paths))))
+         "reader/loader.rkt"
+         "reader/module.rkt")

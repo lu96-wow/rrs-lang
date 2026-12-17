@@ -207,7 +207,7 @@
 
 (define (barrier-kind op)
   (cond
-    [(memq op '(call call-ptr app)) 'call]
+    [(memq op '(call call-ptr app boundary-call)) 'call]
     [(eq? op 'safepoint) 'safepoint]
     [(memq op '(tailcall tailcall-ptr)) 'tailcall]
     [(eq? op 'asm) 'asm]

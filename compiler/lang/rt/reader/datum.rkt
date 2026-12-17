@@ -1,10 +1,9 @@
 #lang racket/base
 
-;; rt surface datum reader: cursor, comments, tokens, literals, and dispatch.
+;; Unified surface datum reader: cursor, comments, tokens, literals, and dispatch.
 
 (provide read-datum
-         read-datum-forms
-         current-reader-allow-quote?)
+         read-datum-forms)
 
 (require (for-syntax racket/base "../../../common/compiler-site.rkt")
          racket/list
@@ -95,23 +94,6 @@
 ;; ---------------------------------------------------------------------------
 ;; datum reader
 
-;; Reader policy knob: rt keeps quote/quasiquote rejected; scheme enables it.
-(define current-reader-allow-quote? (make-parameter #f))
-
-(define (read-quoted-datum st start c)
-  (r-next! st)
-  (define head
-    (case c
-      [(#\') 'quote]
-      [(#\`) 'quasiquote]
-      [(#\,)
-       (if (eqv? (r-peek st) #\@)
-           (begin (r-next! st) 'unquote-splicing)
-           'unquote)]
-      [else (reader-fail st start "bad quote prefix: ~a" c)]))
-  (define d (read-datum st))
-  (form-stx head (list d) (r-loc st start)))
-
 (define (read-datum st)
   (skip-space! st)
   (define start (rstate-pos st))
@@ -123,10 +105,8 @@
     [(or (eqv? c #\)) (eqv? c #\]) (eqv? c #\}))
      (reader-fail st start "unexpected closing bracket")]
     [(memv c '(#\' #\` #\,))
-     (if (current-reader-allow-quote?)
-         (read-quoted-datum st start c)
-         (reader-fail st start
-                      "rt does not support quote/quasiquote syntax: ~a" c))]
+     (reader-fail st start
+                  "rt does not support quote/quasiquote syntax: ~a" c)]
     [(eqv? c #\") (read-string-datum st start)]
     [(eqv? c #\|) (read-escaped-symbol st start)]
     [(eqv? c #\#) (read-dispatch st start)]

@@ -11,32 +11,12 @@
          "../../common/api.rkt"
          "../../macro/api.rkt"
          "../../core/api.rkt"
-         "../../lang/scheme/api.rkt")
+         "../../lang/scheme/api.rkt"
+         "../../scheme-driver.rkt")
 
 (define (compile-scheme-image src expected-tagged)
-  (define forms (read-program-string src))
-  (define world (make-scope-world))
-  (define p (expand-program forms #:scope-world world))
-  (define mm (program-module p 'm))
-  (define-values (analysis diags)
-    (analyze-scheme-module mm #:scope-world world))
-  (check-equal? (map diagnostic->datum diags) '())
-  (define core (s-analysis-core analysis))
-  (check-equal? (verify-core core) '())
-  (define r (run-module-backend core))
-  (check-equal? (cadr (assq 'diagnostics (cdr r))) '())
-  (define final (cadr (assq 'final (cdr r))))
-  (define fm (cadr (assq 'frame-map (cdr r))))
-  (define asm (cadr (assq 'asm (cdr r))))
-  (define entry (s-entry-label (s-analysis-entry analysis)))
-  (check-equal? entry '(m main))
-  (define code-items
-    (append (scheme-boot-items entry 'scheme-halt #:expected expected-tagged)
-            (asm-items asm)))
-  (define data-items
-    (append (scheme-boot-data-items)
-            (emit-module-data final fm)))
-  (make-image code-items data-items))
+  (define c (compile-scheme-source src 'm #:expected expected-tagged))
+  (scheme-compilation-image c))
 
 (define (run-qemu image)
   (define path

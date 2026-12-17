@@ -1,0 +1,568 @@
+# scheme v1 第一版冻结设计：独立编译、段边界、固定栈与整栈快照
+
+> 状态：第一版设计冻结 + **compiler-managed scheme→rt 边界与独立 world/section
+> linker、`__init`/`init-desc` 已落地**（`boundary-call` + `%rt-call` +
+> `boundary-state` + `x22 ctx` + rt frame-layout 直建帧；见 §3.5；
+> `world-artifact`/`linker.rkt` 与 `world-init.rkt` 实现 §1–§2 的首版）。
+> 其余实现阶段按本文与既有 ABI/GR 文档同步推进。
+> 本文收敛 `scheme-rt-boundary.md`、`scheme-runtime.md`、`scheme-control.md`、
+> `scheme-gc.md`、`scheme-abi.md`、`scheme-overall.md` 中仍属“规划/候选”的
+> 部分，给出**第一版可落地的唯一选择**：优先正确性、边界清晰与实现简单，
+> 不追求首版性能最优。
+>
+> 核心思想不变：
+> - scheme 是独立 language consumer，rt 是 raw runtime kernel；
+> - 只允许 `scheme -> rt` 单向跨世界调用；
+> - 精确 GC、精确 live-map、可打印 s-exp、确定性输出；
+> - Racket 风格有界 continuation 为基础控制模型；
+> - v1 只做 fixnum、固定 arity、单值；变参/`case-lambda`/`apply` 后续再做。
+>
+> 冲突处理：v1 实现以本文冻结的机器布局/流程为准；其余文档中关于多段栈切分、
+> 段链冻结、未收紧 corruption 策略等描述在 v1 中视为“后续演进”。
+
+---
+
+## 0. 第一版冻结结论
+
+| 主题 | v1 决定 |
+|---|---|
+| 两个世界编译 | **分别编译，再组合**；rt world 走现有 rt 流水线，scheme world 走 scheme 流水线；首版不合并到同一段 |
+| init | **init 本身是 rt 函数**；boot 进入编译器生成的 rt `__init`，它调用 `rt-world-init` 与 `scheme-world-init`，再由编译器生成的 entry dispatch 选择跳转 rt 或 scheme entry |
+| 段 | 每个逻辑部分独立 section：rt 栈/arena、scheme 栈/heap/snapshot、rodata、globals、`world-context`、`boundary-args`、`boundary-rodata`；组合到同一段只作为后续优化 |
+| `world-context` | 独立段，固定偏移 raw 表；最终 v1 大小 192B（保留 RB1 前 128B 前缀，尾部追加边界/GC 元数据指针）；**职责是保存两世界 `x23..x27` 状态与 GC 元数据指针，不是参数 mailbox** |
+| raw 参数 | **compiler-managed direct boundary**：scheme 编译器按 rt `frame-layout` 直接建 rt 帧并写参数槽，不再使用 `boundary-args`/运行期 entry-desc/trampoline；`boundary-args`/`argc`/`scheme-resume`/`rt-rv` 字段退役（保留偏移兼容） |
+| 活动栈 | rt 与 scheme 各自一条**固定大小单栈**（默认各 64 KiB），仍保留标准 64B segment header 与 `seg/slim/sfp`；不再分配新段、不切分旧段 |
+| 栈溢出 | 固定栈检查失败 → 打印 `STACK OVERFLOW` 信息并停机；v1 不做 split/扩容 |
+| continuation 捕获 | **整栈捕获 + 指令偏移**：复制当前活跃栈全部有效帧到 immobile snapshot 段；不做 prompt 切片、不做段 split |
+| continuation 恢复 | 把 snapshot 帧区原样复制回固定活动栈（基址相同、帧内偏移零重定位），恢复 `sfp`/指令偏移/控制状态；multi-shot 复用只读 snapshot |
+| composable 组合 | 应用 composable continuation 时先用同一整栈快照机制保存当前调用者继续点，再恢复目标 snapshot；目标边界返回时恢复到调用者继续点 |
+| snapshot 存储 | 独立固定 snapshot arena bump 分配；v1 不回收不可达快照，耗尽时打印 `SNAPSHOT OVERFLOW` 停机（明确的首版限制） |
+| GC | 固定双 semispace、精确 STW Cheney copying；首版默认每半空间 64 KiB；堆不足打印 `GC OVERFLOW`/进入 trap；v1 不做分代/弱引用 |
+| 指针判定 | 严格精确：value 槽 tag `000` 只允许指向 from-space 或 to-space；`101..111` trap；ptr 槽必须合法；raw 不扫；tag `100` 为合法 foreign pointer 不追踪 |
+| record | 内置 type 12 与用户 `define-struct` 类型码（32 起，编译期确定性分配）都按全 value 字段扫描；v1 不需要运行时 type-desc 表 |
+| 常量/全局 | `quote` 复合常量与模块非字面量初值由编译器生成 scheme 初始化函数在 scheme world 构造；每模块 `(<path> #%module-init)` 由 `__scheme-start` 按 provider-first 调用；所有 global 槽初始为 `undefined` immediate；隐藏常量 globals 进入 global-roots；rt 不构造 scheme 对象 |
+| trap/error | v1 fallback：无匹配 prompt 的错误/栈/堆/GC/snapshot overflow 打印固定诊断并停机；后续 prelude 再扩展 error 对象协议 |
+| 尾调用优化 | ABI 保留 TCO 语义；首版允许 call+return fallback，随后单独优化；固定栈下深非尾递归/未优化尾递归可能触发 overflow 停机 |
+| 首版不做 | 变参、`case-lambda`、`apply`、多值、flonum/bignum、FFI、线程、分代 GC、snapshot 回收、多段栈 split |
+
+---
+
+## 1. 段/section 模型
+
+第一版不把各部分压进同一个 data 段。编译器/linker 输出一张确定性 section 表；
+每个 section 有独立 base/limit/align，首版按表顺序放置并互不合并，后续可把相邻
+section 合并作为优化而不改变 ABI。
+
+| section | 内容 | 备注 |
+|---|---|---|
+| `boot` | boot 入口 asm、`__init` 入口、entry dispatch | 最小 raw 启动 |
+| `rt-text` | rt 编译器产物 | 现有 rt 流水线 |
+| `rt-data` / `rt-bss` | rt 模块 globals/数据 | 无 GC |
+| `rt-runtime-state` | raw `runtime-state`（semispace extent、snapshot arena ap/lim、gc-alloc） | §3.3 |
+| `rt-stack` | rt 固定栈段：64B header + 帧区 | 默认 64 KiB |
+| `rt-arena` | rt raw bump arena（`x25/x26`） | 供 rt helper 需要时使用；溢出停机 |
+| `scheme-text` | scheme 函数代码 | 16B 帧 |
+| `scheme-rodata` | `frame-layout`/`live-map`/`code-desc`/`scheme-code-map`/type 描述/entry 表 | immutable |
+| `scheme-data` | scheme globals（含隐藏常量 globals、control globals）、`scheme-global-roots` | value 槽 |
+| `scheme-stack` | scheme 固定栈段：64B header + 帧区 | 默认 64 KiB |
+| `scheme-heap-a` | semispace A | 默认 64 KiB |
+| `scheme-heap-b` | semispace B | 默认 64 KiB |
+| `scheme-snapshot-arena` | 整栈快照段 arena | 默认 256 KiB；immobile |
+| `world-context` | 独立 raw context 块（192B） | §3.1 |
+| `boundary-args` | 固定 raw 参数区（16×8B） | v1 首版布局保留兼容，**编译器不再使用**（direct boundary 取代） |
+| `boundary-rodata` | `runtime-entry-desc` 表、`init-desc`、区域/标签地址表 | 只读 |
+
+对齐规则：
+- `world-context`、`boundary-args`、栈、heap、snapshot arena：16B 对齐；
+- `scheme-rodata`、`scheme-data`、`rt-data`：8B 对齐；
+- section 大小在链接期确定性计算；所有 descriptor 内引用使用标签相对偏移或
+  linker 解析的标签地址，不依赖镜像加载基址。
+
+默认常量（编译期/link 参数可覆盖，但同一镜像内固定）：
+
+```text
+rt-stack-size              = 65536   ; 64 KiB
+rt-arena-size              = 65536   ; 64 KiB
+scheme-stack-size          = 65536   ; 64 KiB
+scheme-snapshot-arena-size = 262144  ; 256 KiB
+scheme-semispace-size      = 65536   ; 每半空间 64 KiB
+```
+
+第一版不提供自动扩容；任何固定区耗尽都走 fatal 诊断停机。
+
+---
+
+## 2. 独立编译、组合与 init/entry
+
+### 2.1 独立编译产物
+
+rt world 与 scheme world 各自编译，不共享前端、不共享 core-module 合并前的
+类型环境。首版组合器消费两个世界的可打印最终产物：
+
+```scheme
+(world-artifact
+  (world rt | scheme)
+  (sections ((name kind align size) ...))
+  (symbols ((label section kind) ...))
+  (code ((section label asm-items) ...))
+  (data ((section label data-items) ...))
+  (entries ((name label frame-desc raw-abi) ...))    ; rt world 导出 raw entries
+  (externs ((symbol label) ...)))                     ; 待组合器解析的跨世界引用
+```
+
+组合器/linker 的第一版职责：
+
+1. 校验 section 名称/对齐/大小；
+2. 按固定顺序拼接 section（不合并），生成最终镜像 section 表；
+3. 解析 `externs`：scheme wrapper 对 rt runtime entry 的引用解析为 rt 实际
+   函数 label；`runtime-entry-desc` 由 rt world 导出信息 + linker 解析后的
+   entry label 确定性生成到 `boundary-rodata`；
+4. 生成 `init-desc`（§2.3）；
+5. 生成 boot/entry dispatch；
+6. 所有顺序按固定 runtime 模块顺序 + 函数/声明顺序，不依赖 hash 遍历。
+
+首版跨世界调用只支持 **raw entry**：scheme 侧符号引用 rt world 导出的稳定
+entry 名（例如 `rt.gc.collect`、`rt.alloc.slow`、`rt.memcpy`），不直接
+require/import rt 语言模块。
+
+### 2.2 编译器生成的 rt init
+
+`init` 是普通 rt ABI 函数，复用现有 rt 可执行设计：
+
+```text
+boot（asm 最短入口）
+  -> 建立 rt-stack 初始段头/fake frame、装入 rt 固定寄存器
+  -> j __init
+
+__init（编译器生成的 rt 函数；末尾 dispatch 由后端生成）
+  -> rt_world_init(ctx, init-desc)
+  -> scheme_world_init(ctx, init-desc)      ; 若镜像含 scheme world
+  -> 若 entry-world = rt:
+       重置 rt-stack fake frame/固定寄存器
+       j rt-entry
+  -> 若 entry-world = scheme:
+       重置 scheme-stack fake frame/固定寄存器（scheme_world_init 已建）
+       j __scheme-start（已实现：依次调用模块 init 后 tailcall 用户 entry）
+```
+
+说明：
+- `__init` 主体是 rt 函数，调用两个 world init 也走正常 rt ABI；末尾跳转不能
+  用普通 rt return 表达（目标不是 rt caller），因此由编译器在 `__init` 尾部
+  生成极薄的 `entry-dispatch` 跳转序列，类似 boot，不引入 scheme 语义。
+- `rt_world_init(ctx: addr, init-desc: addr) -> void` 用 rt 写：
+  初始化 `rt-runtime-state`、`rt-stack` 段头/fake frame、`rt-arena`
+  ap/lim、context 的 `rt-*` 字段与固定寄存器语义；清零/初始化必要的 rt 状态。
+- `scheme_world_init(ctx: addr, init-desc: addr) -> void` 用 rt 写（延续现有
+  RB1 `scheme-init` 思路）：
+  初始化 `scheme-stack` 段头与 fake/main frame、两块 semispace 的 from/to、
+  snapshot arena ap/lim、`scheme-heap-from/to`、context 的 scheme 字段与
+  GC/元数据指针；不构造任何 Scheme 对象。
+- `__scheme-start` 是编译器生成的 scheme 函数/入口 wrapper（scheme ABI）：
+  在 scheme world 内按模块拓扑顺序执行编译器生成的常量图/模块初始化函数，
+  然后调用或尾跳转到用户 scheme entry；它保证 `rt` 侧从不构造 tagged 对象。
+- entry-world 与 label 写入 `init-desc`；由 driver 根据入口模块语言/声明在
+  组合期确定；同一个镜像只选一个 entry。
+- 两个 world 的 fake/main frame 都是 `seg+64`：`SFP[0]=halt/trap`,
+  `SFP[1]=0`；top-level 函数直接把该帧作为自己的帧使用（与现有 boot 一致）。
+- `world-context` 段单独存在；其基址写入 `init-desc`，由 boot/init 通过
+  `init-desc` 读取，不假设与其他 data 紧邻。
+
+### 2.3 `init-desc`（可打印 s-exp；linker 解析标签）
+
+```scheme
+(init-desc
+  (entry-world rt | scheme)
+  (rt-entry <label>)
+  (scheme-entry <label>)            ; 通常是编译器生成的 __scheme-start
+  (context <label>)                 ; world-context section base
+  (boundary-args <label>)
+  (runtime-state <label>)
+  (sections
+    ((name <label> size align) ...)) ; 固定 section 表；base 用 label 表示
+  (scheme-meta
+    (code-map <label>)
+    (underflow-entry <label>)
+    (global-roots <label>)))
+```
+
+首版 `init-desc` 以 raw 字表发射在 `boundary-rodata`（标签引用由 emitter 解析
+为相对偏移/label 地址）；阶段间保持可打印 s-exp，确定性顺序。
+
+---
+
+## 3. 跨世界边界 ABI（第一版）
+
+### 3.1 `world-context`（独立段；192B；前 128B 与 RB1 前缀一致）
+
+| offset | 字段 | 说明 |
+|---|---|---|
+| +0 | `scheme-seg` | scheme 固定栈基址（x23） |
+| +8 | `scheme-slim` | scheme 栈上限（x24） |
+| +16 | `scheme-sfp` | scheme 当前帧（x27） |
+| +24 | `scheme-heap-lim` | scheme GC lim（x25） |
+| +32 | `scheme-heap-ap` | scheme GC ap（x26） |
+| +40 | `scheme-live-map` | 保留（正常边界协议改用 per-call `boundary-state+0`） |
+| +48 | `rt-seg` | rt 固定栈基址（x23） |
+| +56 | `rt-slim` | rt 栈上限（x24） |
+| +64 | `rt-sfp` | rt 当前帧（x27） |
+| +72 | `rt-arena-lim` | rt raw arena lim（x25） |
+| +80 | `rt-arena-ap` | rt raw arena ap（x26） |
+| +88 | `scheme-resume` | scheme 调用返回后的继续 label 地址 |
+| +96 | `rt-entry` | 当前调用 rt entry label（调试/兼容） |
+| +104 | `rt-rv` | rt raw 返回值暂存（x10） |
+| +112 | `argc` | boundary-args 中有效 raw 参数个数 |
+| +120 | `flags` | 边界模式位/保留 |
+| +128 | `rt-desc` | 当前 `runtime-entry-desc` 地址 |
+| +136 | `scheme-code-map` | scheme-code-map 地址 |
+| +144 | `scheme-underflow-entry` | scheme underflow/trap 入口地址（v1 防御保留） |
+| +152 | `scheme-global-roots` | scheme global-roots 表地址 |
+| +160 | `scheme-runtime-state` | runtime-state 地址 |
+| +168 | `reserved0` | 首版 0 |
+| +176 | `reserved1` | 首版 0 |
+| +184 | `reserved2` | 首版 0 |
+
+约束：
+- offsets 冻结；新增字段只能追加并同步修订本文/常量表；
+- context 地址由 `init-desc` 提供，boot/init 写入；跨世界只通过 context 交换
+  固定寄存器/边界状态；
+- 正常跨世界边界调用不再向 `world-context.scheme-live-map` 写入；当前调用点
+  的 live-map 存在 per-call `boundary-state+0`，由 rt 隐藏参数传递；旧
+  `scheme-current-live-map` data 变量已删除，alloc slow path 也走 per-call
+  `alloc-boundary-state` + `boundary-call`；
+- per-process context 指针存放在固定寄存器 `x22 ctx`；boot 初始化，boundary
+  调用把 `x22` 存入 `boundary-state+8` 并在返回恢复。
+
+### 3.2 `boundary-args` 固定区（已退役的临时边界）
+
+第一版最初把 `boundary-args` 固定区作为临时参数 mailbox；现已由 §3.5 的
+compiler-managed direct boundary 取代，编译器不再读写该区。section 布局与
+`world-context` 中 `argc` 等偏移保留作为兼容/预留，不得再作为新代码的调用协议。
+
+- 跨世界 raw 参数仍只支持 raw 标量/地址（首片 `%rt-call` 传 8B word）；
+  聚合/变长参数后续按签名扩展；
+- 参数直接写 rt callee frame 的参数槽，无参数个数上限、无中转复制。
+
+### 3.3 `runtime-state`（rt 私有，v1 64B）
+
+| offset | 字段 | 说明 |
+|---|---|---|
+| +0 | `heap-from` | 当前 from-space 基址 |
+| +8 | `heap-from-end` | from-space 上限 |
+| +16 | `heap-to` | 当前 to-space 基址 |
+| +24 | `heap-to-end` | to-space 上限 |
+| +32 | `snapshot-arena-ap` | 整栈快照/段 arena bump 指针 |
+| +40 | `snapshot-arena-lim` | snapshot arena 上限 |
+| +48 | `gc-alloc` | GC to-space 分配指针 |
+| +56 | `reserved` | 0 |
+| size | 64 | |
+
+注：+32/+40 沿用 RB1 的 `state-seg-arena-ap/lim` 偏移名；v1 固定单栈后不再
+用它分配活动栈段，而用于 continuation 整栈快照段分配。
+
+### 3.4 `rt-abi-export`（编译期入口描述；运行期 descriptor 退役）
+
+编译器消费的 rt 入口 ABI 导出（可打印 s-exp；同一模块内首片可直接从
+frame-map/code-info 取得）：
+
+```scheme
+(rt-abi-export
+  (name rt.gc.collect)
+  (label <rt-fun-label>)
+  (frame-size <bytes>)
+  (params ((offset <off> kind raw width <w>) ...))
+  (ret (kind raw width <w>))
+  (flags (may-gc?)))
+```
+
+- 由 rt world 的 `frame-layout` + 导出表确定性生成，供 scheme 编译器生成专用
+  边界调用；运行期不再解析 descriptor，也不再需要 `runtime-entry-desc` 字表；
+- scheme 侧用 `boundary-entry` manifest 声明面向 Scheme 的参数/结果转换：
+  `fixnum`（tagged <-> raw 64）、`boolean`（#f/#t <-> raw 0/1）、
+  `raw`/`addr`（8B word 原样）以及结果 `void`；flags 记录 `leaf`/`may-gc?`；
+- `boundary-call` 携带 flags：每个调用点在 scheme caller frame 中拥有独立静态
+  raw `boundary-state` 槽（64B）；`leaf` 不写 live-map 字段，`may-gc?` 在切换前
+  把当前 return-point live-map 写入 state+0；state 还保存 ctx 与 scheme
+  `seg/slim/sfp/heap-lim/ap`；**不再向全局 `world-context` 写 live-map/scheme
+  状态**；
+- 每个 rt 边界入口末尾有一个隐藏 raw 8B 参数：本次调用 `boundary-state` 地址；
+  返回路径从固定 rt 入口帧的该隐藏参数槽恢复 state 指针，再用 state 保存/恢复
+  两世界状态，因此 per-call/per-process 天然隔离；
+- 首片已在合并构建中生成 `rt-abi-export`（含 manifest flags）并校验 manifest
+  （入口存在、参数个数、fixnum 的 8B 槽宽等）；driver 先独立编译 rt runtime
+  world 产出导出表，再把它作为 `#:boundary-abi` 传给 scheme/合并后端；emitter
+  直接消费外部导出（`code-info` 中没有目标也能生成边界调用），外部最终产物
+  分文件组合仍按同一表推进；
+- `boundary-call` 的符号目标由 linker 解析。
+
+### 3.5 scheme → rt 调用协议（compiler-managed direct boundary）
+
+正式 v1 采用与 Chez 调 C 同类的 compiler-managed 边界：rt 函数就是普通 rt
+ABI 函数，scheme 编译器在调用点生成专用序列，没有 `boundary-args`、没有运行期
+descriptor 解析、没有通用 trampoline。
+
+```text
+; scheme 编译器（core `boundary-call`，首片内部语法 `%rt-call`）
+1. 在 safepoint 求值实参；活 value/ptr 落在 scheme home 槽
+2. 按 rt callee 的 frame-layout 偏移，在固定 rt-stack+64 直接写 rt 帧头：
+     SFP[0] = scheme 调用点 ret-label（同时是 scheme return-point）
+     SFP[1] = 0（rt no-scan）
+     SFP[2] = 0（rt parent offset）
+   按 param offset/width 直接写 raw 参数槽
+3. 在该调用点在 caller frame 中静态预留的 64B raw `boundary-state` 槽写：
+     +0  live-map（仅 may-gc? 写；leaf 跳过）
+     +8  ctx 指针（当前 per-process world-context/context）
+     +16/+24/+32/+40/+48 = 保存的 scheme seg/slim/sfp/heap-lim/heap-ap
+   并把 state 地址写到 rt frame 最后一个隐藏 raw 8B 参数槽；
+4. 通过 state.ctx 装入 rt x23..x27 <- ctx.rt-*；
+   校验 rt-stack+64+callee-frame-size <= rt-slim
+5. j <rt-entry-label>
+
+; rt 正常返回序列：r=SFP[0]; p=SFP[2]; sfp=seg+p; jr r
+; 直接跳回 scheme 调用点 ret-label，x10 = raw rv
+ret-label:
+6. 从固定 rt 入口帧（rt-stack+64）的隐藏参数槽取回本次 boundary-state 指针
+7. 通过 state.ctx 保存 rt 状态（至少 arena lim/ap）-> ctx.rt-*；
+   从 state 恢复 scheme x23..x27（x10 保持 raw rv）
+8. 按边界签名把 rv 写回 scheme 结果槽/包装成 value 后继续
+```
+
+要点：
+- 参数直接落 rt callee frame 参数槽，个数无上限、无中转复制；
+- 每个调用点拥有独立 frame-local `boundary-state`，生命周期等于 scheme 激活；
+  无堆分配/释放，不写全局 `world-context` 的 per-call live-map/scheme 状态，
+  多进程/多线程/递归调用天然隔离；
+- rt 边界入口协议统一追加一个隐藏 raw 8B `boundary-state*` 尾参数；rt may-gc
+  helper 通过它读取 live-map/ctx/saved 状态；
+- 调用返回地址硬连到 scheme ret-label，不需要 `ctx.scheme-resume`；
+- `ctx.rt-rv`/`ctx.rt-entry`/`ctx.argc`/`ctx.rt-desc` 不再是协议的一部分；
+- `world-context` 只作为 per-process 固定寄存器/rt arena/GC 元数据上下文，
+  不是参数 mailbox 也不是 per-call live-map 存储；当前进程 context 指针常驻
+  固定寄存器 `x22 ctx`，boot 初始化为 `world-context`；boundary-state+8 保存
+  该 x22 值并在返回时恢复，因此边界代码不直接引用静态 context label；
+- rt 帧是 no-scan、不进入 scheme GC 根；可能触发 scheme GC 的入口必须在
+  safepoint 调用；GC 通过隐藏 `boundary-state*` 读取当前 live-map 与 saved
+  scheme 状态；
+- 已实现 `boundary-call` core IR（`dst code sig flags state arg... ret-label`）、
+  `%rt-call` + `boundary-entry` manifest（fixnum/boolean/raw/addr/void 转换，
+  leaf/may-gc flags）、每调用点 64B raw `boundary-state` frame 槽 + rt 隐藏尾参数、
+  `rt-abi-export` 生成与校验、`compile-* #:runtime-sources/#:boundaries` 合并
+  rt runtime core 与 scheme core、emitter 消费外部 `rt-abi-export`、QEMU 边界
+  测试；rt runtime sources 支持多模块 require（`analyze-rt-runtime-program`），
+  boot 初始化 `scheme-runtime-state` 与 ctx 的 GC 元数据指针；`boundary-qemu-test`
+  已通过 `runtime/scheme/gc.rt` 的真实 `gc-collect-stack` 连续两次 semispace 翻转，
+  验证 live closure/box 经 hidden `boundary-state` 搬迁后继续可用；
+- alloc slow path 已迁到 rt `scheme.gc/gc-collect-boundary`：`alloc` IR 携带
+  函数级 raw `alloc-boundary-state` 槽（慢路径复用，无堆分配），默认 scheme
+  编译带 rt runtime world，driver 缓存 rt world 产物并分开 emit rt/scheme 后
+  合并 items；旧 inline asm `scheme-gc` 与 boot 旧 heap/live-map 变量已删除。
+  `linker.rkt` 以命名 section 组合 rt/scheme world-artifact；`init-desc` 以相对
+  偏移字表发射，boot 跳编译器生成的 `__init` 调双世界 `rt` init 后 dispatch；
+  per-process context 指针 `x22 ctx` 与 per-call `boundary-state` 已实现。
+
+---
+
+## 4. 固定栈与整栈快照控制机器
+
+### 4.1 固定活动栈
+
+每个世界一条固定活动栈：
+
+```text
+stack section:
+  +0   64B segment header（沿用 scheme-abi §5.1 / runtime §1.2）
+  +64  frame area
+  ...  固定大小（默认 64 KiB）
+```
+
+- `seg = stack-base`，`slim = stack-base + size`；`seg.link = 0`；
+  `seg.limit = size`，`flags = bottom(1)`；
+- 初始 top-level frame 位于 `seg+64`：`SFP[0]=halt/trap`、`SFP[1]=0`；
+  boot/init 设置 `sfp=seg+64` 后跳 entry；
+- 调用/返回协议、2 字帧头、caller 建帧、`SFP[1]` 父帧偏移保持不变；
+- 栈检查失败：
+
+```text
+stack-fault:
+  打印 "STACK OVERFLOW\n"（UART/syscall 边界）
+  exit / spin
+```
+
+- **v1 不分配新栈段、不 split 旧段、不实现跨段 underflow**；segment header 中
+  `link/ur.*/used` 字段保留格式兼容/未来扩展；`underflow_entry` 保留标签但
+  正常 v1 路径不产生跨段返回；
+- rt 栈同样固定单栈；rt overflow 使用同一条诊断停机路径（可加 world 前缀，
+  但首版文本固定为 `STACK OVERFLOW`）。
+
+### 4.2 整栈快照段
+
+continuation 捕获时在 `scheme-snapshot-arena` bump 分配一个 immobile 冻结段：
+
+```text
+snapshot segment:
+  +0   link = 0
+  +8   owner = continuation value pointer（GC 字段）
+  +16  limit = 分配的段大小（align16）
+  +24  used = 从段基址到顶层帧末尾的有效总字节数（含 64B 头）
+  +32  flags = bottom(1) | frozen(2) = 3
+  +40  ur.ret-addr = 0
+  +48  ur.parent-sfp = 0
+  +56  reserved = 0
+  +64  复制的帧区：[active-stack+64, top-end)
+```
+
+捕获算法（在 safepoint 点）：
+1. 当前顶层帧必须处于 safepoint/live-map 点；由当前 `live-map` 的 frame-size
+   得到 `top-end = sfp + frame_size`；
+2. 需要字节数 `total = top-end - seg`（含 64B 头，align16 向上取整）；
+3. 从 snapshot arena bump 分配；不足 → 打印 `SNAPSHOT OVERFLOW\n` 停机；
+4. 写 snapshot header（`link=0, owner=cont, limit, used=top-end-seg, flags=3`）；
+5. 把 `[seg+64, top-end)` 原样逐字节复制到 `snapshot+64`；不重定位帧内偏移
+   （`SFP[1]` 是相对段基址偏移，snapshot 与 active stack 基址/布局同构）；
+6. 在 continuation 对象写入 `stack=snapshot`、`top-off=sfp-seg`、
+   `resume-addr=resume-label` 等；
+7. snapshot 写入后视为 immutable；GC 扫描其帧区并就地更新槽内堆指针，不移动
+   snapshot 段；continuation 的 `owner` 指向该 continuation，GC 更新 owner/frames。
+
+v1 限制：snapshot arena 不回收不可达 snapshot；arena 耗尽即停机。这保证首版
+GC/控制实现简洁，回收/池化后续再加。
+
+### 4.3 continuation 与恢复
+
+沿用 `scheme-control.md` 冻结的 continuation 对象布局（type=9, size=88）：
+
+```text
++56 stack       = snapshot 段指针（raw；GC 专门扫描其帧区）
++64 top-off     = 捕获顶层帧在段内偏移 `sfp - seg`
++72 resume-addr = 捕获点/resume 代码 label 地址（scheme-code-map -> live-map）
++80 flags       = one-shot/multi-shot 等
+```
+
+- `resume-addr` 是编译器在捕获点发射的 resume label；它同时是 safepoint/
+  return-point 点，带精确 live-map；`rv` 携带重新交付给捕获表达式的值；
+- **恢复（non-composable / escape / 直接恢复）**：
+  1. 取 `used = snapshot.used`；
+  2. 把 `[snapshot+64, snapshot+used)` 原样复制到固定活动栈 `[seg+64, seg+used)`；
+  3. 恢复 `sfp = seg + top-off`、`seg/slim` 不变；
+  4. 恢复 prompt 链、winders、marks（见 `scheme-control.md`）；
+  5. `rv = arg`，`jr resume-addr`；
+- 由于 snapshot 与 active stack 同基址布局、帧内引用全是段内偏移/代码地址，
+  恢复是**纯字节复制 + 零重定位**；multi-shot 每次重复同样复制；
+- **composable continuation 应用**：先用同一整栈快照机制把当前调用者继续点
+  保存为一个临时 continuation/snapshot C（resume label 在应用点之后），再恢复
+  目标 continuation 的 snapshot；捕获栈执行到其目标 prompt 边界时，通过边界
+  返回路径把结果从 C 恢复并交付给 `k` 的调用者；这样 composable 组合不需要
+  页/段切片，只需两份整栈快照和固定边界的控制转移；
+- **abort-to-prompt**：匹配 prompt 后把活跃 `sfp` 直接截断到 prompt 保存的
+  边界帧偏移（固定单栈下低地址帧保持有效，无需复制），恢复该 prompt 的
+  prompt/winder/mark 状态，运行 winder 转移并调用 handler；handler 返回结果
+  按 prompt 的继续点返回；
+- 以上语义细节与 prompt 布局见 `scheme-control.md`；机器快照/恢复原语由 rt
+  raw helper + scheme 控制组合实现，不引入 `callcc/nuate` 独立原语。
+
+### 4.4 v1 栈扫描
+
+- **活动栈**：从 `ctx.scheme-sfp`（或 rt 边界 helper 的 hidden `boundary-state` saved sfp）开始，顶层帧用当前 boundary-state 的 live-map（或 `ctx.scheme-live-map` 兼容路径）；
+  之后每帧用 `SFP[0]` 返回地址经 `scheme-code-map` 查 `live-map`；
+  `SFP[1] == 0` 结束。v1 正常没有跨段 underflow；扫描器保留 underflow 检查
+  作为防御/未来多段扩展。
+- **冻结快照**：continuation `+56 stack` 指向 snapshot 段；顶层帧位置
+  `stack + top-off`，顶层 live-map 由 `resume-addr` 查 code-map；其余帧按
+  `SFP[0]` 返回地址查 code-map；`SFP[1] == 0` 结束。
+- 两者都只扫描 live-mask=1 的 value/ptr 槽；raw/死槽跳过；segment header
+  `+0 link`、`+8 owner` 作为 GC 字段扫描（owner 随 continuation 移动更新）。
+
+---
+
+## 5. GC、对象、常量与前端决定
+
+### 5.1 堆与 GC 耗尽
+
+- 固定双 semispace（默认各 64 KiB），STW Cheney copying，无分代；
+- alloc fast path bump；空间不足触发 rt GC（经由边界/context，不依赖 rt 的
+  `x25/x26` 解释 scheme）；
+- GC 后仍放不下或 to-space 溢出：打印 `GC OVERFLOW\n` 并停机（或进入 fatal
+  trap；首版不自动扩容）；
+- snapshot 内存单独计在 snapshot arena，不计入 semispace；耗尽按 §4.2 停机。
+
+### 5.2 严格精确指针判定
+
+- `value` 槽：
+  - tag `000`：必须落在 from-space 或 to-space；from-space 且未转发则复制；
+    已转发取 forwarding；to-space 直接保留；其它地址视为损坏 → trap；
+  - tag `001/010/011/100`：普通立即数/fixnum/char/foreign pointer，跳过；
+  - tag `101..111`：保留/损坏 → trap；
+- `ptr` 槽：低 3 位必须为 000 且指向 from-space/to-space/合法 immobile 对象；
+  v1 无 scheme immobile value 对象（segment/snapshot 只以 raw 指针引用），
+  因此只允许 from/to-space，否则 trap；
+- `raw` 槽：永不扫描，内容任意；
+- 首版去掉 RB1 文档中“tag 000 不在 from-space 直接透传”的临时宽容策略。
+
+### 5.3 record / type-desc
+
+- canonical 内置类型 1–14 冻结不变；user `define-struct` 类型码从 32 起，
+  在 scheme program 编译期按模块拓扑顺序 + 声明顺序确定性分配；
+- v1 不需要运行时 type-desc 表：GC 对 canonical type 12 以及所有 `>=32` 的
+  record 类型一律扫描 `+8..size` 的全部字段为 tagged `value`（record 字段
+  全部是 value，无 raw 字段）；谓词用对象头 type 码比较；
+- 后续若引入 raw 字段/大 record 指针位图，再引入 rodata type-desc 表；
+- GC 遇到未实现的保留 type（15..31 或未知类型）按 corruption trap 处理。
+
+### 5.4 常量、全局与符号
+
+- 模块 globals 在 `scheme-data` 中按 8B value 槽发射；立即数初值直接写数据；
+- `quote` 的复合常量（pair/string/vector/bytevector/symbol/record）和模块
+  非字面量初值由编译器生成 scheme 初始化代码（`__scheme-start` 中）在
+  scheme heap 构造，并存入隐藏常量 globals / 模块 globals；
+- 所有 globals（含隐藏常量 globals、control globals）进入
+  `scheme-global-roots`，由 GC 精确扫描；
+- v1 symbol：编译期按名字建立唯一 symbol 常量 global（同名字面量共享同一
+  object）；动态 `string->symbol` 后续如需加入，在 prelude/scheme world 建
+  intern 表并登记为 root；rt 不构造 symbol；
+- 模块初始化顺序按共享 module-graph 拓扑顺序；`__scheme-start` 依次运行
+  模块初始化后进入用户 entry。
+
+### 5.5 对象/prelude 首版顺序与 trap
+
+- 已实现：fixnum/char/immediate、box、closure、prompt/winder/mark/continuation
+  布局；
+- 后续按顺序补：pair/list → symbol/string → vector/bytevector → record/
+  `define-struct` → prelude 库函数；
+- v1 fatal/trap：
+  - 有匹配 prompt 的 scheme `trap` 最后走 prompt/abort 路径（后续阶段）；
+  - 无 prompt/首版未接控制时，`trap`/stack/GC/snapshot 等 fatal 诊断走统一
+    raw 诊断 helper：打印固定 ASCII 行后 exit/spin；
+  - 首版行文固定为 `TRAP`、`STACK OVERFLOW`、`SNAPSHOT OVERFLOW`、
+    `GC OVERFLOW`（均带换行）。
+
+---
+
+## 6. 明确延后的事项
+
+以下不属于 v1 冻结范围，后续单独设计/优化，不改变 v1 ABI 基础：
+- 变参、`case-lambda`、`apply`、多值、`call-with-values`；
+- TCO 优化（保留 ABI 语义，首版可 fallback 普通 call+return）；
+- 多段栈 overflow/split/underflow 恢复、Chez 式段切片 continuation；
+- snapshot 回收/池化/weak 处理；
+- 堆扩容、分代/增量/并发 GC、弱引用/finalizer；
+- flonum/bignum/fxvector/flvector；
+- 运行时 type-desc 表/record raw 字段；
+- FFI/C adapter、REPL/调试打印协议；
+- 跨世界参数固定区消失后的直接 ABI/寄存器传参优化（由 compiler/ABI 协作层做，
+  不改变 Scheme 语义）。
+
+---
+
+## 7. 不变量（v1 冻结）
+
+| ID | 不变量 |
+|---|---|
+| SV1 | 两个世界分别编译，由组合器按确定性 section 表合并；首版 section 独立不合并；组合/优化不得改变边界 ABI |
+| SV2 | `init` 是 rt 函数；boot 进入编译器生成的 `__init`，依次调用 rt/scheme world init，再由 entry dispatch 跳到 rt 或 scheme entry；rt 与 scheme 栈/堆独立 |
+| SV3 | `world-context` 独立段、192B 冻结偏移，仅保存两世界状态/GC 元数据；跨世界由 compiler-managed `boundary-call` 按 rt frame-layout 直建帧并直写参数槽，不使用 mailbox/运行期 trampoline；跨世界只传 raw 标量/地址，不传 tagged value |
+| SV4 | rt/scheme 各一条固定单栈；栈溢出打印诊断停机，不 split/扩容；段头格式保持兼容，underflow/多段为后续扩展 |
+| SV5 | continuation 捕获复制整条活跃栈到 immobile snapshot 段并保存顶层偏移+resume 指令点；恢复零重定位纯字节复制；multi-shot 复用只读 snapshot |
+| SV6 | snapshot arena bump 分配、首版不回收；耗尽 fatal；GC 扫描 snapshot 帧区并就地更新堆指针 |
+| SV7 | GC 精确 STW semispace copying；严格 tag/区间判定；root/槽/lifi-map 精确；raw/死槽不保活 |
+| SV8 | record type 12 与 `>=32` 用户 record 全字段 value 扫描；类型码编译期确定性分配；v1 无运行时 type-desc |
+| SV9 | 复合常量/模块初值由 scheme world 的编译器生成初始化代码构造；隐藏常量 globals 进入 global-roots；rt 不构造 scheme 对象 |
+| SV10 | 所有阶段数据可打印 s-exp、确定性顺序；fatal 诊断固定文本后停机；v1 延后项不破坏以上边界 |

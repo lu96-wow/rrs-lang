@@ -1,6 +1,9 @@
 # rt reader 设计说明（整理稿）
 
-> 状态：整理当前实现（`compiler/lang/rt/reader.rkt` + `compiler/common/protocol-path.rkt`）。
+> 状态：两个独立后端 reader 已落地：`compiler/lang/rt/reader/` 与
+> `compiler/lang/scheme/reader/`；`compiler/frontend/reader.rkt` 仅是前端
+> reader 选择器（按 module header 选择对应后端 reader）。不存在共享 reader
+> 核心或语言策略参数。统一前端图见 `frontend-program.md`。
 > 表面语法唯一真源仍是 `rt-syntax.md`，literal 细节见 `rt-syntax-and-literals.md`；
 > 本文把 reader 的职责、数据契约、模块/路径/默认语法模块处理和已知边界集中说明。
 > 代码入口：`read-program-string` / `read-program-syntax` / `read-module-file` /
@@ -35,9 +38,27 @@ reader 只负责把文本变成“带 srcloc 的 syntax 模块集合 + 依赖 + 
 
 ## 2. reader 的职责边界
 
-编译器不再提供通用的 `common/reader.rkt`：**rt 有自己的独立 reader**，
-`compiler/spec/reader/reader.rkt` 只作为旧参考模型保留，不是运行时库。
-rt reader 自带 tokenizer，输出规范化后的 core s-exp syntax。
+架构是**两个独立后端 reader + 一个前端 reader 选择器**，不复用参数化核心：
+
+- `compiler/lang/rt/reader.rkt` + `compiler/lang/rt/reader/`：完整的 rt
+  reader/loader 实现（独立 tokenizer/datum/syntax/module/loader）；
+  language 固定为 `rt`，拒 quote/quasiquote，固定注入
+  `lang-lib/rt-default-syntax.rt`，只接受 `(module ... rt ...)` 或 `rt` 缩写，
+  拒绝其他 module language；
+- `compiler/lang/scheme/reader.rkt` + `compiler/lang/scheme/reader/`：完整的
+  scheme reader/loader 实现（独立的一份，不 require rt reader 内部实现）；
+  language 固定为 `scheme`，允许 quote/quasiquote，固定注入
+  `lang-lib/scheme-default-syntax.scm`，只接受 `(module ... scheme ...)` 或
+  `scheme` 缩写，拒绝其他 module language；
+- `compiler/frontend/reader.rkt`：前端 reader 选择器。它只扫描顶层 form 边界
+  和 module header/首个 `rt`/`scheme` 缩写标签，决定每个 form/file 使用哪个
+  后端 reader，然后把整块源码或文件交给对应 reader 完成真正的 datum 解析、
+  module 规范化、默认语法注入和依赖加载。它没有 `current-reader-language` /
+  `current-reader-allow-quote?` / `current-reader-detect-language?` 这类策略
+  参数，也不拥有共享 datum/module/loader 核心。
+
+`compiler/spec/reader/reader.rkt` 仍只作为旧参考模型保留，不是运行时库。
+两个后端 reader 输出规范化后的 core s-exp syntax。
 
 设计约定：
 
@@ -266,7 +287,9 @@ reader 自动包成：
 
 1. **reader 是语言边界**：只负责文本 → core s-exp syntax，不解释语言类型、
    不决定 literal 最终值、不选入口函数。
-2. **rt reader 独立**：编译器只保留 rt reader；旧 `spec/reader` 只是参考模型。
+2. **两个后端 reader 独立**：rt reader 与 scheme reader 各自拥有完整
+   datum/module/loader 实现，不共享核心、不用可选参数选择语言策略；前端
+   selector 只做 header 检测与委托。旧 `spec/reader` 只是参考模型。
 3. **单一路径身份**：文件路径进入核心前转换为绝对 s-exp 路径；默认模块也统一
    使用规范化 module path，不在依赖图中混用文件路径标识。
 4. **默认语法模块是普通模块**：文件既可用 `rt` 缩写也可用完整 module 形式；
@@ -301,7 +324,8 @@ reader 自动包成：
    检测。后续可把文件依赖环作为单独诊断，或明确由模块图阶段负责。
 3. **参考文档/旧 spec 漂移**：`compiler/spec/reader/example.rkt` 是旧参考模型，
    rt 的 string/bytes head 已按 `#%string` / `#%bytes` 区分；当前实现路径以
-   `compiler/lang/rt/reader/` 与 `design/rt-syntax.md` 为准。
+   `compiler/lang/rt/reader/`、`compiler/lang/scheme/reader/`、
+   `compiler/frontend/reader.rkt` 与 `design/rt-syntax.md` 为准。
 4. **reader 未纳入统一 flow**：目前 driver 顺序调用 reader / expand / flow；
    若后续希望统一依赖声明和短路，可把 reader/loader 暴露为接受文件路径、
    产出 `modules / deps / entry-module` 的 stage，但这不影响当前数据契约。

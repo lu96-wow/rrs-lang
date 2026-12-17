@@ -1,0 +1,105 @@
+(module scheme.world-init rt
+  ;; rt-written world initialization: called by compiler-generated `__init`
+  ;; with (ctx, init-desc).  Only raw memory and raw addresses are touched; no
+  ;; Scheme tagged object is constructed here.
+
+  (require scheme.abi)
+  (provide rt-world-init scheme-world-init)
+
+  ;; init-desc pointer fields are label-relative offsets from the table base.
+  (define (desc-ptr ((ptr b8) desc) (b64 off)) b64
+    (return (+ (ptr->b64 desc) off)))
+
+  (define (rt-world-init ((ptr b8) ctx) ((ptr b8) desc)) void
+    (let (((b64 stack) (desc-ptr desc (load b64 desc (idesc-rt-stack))))
+          ((b64 stack-end) (desc-ptr desc (load b64 desc (idesc-rt-stack-end))))
+          ((b64 arena) (desc-ptr desc (load b64 desc (idesc-rt-arena))))
+          ((b64 arena-end)
+           (desc-ptr desc (load b64 desc (idesc-rt-arena-end)))))
+      ;; Fixed rt stack segment header (64B).
+      (store b64 stack 0 0)          ; link
+      (store b64 stack 8 0)          ; owner
+      (store b64 stack 16 (- stack-end stack)) ; limit
+      (store b64 stack 24 0)         ; used
+      (store b64 stack 32 1)         ; flags = bottom
+      (store b64 stack 40 0)         ; ur.ret
+      (store b64 stack 48 0)         ; ur.parent
+      (store b64 stack 56 0)         ; reserved
+      ;; Fake rt caller frame at stack+64 (__init never returns to it).
+      (store b64 stack 64 0)
+      (store b64 stack 72 0)
+      (store b64 stack 80 0)
+      ;; Context rt fixed-register fields.
+      (store b64 ctx (wc-rt-seg) stack)
+      (store b64 ctx (wc-rt-slim) stack-end)
+      (store b64 ctx (wc-rt-sfp) (+ stack 64))
+      (store b64 ctx (wc-rt-arena-lim) arena-end)
+      (store b64 ctx (wc-rt-arena-ap) arena)
+      (return)))
+
+  (define (scheme-world-init ((ptr b8) ctx) ((ptr b8) desc)) void
+    (let (((b64 state)
+           (desc-ptr desc (load b64 desc (idesc-scheme-runtime-state))))
+          ((b64 code-map)
+           (desc-ptr desc (load b64 desc (idesc-scheme-code-map))))
+          ((b64 underflow)
+           (desc-ptr desc (load b64 desc (idesc-scheme-underflow-entry))))
+          ((b64 globals)
+           (desc-ptr desc (load b64 desc (idesc-scheme-global-roots))))
+          ((b64 seg-arena)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-arena))))
+          ((b64 seg-arena-end)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-arena-end))))
+          ((b64 heap-a) (desc-ptr desc (load b64 desc (idesc-scheme-heap-a))))
+          ((b64 heap-a-end)
+           (desc-ptr desc (load b64 desc (idesc-scheme-heap-a-end))))
+          ((b64 heap-b) (desc-ptr desc (load b64 desc (idesc-scheme-heap-b))))
+          ((b64 heap-b-end)
+           (desc-ptr desc (load b64 desc (idesc-scheme-heap-b-end))))
+          ((b64 halt) (desc-ptr desc (load b64 desc (idesc-scheme-halt))))
+          ((b64 seg-ap-cell)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-ap))))
+          ((b64 seg-lim-cell)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-lim)))))
+      ;; Initial immobile scheme stack segment header (64B).
+      (store b64 seg-arena 0 0)
+      (store b64 seg-arena 8 0)
+      (store b64 seg-arena 16 4096)
+      (store b64 seg-arena 24 0)
+      (store b64 seg-arena 32 1)
+      (store b64 seg-arena 40 0)
+      (store b64 seg-arena 48 0)
+      (store b64 seg-arena 56 0)
+      ;; Fake scheme caller frame: SFP[0] = halt, SFP[1] = 0.
+      (store b64 seg-arena 64 halt)
+      (store b64 seg-arena 72 0)
+      ;; Segment-arena bump pointer/limit data variables.
+      (store b64 seg-ap-cell 0 (+ seg-arena 4096))
+      (store b64 seg-lim-cell 0 seg-arena-end)
+      ;; context scheme state (x22 ctx)
+      (store b64 ctx (wc-scheme-seg) seg-arena)
+      (store b64 ctx (wc-scheme-slim) (+ seg-arena 4096))
+      (store b64 ctx (wc-scheme-sfp) (+ seg-arena 64))
+      (store b64 ctx (wc-scheme-heap-lim) heap-a-end)
+      (store b64 ctx (wc-scheme-heap-ap) heap-a)
+      (store b64 ctx (wc-scheme-live-map) 0)
+      (store b64 ctx (wc-scheme-resume) 0)
+      (store b64 ctx (wc-rt-entry) 0)
+      (store b64 ctx (wc-rt-rv) 0)
+      (store b64 ctx (wc-argc) 0)
+      (store b64 ctx (wc-flags) 0)
+      (store b64 ctx (wc-rt-desc) 0)
+      (store b64 ctx (wc-scheme-code-map) code-map)
+      (store b64 ctx (wc-scheme-underflow-entry) underflow)
+      (store b64 ctx (wc-scheme-global-roots) globals)
+      (store b64 ctx (wc-scheme-runtime-state) state)
+      ;; 64B rt-private GC runtime state.
+      (store b64 state (state-heap-from) heap-a)
+      (store b64 state (state-heap-from-end) heap-a-end)
+      (store b64 state (state-heap-to) heap-b)
+      (store b64 state (state-heap-to-end) heap-b-end)
+      (store b64 state (state-seg-arena-ap) (+ seg-arena 4096))
+      (store b64 state (state-seg-arena-lim) seg-arena-end)
+      (store b64 state (state-gc-alloc) 0)
+      (store b64 state 56 0)
+      (return))))

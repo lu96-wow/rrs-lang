@@ -12,19 +12,17 @@
 
 (require racket/list
          "memory.rkt"
-         "scheme-gc.rkt"
          "../ir.rkt"
          "../asm.rkt"
          "../frame.rkt"
          "../registers.rkt"
-         "../types.rkt")
+         "../types.rkt"
+         "boundary.rkt")
 
 ;; Emitted only when a module contains scheme functions.  Dynamic call checks
 ;; and allocation failures jump here; "TRAP" is visible on the QEMU UART.
 (define (scheme-runtime-helpers)
-  (append
-   (scheme-gc-items)
-   (list
+  (list
    (asm-label 'scheme-trap)
    (asm-insn 'li 'x31 #x10000000)
    (asm-insn 'li 'x30 84) (asm-insn 'sb 'x30 'x31 0) ; T
@@ -36,7 +34,7 @@
    (asm-insn 'li 'x10 0)
    (asm-insn 'ecall)
    (asm-label 'scheme-trap-spin)
-   (asm-insn 'j (asm-sym 'scheme-trap-spin)))))
+   (asm-insn 'j (asm-sym 'scheme-trap-spin))))
 
 (define (align-up n a)
   (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
@@ -55,41 +53,51 @@
     [else (list (asm-insn 'li dst n)
                 (asm-insn 'add dst src dst))]))
 
-(define (emit-alloc fun layout instr point-label)
+(define (emit-alloc fun layout globals code-info boundary-abi instr point-label)
   ;; type/flags operands are carried for metadata/diagnostics; lower stores the
   ;; object header explicitly, so emit only allocates `size` bytes here.
+  ;; Slow path calls the rt GC boundary entry with this function's raw
+  ;; alloc-boundary-state slot (live-map = preceding safepoint).
   (define args (core-instr-args instr))
   (define dst (car args))
   (define size (core-operand-imm-value (cadr args)))
+  (define state-op (list-ref args 4))
+  (unless (core-operand-slot? state-op)
+    (errorf 'emit "alloc state operand must be a frame slot: ~a" state-op))
+  (define state-slot-id (core-operand-slot-id state-op))
   (define aligned (align-up size 8))
   (define slow-label (list 'alloc-slow (core-fun-label fun) point-label))
   (define done-label (list 'alloc-done (core-fun-label fun) point-label))
   (define gc-ret-label (list 'alloc-gc-ret (core-fun-label fun) point-label))
   (define lm-label (scheme-live-map-label (core-fun-label fun) point-label))
+  (define gc-call
+    (emit-boundary-call-sequence
+     fun layout code-info boundary-abi
+     '(scheme.gc gc-collect-boundary)
+     state-slot-id
+     lm-label
+     gc-ret-label
+     '()
+     '(may-gc?)))
   (define alloc-seq
-    (list
-     (asm-insn 'li 'x30 aligned)
-     ;; end = ap + size
-     (asm-insn 'add 'x31 'x26 'x30)
-     (asm-insn 'bltu 'x25 'x31 (asm-sym slow-label))
-     (asm-insn 'addi 'x29 'x26 0)
-     (asm-insn 'addi 'x26 'x31 0)
-     (asm-insn 'j (asm-sym done-label))
-     (asm-label slow-label)
-     ;; Record the top frame's current safepoint live-map, then collect.
-     (asm-insn 'la 'x29 (asm-sym lm-label))
-     (asm-insn 'la 'x31 (asm-sym 'scheme-current-live-map))
-     (asm-insn 'sd 'x29 'x31 0)
-     (asm-insn 'la 'x1 (asm-sym gc-ret-label))
-     (asm-insn 'j (asm-sym 'scheme-gc))
-     (asm-label gc-ret-label)
-     ;; Retry once after GC; a still-full semispace is a hard heap fault.
-     (asm-insn 'li 'x30 aligned)
-     (asm-insn 'add 'x31 'x26 'x30)
-     (asm-insn 'bltu 'x25 'x31 (asm-sym 'scheme-trap))
-     (asm-insn 'addi 'x29 'x26 0)
-     (asm-insn 'addi 'x26 'x31 0)
-     (asm-label done-label)))
+    (append
+     (list
+      (asm-insn 'li 'x30 aligned)
+      (asm-insn 'add 'x31 'x26 'x30)
+      (asm-insn 'bltu 'x25 'x31 (asm-sym slow-label))
+      (asm-insn 'addi 'x29 'x26 0)
+      (asm-insn 'addi 'x26 'x31 0)
+      (asm-insn 'j (asm-sym done-label))
+      (asm-label slow-label))
+     gc-call
+     (list
+      ;; Retry once after GC; a still-full semispace is a hard heap fault.
+      (asm-insn 'li 'x30 aligned)
+      (asm-insn 'add 'x31 'x26 'x30)
+      (asm-insn 'bltu 'x25 'x31 (asm-sym 'scheme-trap))
+      (asm-insn 'addi 'x29 'x26 0)
+      (asm-insn 'addi 'x26 'x31 0)
+      (asm-label done-label))))
   (append
    alloc-seq
    (cond

@@ -36,10 +36,10 @@
   (and (core-operand-slot? x) (core-operand-slot-id x)))
 
 (define (read-value-role? role)
-  (memq role '(value target mem-value)))
+  (memq role '(value target mem-value state)))
 
 (define (write-value-role? role)
-  (memq role '(dst dst-mem)))
+  (memq role '(dst dst-mem state)))
 
 (define (record-slot! ids-box operand)
   (define id (slot-id-of operand))
@@ -170,14 +170,14 @@
   (values (ids->bits (bits-n mask) ids) ids))
 
 (define (point-instruction? instr)
-  (memq (core-instr-op instr) '(safepoint call call-ptr app)))
+  (memq (core-instr-op instr) '(safepoint call call-ptr app boundary-call)))
 
 (define (point-kind+label instr)
   (define op (core-instr-op instr))
   (define args (core-instr-args instr))
   (case op
     [(safepoint) (values 'safepoint (car args))]
-    [(call call-ptr app) (values 'return-point (last args))]
+    [(call call-ptr app boundary-call) (values 'return-point (last args))]
     [else (values #f #f)]))
 
 (define (layout-size-of layout)

@@ -17,7 +17,8 @@
          "ir.rkt"
          "schema.rkt"
          "asm-analysis.rkt"
-         "types.rkt")
+         "types.rkt"
+         "boundary.rkt")
 
 (define (form-loc form)
   (cond
@@ -35,7 +36,7 @@
      #`(diag* msg form (quote #,(syntax->compiler-site stx)))]))
 
 (define (known-op? op)
-  (or (memq op '(call tailcall call-ptr tailcall-ptr app)) (eq? op 'asm) (and (assq op op-schema) #t)))
+  (or (memq op '(call tailcall call-ptr tailcall-ptr app boundary-call)) (eq? op 'asm) (and (assq op op-schema) #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; shape checks
@@ -81,6 +82,7 @@
     [(addr) (or (core-operand-vreg? arg)
                 (core-operand-slot? arg)
                 (and final? (core-operand-preg? arg)))]
+    [(state) (core-operand-slot? arg)]
     [(const) (or (core-operand-imm? arg)
                  (core-operand-global? arg)
                  (core-operand-code? arg))]
@@ -223,6 +225,27 @@
           (when (call-abi-sig? sig)
             (unless (= (length sig) (- nargs 4))
               (add! (diag "call-ptr argument count does not match sig" instr)))))]
+       [(eq? op 'boundary-call)
+        (when (< nargs 6)
+          (add! (diag "boundary-call needs dst, code, sig, flags, state, and ret label"
+                      instr)))
+        (when (>= nargs 6)
+          (define sig (instr-arg instr 2))
+          (unless (boundary-sig-valid? sig)
+            (add! (diag "boundary-call sig must be a list of (raw <width>) shapes"
+                        instr)))
+          (when (boundary-sig-valid? sig)
+            (unless (= (length sig) (- nargs 6))
+              (add! (diag "boundary-call argument count does not match sig"
+                          instr))))
+          (define flags (instr-arg instr 3))
+          (unless (boundary-flags-valid? flags)
+            (add! (diag "boundary-call flags must be a subset of (leaf may-gc?)"
+                        instr)))
+          (define state (instr-arg instr 4))
+          (unless (core-operand-slot? state)
+            (add! (diag "boundary-call state operand must be a frame slot"
+                        instr))))]
        [(eq? op 'tailcall-ptr)
         (when (< nargs 2)
           (add! (diag "tailcall-ptr needs target and sig" instr)))

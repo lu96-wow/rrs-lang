@@ -1,9 +1,11 @@
 # scheme GC：Chez 参考、精确指针判定与移动 GC 设计
 
-> 状态：设计稿 + v1 精确 GC 已实现（closure/box/prompt/continuation/winder/
-> mark 对象扫描、精确栈/全局根扫描、冻结段链扫描、moving 更新、独立栈段
-> arena + 双 semispace）。精确槽级 live-map 与 frame-layout/code-map 元数据见
-> `scheme-core-ir.md`；generation/weak 与 rt world-context trampoline 仍待后续阶段。
+> 状态：设计稿 + v1 精确 GC 已实现 + **第一版冻结见 `scheme-v1.md §4–§5`**
+> （closure/box/prompt/continuation/winder/mark 对象扫描、精确栈/全局根扫描、
+> 整栈 snapshot 扫描、moving 更新、双 semispace）。v1 栈模型为固定单栈 +
+> 整栈 snapshot；旧稿中的多段栈链/underflow 为后续演进。精确槽级 live-map 与
+> frame-layout/code-map 元数据见 `scheme-core-ir.md`；generation/weak 与固定
+> 单栈/整栈 snapshot 控制语义仍待后续阶段。
 > 目标位置是 `compiler/` 的 scheme consumer。
 > 本文分两部分：
 > 1. 记录 Chez Scheme 的 GC 工作方式与指针判定机制（源码依据）；
@@ -485,7 +487,9 @@ v1：
   单线程
   semispace copying（Cheney scan）
   所有 scheme heap 对象可移动
-  scheme 栈段 immobile runtime 容器
+  scheme 固定单栈 immobile；continuation snapshot immobile 容器
+  固定双 semispace（首版默认各 64 KiB）；耗尽 fatal
+  严格 corruption trap（tag 101..111 / 非法 tag000 / 非法 ptr）
   不做分代 / 增量 / 并发 / mark-compact
   不做弱引用/finalizer（以后再设计）
 ```
@@ -501,10 +505,12 @@ v1：
 与 `design/notes/scheme-moving-gc.md` 一致：
 
 - scheme heap 从第一天就按 moving GC 设计；
-- 栈段 immobile，段内 `ptr/value` 槽保存的堆指针需要更新；
-- 常量图在 scheme heap 中建立并登记 root，rodata 中不放指向可移动堆的指针；
+- 固定活动栈与 snapshot 段 immobile，帧内 `ptr/value` 槽保存的堆指针需要更新；
+- 常量图在 scheme heap 中建立（由编译生成的 scheme 初始化代码构造）并登记
+  global roots，rodata 中不放指向可移动堆的指针；
 - GC 运行在 `rt` 栈上，只使用 raw 地址与 forwarding 信息，GC 自身不分配
-  scheme heap。
+  scheme heap；
+- v1 snapshot arena 不回收不可达 snapshot，耗尽打印 `SNAPSHOT OVERFLOW` 停机。
 
 ### 6.2 值表示和指针判定
 
@@ -531,11 +537,10 @@ is_heap_pointer(x):
   return true
 ```
 
-其中 `managed scheme heap 区域` 包括：
-
-- 当前 from/to semispace（可移动对象区）；
-- immobile scheme 对象区（主要是 `segment` 对象，以及将来明确标记
-  `immobile` 的 runtime 容器）。
+其中 `managed scheme heap 区域` 在 v1 中严格为当前 from-space/to-space
+（可移动对象区）；scheme 值不得直接指向 segment/snapshot（它们只以 raw 段指针
+出现在 raw 槽/对象 raw 字段），因此 tag `000` 不在 from/to 即损坏 trap。
+未来若引入 immobile scheme value 对象，再增加显式 immobile 区间。
 
 `raw` 槽里的字不做上述判断，直接跳过；`foreign` tag `100` 也永不被 GC
 追踪或转发。
@@ -611,99 +616,83 @@ scan_object(obj):
 | `bytevector` | 无；raw 字节 |
 | `closure` | `desc-ptr` 是 raw；`free[0..n-free)` 按 `value` 扫描 |
 | `box` | 一个 `value` 槽 |
-| `continuation` | `tag, prompt-boundary, seg-chain, winders, marks, mark-splice` 等 GC 字段；`kind/top-off/resume-addr/length/clength/flags` raw |
+| `continuation` | `tag, prompt-boundary, winders, marks, mark-splice` 等 GC 字段；`kind/stack/top-off/resume-addr/flags` raw |
 | `prompt` | `tag, handler, parent, winders, marks` 是 GC 字段；`seg-pos/sfp-off/resume-addr` raw 边界描述 |
-| `segment` | 先扫头 `link/owner`，再按 `used`/活跃 sfp 与每帧 live-map + frame-layout 扫帧区 |
-| `record` | 所有字段都是 tagged `value`；按类型码/字段窗口扫描 |
+| `segment` | 固定活动栈/整栈 snapshot：先扫头 `link/owner`，再从顶层帧按每帧 live-map + frame-layout 沿 `SFP[1]` 扫描到 `SFP[1]==0` |
+| `record` | 所有字段都是 tagged `value`；canonical type 12 与 user `>=32` 均扫 `+8..size`；v1 无需运行时 type-desc 表 |
 
 v1 没有 flonum/fxvector/flvector/bignum；如果以后加入，它们按 raw 对象处理，
-不进入指针窗口。
+不进入指针窗口。GC 遇到未实现的保留 type（15..31 或未知类型）进入 fatal trap；
+user record type `>=32` 按全字段 value 扫描。
 
 ### 6.5 栈扫描
 
-`segment` 是特殊对象（`design/stable/05-objects.md` M17 / `scheme-abi.md` §3）：
+v1 有两类 immobile 栈视图：固定活动栈与 continuation snapshot。两者都使用同一个
+帧扫描器：
 
 ```text
-seg+0   link          ; 父段（GC 指针字段）
-seg+8   owner         ; 冻结时 = continuation（GC 指针字段）；否则 0
-seg+16  limit         ; raw
-seg+24  used          ; raw
-seg+32  flags         ; raw（bottom/frozen）
-seg+40  ur.ret-addr   ; raw code
-seg+48  ur.parent-sfp ; raw
-seg+56  reserved      ; raw
-seg+64  第一个帧
+scan_stack(seg, top_frame, top_lm):
+  scan_field(seg.link)       ; 段头 +0（v1 固定栈为 0）
+  scan_field(seg.owner)      ; 段头 +8（snapshot 指向 continuation）
+  frame = top_frame
+  lm = top_lm
+  loop:
+    layout = frame_layout_for(lm)
+    for i in 0..live-map.nslots-1:
+      if live-mask bit i == 1:
+        slot = frame + slot-table[i].offset
+        kind = slot-table[i].kind  ; 0 raw, 1 value, 2 ptr
+        if kind == value: 按 tag 判定，仅 tag 000 且 managed =>
+                           relocate from-space / forwarding
+        if kind == ptr:   必须合法 tag000 managed，relocate
+        if kind == raw:   跳过
+    ret = frame[0]          ; 返回地址
+    parent-off = frame[1]   ; 父帧段内偏移
+    if parent-off == 0: stop
+    frame = seg + parent-off
+    lm = code_map_lookup(ret)
 ```
 
-帧头固定 2 字（16B）：
+- 帧头固定 2 字（16B）：`SFP[0]` 返回地址、`SFP[1]` 父帧段内偏移；
+- **活动栈**：`seg = ctx.scheme-seg`、`top_frame = ctx.scheme-sfp`、
+  `top_lm = ctx.scheme-live-map`（跨世界 rt 边界调用期间则由 rt 入口的 hidden
+  `boundary-state*` 提供 live-map 与 saved scheme 状态）；`SFP[1]==0` 到主帧底部结束；
+- **整栈 snapshot**：`seg = continuation.stack`、
+  `top_frame = seg + continuation.top-off`、
+  `top_lm = code_map(continuation.resume-addr)`；`SFP[1]==0` 结束；
+- snapshot 在 `scheme-snapshot-arena` 中 immobile；GC 只更新其帧槽中的堆指针，
+  不移动 snapshot、不改 `SFP[0]/SFP[1]/top-off/used`；
+- v1 正常没有多段 underflow；段头 `link/ur.*` 与 underflow 检查保留作未来多段
+  扩展；v1 扫描器遇到非法 `parent-off`/缺失 live-map 进入 fatal trap；
+- 不扫描机器 `sp` 栈；rt 栈/rt 帧不进入 scheme 扫描。
 
-```text
-SFP[0] 返回地址（raw；指向代码侧 return point / live-map）
-SFP[1] 父帧段内偏移（raw；0 = 本段最老帧）
-```
-
-扫描一个 segment：
-
-```text
-scan_segment(seg):
-  scan_field(seg.link)
-  scan_field(seg.owner)
-  if frozen:
-      top = seg.used
-  else:
-      top = (sfp - seg) + current_frame_size   ; 当前 safepoint 的 live-map/frame size
-  p = seg + 64
-  while p < seg + top:
-      ret    = *(p + 0)        ; 返回地址
-      meta   = live_map_for(ret or current safepoint)
-      layout = frame_layout_for(meta/ret)
-      ; 只扫 live-mask=1 的槽：
-      for each slot i with live_mask bit i = 1:
-          if slot.kind == value: scan value tag，仅 000 追踪/转发
-          if slot.kind == ptr:  无条件追踪/转发
-          ; raw 槽不在 live-mask 中
-      p += meta.frame_size
-```
-
-- 每帧的 `frame-size` 和 `live-map` 来自代码侧返回点元数据（Chez `rp-header`
-  风格）；顶层活跃帧用当前 safepoint 的 map，continuation 顶层帧用
-  `resume-addr/safepoint` 对应的 map，其余帧用各帧 `SFP[0]` 指向的 return point；
-- `live-map` 是精确活跃性：死槽 bit=0，即使残留合法堆指针也不会被追踪；
-- 帧内存连续：调用者建帧 `new = sfp + self-frame-size`，后一帧起点等于前一帧
-  起点 + 该帧 `frame-size`；
-- 冻结段的 `used` 在 capture 时设为 `(sfp - seg) + frame-size`，扫描到
-  `seg + used` 为止；
-- 跨段链通过 segment `link` 和 `ur.parent-sfp` 遍历；
-- continuation 的 `seg-chain` 指向的冻结段同样用 `scan_segment` 扫描；
-- 当前活跃段通过固定在寄存器中的 `seg/sfp` 暴露给 GC 入口。
-
-**不扫描机器 `sp` 栈**；纯 Scheme ABI 没有 C 栈参与的 Scheme 控制流。
 与 Chez 的对应关系：
 
-| | Chez | 本项目 |
+| | Chez | 本项目 v1 |
 |---|---|---|
 | 栈元数据 | per-return-point `rp-header` + livemask + frame-size | 代码侧 per-safepoint/return-point `live-map` + `frame-layout` |
-| 死槽 | 按返回点精确跳过 | 按 `live-map` 精确跳过（相同） |
+| 死槽 | 按返回点精确跳过 | 按 `live-map` 精确跳过 |
 | 帧头 | `SFP[0]` 返回地址 + 代码内 header | 2 字头：`SFP[0]` 返回地址、`SFP[1]` 父帧偏移 |
-| 段 | continuation/stack 对象 | segment GC 对象（immobile） |
+| 栈形态 | 多段 continuation stack + copy_stack | 固定单栈 + immobile 整栈 snapshot 段 |
 
 ### 6.6 roots
 
 ```text
 scheme roots =
-  { 当前活跃段链：seg + sfp + segment.link }
-  ∪ { continuation 的 seg-chain、prompt 栈 }
-  ∪ { scheme globals 中 value 槽 }
-  ∪ { scheme 常量图 roots（常量图在 scheme heap 中，登记为 root） }
+  { 固定活动栈：ctx.scheme-seg + ctx.scheme-sfp + 当前 live-map }
+  ∪ { continuation 的整栈 snapshot（含 snapshot.owner/帧区） }
+  ∪ { scheme globals 中 value 槽（含隐藏常量 globals） }
   ∪ { 显式 root table }
-  ∪ { segment.owner 等 GC 容器字段产生的内部根 }
+  ∪ { segment/snapshot header 的 link/owner 等 GC 字段 }
 ```
 
 - `rt` 的 raw 栈/raw 局部变量不持有 scheme heap 指针；
-- scheme → rt 调用时通过显式 root 参数/root block 传递；
+- scheme → rt 调用时所有 scheme 活值在 home 槽，当前 return-point live-map 写入
+  该调用点的 frame-local `boundary-state+0` 并把 state 指针作为 rt 隐藏尾参数；
+  不再写全局 `world-context.scheme-live-map`；跨世界只传 raw 标量/地址；
 - GC 运行在 `rt` 栈上，只使用 raw 地址和 forwarding 信息；
-- rodata 只保存不含可移动堆指针的描述符/布局/代码描述，不保存 scheme 对象
-  的直接地址。
+- rodata 只保存不含可移动堆指针的描述符/布局/代码描述；复合常量图由 scheme
+  初始化代码构造在 scheme heap，并通过 hidden globals 进入 global roots。
 
 ### 6.7 分配触发
 
@@ -766,34 +755,44 @@ forwarding 的关键约束：
 
 ### 6.9 指针损坏检测
 
+v1 采用严格判定（去掉早期“tag000 不在 from-space 直接透传”的临时宽容）：
+
 在 `value` 槽：
 
-- `101`–`111`：保留 tag，视为堆损坏，进入明确错误路径；
+- `101`–`111`：保留 tag，视为堆损坏，进入 fatal trap；
 - `100`：合法外来指针，不追踪；
 - `001/010/011`：合法 fixnum/char/immediate，不追踪；
-- `000`：若地址不在 managed heap 区，说明出现了“裸地址当 scheme 值”的
-  编程错误，应视为损坏；GC 不应猜测，应报错/abort。
+- `000`：必须落在 from-space（未转发则复制/已转发取 forwarding）或 to-space
+  （GC 中已迁移对象）；否则视为“裸地址当 scheme 值”，进入 fatal trap。
 
 在 `ptr` 槽：
 
-- 必须是 `tag=000` 且地址在 managed heap 区；
-- 否则说明编译器槽分类错误或堆损坏。
+- 必须是 `tag=000` 且落在 from-space/to-space（v1 无 immobile value 区）；
+- 否则 trap。
+
+`raw` 槽永不扫描，内容可为任意机器字。
 
 ### 6.10 GC 入口
 
 ```text
-gc-collect(scheme-context ptr)
+gc-collect-boundary(boundary-state*)
   ; rt 函数；不把 rt 世界的 x25/x26 当作 scheme ap/lim
-  ; 输入：raw world context / root block 地址，内含 scheme 的
-  ;       seg/slim/sfp/ap/lim、stack-link、prompt-chain、globals/root table
-  ; 输出：根槽被更新，context 中 ap/lim 指向新 semispace
+  ; 输入：per-call boundary-state 地址（scheme caller frame 内 64B raw 槽）：
+  ;   +0 live-map (may-gc?)、+8 ctx、+16/+24/+32 saved scheme seg/slim/sfp、
+  ;   +40/+48 saved scheme heap-lim/ap
+  ; 通过 ctx 读取 scheme-runtime-state/code-map/underflow-entry/global-roots；
+  ; 调用 gc-collect-stack 扫描 scheme 活动栈/全局根/snapshot 帧区并翻转 semispace；
+  ; 输出：根槽与 snapshot 帧槽原地更新，新 heap lim/ap 写回 boundary-state
   ; 自身帧/局部只用 raw 槽，不持有 scheme heap 指针
 ```
 
-- 进入 GC 前由 scheme→rt 边界/trampoline 保存 scheme 世界上下文并传入 raw
-  指针；GC 返回后边界恢复 scheme 的 `x23–x27` 固定角色状态；
-- GC 只沿 scheme 自己的段链/prompt 链/root table 扫描，不扫描 rt 段链或 rt 帧；
-- 具体世界切换协议见 `scheme-overall.md §2` 与 `scheme-runtime.md §5`。
+- 边界调用点把 ctx 与 scheme 状态保存在 per-call `boundary-state` 并经隐藏
+  trailing raw 8B 参数传给 rt；GC 返回后 scheme 边界 ret-label 从 state 恢复
+  `x23–x27`，其中 `x25/x26` 是 GC 后新的 to-space lim/ap；
+- GC 只沿 scheme 固定活动栈、continuation snapshot、global roots 扫描，不扫描
+  rt 栈/rt 帧；
+- 具体世界切换/边界协议见 `scheme-v1.md §3`、`scheme-rt-boundary.md §4–§5`；
+  GC 自身不分配 scheme heap，也不回收 snapshot arena。
 
 如果 GC 需要用 rt 栈/临时根，它使用：
 
@@ -807,23 +806,25 @@ gc-collect(scheme-context ptr)
 
 当前落地位置与具体约定：
 
-- `compiler/core/emit/scheme-gc.rkt` 发射 `scheme-gc`、`gc_relocate`、
-  `gc_lookup_live_map` 等 raw asm helper（bring-up 临时实现；按
-  `scheme-rt-boundary.md` RB2 迁到 rt `gc.collect(ctx)`）；
+- 生成 asm 的 `compiler/core/emit/scheme-gc.rkt` 已删除；alloc slow path 与
+  may-gc 边界调用改由 rt `runtime/scheme/gc.rt` 的 `gc-collect-boundary`
+  （hidden `boundary-state*` 参数）调用 `gc-collect-stack` 完成精确 GC；
 - `runtime/scheme/gc.rt` 已用普通 rt 模块独立实现同语义 GC core，并修正/补齐
   了生成 asm bring-up 的若干缺口：对象复制与 Cheney 步进按 8B 对齐、semispace
   溢出/非法 ptr 槽进入 `scheme-runtime-trap`、对象扫描支持 canonical type
   1/4/5/7/8/9/10/12/13/14（raw 2/3/6 跳过）、continuation `+56/+64/+72`
-  冻结段链递归扫描、以及 segment header `link/owner` 扫描；压力验证见
+  冻结 snapshot/段帧区递归扫描、以及 segment header `link/owner` 扫描；压力验证见
   `runtime-rt-stress-qemu-test.rkt`（50 次 full-heap semispace 翻转 + 精确
   复制字节/死槽/raw 槽/冻结段/segment.owner 检查）。
 - 独立内存区域：`compiler/core/scheme-boot.rkt` 预留
-  `scheme-seg-arena`（不移动栈段 arena）与 `scheme-heap-a/b` 两块 semispace；
-  `scheme-seg-ap/lim` 存在 data 变量中（不占 scheme 寄存器）；
-  `scheme-heap-from/to` 及 end 变量由 boot 初始化、GC 翻转；
+  `scheme-seg-arena`（当前分段栈 bring-up arena）与 `scheme-heap-a/b` 两块
+  semispace；`scheme-seg-ap/lim` 存在 data 变量中；64B
+  `scheme-runtime-state` 保存 heap from/to 与 arena/gc-alloc，boot 初始化、
+  GC 翻转；
 - `x26/x25` 只表示当前 from-space 的 `ap/lim`；`x23/x24/x27` 继续表示
-  `seg/slim/sfp`；分配慢路径把前导 safepoint 的 live-map 地址写入
-  `scheme-current-live-map` 后调用 `scheme-gc`，返回后重试一次，仍不足则 trap；
+  `seg/slim/sfp`；分配慢路径与显式 may-gc 调用共用
+  `scheme.gc/gc-collect-boundary`（per-call `boundary-state` + hidden trailing
+  参数），GC 返回后写回新 `ap/lim` 并重试一次，仍不足则 trap；
 - forwarding 记录只用旧 semispace 的 header：`new-address | 1`（原 header
   低 3 位恒 0）；对象复制按 header 的 size 复制 header+payload，随后扫描新对象
   字段；
@@ -832,8 +833,8 @@ gc-collect(scheme-context ptr)
   - box (`type=8`)：扫 `+8`；
   - prompt (`type=10`)：扫连续 value 窗口 `+8..+40`；`+48..` raw；
   - continuation (`type=9`)：扫 `+8..+40`；`stack` raw 指针 `+56` 指向冻结
-    段链，GC 用 `top-off(+64)` 与 `resume-addr(+72)` -> `live-map` 走
-    `gc_scan_stack` 扫描冻结段帧区（不移动段）；
+    snapshot/段，GC 用 `top-off(+64)` 与 `resume-addr(+72)` -> `live-map` 走
+    `gc_scan_stack` 扫描冻结帧区（不移动段）；
   - winder (`type=13`)：扫 `+8..+24`，`+32 depth` raw；
   - mark (`type=14`)：扫 `+8..+24`；
 - 活跃 prompt/winders/marks 链通过模块内部 control globals
@@ -841,16 +842,17 @@ gc-collect(scheme-context ptr)
   `scheme-global-roots`，因此移动 GC 自动更新根指针；
 - 进入每个段时先按 segment header 的 GC 窗口扫描 `+0 link` 与 `+8 owner`
   （`owner` 指向 continuation 时随移动 GC 更新）；冻结 continuation 的
-  `+56 stack/+64 top-off/+72 resume-addr` 与 active 段链复用同一扫描器；
-- 栈根扫描从当前 `sfp` 开始：顶层帧用 `scheme-current-live-map`，随后每帧用
-  `SFP[0]` 返回地址经 `scheme-code-map` 精确查 `live-map`；
-  `SFP[0] == underflow_entry` 时按段头 `ur.ret-addr/ur.parent-sfp` 跨段到父段，
-  其余按 `SFP[1]` 父帧偏移前进，`SFP[1] == 0` 到主帧底部结束；
+  `+56 stack/+64 top-off/+72 resume-addr` 与 active 栈复用同一扫描器；
+- 栈根扫描从当前 `sfp` 开始：顶层帧用当前 boundary-state 的 live-map（或
+  `ctx.scheme-live-map` 兼容路径），随后每帧用 `SFP[0]` 返回地址经
+  `scheme-code-map` 精确查 `live-map`；
+  v1 固定单栈在 `SFP[1] == 0` 结束；underflow 跨段分支保留作未来多段扩展；
+  整栈 snapshot 用 continuation `resume-addr` 查顶层 live-map 后复用同一扫描器；
 - 全局根由 `scheme-module-metadata-items` 发射 `scheme-global-roots`
   （count + 相对 cell offset 表），GC 逐个 value 追踪并写回；
-- 当前 v1 对 tag `000` 但不在本轮 from-space 的地址直接透传，暂不报
-  corruption trap（待 immobile 对象/rt 边界加入后收紧）；`ptr` 槽低 3 位非 0
-  仍直接 trap；
+- 第一版冻结设计将 corruption 策略收紧为严格 trap（tag `101..111`、非法 tag
+  `000`、非法 `ptr` 槽均 fatal）；当前 RB1 rt 实现中的旧透传行为在 RB3/RB4
+  按 `scheme-v1.md §5.2` 更新；
 - `compiler/tests/scheme/backend-qemu-test.rkt` 已加入 GC 压力测试：
   跨 semispace 移动后的闭包/box 存活与调用、全局根更新、动态闭包递归 +
   多段栈 overflow/underflow 下跨多次 GC 的指针更新；控制对象 v1 增加
@@ -863,20 +865,20 @@ gc-collect(scheme-context ptr)
 
 | ID | 不变量 |
 |---|---|
-| SG1 | v1 GC 是指针判定与活跃性都精确、stop-the-world、单线程、semispace Cheney copying；scheme 栈段 immobile |
+| SG1 | v1 GC 是指针判定与活跃性都精确、stop-the-world、单线程、固定双 semispace Cheney copying；scheme 固定活动栈与 snapshot 段 immobile |
 | SG2 | 所有 scheme heap 对象可移动；rodata 不保存指向可移动 scheme 堆对象的直接指针 |
 | SG3 | Scheme 值低 3 位 tag：`000` 堆指针、`001` fixnum、`010` char、`011` immediate、`100` foreign、`101..111` 保留/损坏 |
 | SG4 | `value` 槽只追踪 tag 000 且地址在 managed heap 区的值；`ptr` 槽必须是合法 managed heap 指针；`raw` 槽永不扫描 |
-| SG5 | 对象字段按 `type-desc` 的 `ptr-off/n-ptr`（及 vector/closure 动态长度）扫描；raw 类型不进入指针窗口 |
-| SG6 | 栈段按 segment header + 每帧 live-map/frame-layout 扫描；只扫 live-mask=1 的 value/ptr 槽，死槽/raw 槽跳过；帧按当前 return point 的 frame-size 连续步进 |
+| SG5 | 对象字段按 canonical type 窗口（及 vector/closure 动态长度）扫描；record type12 与 user `>=32` 全字段 value 扫描；raw 类型不进入指针窗口；v1 无运行时 type-desc 表 |
+| SG6 | 固定活动栈与整栈 snapshot 按 segment header + 每帧 live-map/frame-layout 扫描；只扫 live-mask=1 的 value/ptr 槽，死槽/raw 槽跳过；沿 `SFP[1]` 父帧偏移扫描到 0 |
 | SG7 | GC 只在 safepoint 进入；safepoint 上所有 scheme 活值都在帧槽，寄存器不是 GC root |
 | SG8 | GC 自身不分配 scheme heap；复制使用 to-space 的 scan/alloc 指针，forwarding 只存在旧 semispace |
-| SG9 | scheme 栈段 immobile；GC 不修改 SFP/SFP[1]/segment 地址/top-off，只更新 live 槽内堆指针 |
+| SG9 | scheme 固定活动栈/snapshot 段 immobile；GC 不修改 SFP/SFP[1]/segment 地址/top-off，只更新 live 槽内堆指针与 owner/link GC 字段 |
 | SG10 | 不扫描机器 `sp` 栈；不持有 scheme heap 指针的 raw 槽不得被当作 GC 根 |
 | SG11 | 与 Chez 的 tag 常量不同：不得把 Chez 的 `Sfixnump`/`Simmediatep` 编码直接搬到本项目 |
-| SG12 | 指针判定必须同时满足 tag 检查与 managed heap 区间检查，禁止只凭“像地址”保守猜测 |
-| SG13 | 有界 continuation/prompt 的 GC 字段按 `scheme-control.md` 扫描；GC 入口通过 raw world context 获取 scheme 栈/分配状态，不依赖 rt 的 x25/x26 语义 |
-| SG14 | 栈扫描使用精确 live-map：GC 只扫当前 safepoint/return point 活跃的 value/ptr 槽，死槽不保活；帧内不存 layout 指针 |
+| SG12 | 指针判定必须同时满足 tag 检查与 managed heap 区间检查；v1 严格 trap 非法 tag `101..111`/非法 tag `000`/非法 ptr，禁止保守猜测或静默透传 |
+| SG13 | 有界 continuation/prompt 的 GC 字段按 `scheme-control.md` 扫描；整栈 snapshot 通过 continuation `+56/+64/+72` 扫描；GC 入口从独立 `world-context` 段读取栈/分配/元数据状态，不依赖 rt 的 x25/x26 语义 |
+| SG14 | 栈扫描使用精确 live-map：GC 只扫当前 safepoint/return point 活跃的 value/ptr 槽，死槽不保活；snapshot arena 不回收，耗尽 fatal；帧内不存 layout 指针 |
 
 ---
 

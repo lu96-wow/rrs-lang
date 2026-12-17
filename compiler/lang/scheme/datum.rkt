@@ -7,6 +7,13 @@
  scheme-declarations-path scheme-declarations-funs
  scheme-declarations-globals scheme-declarations-exports
  scheme-declarations-imports
+ scheme-export-decl? make-scheme-export-decl
+ scheme-export-decl-name scheme-export-decl-space scheme-export-decl-key
+ scheme-import-decl? make-scheme-import-decl
+ scheme-import-decl-local scheme-import-decl-space scheme-import-decl-key
+ scheme-import-decl-kind scheme-import-decl-label
+ scheme-import-decl-source-path scheme-import-decl-export-name
+ scheme-imports? make-scheme-imports scheme-imports-bindings
  scheme-fun-decl? make-scheme-fun-decl
  scheme-fun-decl-key scheme-fun-decl-name scheme-fun-decl-label
  scheme-fun-decl-arity
@@ -26,6 +33,7 @@
  s-local? make-s-local s-local-src s-local-key
  s-global? make-s-global s-global-src s-global-label
  s-prim? make-s-prim s-prim-src s-prim-name s-prim-args
+ s-boundary? make-s-boundary s-boundary-src s-boundary-entry s-boundary-args
  s-prim-ref? make-s-prim-ref s-prim-ref-src s-prim-ref-name
  s-if? make-s-if s-if-src s-if-test s-if-then s-if-else
  s-begin? make-s-begin s-begin-src s-begin-exprs
@@ -58,6 +66,31 @@
 (define (scheme-declarations-globals d) (tagged-field d 'globals))
 (define (scheme-declarations-exports d) (tagged-field d 'exports))
 (define (scheme-declarations-imports d) (tagged-field d 'imports))
+
+(define (scheme-export-decl? x) (tagged-list? x 'scheme-export-decl))
+(define (make-scheme-export-decl name space key)
+  (list 'scheme-export-decl name space key))
+(define (scheme-export-decl-name e) (list-ref e 1))
+(define (scheme-export-decl-space e) (list-ref e 2))
+(define (scheme-export-decl-key e) (list-ref e 3))
+
+(define (scheme-import-decl? x) (tagged-list? x 'scheme-import-decl))
+(define (make-scheme-import-decl local space key kind label source-path export-name)
+  (list 'scheme-import-decl local space key kind label source-path export-name))
+(define (scheme-import-decl-local i) (list-ref i 1))
+(define (scheme-import-decl-space i) (list-ref i 2))
+(define (scheme-import-decl-key i) (list-ref i 3))
+(define (scheme-import-decl-kind i) (list-ref i 4))
+(define (scheme-import-decl-label i) (list-ref i 5))
+(define (scheme-import-decl-source-path i) (list-ref i 6))
+(define (scheme-import-decl-export-name i) (list-ref i 7))
+
+;; Resolved scheme imports passed from the module-program projection into
+;; declare.  Each binding is a `scheme-import-decl`.
+(define (scheme-imports? x) (tagged-list? x 'scheme-imports))
+(define (make-scheme-imports bindings)
+  (list 'scheme-imports (list 'bindings bindings)))
+(define (scheme-imports-bindings i) (tagged-field i 'bindings))
 
 (define (scheme-fun-decl? x) (tagged-list? x 'scheme-fun-decl))
 (define (make-scheme-fun-decl key name label arity)
@@ -177,6 +210,12 @@
 (define (s-prim-src x) (list-ref x 1))
 (define (s-prim-name x) (list-ref x 2))
 (define (s-prim-args x) (list-ref x 3))
+
+(define (s-boundary? x) (tagged-list? x 's-boundary))
+(define (make-s-boundary src entry args) (list 's-boundary src entry args))
+(define (s-boundary-src x) (list-ref x 1))
+(define (s-boundary-entry x) (list-ref x 2))
+(define (s-boundary-args x) (list-ref x 3))
 
 ;; ---------------------------------------------------------------------------
 ;; analysis result

@@ -19,6 +19,8 @@
     [(regexp-match? #rx"declare" (symbol->string who)) 'declare]
     [(regexp-match? #rx"parse" (symbol->string who)) 'parse]
     [(regexp-match? #rx"lower" (symbol->string who)) 'lower]
+    [(regexp-match? #rx"require" (symbol->string who)) 'module]
+    [(regexp-match? #rx"provide" (symbol->string who)) 'module]
     [else 'internal]))
 
 (define (make-scheme-diagnostic* who msg form src site)

@@ -22,7 +22,9 @@
          image-symbols
          image-bytes
          image->bytes
-         default-image-base)
+         default-image-base
+         data-label? align-item? value-item? reserve-item? bytes-item?
+         data-item->upstream data-items-size build->image)
 
 (require racket/list
          "../common/sexp.rkt"
@@ -146,10 +148,10 @@
       (values chunks** (+ start size))))
   (apply bytes-append (reverse chunks-rev)))
 
-(define (build->image build base)
+(define (build->image build base [entry-label 'boot])
   (define symbols (build-symbols build))
   (define entry
-    (or (let ([p (assoc (list 'boot) symbols)]) (and p (cadr p)))
+    (or (let ([p (assoc (list entry-label) symbols)]) (and p (cadr p)))
         base))
   (define segments
     (for/list ([seg (in-list (build-segments build))])
@@ -200,7 +202,7 @@
                       (list 'align 16))
                 (list 'segment
                       (list 'name 'data) (list 'kind 'data)
-                      (list 'size data-size) (list 'align 8)))
+                      (list 'size data-size) (list 'align 16)))
           (list 'place 'text (cdr first-label))
           (cons 'place (cons 'data data-chains))))
 

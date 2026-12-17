@@ -1,490 +1,382 @@
-# scheme ↔ rt 边界：借用 Chez C kernel 分工的跨世界调用设计
+# scheme ↔ rt 边界与 scheme 侧架构
 
-> 状态：设计稿 + RB1 首片已实现（独立 rt-only runtime/原语验证）。
-> 当前 scheme GC/alloc/stack helper 仍为 `compiler/core/emit/scheme-gc.rkt` /
-> `scheme.rkt` 中的生成 asm bring-up；RB1 已在 `runtime/scheme/` 用普通 rt
-> 模块验证 scheme-init、bump alloc、semispace GC core、段分配/复制与固定寄存器
-> context save。本文冻结把它们完整迁回 `rt` 运行时所需的边界协议。
+> 状态：**compiler-managed scheme→rt direct boundary 已实现**（core
+> `boundary-call` + `%rt-call` + `rt-abi-export` + per-call `boundary-state` +
+> `x22 ctx`）；rt `scheme.gc/gc-collect-boundary` 已承担 scheme alloc slow path
+> 与显式 may-gc 边界调用；**独立 world-artifact + section 表/linker + 编译器生成
+> rt `__init`/`init-desc` + 双世界 rt init/entry dispatch 已实现**；
+> world-artifact 文件序列化/读回、独立 `compiler/link.rkt` CLI 与 section-aware
+> relaxation 已实现；多逻辑进程调度与固定单栈/整栈 snapshot 尚未实现。
 >
-> 定位：`rt` 对 `scheme` 相当于 Chez Scheme 的 **C runtime/kernel** 对 Scheme：
-> 用 raw 内存和 raw 地址实现 GC、分配慢路径、栈段、OS/IO/trap 与底层原语辅助；
-> 不共享 scheme 类型系统，不构造 scheme 对象，不实现 scheme 语言语义。
-> 跨世界只允许 `scheme -> rt` 单向 raw 调用，边界由薄 asm trampoline 完成。
->
-> 参考：`refs/chez/IMPLEMENTATION.md`、`refs/chez/c/gc.c`、`c/alloc.c`、
-> `c/schsig.c`、`c/schlib.c`、`c/scheme.c`、`c/segment.c`、`s/cmacros.ss`、
-> `s/mkgc.ss`；语言/机器契约见 `scheme-overall.md`、`scheme-abi.md`、
-> `scheme-runtime.md`、`scheme-gc.md`、`scheme-core-ir.md`；rt 侧见
-> `rt-overall.md`、`rt-abi.md`。
+> 第一版机器/栈/GC 冻结以 `scheme-v1.md` 为准；本文记录当前代码架构与
+> scheme↔rt 交互契约，旧 RB1 `boundary-args`/通用 trampoline 方案已退役。
 
 ---
 
-## 0. 结论
+## 0. 职责边界
 
-- **`rt` 是 scheme 的 runtime kernel**：承担 Chez C kernel 的同类职责：
-  GC/copy/scan、分配慢路径、堆与栈段分配、栈溢出/切片复制、underflow
-  辅助、mem/IO/trap/syscall、以及 raw 原语慢路径；
-- **scheme 侧负责语言与对象语义**：tagged value、closure/box/prompt/
-  continuation 构造、字段布局、safepoint/live-map、控制语义、prelude 与库；
-- **两边不共享类型系统**：边界签名只含 raw 标量/地址/raw struct/array；
-  scheme `value`/closure/堆指针不得以 typed value 身份跨边界；
-  tag 拆装、raw 地址转换与 root/handle 管理由 scheme 侧完成；
-- **只允许 `scheme -> rt`**：rt 不回调 scheme，不接收 scheme 回调；
-  GC/alloc/segment 等 rt 调用必须在一次 rt 调用内完成；
-- **极薄 asm 边界**：只保留 boot、world switch trampoline、underflow 热点
-  入口、syscall 边界；GC/alloc/segment/continuation 栈复制主体用 `rt` 写；
-- **当前内联 asm GC 是 bring-up 临时实现**：本文给出迁移边界与顺序，
-  不把生成 asm 当作最终运行时形态。
-
----
-
-## 0.1 实现约束：先独立验证 rt 作为 scheme runtime
-
-第一阶段（设计确认后开始实现时）遵守以下约束：
-
-1. **尽量不修改 rt 编译流**
-   - 不改 rt reader/declare/parse/check/storage/lower/backend/ABI 的主干契约；
-   - scheme runtime 是普通 rt 源模块，使用现有 rt 类型、函数、layout、
-     `fixed-reg` 与内嵌 `asm` 能力实现；
-   - 只有现有 rt 语言确实无法表达、且无法用内嵌 asm 局部绕过时，才提出
-     最小 rt 编译流扩展，并单独评审。
-
-2. **先相对独立地实现 scheme 所需运行时/原语**
-   - 先写 rt 版 runtime 模块（建议落点 `runtime/scheme/`）：
-     `abi.rt`（raw 常量/固定寄存器访问辅助）、`init.rt`、`mem.rt`、
-     `alloc.rt`、`gc.rt`、`segment.rt`、`trap.rt`、`prim.rt`；
-   - 先用现有 rt 编译流编译这些模块，配 rt 测试程序 + QEMU 验证 raw 内存、
-     固定寄存器、对象头扫描、semispace 复制、栈段复制等核心逻辑；
-   - 这时不依赖 scheme 前端/后端改动，也不先做 scheme→rt trampoline。
-
-3. **scheme init 也可以由 rt 写**
-   - boot asm 只负责装入最小机器现场（或跳到 rt init）；
-   - `scheme-init`（runtime init）用 rt 函数初始化：
-     - scheme stack arena / 初始段 / fake frame；
-     - semispace from/to 与 `ap/lim`；
-     - globals/control roots、runtime state、world-context 静态字段；
-   - init 只操作 raw data/地址，不构造 scheme tagged value；初始化输出通过
-     data/context 交给后续 scheme entry。
-
-4. **rt 内嵌 asm 用于底层，控制流用 rt 写**
-   - 读/写固定角色寄存器、mask/移位/字节复制等局部 raw 操作可使用 rt
-     内嵌 asm（`bind`/`fixed-reg`/`effects`/raw instr）；
-   - 循环、条件、扫描、复制、分配慢路径等用普通 rt 代码写，避免继续堆
-     整段生成 asm；
-   - asm 仍受 rt 既有规则约束（无控制流/`la` 等，需要时在 rt 层组合）。
-
-5. **两个世界的编译器配合另行讨论**
-   - 先不设计/不实现 scheme+rt 混合 core-module 合并、runtime 模块自动注入、
-     wrapper 代码生成或统一链接协议；
-   - 等独立 rt runtime/原语验证通过后，再单独讨论：
-     - runtime 模块如何进入 scheme 镜像；
-     - scheme side wrapper / runtime-entry-desc 由谁生成；
-     - 链接顺序、boot 入口与调试/REPL 的模块组织。
-
----
-
-## 1. Chez C kernel 做了什么
-
-Chez 的 Scheme 编译器/宏展开器/库在 `s/` 中实现；`c/` 是运行时 kernel。
-`IMPLEMENTATION.md` 的原话是：kernel 包含 GC、OS 交互和部分数学库支持。
-
-| Chez C kernel 职责 | 源码位置 | 本项目对应 |
+| 层 | scheme 编译/运行时侧 | rt runtime kernel |
 |---|---|---|
-| 线程/运行时上下文 TC：虚拟寄存器（`sfp/ap/eap/esp/stack-link/...`）、原子状态、root/常量、GC 状态 | `s/cmacros.ss` 的 `tc` 字段；`IMPLEMENTATION.md` “Functions and Calls” | `scheme-rt-boundary.md` 的 `world-context` + rt runtime state；单线程 v1 不引入线程 |
-| 编译器与 kernel 共享的 raw 常量：type tag、对象大小/字段偏移、`scheme.h` / `equates.h` | `IMPLEMENTATION.md` “Porting to a New Platform”；`s/cmacros.ss` | 冻结 raw 对象/帧/元数据常量表（本文 §6 与 `scheme-core-ir.md`），rt runtime 直接按常量消费 |
-| GC 主循环、copy/mark/sweep、forwarding、root/stack 扫描、segment 表 | `c/gc.c`、`c/gc-*.c`、`c/segment.c`、`c/segment.h`、`s/mkgc.ss` | rt `gc.collect` 等 runtime entry；按 compiler 发射的 `frame-layout`/`live-map`/`code-map`/type-desc 扫描 |
-| 分配器：nursery bump、allocation segment、slow path、stack-cache 重置 | `c/alloc.c` | scheme 保留 fast bump；`rt.alloc.slow`/`rt.gc.collect` 在 rt 实现 |
-| 栈段 overflow/split/underflow、continuation 段复制 | `c/schsig.c`：`S_overflow`、`split`、`S_split_and_resize`、`S_reset_scheme_stack` | `rt.stack.overflow` / `rt.stack.split` / `rt.stack.copy`；underflow 入口保留极薄 asm |
-| C↔Scheme 控制桥：`S_call_help`、`S_return`、`CCHAIN`、`setjmp/longjmp` | `c/schlib.c`、`c/scheme.c` `S_generic_invoke`、`s/cpnanopass.ss` `invoke` | 只有 `scheme -> rt`：raw trampoline + `world-context`；没有 rt→scheme 回调和 C 栈混排 |
-| primitive/C entry/library entry 与自定义 linker/relocation | `c/prim.c` `S_install_c_entry`、`c/prim5.c`、`IMPLEMENTATION.md` “Primitives, Library Entries, and C Entries / Linking” | compiler 静态镜像链接 + `runtime-entry-desc`；scheme wrapper 负责 tagged 参数转换，rt 只提供 raw entry |
-| IO/OS、错误/trap/reset | `c/io.c`、`c/new-io.c`、`c/schsig.c` `S_error*`/`S_error_reset` | `rt.io.*`、`rt.trap`、`rt.exit` |
-| 数学/大数底层支持 | `c/number.c`、`s/mathprims.ss` | 后续类型扩展再迁入 rt；v1 fixnum 由 scheme 直接处理 |
+| 值/对象 | tagged value、tag 检查、闭包/box/控制对象布局与字段 store | 只把对象头/字段当 raw word 扫描，不构造 scheme 对象 |
+| 分配 fast path | inline bump `ap+size <= lim`（x26/x25） | semispace 管理、GC 后发布新 `ap/lim` |
+| GC | 发射 `frame-layout`/`live-map`/`code-map`/global roots；safepoint 约束 | `gc-collect-stack`：relocate/Cheney、栈/对象/根扫描、semispace flip |
+| 栈 | 16B 帧、caller 建帧、SFP/seg/slim 语义 | raw 初始化/栈段/arena 辅助；scheme 当前仍用分段栈 bring-up 实现 |
+| 控制 | prompt/winder/mark/continuation 对象与语义 | raw snapshot/段复制辅助（后续阶段补全） |
+| boot/link | 发射元数据、globals/roots、scheme boot stub | runtime init、raw world state |
 
-Chez **不在 C kernel 里做**：宏展开/编译器、Scheme 库、Scheme 级控制语义
-（prompt/abort/callcc 在 `s/rumble/control.ss` 等 Scheme 层）、语言级闭包/
-record 布局构造。对应本项目：这些属于 scheme 前端/lower/prelude，不属于 rt。
-
----
-
-## 2. 责任划分
-
-| 层 | scheme | rt runtime kernel | 极薄 asm |
-|---|---|---|---|
-| 值/tag/类型 | tagged value 编码、tag 检查、decoder/encoder、对象 header/字段 store | 只把对象头/字段当 raw word 扫描；不构造 Scheme 对象 | — |
-| 内存分配 fast path | 内联 bump：`ap + size <= lim` | semispace/堆段管理、`alloc.slow`、GC 后更新 `ap/lim` | — |
-| GC | 发射 `frame-layout`/`live-map`/`code-map`/global roots；safepoint 约束 | `gc.collect`、relocate/Cheney、stack/object/root 扫描、semispace flip | alloc 慢路径 trampoline |
-| 栈段 | 16B 帧、caller 建帧、SFP/seg/slim 语义 | segment arena/pool、大段分配、栈切片复制/恢复 | `underflow_entry`、world switch |
-| 控制 | prompt/abort/capture/resume 语义与对象构造 | 冻结段复制、恢复 raw stack 切片等 raw helper | capture/resume 入口切换 |
-| IO/trap/OS | trap 到 prompt/error 的 scheme 语义 | UART/exit/abort/trap 底层 | syscall `ecall` |
-| 原语慢路径 | 参数/类型检查、对象布局、错误构造 | `memcpy/memset/memmove/memcmp` 等 raw helper | — |
-| boot/link | 发射元数据、globals/roots | runtime init、runtime state 初始化 | boot 装入两世界寄存器并跳入口 |
-
-**不变量**：不满足“必须用某一寄存器或位于入口第一条指令”的运行时逻辑都应
-放进 `rt`；asm 只保留无法在 rt ABI 内表达的边界。
+约束：
+- 调用方向只有 `scheme -> rt`；rt 不回调 scheme，不接收 scheme 回调；
+- 边界只传 raw 标量/地址，不把 tagged `value` 作为 typed 参数/返回值；
+- rt 不长期持有 scheme 栈/堆指针；may-gc 入口只通过隐藏 `boundary-state*`
+  读取当前调用的 live-map 与 saved scheme 状态；
+- rt 帧与 rt 栈是 no-scan，不进入 scheme GC 根；
+- 所有阶段数据可打印 s-exp，顺序确定。
 
 ---
 
-## 3. world-context 与 runtime state
+## 1. scheme 侧代码架构
 
-### 3.1 `world-context`（raw，固定偏移，可打印 s-exp）
-
-单线程 v1 用一个静态 raw context 块；所有偏移冻结，字宽 8B，little-endian。
-
-```scheme
-(world-context
-  (scheme-seg        ptr   +0)    ; x23
-  (scheme-slim       ptr   +8)    ; x24
-  (scheme-sfp        ptr   +16)   ; x27
-  (scheme-heap-lim   ptr   +24)   ; x25
-  (scheme-heap-ap    ptr   +32)   ; x26
-  (scheme-live-map   ptr   +40)   ; 当前顶层帧 safepoint live-map
-
-  (rt-seg            ptr   +48)   ; x23
-  (rt-slim           ptr   +56)   ; x24
-  (rt-sfp            ptr   +64)   ; x27
-  (rt-arena-lim      ptr   +72)   ; x25
-  (rt-arena-ap       ptr   +80)   ; x26
-
-  (scheme-resume     raw   +88)   ; raw code address: 返回 scheme 后的继续点
-  (rt-entry          raw   +96)   ; runtime entry code label
-  (rt-rv             raw   +104)  ; rt raw 返回值暂存
-  (argc              raw   +112)  ; raw 参数个数/调用标志
-  (flags             raw   +120)) ; 保留/边界模式位
-```
-
-- context 自身在 data 段，地址固定在 boot 初始化；边界传参时作为 `addr`
-  指针交给 rt runtime entry；
-- **普通 raw 调用**：scheme 保存 `x23..x27` 到 `scheme-*`，透明恢复；
-- **scheme-state-aware 调用**（GC/alloc/stack/segment）：runtime entry 接收
-  `ctx: addr`，可读取/更新 `scheme-*` 字段（例如 GC 更新
-  `scheme-heap-ap/lim`；segment helper 更新 `scheme-seg/slim/sfp`）；
-  trampoline 返回时总是从 `scheme-*` 字段恢复 scheme 寄存器，而不是无条件
-  恢复进入前的旧值；
-- `rt-*` 字段保存 rt 世界的固定角色；rt 函数返回后由 trampoline 写回，
-  供下一次调用恢复；
-- `scheme-live-map` 在可能触发 GC 的边界调用前必须指向当前 safepoint 的
-  live-map 地址（或由 wrapper 显式写入）；
-- 可选新增字段只能追加到尾部并同步修订本文与所有 offsets 常量。
-
-### 3.2 runtime state（rt 私有）
-
-rt 运行时可以在自己的模块 globals/data 中维护 semispace extent、segment
-pool、boot/heap 参数等 raw 状态；这些不是 scheme ABI 的一部分，也不需要
-scheme GC 扫描。v1 可先保持为 rt runtime 模块内部 globals：
-
-```scheme
-(scheme-runtime-state
-  (heap-from ptr) (heap-from-end ptr)
-  (heap-to ptr) (heap-to-end ptr)
-  (scheme-seg-arena-ap ptr) (scheme-seg-arena-lim ptr)
-  (boot-heap-base ptr) (boot-heap-end ptr) ...)
-```
-
-- 该结构由 rt boot/runtime init 建立，scheme 不直接解释其字段；
-- 与 context 分离的原因：context 是**跨世界切换现场**，runtime state 是
-  rt 内部实现结构；前者稳定 ABI，后者可随 GC 算法演进；
-- GC 通过传入的 `ctx` 读 scheme 栈/堆寄存器现场，再结合 runtime state 的
-  semispace extent 完成扫描/翻转，并写回 `ctx.scheme-heap-ap/lim`。
-
-### 3.3 边界 raw 类型
-
-边界签名只允许：
+### 1.1 前端流水线
 
 ```text
-s64/u64/bool/addr/(ptr raw-struct)/(array raw-scalar)
+.scm source
+  -> shared reader + scheme policy (quote 开启)
+  -> macro 前端 (shared module-graph/expand-program)
+  -> lang/scheme/declare.rkt    module -> scheme-declarations
+  -> lang/scheme/parse.rkt      declarations -> raw scheme-module AST
+  -> lang/scheme/closure.rkt    free vars / capture / boxed? / lambda table
+  -> lang/scheme/lower.rkt      AST -> core-module (scheme fun/槽/safepoint)
+  -> core backend               verify/dce/.../frame/emit/relax
+  -> scheme-driver.rkt          组合 rt world + scheme world -> flat image
 ```
 
-不允许：
+### 1.2 `compiler/lang/scheme/` 文件职责
 
-- scheme `value`（tagged word）作为 typed 参数/返回值传给 rt；
-- scheme closure/heap 对象被 rt 当作可追踪指针长期保存；
-- rt 帧被 scheme GC 扫描。
+| 文件 | 职责 |
+|---|---|
+| `api.rkt` | scheme 语言门面，重导出全部前端/分析 API |
+| `reader.rkt` | 复用 rt reader，套用 scheme quote policy |
+| `datum.rkt` | declarations / raw AST / analysis 的可打印数据形状 |
+| `names.rkt` | binding payload、tagged immediate、原语表、control 原语谓词 |
+| `objects.rkt` | 对象 type code、header 编码、closure/box/控制对象尺寸与字段偏移 |
+| `declare.rkt` | 顶层 `#%define-values`/provide 收集、letrec 名字绑定 |
+| `parse.rkt` | scope 解析、局部键分配、core forms、`%rt-call`/prim 解析 |
+| `closure.rkt` | lambda 自由键顺序、boxed?、closure 代码 label 表 |
+| `lower.rkt` | 表达式/函数/模块 lowering 编排 |
+| `lower/state.rkt` | lstate、vreg/slot/block、safepoint/alloc、env/box/操作数 helper |
+| `lower/boundary.rkt` | `%rt-call` manifest 参数/结果转换与 `boundary-call` 发射 |
+| `lower/prim.rkt` | fixnum/比较/box 等值原语 |
+| `lower/control.rkt` | prompt tag/chain、mark、dynamic-wind 正常路径原语 |
+| `program.rkt` | 多 runtime module 拓扑分析 / import 投影 / core 合并 / entry 选择（见 `scheme-modules.md`） |
+| `errors.rkt` | scheme pass 诊断异常边界 |
+| `frontend.rkt` | declare→parse→lower facade |
 
-若 raw 地址指向 scheme 堆对象且该 rt 调用可能触发 GC，scheme 侧必须先通过
-显式 root table/handle/immobile 对象保活，或把调用限制为不分配/不 GC 的
-leaf raw helper（如 `memcpy`）。典型 GC 入口只传 `ctx: addr`，由 rt 按
-scheme 元数据扫描 scheme 栈/堆，不把任意对象指针放在 rt raw 局部里。
+### 1.3 `compiler/core/` 中的 scheme 切面
+
+| 文件 | 职责 |
+|---|---|
+| `boundary.rkt` | boundary manifest、`boundary-state`/`world-context` 偏移、`rt-abi-export` 生成与校验、flags/sig 校验 |
+| `emit/boundary.rkt` | compiler-managed direct boundary 汇编序列；被 `boundary-call` 与 alloc slow path 复用 |
+| `scheme-live-map.rkt` | 槽级 liveness、per-safepoint/return-point live-map、code-desc 数据 |
+| `world.rkt` | printable `world-artifact` / `section` 数据形状 |
+| `linker.rkt` | section 表校验、代码连续 relaxation、数据/代码分段 place、组合独立 world artifact |
+| `world-init.rkt` | 生成 rt `__init`（调用 rt/scheme world init 后 entry dispatch）与 raw `init-desc` 字表 |
+| `scheme-boot.rkt` | 最小 boot：从 `init-desc` 取 ctx/rt-stack/arena 并跳 `__init`；boot-owned 数据 section 与 UART 报告 |
+| `emit/scheme.rkt` | scheme alloc slow path 接线、动态 closure `app`、state-get、trap helper |
+| `emit/scheme-data.rkt` | frame-layout/live-map/code-desc/code-map/global-roots rodata |
+| `schema.rkt` / `verify.rkt` | `alloc`、`state-get`、`boundary-call` 的角色与形状校验 |
+| `liveness.rkt` | 把 `boundary-call` 视为 call barrier（home-slot 保证与调用返回 live 集） |
+
+### 1.4 `compiler/scheme-driver.rkt`
+
+1. 编译 scheme 源到 `scheme-core`；
+2. 单独编译 rt runtime world 为多模块 rt program，得到编译结果（core/
+   final-module/ frame-map/ sections/ code-items）并按 runtime sources 文本缓存，
+   避免重复编译；
+3. 从 rt final module + frame-map 生成可打印 `rt-abi-export` 表，并用 scheme
+   侧 `boundary-entry` manifest 校验；
+4. scheme backend 以 `#:boundary-abi` 消费外部导出表，独立 emit scheme world；
+5. rt/scheme 各自生成 printable `world-artifact`（独立 `section` 表）；
+   `world.rkt` 支持 artifact 文件读写与校验，`compiler/link.rkt` 可读取独立
+   `.world` 文件离线组合；`link-world-artifacts` 校验 section 名/顺序，强制
+   `boot` section 位于最前，按 section align 摆放 code/data 各段（code 段用
+   section-aware relaxation 计入段间对齐填充），交给 RISC-V backend
+   layout/encode，输出带命名段表的 image。section 表与符号布局确定、可打印；
+6. 生成 `boundary-rodata` 中的 raw `init-desc` 字表（标签相对偏移）；编译器
+   生成 `__init` 代码：按普通 rt ABI 调 `runtime/scheme/world_init.rt` 的
+   `rt-world-init(ctx, desc)` / `scheme-world-init(ctx, desc)`，再按
+   `init-desc.entry-world` 恢复 scheme 或 rt 固定寄存器并跳到 entry。
 
 ---
 
-## 4. 跨世界调用协议
+## 2. raw 状态块与寄存器
 
-### 4.1 runtime entry 描述符
+### 2.1 固定角色寄存器
 
-rt runtime 函数用正常 rt ABI 编译（24B 帧、纯栈参数、`x10` raw 返回值），
-不另造 C ABI。编译器 driver 合并或链接 runtime 模块后发射确定性描述符：
+| 寄存器 | 角色 |
+|---|---|
+| `x22 ctx` | 当前 per-process `world-context` 指针（不参与普通分配） |
+| `x23 seg` | 当前世界栈基址 |
+| `x24 slim` | 当前世界栈上限 |
+| `x27 sfp` | 当前帧指针 |
+| `x25 seg-lim` | scheme 世界为 heap lim；rt 世界为 arena lim |
+| `x26 seg-ap` | scheme 世界为 heap ap；rt 世界为 arena ap |
+| `x10 rv` | raw 返回值 |
+
+### 2.2 `world-context`（独立 192B，per-process）
+
+偏移冻结（`compiler/core/boundary.rkt` ↔ `runtime/scheme/abi.rt`）：
+
+```text
++0   scheme-seg        +8   scheme-slim       +16  scheme-sfp
++24  scheme-heap-lim   +32  scheme-heap-ap    +40  scheme-live-map (retired; 0)
++48  rt-seg            +56  rt-slim           +64  rt-sfp
++72  rt-arena-lim      +80  rt-arena-ap
++88  scheme-resume (retired)  +96  rt-entry (retired)  +104 rt-rv (retired)
++112 argc (retired)    +120 flags (retired)   +128 rt-desc (retired)
++136 scheme-code-map   +144 scheme-underflow-entry
++152 scheme-global-roots +160 scheme-runtime-state
++168/+176/+184 reserved
+```
+
+职责：per-process 的状态/GC 元数据上下文与两世界固定寄存器切换现场。
+它不是参数 mailbox，也不保存 per-call live-map/scheme 状态。当前代码通过
+`x22 ctx` 访问；boundary-state+8 保存/恢复 `x22`，边界汇编不直接引用静态
+`world-context` label。
+
+### 2.3 `boundary-state`（每次调用 64B，frame-local）
+
+由 scheme lowering 在 caller frame 中为每个 `boundary-call` 点静态分配一个 raw
+槽；生命周期等于 scheme 激活，无堆分配/释放，不跨递归或逻辑进程共享。
+
+```text
++0   live-map            (may-gc? 写入；leaf 跳过)
++8   ctx                 (保存 x22)
++16  scheme-seg          +24 scheme-slim       +32 scheme-sfp
++40  scheme-heap-lim     +48 scheme-heap-ap
++56  reserved = 0
+```
+
+scheme 编译器把 state 地址写入 rt callee frame 的最后一个隐藏 raw 8B 参数槽。
+rt side 常量在 `runtime/scheme/abi.rt`：`bs-live-map` … `bs-size`。
+
+### 2.4 `runtime-state`（rt 私有 64B）
+
+```text
++0 heap-from  +8 heap-from-end  +16 heap-to  +24 heap-to-end
++32 snapshot/segment-arena-ap   +40 limit
++48 gc-alloc  +56 reserved
+```
+
+scheme 编译期不解释这些字段；rt GC 通过 `ctx.scheme-runtime-state` 访问。
+boot 当前把 `+32/+40` 指向 scheme 分段栈 arena，供现有 bring-up 栈分配使用。
+
+### 2.5 `init-desc`（`boundary-rodata` 中 160B raw 字表）
+
+字段顺序与 `compiler/core/boundary.rkt` / `runtime/scheme/abi.rt` 的
+`idesc-*` 一致；所有指针字段为相对 `init-desc` 基址的标签相对偏移（不依赖
+镜像加载基址）：
+
+```text
++0   entry-world (0=scheme, 1=rt)   +8   entry-label offset
++16  context                         +24  scheme-runtime-state
++32  scheme-code-map                 +40  scheme-underflow-entry
++48  scheme-global-roots             +56  scheme-seg-arena
++64  scheme-seg-arena-end            +72  scheme-heap-a
++80  scheme-heap-a-end               +88  scheme-heap-b
++96  scheme-heap-b-end               +104 scheme-halt
++112 rt-stack                        +120 rt-stack-end
++128 rt-arena                        +136 rt-arena-end
++144 scheme-seg-ap cell              +152 scheme-seg-lim cell
+```
+
+`__init` 的临时调用帧放在 `rt-stack+128`（`rt-world-init` 会初始化
+`rt-stack+64` 的 top-level fake frame，因此不能把 `__init` 调用帧放在那里）。
+
+---
+
+## 3. 边界声明与 ABI 元数据
+
+### 3.1 scheme 侧 `boundary-entry` manifest
 
 ```scheme
-(runtime-entry-desc
-  (name       rt.gc.collect)
-  (entry      <rt fun code label>)
+(boundary-entry
+  (name rt.demo/inc)               ; module/fn -> core label (rt.demo inc)
+  (params (fixnum boolean raw addr ...))
+  (ret fixnum | boolean | raw | addr | void)
+  (flags (leaf | may-gc?)))
+```
+
+- 名称最后 `/` 分隔模块路径与函数名；
+- 类型转换由 scheme lowering 完成：`fixnum` tagged<->raw64、`boolean`
+  #f/#t<->raw0/1、`raw`/`addr` 原样 8B word、`void` 仅结果；
+- flags：`leaf` 不写 boundary-state+0；`may-gc?` 写入当前 return-point
+  live-map；默认（空 flags）按 `may-gc?` 处理；二者不可同时出现；
+- 未知类型、未知 flag、标志冲突、缺省 manifest 均在编译期诊断。
+
+### 3.2 `rt-abi-export` 编译期导出
+
+rt final module + frame-map 为每个非 scheme rt 函数生成：
+
+```scheme
+(rt-abi-export
+  (name rt.demo/inc)
+  (label (rt.demo inc))
   (frame-size <bytes>)
-  (params     ((offset raw-kind) ...))
-  (ret        raw-kind)
-  (gc-safe?   #t))          ; 该 entry 是否可能触发 GC/分配
+  (params ((param (offset <off>) (kind raw) (width <w>)) ...))
+  (ret (ret (kind raw|void) (width <w>)))
+  (flags (leaf | may-gc?)))
 ```
 
-- `entry` 是 rt 函数入口；参数按 rt `frame-layout` 的 param offsets 复制；
-- `runtime-entry-desc` 由 driver/linker 收集到 `scheme-runtime-entries` 表，
-  顺序按固定 runtime 模块顺序 + 函数顺序，确定性可打印；
-- scheme wrapper 只需要描述符中的 raw 布局，不 require/引用 rt 语言类型；
-- 后续可像 Chez 的 C entry 表一样给 entry 稳定索引，但 v1 直接按 label
-  解析即可。
+- 由 rt frame-layout 确定性生成；无运行期 descriptor 表/解析器；
+- `validate-boundary-entries` 校验：入口存在、label 一致、参数个数等于
+  user params + 1 hidden，最后一个 rt 参数必须是 `raw` 8B hidden
+  `boundary-state*`，fixnum 参数/结果必须是 8B 槽；
+- emitter 优先消费外部 `rt-abi-export`；若同模块 `code-info` 也有该目标则校验
+  两者一致；`scheme.gc/gc-collect-boundary` 有冻结的 intrinsic 导出用于单测。
 
-### 4.2 scheme → rt 调用展开
+---
 
-scheme 调用点（编译期生成 wrapper，或运行时公共 trampoline）：
+## 4. compiler-managed direct boundary 调用协议
+
+core IR：
+
+```scheme
+(boundary-call dst (c <rt-entry-label>) sig flags state arg ... ret-label)
+```
+
+`dst` 为 `#f`/槽/vreg；`sig` 是 raw 形状列表 `(raw 8)`；`state` 必须是 scheme
+frame 的 raw slot；最后参数是 scheme return-point label。
+
+emit 序列（`compiler/core/emit/boundary.rkt`）：
 
 ```text
-; --- scheme 侧 ---
-1. 求值 raw 实参到 scheme 帧槽；若 entry 可能 GC，先到 safepoint 并保证
-   所有 live value/ptr 在 home 槽；live-map label 地址写入 ctx.scheme-live-map
-2. 写 ctx.scheme-resume = 本调用后的 scheme 继续 label
-   写 ctx.rt-entry      = entry label
-   按 descriptor 准备 raw 参数（寄存器/边界暂存区或切换后写 rt 帧）
-3. 保存 scheme x23..x27 -> ctx.scheme-*
-4. 装入 rt x23..x27 <- ctx.rt-*
-5. j  rt_boundary_trampoline（薄 asm）
+仍在 scheme 世界:
+  1. 在固定 rt-stack+64 写 rt 帧头:
+       SFP[0] = scheme ret-label
+       SFP[1] = 0 (no-scan)
+       SFP[2] = 0 (parent offset)
+  2. lower 已把 scheme 实参转换成 raw；按 rt callee param offset/width 直接
+     写 rt frame 参数槽
+  3. 填 per-call boundary-state:
+       +8  = x22 ctx
+       +16/+24/+32/+40/+48 = 当前 scheme seg/slim/sfp/heap-lim/heap-ap
+       +0  = live-map (仅 may-gc?)
+       +56 = 0
+     将 state 地址写入 rt frame 最后一个隐藏 raw 8B 参数槽
+  4. 从 state+8 取 ctx；装入 rt x23..x27 <- ctx.rt-*（含 rt-seg/slim/sfp/
+     arena-lim/arena-ap）
+  5. 检查 rt-sfp + rt-frame-size <= rt-slim，失败跳 stack-fault
+  6. j <rt-entry-label>
 
-; --- 薄 asm trampoline ---
-rt_boundary_trampoline:
-  用 rt 24B 帧协议在 rt 栈上建立返回/调用帧：
-    - rt 侧固定 root/boundary frame 作为 caller
-    - 新 callee frame: SFP[0] = rt_boundary_return, SFP[1] = 0
-      (no-scan), SFP[2] = parent offset
-    - 按 runtime-entry-desc 的 param offsets 写入 raw 参数
-    - rt-sfp = new frame
-    - j ctx.rt-entry
+rt 正常返回序列（普通 rt ABI）:
+  jr SFP[0] -> 直接落到 scheme ret-label，x10 = raw rv
 
-rt_boundary_return:
-  ; rt 函数走正常 rt 返回序列回到这里；raw 返回值在 x10
-  保存 rt x23..x27 -> ctx.rt-*
-  写 ctx.rt-rv = x10
-  装入 scheme x23..x27 <- ctx.scheme-*
-  x10 = ctx.rt-rv
-  j  ctx.scheme-resume
-
-; --- scheme 侧 ---
-resume_label:
-  ; x10 中是 raw 返回值；wrapper 按需包装/解 tag 后写结果槽继续
+scheme ret-label:
+  7. 从固定 rt 入口帧 (rt-stack+64) 的隐藏参数槽取回 boundary-state 指针
+  8. 经 state.ctx 把 rt arena lim/ap 写回 ctx.rt-*；恢复 x22 <- state+8；
+     从 state 恢复 scheme x23..x27
+  9. 按签名把 x10 raw rv 写入 dst / lower 层转换回 tagged value 后继续
 ```
 
 要点：
-
-- rt 函数返回回到 trampoline 的 `rt_boundary_return`，不是回到 scheme 帧；
-  世界切换由 trampoline 单向完成；
-- rt 调用期间 scheme 栈/帧原样保留，scheme 的 `sfp/seg/slim` 从 context 恢复；
-- rt 调用可能改变 rt 的 `arena-ap/lim`（segment overflow）或通过 runtime
-  entry 更新 `ctx.scheme-*`（GC/分配/段服务）；trampoline 总是写回 rt 状态，
-  并从 `ctx.scheme-*` 恢复 scheme 状态；
-- 一次边界调用是 scheme 视角的 leaf/barrier：跨调用 live 值在 safepoint/home
-  槽，寄存器不作为 GC root；
-- 不保存/恢复机器 `sp`/`ra` 作 Scheme 控制流；trampoline 自身只使用专用
-  rt 栈/固定 scratch，不把 scheme 帧混入 rt 段链。
-
-### 4.3 参数与返回值位置
-
-- raw 参数按 rt callee `frame-layout.params` 写入 rt 帧参数槽（纯栈传参，
-  与 rt ABI 一致）；
-- 为了 trampoline 共用，v1 可在 context 尾部保留一个小的 raw 参数暂存区
-  （`args[0..N]`）或由专用 wrapper 直接复制到目标 rt 帧参数槽；若需要支持
-  变长/多参数 runtime entry，再冻结暂存区布局；
-- raw 返回值在 rt 返回寄存器 `x10`，trampoline 透传到 scheme resume 点；
-  scheme wrapper 立刻搬运到 frame/vreg，不假设它跨后续调用存活。
-
-### 4.4 错误/trap 与 GC 安全
-
-- rt runtime entry 不返回错误码/异常对象；致命错误走 `rt.trap`/abort 入口，
-  终止或进入 scheme 世界的 error/abort 约定由后续控制层设计；
-- `gc-safe? = #t` 的 entry 需要 scheme 顶层 live-map / home 槽状态；wrapper
-  必须在 safepoint 调用；
-- rt 自身帧/局部/stack 不进入 scheme 根集合；rt GC 只按 `ctx` 与 scheme
-  rodata 元数据扫描 scheme 段链、对象与 roots。
+- 无 `boundary-args` mailbox、无运行期 descriptor/trampoline、无固定参数个数上限；
+- 每个调用点独立 `boundary-state`；不写 `world-context.scheme-live-map`，不把
+  per-call 状态放全局；
+- rt 入口统一带 hidden trailing raw 8B `boundary-state*` 参数；
+- rt 帧是 no-scan；可能触发 GC 的入口必须是 may-gc? 且在 safepoint 调用；
+- 当前 rt 固定用 `rt-stack+64` 作为每次边界入口帧，因此 `ctx.rt-sfp` 保持
+  固定入口位置；后续独立 rt 栈/更复杂调用需扩展该保存/恢复协议。
 
 ---
 
-## 5. runtime entry 目录（v1 目标）
+## 5. GC 与 alloc slow path 交互
 
-| entry | raw 签名（rt ABI 参数） | gc-safe | 说明 |
-|---|---|---|---|
-| `rt.memcpy` / `rt.memset` / `rt.memmove` / `rt.memcmp` | `(addr, addr, u64) -> void/addr/s64` | 视调用而定；leaf 不分配 | 复用 `runtime/rt/mem.rt`，当前已有 |
-| `rt.alloc.slow` | `(ctx addr, u64 size) -> addr` | #t | bump 失败慢路径；触发 GC 并返回新分配指针或失败 |
-| `rt.gc.collect` | `(ctx addr) -> void` | #t（GC 本体） | 精确 STW semispace 收集；读写 context/semispace state |
-| `rt.segment.alloc` | `(u64 bytes) -> addr` | #t | 从段 arena/pool 分配 immobile scheme 栈段 |
-| `rt.stack.overflow` | `(ctx addr, u64 frame-request) -> void` | #t | 段不足时切分/分配/复制，更新 `ctx.scheme-*` |
-| `rt.stack.copy` / `rt.stack.freeze` | `(ctx/raw seg ptr, ...) -> ...` | #t | continuation 捕获/恢复的 raw 段切片复制 |
-| `rt.trap` / `rt.abort` | `(ctx addr, u64 code) -> never` | — | 底层 trap/终止入口 |
-| `rt.put-char` / `rt.exit` | `(u64 uart-base, s64 ch) -> void` / `(u64 base) -> never` | — | 复用 `runtime/rt/rt.rt` |
-| `rt.probe`（测试） | `(s64) -> s64` | #f | 最小跨世界冒烟函数，验证上下文切换 |
+### 5.1 `scheme.gc/gc-collect-boundary`
 
-不在 rt entry 目录中的东西：`cons`/`box`/`vector`/closure/prompt 构造、
-Scheme 算术类型检查、Scheme 控制语义、scheme error 对象构造。这些由 scheme
-lower/prelude 实现或以 raw helper 组合。
+签名 `(define (gc-collect-boundary (b64 bstate)) void)`，无用户参数，只有
+hidden trailing `bstate`；rt manifest 侧为 `scheme.gc/gc-collect-boundary`
+（`scheme.gc` 模块的 core label `(scheme.gc gc-collect-boundary)`）。
+
+流程：
+
+1. 从 `bstate+bs-ctx` 得 ctx，再读 ctx 的 `scheme-runtime-state`/code-map/
+   underflow-entry/global-roots；
+2. 读 `boundary-state` 的 live-map、saved seg/sfp；
+3. 调 `gc-collect-stack(ctx, state, seg, sfp, lm, code-map, underflow,
+   global-roots)`：扫描活动栈帧、全局根、semispace Cheney copy/flip；
+4. 把新的 `ctx.scheme-heap-lim/ap` 写回 `boundary-state+40/+48`；
+5. 返回 scheme 边界 ret-label 后，scheme 恢复 `x25/x26` 为 GC 后的新
+   to-space `lim/ap`。
+
+`boundary-state+0` 写入的是 return-point live-map；当前 activity 顶层帧在
+GC 前尚未把结果写入 dst，因此按 return-point 的“跨调用 live 槽”扫描是正确的。
+
+### 5.2 alloc slow path
+
+- lower 为 scheme 函数分配一个函数级 raw `alloc-boundary-state` 槽（顺序慢路径
+  复用，无堆分配）；
+- `alloc` IR：`(alloc dst size type flags state)`；fast path 只做 `ap+size <= lim`
+  bump；
+- slow path 复用 `emit-boundary-call-sequence` 调
+  `scheme.gc/gc-collect-boundary`，flags `(may-gc?)`，live-map 取前导
+  safepoint；
+- GC 返回后重试一次；仍放不下跳 `scheme-trap`（后续按 v1 输出 `GC OVERFLOW`
+  诊断）。
 
 ---
 
-## 6. raw 对象/元数据契约
+## 6. rt runtime sources 组织
 
-Chez 由编译器生成 `scheme.h` / `equates.h` 给 C kernel；我们的对象/帧布局
-已由设计冻结，v1 不生成 C header，而是：
+### 6.1 默认 scheme 镜像 rt world
 
-- `design/scheme-core-ir.md` 冻结对象头、`frame-layout`/`live-map`/`code-desc`/
-  `code-map`/`scheme-global-roots` 的二进制布局；
-- rt runtime 只把这些表当 raw rodata 读取，不依赖 scheme 前端类型；
-- 若修改布局，必须同步修订设计文档与 rt 侧常量。
-
-### 6.1 统一 type code 表
-
-采用 `history-log/stable/05-objects.md` 的 canonical 编号，并补充控制对象：
-
-| code | kind | 说明 |
-|---|---|---|
-| 1 | pair | car/cdr |
-| 2 | utf-string | raw bytes，无指针窗口 |
-| 3 | utf-string-zero | raw bytes，无指针窗口 |
-| 4 | symbol | name |
-| 5 | vector | 动态长度 value 窗口 |
-| 6 | bytevector | raw bytes |
-| 7 | closure | +8 raw desc，+16.. free value |
-| 8 | box | +8 value |
-| 9 | continuation | 见 `scheme-control.md §4.2` |
-| 10 | prompt | 见 `scheme-control.md §4.1` |
-| 11 | segment | immobile 栈段容器 |
-| 12 | record | 字段窗口；用户 struct 从 32 开始分配 |
-| 13 | winder | +8 pre,+16 post,+24 parent value,+32 raw depth |
-| 14 | continuation-mark | +8 key,+16 val,+24 parent value |
-
-> 当前 bring-up 代码把 prompt/continuation 编为 9/10、winder/mark 编为
-> 11/12；实现本边界时统一迁到上表（runtime/rt/object.rt 已有 9=continuation、
-> 10=prompt、11=segment、12=record，需补 13/14），避免 rt GC 与 scheme lower
-> 使用两套类型码。
-
-### 6.2 GC 输入
-
-rt GC 从下列 raw 输入工作：
+`compiler/scheme-driver.rkt` 默认加入：
 
 ```text
-ctx.scheme-seg/slim/sfp/heap-ap/heap-lim/live-map
-+ semispace extents（runtime state）
-+ scheme-code-map / frame-layout / live-map（rodata）
-+ scheme-global-roots（data）
-+ scheme 对象头 + type-desc 扫描规则
+runtime/rt/mem.rt       raw memcpy/memset/memmove/memcmp
+runtime/rt/rt.rt        最小 rt runtime（put-char/exit/underflow）
+runtime/rt/object.rt    对象头/type code raw 编解码
+runtime/scheme/abi.rt   world-context/boundary-state/runtime-state 偏移常量
+runtime/scheme/meta.rt  live-map/frame-layout/code-map/global-roots/segment 偏移
+runtime/scheme/trap.rt  TRAP 诊断停机
+runtime/scheme/gc.rt    精确 copying GC core + gc-collect-boundary
+runtime/scheme/world_init.rt  rt-world-init / scheme-world-init（raw 双世界初始化）
 ```
 
-GC 输出：更新后的 stack/global/object value 槽、ctx.scheme-heap-ap/lim、
-semispace from/to 状态；不修改 scheme 帧头、段地址、rodata 元数据。
+这些模块经普通 rt 多模块编译（`analyze-rt-runtime-program`）得到 rt world；
+不引入 rt 流水线特判。
+
+### 6.2 RB1 独立运行时模块
+
+`runtime/scheme/{context,init,alloc,segment}.rt` 是 RB1 独立 rt-only 验证模块，
+由 `runtime-rt-qemu-test.rkt` / `runtime-rt-stress-qemu-test.rkt` 使用；它们不在
+默认 scheme 镜像 rt world 中。正式 `__init` 使用的 `scheme.world-init` 位于
+`runtime/scheme/world_init.rt`（默认 rt world 成员）。
 
 ---
 
-## 7. boot、初始化与（后续）镜像链接
+## 7. 尚未完成与演进方向
 
-> 按 §0.1：第一阶段先用现有 rt 编译流独立验证 `runtime/scheme/` 模块与
-> `scheme-init`，不先改造 driver/链接；下面第 1、2 步的混合模块/自动注入是
-> 后续“两个世界编译器配合”讨论的候选方案，不是 RB1 的前置。
-
-1. 编译器 driver 把 scheme 模块与固定 rt runtime 模块（`runtime/rt/*.rt`、
-   `runtime/alloc/*.rt`、`runtime/scheme/*.rt` 等）都走各自前端得到
-   core-module；合并为同一个 backend module（scheme fun 带 `scheme` 元数据，
-   rt fun 不带；emit 按 `frame-layout.header` 16/24 分支）。
-2. 后端分别发射：
-   - scheme 代码 + 16B 帧 + scheme rodata（frame-layout/live-map/code-desc/
-     code-map/global-roots）；
-   - rt 代码 + 24B 帧 + rt globals；
-   - `scheme-runtime-entries` 描述符表。
-3. data 段初始化：
-   - scheme stack-segment arena + semispaces；
-   - rt stack arena + rt 初始边界/根帧；
-   - `world-context` 静态块；
-   - scheme globals/control roots、rt runtime state。
-4. boot asm（最小）：
-   - 初始化 rt 段/arena/初始帧和 rt runtime state；
-   - 如需要，以纯 rt 调用方式调用 `rt.runtime.init`（不需跨世界切换）；
-   - 初始化 scheme 段/semispace/globals/roots，把 scheme fixed roles 装入
-     `x23..x27`，跳 scheme entry（`main`）；
-   - 退出/trap 走 `rt.exit`/syscall 边界。
-5. 镜像保持位置无关：所有 descriptor/code-map 内部使用标签差偏移；
-   boot 用 `la` 取运行期标签地址。
+- 多逻辑进程/线程模型：以 `x22 ctx`、per-process 栈/堆/context 和 per-call
+  `boundary-state` 为基础接入调度与上下文切换；
+- 当前 scheme 仍使用分段栈 arena 支持 overflow/underflow；需收敛到 v1 固定
+  单栈 + `STACK OVERFLOW` 停机；
+- 整栈 snapshot continuation/capture/resume/abort 完整控制语义；
+- pair/string/vector/record/prelude/REPL 等对象与库扩展。
 
 ---
 
-## 8. 迁移阶段
-
-| 阶段 | 内容 | 验收 |
-|---|---|---|
-| RB0 | 冻结本文：context offsets、raw ABI、runtime-entry-desc、统一 type code 表与 §0.1 实现约束 | 文档评审；现有 scheme/rt 测试保持全绿 |
-| RB1 | **独立 rt runtime 验证**（首片已落地，见 §8.1）：用现有 rt 编译流写 `runtime/scheme/` 的 raw 常量/init/alloc/segment/gc/context 基础函数；`scheme-init` 用 rt 写；用 rt-only 测试程序 + QEMU 验证 | rt 编译流不改；rt 测试程序验证 init、对象头扫描、semispace 复制/翻转、栈段分配/复制、fixed-reg context save；现有测试全绿 |
-| RB2 | 最小跨世界调用：在 RB1 runtime 基础上加 `rt.probe`/`rt.memcpy` trampoline、boot 双世界初始化；此时再讨论编译器如何注入 runtime/生成 wrapper | QEMU：scheme 调 rt 返回正确 raw 值；调用前后 scheme `seg/slim/sfp/ap/lim` 与 live 槽不坏 |
-| RB3 | 把 alloc 慢路径/GC 迁到 rt：`rt.gc.collect(ctx)`/`rt.alloc.slow(ctx,size)`；删除 `scheme-gc.rkt` asm 主体 | 现有 GC 压力/死槽/跨段/控制对象测试全部通过；asm 里不再有 Cheney/relocate/对象扫描循环 |
-| RB4 | 把 segment overflow/alloc、mem、trap/IO 迁到 rt；scheme 只保留 `underflow_entry` 与 trampoline | 深递归/多段栈/stack-fault/IO 测试全绿；审核 asm 只留允许的薄边界 |
-| RB5 | 用 rt raw helper 实现 continuation capture/resume 的段复制/恢复；scheme 实现 abort/composable/call/cc | prompt/abort/composable/marks/winders 测试；GC 扫描冻结段测试 |
-| RB6 | 控制层/对象类型稳定后再评估分代 GC + write barrier | 不改变基础 ABI/边界协议 |
-
----
-
-## 8.1 RB1 首片落地（rt-only 独立验证）
-
-已按 §0.1 在**不改 rt 编译流**的前提下落地独立 rt runtime 首片：
-
-| 文件 | 内容 |
-|---|---|
-| `runtime/scheme/abi.rt` | `world-context`/runtime-state raw 偏移常量、`b64<->ptr` helper |
-| `runtime/scheme/context.rt` | `save-rt-context`：用 rt 内嵌 asm + `fixed-reg` 读取 `s7/s8/s9/s10/s11` 写入 context.rt 字段 |
-| `runtime/scheme/init.rt` | `scheme-init`：rt 写初始 segment header/fake frame、context scheme 字段、semispace/arena runtime state |
-| `runtime/scheme/alloc.rt` | `scheme-alloc`（按 context heap-ap/lim bump）、`bump-alloc`（rt 内嵌 asm 读写 s10/s9） |
-| `runtime/scheme/segment.rt` | `segment-alloc`/`segment-init`/`segment-copy-prefix`（immobile 段 arena） |
-| `runtime/scheme/meta.rt` | live-map/frame-layout/code-map/global-roots/segment header 的 raw 二进制偏移常量 |
-| `runtime/scheme/trap.rt` | `scheme-runtime-trap`：raw GC/trap 诊断入口（打印 `TRAP` 后停止），供非法元数据/forwarding 与 semispace 溢出使用 |
-| `runtime/scheme/gc.rt` | `gc-relocate`、`gc-scan-fields`、`gc-scan-object`、`gc-lookup-live-map`、`gc-scan-frame`、`gc-scan-stack`、`gc-scan-globals`、`gc-collect`、`gc-collect-stack`：raw semispace copy/forwarding/Cheney；对象复制与 Cheney 步进按 8B 对齐，溢出走 trap；按 `scheme-code-map -> live-map -> frame-layout` 精确扫栈（含跨段 underflow）与 global-roots 表；扫描 segment header `link/owner`、continuation (`type=9`) 的 `+56 stack/+64 top-off/+72 resume-addr` 冻结段链；支持 canonical type 1/4/5/7/8/9/10/12/13/14 窗口；raw 类型 2/3/6 不扫描 |
-
-测试：`compiler/tests/scheme/runtime-rt-qemu-test.rkt` +
-`compiler/tests/scheme/runtime-rt-fixture.rt`：
-
-- 用现有 `compile-rt-source`（`#:image-init? #f`）编译 fixture + 固定 runtime 源文件，
-  不改 rt 前端/后端；
-- QEMU 验证：
-  - `scheme-init` 初始化的 context/state/segment/fake-frame 字段；
-  - `scheme-alloc` 推进 heap-ap，构造 closure/box/continuation/prompt/winder/mark
-    组成的有向对象图；
-  - 两次 `gc-collect` 翻转 semispace，root 和对象字段迁移/forwarding 更新，
-    box 中 immediate 值保持；
-  - `gc-collect-stack` 用合成 code-map/live-map/frame-layout/global-roots 元数据
-    扫描跨段 underflow 栈链：live-mask=1 槽与 global cell 中的对象被复制并
-    更新；live-mask=0 的死槽保持旧值、其对象不进入 to-space（复制字节数精确
-    等于 live 对象大小）；
-  - segment arena 分配/初始化/前缀复制；
-  - rt inline asm 读取固定寄存器并写入 `context.rt-*`。
-
-压力测试：`compiler/tests/scheme/runtime-rt-stress-qemu-test.rkt` +
-`compiler/tests/scheme/runtime-rt-stress-fixture.rt`：
-
-- 在 4608B 双 semispace 上做 50 个 full-heap cycle：每轮用 `scheme-alloc`
-  填满整个 from-space 至返回 0，再调用 `gc-collect-stack` 翻转 semispace；
-- 每轮验证精确复制字节数（888B）、旧 header forwarding、context heap-ap/lim、
-  根与对象字段迁移、box 值更新、global roots 更新；
-- 同时覆盖 active/frozen 两段 underflow 链、continuation 冻结段扫描、
-  `segment.owner` 更新、kind=0 raw 槽与死槽不保活、kind=2 ptr 槽重定位、
-  对象内 raw string payload 与 foreign-tag global 不被扫描/改写。
-
-尚未接入本首片：把 compiler 实际发射的 scheme 栈/global roots/元数据通过
-边界传给 `gc-collect-stack`、scheme→rt trampoline、替换现有生成 asm GC。
-这些属于 RB2/RB3；两个世界的编译器配合仍按 §0.1 后置讨论。
-
----
-
-## 9. 不变量
+## 8. 当前不变量
 
 | ID | 不变量 |
 |---|---|
-| SB1 | `rt` 是 scheme 的 raw runtime kernel：实现 GC/alloc slow path/segment/IO/trap/raw helper；scheme 实现语言语义、控制与对象构造 |
-| SB2 | 两边不共享类型系统；边界只传 raw 标量/addr/raw 结构；scheme value/closure 不以 typed 身份过界 |
-| SB3 | 跨世界只允许 `scheme -> rt`；rt 不回调 scheme，不混排 rt/scheme 栈帧 |
-| SB4 | `world-context` 字段偏移固定且可打印；跨世界切换只经薄 trampoline 保存/恢复 `x23–x27` |
-| SB5 | scheme-state-aware runtime entry 可通过 `ctx` 读写 scheme fixed-reg 状态；普通 raw entry 不改变 scheme 状态 |
-| SB6 | 可能 GC 的边界调用必须位于 safepoint：scheme live value/ptr 在 home 槽，`ctx.scheme-live-map` 有效 |
-| SB7 | rt 帧/raw 局部/rt 段链不是 scheme GC root；scheme GC 只按 context + scheme rodata/live-map 扫描 scheme 段/对象/roots |
-| SB8 | 指向 scheme 堆对象的 raw 地址跨边界仅在显式 root/handle/immobile 或 leaf 不 GC helper 中使用 |
-| SB9 | runtime entry 使用正常 rt 24B 帧 ABI；descriptor 确定性可打印，镜像位置无关 |
-| SB10 | 对象 type code/header/帧元数据是单一 raw 契约，由设计/compiler 元数据冻结；rt 不依赖 scheme 前端类型 |
-| SB11 | 最终运行时主体用 rt 写；asm 只允许 boot、world-switch trampoline、underflow 薄入口、syscall 边界 |
-| SB12 | 迁移各阶段不得回归现有 scheme/rt 行为；当前内联 asm GC 是 RB3 前的临时实现 |
-| SB13 | 实现顺序先独立用现有 rt 编译流验证 runtime/原语与 rt 写的 `scheme-init`；尽量不改 rt 编译流，编译器两世界配合另行讨论 |
+| SB1 | 跨世界只允许 `scheme -> rt`；rt 不回调 scheme |
+| SB2 | rt 不构造 scheme 对象，不长期持有 scheme 栈/堆指针；边界只传 raw 标量/地址 |
+| SB3 | `world-context` 独立 192B，仅 per-process 状态/GC 元数据；通过 `x22 ctx` 访问 |
+| SB4 | 每次边界调用使用 caller frame 内独立 64B `boundary-state`；rt 入口末尾统一 hidden raw 8B 参数 |
+| SB5 | 边界 ABI 由编译期 `rt-abi-export` + `boundary-entry` manifest 决定；无运行期 descriptor/trampoline |
+| SB6 | may-gc 边界必须在 safepoint；GC 通过 hidden `boundary-state*` 读取 live-map/ctx/saved 状态，并写回新的 heap lim/ap |
+| SB7 | alloc slow path 与显式 GC 共用 `scheme.gc/gc-collect-boundary`；scheme 不生成 inline asm GC |
+| SB8 | 所有阶段数据可打印 s-exp、顺序确定；rt world 产物只按 runtime sources 确定性缓存 |
+| SB9 | rt/scheme 分别产出可落盘 world-artifact；linker 以确定性 section 表组合，section 独立成段、不重叠；relaxation 计入 section align 间距 |
+| SB10 | `init-desc` 指针字段为相对偏移，不依赖镜像加载基址；`__init` 走普通 rt ABI 调双世界 init 后从 `init-desc` dispatch |

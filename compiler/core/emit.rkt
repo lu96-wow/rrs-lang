@@ -14,6 +14,8 @@
 
 (provide emit-fun
          emit-module
+         emit-module-globals
+         emit-module-metadata
          emit-module-data)
 
 (require racket/list
@@ -31,7 +33,8 @@
          "emit/call.rkt"
          "emit/data.rkt"
          "emit/scheme.rkt"
-         "emit/scheme-data.rkt")
+         "emit/scheme-data.rkt"
+         "emit/boundary.rkt")
 
 ;; The materialized asm already contains pregs, so emit only wraps each raw
 ;; native datum; image passes it upstream unchanged.
@@ -42,7 +45,7 @@
 ;; ---------------------------------------------------------------------------
 ;; dispatch
 
-(define (emit-instr fun layout globals code-info instr tid point-box)
+(define (emit-instr fun layout globals code-info instr tid point-box boundary-abi)
   (define op (core-instr-op instr))
   (define args (core-instr-args instr))
   (define (target label) (asm-sym (qualify fun label)))
@@ -88,13 +91,14 @@
           (emit-global-set layout globals (instr-arg instr 0)
                            (instr-arg instr 1))]
          [(call) (emit-call fun layout globals code-info instr)]
+         [(boundary-call) (emit-boundary-call fun layout globals code-info instr boundary-abi)]
          [(app) (emit-app fun layout instr)]
          [(alloc)
           (define point (unbox point-box))
           (unless point
             (errorf 'emit "scheme alloc in ~a has no preceding safepoint"
                     (core-fun-label fun)))
-          (emit-alloc fun layout instr point)]
+          (emit-alloc fun layout globals code-info boundary-abi instr point)]
          [(state-get)
           (emit-state-get (instr-arg instr 0) (instr-arg instr 1))]
          [(call-ptr) (emit-call-ptr fun layout instr)]
@@ -117,7 +121,7 @@
          [else (errorf 'emit "unknown op ~a" op)]))
      (values insns tid)]))
 
-(define (emit-fun fun layout globals code-info)
+(define (emit-fun fun layout globals code-info boundary-abi)
   (define blocks (core-fun-blocks fun))
   (define point-box (box #f))
   (define fn-label-chunk (list (asm-label (core-fun-label fun))))
@@ -129,18 +133,18 @@
         (for/fold ([cs (cons block-label chunks)] [t tid])
                   ([instr (in-list (core-block-instrs b))])
           (define-values (out t*)
-            (emit-instr fun layout globals code-info instr t point-box))
+            (emit-instr fun layout globals code-info instr t point-box boundary-abi))
           (values (cons out cs) t*)))
       (define term (core-block-term b))
       (if term
           (let-values ([(out t*)
                         (emit-instr fun layout globals code-info term tid*
-                                    point-box)])
+                                    point-box boundary-abi)])
             (values (cons out block-chunks-rev) t*))
           (values block-chunks-rev tid*))))
   (append* (reverse chunks-rev)))
 
-(define (emit-module module frame-map)
+(define (emit-module module frame-map [boundary-abi '()])
   (define globals
     (for/hash ([g (in-list (core-module-globals module))])
       (values (core-global-label g) (core-global-type g))))
@@ -177,7 +181,7 @@
     (append*
      (for/list ([f (in-list funs)])
        (define label (core-fun-label f))
-       (emit-fun f (cdr (hash-ref code-info label)) globals code-info)))
+       (emit-fun f (cdr (hash-ref code-info label)) globals code-info boundary-abi)))
     runtime-helpers)))
 
 ;; ---------------------------------------------------------------------------
@@ -201,43 +205,46 @@
    (for/list ([off (in-list param-offsets)])
      (list 'value 8 off))))
 
+(define (emit-module-globals module)
+  (append*
+   (for/list ([g (in-list (core-module-globals module))])
+     (define t (core-global-type g))
+     (define init (core-global-init g))
+     (define agg? (type-aggregate? t))
+     (define size (if agg? (type-size t) (type-width t)))
+     (define align (if agg? (type-align t) (max 1 (min 8 size))))
+     (define payload
+       (cond
+         [agg? (list 'reserve size)]
+         [(and (pair? init) (eq? (car init) 'bytes))
+          (list 'bytes (apply bytes (cadr init)))]
+         [(and (core-operand-imm? init)
+               (exact-integer? (core-operand-imm-value init)))
+          (list 'value size (u64 (core-operand-imm-value init)))]
+         [(and (core-operand-global? init) (= size 8))
+          (list 'value 8
+                (asm-label-chain (core-operand-global-label init)))]
+         [else (list 'reserve size)]))
+     (list (list 'align align)
+           (asm-label (core-global-label g))
+           payload))))
+
+(define (emit-module-metadata module [frame-map #f])
+  (if (not frame-map)
+      '()
+      (let ([scheme? (for/or ([f (in-list (core-module-funs module))])
+                       (core-fun-scheme? f))])
+        (if scheme?
+            (append
+             (append*
+              (for/list ([f (in-list (core-module-funs module))]
+                         #:unless (core-fun-scheme? f))
+                (rt-call-desc-items f frame-map)))
+             (scheme-module-metadata-items module frame-map))
+            (append*
+             (for/list ([f (in-list (core-module-funs module))])
+               (rt-call-desc-items f frame-map)))))))
+
 (define (emit-module-data module [frame-map #f])
-  (define globals
-    (append*
-     (for/list ([g (in-list (core-module-globals module))])
-       (define t (core-global-type g))
-       (define init (core-global-init g))
-       (define agg? (type-aggregate? t))
-       (define size (if agg? (type-size t) (type-width t)))
-       (define align (if agg? (type-align t) (max 1 (min 8 size))))
-       (define payload
-         (cond
-           [agg? (list 'reserve size)]
-           [(and (pair? init) (eq? (car init) 'bytes))
-            (list 'bytes (apply bytes (cadr init)))]
-           [(and (core-operand-imm? init)
-                 (exact-integer? (core-operand-imm-value init)))
-            (list 'value size (u64 (core-operand-imm-value init)))]
-           [(and (core-operand-global? init) (= size 8))
-            (list 'value 8
-                  (asm-label-chain (core-operand-global-label init)))]
-           [else (list 'reserve size)]))
-       (list (list 'align align)
-             (asm-label (core-global-label g))
-             payload))))
-  (define descriptors
-    (if (not frame-map)
-        '()
-        (let ([scheme? (for/or ([f (in-list (core-module-funs module))])
-                         (core-fun-scheme? f))])
-          (if scheme?
-              (append
-               (append*
-                (for/list ([f (in-list (core-module-funs module))]
-                           #:unless (core-fun-scheme? f))
-                  (rt-call-desc-items f frame-map)))
-               (scheme-module-metadata-items module frame-map))
-              (append*
-               (for/list ([f (in-list (core-module-funs module))])
-                 (rt-call-desc-items f frame-map)))))))
-  (append globals descriptors))
+  (append (emit-module-globals module)
+          (emit-module-metadata module frame-map)))

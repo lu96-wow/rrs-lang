@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; rt reader diagnostic exception boundary.
+;; Unified reader diagnostic exception boundary.
 
 (provide (struct-out reader-error)
          raise-reader-error*

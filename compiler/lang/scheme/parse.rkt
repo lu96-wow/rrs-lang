@@ -13,6 +13,7 @@
          "../../common/diagnostic.rkt"
          "../../macro/model.rkt"
          "datum.rkt"
+         "forms.rkt"
          "names.rkt"
          "errors.rkt")
 
@@ -20,17 +21,6 @@
   (or (and (stx? s) (stx-srcloc s)) fallback))
 
 (define (datum-of s) (if (stx? s) (stx->datum s) s))
-
-(define (flatten-top forms)
-  (append*
-   (for/list ([f (in-list forms)])
-     (define es (syntax-list-elements f))
-     (cond
-       [(and es (eq? (stx-e (car es)) 'begin))
-        (flatten-top (cdr es))]
-       [(and es (eq? (stx-e (car es)) 'replace) (= (length es) 2))
-        (flatten-top (list (cadr es)))]
-       [else (list f)]))))
 
 (define (resolve-value world id)
   (resolve world id phase-runtime 'value (lambda (_p _s _n) #f)))
@@ -279,6 +269,16 @@
      (unless (and els (>= (length els) 3))
        (bad "#%app expects rator and operands"))
      (parse-application c s (cadr els) (cddr els) src)]
+    [(%rt-call)
+     ;; Internal compiler-managed scheme -> rt boundary call.
+     ;; Surface shape: (%rt-call <rt-entry-identifier> arg ...)
+     ;; Entry identifier `rt.demo/inc` names rt core label `(rt.demo inc)`.
+     (unless (and els (>= (length els) 2) (identifier? (cadr els)))
+       (bad "%rt-call expects an rt entry identifier and arguments"))
+     (make-s-boundary src
+                      (stx-e (cadr els))
+                      (for/list ([a (in-list (cddr els))])
+                        (parse-expr c a src)))]
     [(unquote unquote-splicing quasiquote)
      (bad (format "~a is not supported at runtime yet" head))]
     [else
@@ -293,14 +293,15 @@
   (with-scheme-diagnostics
    (lambda ()
      (define path (macro-module-path macro-module))
-     (define forms (flatten-top (macro-module-syntax macro-module)))
+     (define entries (effective-scheme-forms (macro-module-syntax macro-module)))
      (define c (pctx scope-world 0))
      (define funs-rev '())
      (define globals-rev '())
-     (for ([f (in-list forms)])
+     (for ([entry (in-list entries)])
+       (define f (car entry))
        (define es (syntax-list-elements f))
        (cond
-         [(and es (memq (stx-e (car es)) '(require provide replace)))
+         [(and es (memq (stx-e (car es)) '(require provide)))
           (void)]
          [(and es (eq? (stx-e (car es)) '#%define-values))
           (unless (= (length es) 3)

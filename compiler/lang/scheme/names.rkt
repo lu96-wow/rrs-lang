@@ -11,8 +11,11 @@
          scheme-local-binding-key
          scheme-primitive?
          scheme-primitive-arity
+         scheme-control-primitive?
          scheme-fun-label-for
          scheme-module-key
+         scheme-module-init-label
+         scheme-start-label
          scheme-imm-false scheme-imm-true scheme-imm-null
          scheme-imm-eof scheme-imm-undefined scheme-imm-unspecified
          scheme-tag-fixnum scheme-tag-char scheme-tag-immediate)
@@ -51,6 +54,14 @@
 (define (scheme-fun-label-for path name)
   (append (module-path-list path) (list name)))
 
+;; Per-module synthetic initializer function label (source-order globals).
+(define (scheme-module-init-label path)
+  (append (module-path-list path) (list '#%module-init)))
+
+;; Compiler-generated scheme entry wrapper label; calls module initializers in
+;; provider-first order then tailcalls the user entry function.
+(define scheme-start-label '__scheme-start)
+
 ;; v1 fixnum/immediate tags (design/scheme-core-ir.md §2.1)
 (define (scheme-tag-fixnum n) (bitwise-ior (arithmetic-shift n 3) 1))
 (define (scheme-tag-char cp) (bitwise-ior (arithmetic-shift cp 3) 2))
@@ -78,8 +89,20 @@
     (continuation-mark-set-first . 2)
     (dynamic-wind . 3)))
 
+(define scheme-control-primitives
+  '(make-continuation-prompt-tag
+    default-continuation-prompt-tag
+    call-with-continuation-prompt
+    continuation-prompt-available?
+    %with-continuation-mark
+    continuation-mark-set-first
+    dynamic-wind))
+
 (define (scheme-primitive? name)
   (and (assq name scheme-primitives) #t))
 
 (define (scheme-primitive-arity name)
   (let ([p (assq name scheme-primitives)]) (and p (cdr p))))
+
+(define (scheme-control-primitive? name)
+  (and (memq name scheme-control-primitives) #t))

@@ -2,10 +2,15 @@
 
 ;; Scheme declare pass: macro-module -> scheme-declarations.
 ;;
-;; Module level names form a letrec environment: every function/global binding
-;; is installed before RHS bodies are parsed.  Functions are recognized from
+;; Module level names form a letrec environment: imported value bindings and
+;; every local function/global binding are installed before RHS bodies are
+;; parsed.  Functions are recognized from
 ;; `(#%define-values (name) (lambda (arg ...) body ...))`; remaining
 ;; `#%define-values` become constant module globals.
+;;
+;; Multi-module support: `#:imports` is a `scheme-imports` bundle projected
+;; from provider declarations (functions/globals/re-exports).  Provide forms
+;; are resolved with the shared module protocol (`scheme/provides.rkt`).
 
 (provide declare-scheme-module
          scheme-declarations-entry
@@ -17,8 +22,10 @@
          "../../common/diagnostic.rkt"
          "../../macro/model.rkt"
          "datum.rkt"
+         "forms.rkt"
          "names.rkt"
-         "errors.rkt")
+         "errors.rkt"
+         "provides.rkt")
 
 (define (syntax-src s)
   (and (stx? s) (stx-srcloc s)))
@@ -30,18 +37,6 @@
   (and (identifier? id)
        (string-prefix? (symbol->string (stx-e id)) "#%")))
 
-;; Flatten top-level `begin` and unwrap `(replace form)` for declaration scan.
-(define (flatten-top-forms forms)
-  (append*
-   (for/list ([f (in-list forms)])
-     (define es (syntax-list-elements f))
-     (cond
-       [(and es (eq? (stx-e (car es)) 'begin))
-        (flatten-top-forms (cdr es))]
-       [(and es (eq? (stx-e (car es)) 'replace) (= (length es) 2))
-        (flatten-top-forms (list (cadr es)))]
-       [else (list f)]))))
-
 (define (lambda-info rhs)
   ;; Returns (list arity formals-syntax) if rhs is a direct lambda, else #f.
   (define es (syntax-list-elements rhs))
@@ -52,32 +47,6 @@
           (list (length fs) fs))]
     [else #f]))
 
-(define (collect-provide-names forms)
-  (define out-rev '())
-  (define (add! n) (set! out-rev (cons n out-rev)))
-  (define (walk-spec s)
-    (define es (syntax-list-elements s))
-    (cond
-      [(identifier? s) (add! (stx-e s))]
-      [(and es (pair? es))
-       (case (stx-e (car es))
-         [(rename-out)
-          (for ([pr (in-list (cdr es))])
-            (define pe (syntax-list-elements pr))
-            (when (and pe (= 2 (length pe)) (identifier? (cadr pe)))
-              (add! (stx-e (cadr pe)))))]
-         [(prefix-out except-out)
-          (for ([x (in-list (cddr es))]) (walk-spec x))]
-         [(only-in)
-          (for ([x (in-list (cddr es))]) (walk-spec x))]
-         [else (void)])]
-      [else (void)]))
-  (for ([f (in-list forms)])
-    (define es (syntax-list-elements f))
-    (when (and es (eq? (stx-e (car es)) 'provide))
-      (for ([spec (in-list (cdr es))]) (walk-spec spec))))
-  (reverse out-rev))
-
 (define (declare-scheme-module macro-module
                                #:imports [imports '()]
                                #:scope-world [scope-world (make-scope-world)])
@@ -85,7 +54,50 @@
    (lambda ()
      (define path (macro-module-path macro-module))
      (define raw-forms (macro-module-syntax macro-module))
-     (define forms (flatten-top-forms raw-forms))
+     (define form-entries (effective-scheme-forms raw-forms))
+     (define module-scope (macro-module-scope macro-module))
+
+     (define bundle? (scheme-imports? imports))
+     (define import-decls
+       (if bundle? (scheme-imports-bindings imports) imports))
+
+     ;; A local `(replace (#%define-values (x) ...))` supersedes an import of
+     ;; the same name.  Drop that import before installing bindings.
+     (define replaced-local-names
+       (filter values
+               (for/list ([ent (in-list form-entries)])
+                 (and (cadr ent)
+                      (define-values-name (car ent))))))
+     (define imports*
+       (filter (lambda (imp)
+                 (not (memq (scheme-import-decl-local imp)
+                            replaced-local-names)))
+               import-decls))
+
+     (define import-table (make-hash))
+     (for ([imp (in-list imports*)])
+       (define name (scheme-import-decl-local imp))
+       (define space (scheme-import-decl-space imp))
+       (define key (scheme-import-decl-key imp))
+       (define kind (scheme-import-decl-kind imp))
+       (define label (scheme-import-decl-label imp))
+       (define source-path (scheme-import-decl-source-path imp))
+       (define export-name (scheme-import-decl-export-name imp))
+       (hash-set! import-table name imp)
+       (define payload
+         (case kind
+           [(fun) (make-scheme-fun-binding key label)]
+           [(global) (make-scheme-global-binding key label)]
+           [else
+            (scheme-fail 'scheme-declare
+                         (format "unknown import kind: ~a" kind)
+                         imp #f)]))
+       (define hn (make-module-hname 'value source-path phase-runtime
+                                     export-name export-name))
+       (add-binding! scope-world module-scope space name
+                     (make-binding 'variable payload hn)
+                     phase-runtime #f))
+
      (define seen (make-hash))
      (define funs-rev '())
      (define globals-rev '())
@@ -100,17 +112,24 @@
          (scheme-fail 'scheme-declare
                       (format "duplicate module definition: ~a" name)
                       (form-datum name-id) (syntax-src name-id)))
+       (when (hash-has-key? import-table name)
+         (scheme-fail 'scheme-declare
+                      (format "import conflicts with local definition: ~a" name)
+                      (form-datum name-id) (syntax-src name-id)))
        (hash-set! seen name #t)
-       (set! defined-order-rev (cons name defined-order-rev))
+       (set! defined-order-rev (cons (list name 'value
+                                           (scheme-module-key path name))
+                                     defined-order-rev))
        (define hn (make-module-hname 'value path phase-runtime name name))
        (add-binding! scope-world (stx-scopes name-id) 'value name
                      (make-binding 'variable payload hn)
                      phase-runtime #f))
 
-     (for ([f (in-list forms)])
+     (for ([entry (in-list form-entries)])
+       (define f (car entry))
        (define es (syntax-list-elements f))
        (cond
-         [(and es (memq (stx-e (car es)) '(require provide replace)))
+         [(and es (memq (stx-e (car es)) '(require provide)))
           (void)]
          [(and es (eq? (stx-e (car es)) '#%define-values))
           (unless (= (length es) 3)
@@ -139,17 +158,21 @@
                    (cons (make-scheme-global-decl key name label) globals-rev))])]
          [else
           (scheme-fail 'scheme-declare
-                       (format "unsupported module-level form: ~a" (form-datum f))
+                       (format "unsupported module-level form: ~a: ~a"
+                               (stx-e (car es)) (form-datum f))
                        (form-datum f) (syntax-src f))]))
-     (define provided (collect-provide-names forms))
-     (define exports (if (null? provided) (reverse defined-order-rev) provided))
+
+     (define-values (exports provide-diags)
+       (project-scheme-provides macro-module
+                                (reverse defined-order-rev)
+                                imports*))
      (values
       (make-scheme-declarations path
                                 (reverse funs-rev)
                                 (reverse globals-rev)
                                 exports
-                                imports)
-      '()))))
+                                imports*)
+      provide-diags))))
 
 (define (scheme-declarations-fun decls name)
   (findf (lambda (d) (eq? (scheme-fun-decl-name d) name))

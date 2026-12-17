@@ -126,11 +126,16 @@ define-struct
 
 - 文件入口沿用现有 reader 约定：首词 `scheme` 简写可自动包 `(module <path> scheme ...)`；
 - 模块级定义采用 **letrec**：`declare/env` 在解析 body 前安装全部 value/type/
-  struct 绑定；初始化按源码顺序执行；
+  struct 绑定；初始化按源码顺序执行；多模块 globals 由每模块
+  `(<path> #%module-init)` 按 provider-first 顺序由 `__scheme-start` 调用；
 - `require` / `provide` 支持现有 `common/module-spec` 的 rename/prefix/only/
   except/for-phase 形式；冲突默认报错，`(replace ...)` 是唯一覆盖方式；
+- 多 runtime module 的 value require/provide 投影、provider-first 拓扑分析、
+  re-export 与 core 合并已实现，详见 `scheme-modules.md`；scheme require rt
+  模块是 boundary 依赖，不把 rt 名字投影进 scheme；
 - 命名空间：`value`、`type`（record 名）、`macro`、`label` 内部分离，用户主要
-  写裸名字；
+  写裸名字；scheme 的 `type`/record 是 GC heap object 语义，和 rt 的无 GC
+  裸内存布局 `struct`/`layout-struct` 不互通、不共享 type space；
 - v1 模块顶层允许：`define`、`define-struct`、宏定义、`require`/`provide`、
   `replace`；普通表达式在模块顶层按 Racket 模块 body 语义由 `#%module-begin`
   风格展开处理（初始化按序执行）。

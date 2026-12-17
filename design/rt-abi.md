@@ -68,6 +68,7 @@ v1 rt ABI 不做：
 
 | 物理寄存器 | 名 | 含义 |
 |---|---|---|
+| `x22` | `ctx` | 当前 per-process context 指针（共享固定角色；rt 不解释其内容） |
 | `x27` | `sfp` | 当前帧基址 |
 | `x26` | `seg-ap` | 分段栈 arena 分配指针（运行时提供的栈段 bump 接口） |
 | `x25` | `seg-lim` | 分段栈 arena 上限 |
@@ -82,7 +83,7 @@ v1 rt ABI 不做：
   编译器本身不管理堆分配。
 - 其余 GPR 全部 caller-clobbered scratch；没有 callee-saved scratch。
 - `sp`/`ra` 不是 ABI 角色。
-- 候选寄存器：`x8 x9 x10 x11..x22 x28`（16 个）；spill scratch：`x5 x6 x7`；
+- 候选寄存器：`x8 x9 x10 x11..x21 x28`（15 个；`x22` 固定为 `ctx`）；spill scratch：`x5 x6 x7`；
   emitter scratch：`x29 x30 x31`。
 - inline asm 的 `fixed-reg` 可预着色任意可写 GPR `x1..x31`，包括 `x23..x27`
   这些 ABI 固定角色寄存器（供 runtime helper 读写 `seg/slim/seg-ap/seg-lim/sfp`）；

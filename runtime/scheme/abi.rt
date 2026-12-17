@@ -3,10 +3,23 @@
   ;; All addresses are 64-bit; this module defines no Scheme tagged values.
 
   (provide b64->ptr ptr->b64
+           ;; init-desc raw word offsets (design/scheme-v1.md §2.3)
+           idesc-entry-world idesc-entry idesc-context idesc-scheme-runtime-state
+           idesc-scheme-code-map idesc-scheme-underflow-entry
+           idesc-scheme-global-roots idesc-scheme-seg-arena
+           idesc-scheme-seg-arena-end idesc-scheme-heap-a idesc-scheme-heap-a-end
+           idesc-scheme-heap-b idesc-scheme-heap-b-end idesc-scheme-halt
+           idesc-rt-stack idesc-rt-stack-end idesc-rt-arena idesc-rt-arena-end
+           idesc-scheme-seg-ap idesc-scheme-seg-lim idesc-size
            wc-scheme-seg wc-scheme-slim wc-scheme-sfp
            wc-scheme-heap-lim wc-scheme-heap-ap wc-scheme-live-map
            wc-rt-seg wc-rt-slim wc-rt-sfp wc-rt-arena-lim wc-rt-arena-ap
-           wc-scheme-resume wc-rt-entry wc-rt-rv wc-argc wc-flags wc-size
+           wc-scheme-resume wc-rt-entry wc-rt-rv wc-argc wc-flags
+           wc-rt-desc wc-scheme-code-map wc-scheme-underflow-entry
+           wc-scheme-global-roots wc-scheme-runtime-state wc-size
+           ;; per-call boundary-state layout (scheme caller frame slot)
+           bs-live-map bs-ctx bs-scheme-seg bs-scheme-slim bs-scheme-sfp
+           bs-scheme-heap-lim bs-scheme-heap-ap bs-reserved bs-size
            state-heap-from state-heap-from-end state-heap-to state-heap-to-end
            state-seg-arena-ap state-seg-arena-lim state-gc-alloc state-size)
 
@@ -16,7 +29,30 @@
   (define (ptr->b64 ((ptr b8) p)) b64
     (return (bitcast b64 p)))
 
-  ;; world-context offsets (design/scheme-rt-boundary.md §3.1)
+  ;; init-desc raw word offsets (design/scheme-v1.md §2.3)
+  (define (idesc-entry-world) b64 (return 0))
+  (define (idesc-entry) b64 (return 8))
+  (define (idesc-context) b64 (return 16))
+  (define (idesc-scheme-runtime-state) b64 (return 24))
+  (define (idesc-scheme-code-map) b64 (return 32))
+  (define (idesc-scheme-underflow-entry) b64 (return 40))
+  (define (idesc-scheme-global-roots) b64 (return 48))
+  (define (idesc-scheme-seg-arena) b64 (return 56))
+  (define (idesc-scheme-seg-arena-end) b64 (return 64))
+  (define (idesc-scheme-heap-a) b64 (return 72))
+  (define (idesc-scheme-heap-a-end) b64 (return 80))
+  (define (idesc-scheme-heap-b) b64 (return 88))
+  (define (idesc-scheme-heap-b-end) b64 (return 96))
+  (define (idesc-scheme-halt) b64 (return 104))
+  (define (idesc-rt-stack) b64 (return 112))
+  (define (idesc-rt-stack-end) b64 (return 120))
+  (define (idesc-rt-arena) b64 (return 128))
+  (define (idesc-rt-arena-end) b64 (return 136))
+  (define (idesc-scheme-seg-ap) b64 (return 144))
+  (define (idesc-scheme-seg-lim) b64 (return 152))
+  (define (idesc-size) b64 (return 160))
+
+  ;; world-context offsets (design/scheme-v1.md §3.1; frozen 192B)
   (define (wc-scheme-seg) b64 (return 0))
   (define (wc-scheme-slim) b64 (return 8))
   (define (wc-scheme-sfp) b64 (return 16))
@@ -33,7 +69,26 @@
   (define (wc-rt-rv) b64 (return 104))
   (define (wc-argc) b64 (return 112))
   (define (wc-flags) b64 (return 120))
-  (define (wc-size) b64 (return 128))
+  (define (wc-rt-desc) b64 (return 128))
+  (define (wc-scheme-code-map) b64 (return 136))
+  (define (wc-scheme-underflow-entry) b64 (return 144))
+  (define (wc-scheme-global-roots) b64 (return 152))
+  (define (wc-scheme-runtime-state) b64 (return 160))
+  (define (wc-size) b64 (return 192))
+
+  ;; per-call boundary-state offsets (design/scheme-v1.md §3.5).  The scheme
+  ;; compiler allocates one 64B raw slot per call site in the caller frame and
+  ;; passes its address as the hidden trailing raw parameter of every rt
+  ;; boundary entry.
+  (define (bs-live-map) b64 (return 0))
+  (define (bs-ctx) b64 (return 8))
+  (define (bs-scheme-seg) b64 (return 16))
+  (define (bs-scheme-slim) b64 (return 24))
+  (define (bs-scheme-sfp) b64 (return 32))
+  (define (bs-scheme-heap-lim) b64 (return 40))
+  (define (bs-scheme-heap-ap) b64 (return 48))
+  (define (bs-reserved) b64 (return 56))
+  (define (bs-size) b64 (return 64))
 
   ;; runtime-state offsets (rt-private raw state)
   (define (state-heap-from) b64 (return 0))

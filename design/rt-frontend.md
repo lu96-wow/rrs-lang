@@ -12,7 +12,7 @@
 新的 rt 前端流水线：
 
 ```text
-reader（rt 独立 reader）
+独立 rt reader（`lang/rt/reader/`）
   -> macro frontend（语法展开；#%... opaque）
   -> macro-module（language-facing syntax）
        -> declare     rt-declarations
@@ -420,7 +420,7 @@ lstate:
 
 ```text
 compiler/lang/rt/
-  reader.rkt        rt 独立 reader；#%string / #%bytes / #%utf8 / #%vector
+  reader.rkt        独立 rt reader 入口；reader/ 下自有 datum/module/loader（#%string / #%bytes / #%utf8 / #%vector）
   syntax.rkt        legacy rt-syntax host module（显式 host-module 测试兼容）
   literal.rkt       #%... literal 求值（char/string/bytes；无 quote 形式）
   types.rkt         frontend types + check-core + lower projection + size/align

@@ -68,13 +68,14 @@
 (define (infer-error-kind who)
   (case who
     [(reader) 'reader]
-    [(rt-declare) 'declare]
-    [(rt-parse) 'parse]
+    [(rt-declare scheme-declare) 'declare]
+    [(rt-parse scheme-parse) 'parse]
     [(rt-check) 'typecheck]
     [(rt-literal) 'literal]
     [(rt-storage) 'storage]
-    [(rt-lower) 'lower]
-    [(rt-require module modules module-graph module-expand
+    [(rt-lower scheme-lower) 'lower]
+    [(rt-require scheme-require scheme-provide
+      module modules module-graph module-expand
       topological-order require provide replace protocol)
      'module]
     [(core-verify verify-core) 'verify]
