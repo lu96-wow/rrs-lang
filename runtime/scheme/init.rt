@@ -28,35 +28,35 @@
       (store b64 seg-arena 72 0)
 
       ;; context.scheme state
-      (store b64 ctx wc-scheme-seg (bitcast b64 seg-arena))
-      (store b64 ctx wc-scheme-slim (bitcast b64 seg-ap))
-      (store b64 ctx wc-scheme-sfp (+ (bitcast b64 seg-arena) 64))
-      (store b64 ctx wc-scheme-heap-lim
+      (store b64 ctx (wc-scheme-seg) (bitcast b64 seg-arena))
+      (store b64 ctx (wc-scheme-slim) (bitcast b64 seg-ap))
+      (store b64 ctx (wc-scheme-sfp) (+ (bitcast b64 seg-arena) 64))
+      (store b64 ctx (wc-scheme-heap-lim)
              (+ (bitcast b64 heap-a) semispace-size))
-      (store b64 ctx wc-scheme-heap-ap (bitcast b64 heap-a))
-      (store b64 ctx wc-scheme-live-map 0)
+      (store b64 ctx (wc-scheme-heap-ap) (bitcast b64 heap-a))
+      (store b64 ctx (wc-scheme-live-map) 0)
       ;; context.rt fields are filled by save-rt-context at boot/boundary.
-      (store b64 ctx wc-rt-seg 0)
-      (store b64 ctx wc-rt-slim 0)
-      (store b64 ctx wc-rt-sfp 0)
-      (store b64 ctx wc-rt-arena-lim 0)
-      (store b64 ctx wc-rt-arena-ap 0)
+      (store b64 ctx (wc-rt-seg) 0)
+      (store b64 ctx (wc-rt-slim) 0)
+      (store b64 ctx (wc-rt-sfp) 0)
+      (store b64 ctx (wc-rt-arena-lim) 0)
+      (store b64 ctx (wc-rt-arena-ap) 0)
       ;; boundary call state
-      (store b64 ctx wc-scheme-resume 0)
-      (store b64 ctx wc-rt-entry 0)
-      (store b64 ctx wc-rt-rv 0)
-      (store b64 ctx wc-argc 0)
-      (store b64 ctx wc-flags 0)
+      (store b64 ctx (wc-scheme-resume) 0)
+      (store b64 ctx (wc-rt-entry) 0)
+      (store b64 ctx (wc-rt-rv) 0)
+      (store b64 ctx (wc-argc) 0)
+      (store b64 ctx (wc-flags) 0)
 
       ;; runtime state semispaces and segment arena
-      (store b64 state state-heap-from (bitcast b64 heap-a))
-      (store b64 state state-heap-from-end
+      (store b64 state (state-heap-from) (bitcast b64 heap-a))
+      (store b64 state (state-heap-from-end)
              (+ (bitcast b64 heap-a) semispace-size))
-      (store b64 state state-heap-to (bitcast b64 heap-b))
-      (store b64 state state-heap-to-end
+      (store b64 state (state-heap-to) (bitcast b64 heap-b))
+      (store b64 state (state-heap-to-end)
              (+ (bitcast b64 heap-b) semispace-size))
-      (store b64 state state-seg-arena-ap (bitcast b64 seg-ap))
-      (store b64 state state-seg-arena-lim
+      (store b64 state (state-seg-arena-ap) (bitcast b64 seg-ap))
+      (store b64 state (state-seg-arena-lim)
              (+ (bitcast b64 seg-arena) seg-arena-size))
-      (store b64 state state-gc-alloc 0)
+      (store b64 state (state-gc-alloc) 0)
       (return))))

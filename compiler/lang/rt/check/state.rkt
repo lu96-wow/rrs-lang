@@ -54,8 +54,8 @@
 ;; ---------------------------------------------------------------------------
 ;; declarations helpers
 
-(struct cctx (decls funs-by-key funs-by-label globals-by-key consts-by-key
-                   structs-by-key types-by-key st ret-type)
+(struct cctx (decls funs-by-key funs-by-label globals-by-key structs-by-key
+                   types-by-key st ret-type)
   #:transparent)
 
 (define (build-cctx decls st [ret-type #f])
@@ -67,25 +67,20 @@
   (define globals-by-key (make-hash))
   (for ([gd (in-list (rt-declarations-globals decls))])
     (hash-set! globals-by-key (global-decl-key gd) gd))
-  (define consts-by-key (make-hash))
-  (for ([cd (in-list (rt-declarations-consts decls))])
-    (hash-set! consts-by-key (const-decl-key cd) cd))
   (define structs-by-key (make-hash))
   (for ([sd (in-list (rt-declarations-structs decls))])
     (hash-set! structs-by-key (struct-decl-key sd) sd))
   (define types-by-key (make-hash))
   (for ([td (in-list (rt-declarations-types decls))])
     (hash-set! types-by-key (type-decl-key td) (type-decl-type td)))
-  (cctx decls funs-by-key funs-by-label globals-by-key consts-by-key
-        structs-by-key types-by-key st ret-type))
+  (cctx decls funs-by-key funs-by-label globals-by-key structs-by-key
+        types-by-key st ret-type))
 
 (define (env-lookup-type c key)
   (define st (cctx-st c))
   (or (hash-ref (tc-env st) key #f)
       (let ([gd (hash-ref (cctx-globals-by-key c) key #f)])
         (and gd (global-decl-type gd)))
-      (let ([cd (hash-ref (cctx-consts-by-key c) key #f)])
-        (and cd (const-decl-type cd)))
       (let ([td (hash-ref (cctx-types-by-key c) key #f)])
         td)))
 

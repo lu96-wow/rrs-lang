@@ -28,10 +28,7 @@
 
 (provide optimize-rt-module
          optimize-module
-         optimize-expr
-         collect-constant-values
-         merge-constant-values!)
+         optimize-expr)
 
 (require "optimize/pass.rkt"
-         "optimize/expr.rkt"
-         "optimize/const-value.rkt")
+         "optimize/expr.rkt")

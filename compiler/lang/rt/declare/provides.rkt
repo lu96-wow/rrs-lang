@@ -8,6 +8,7 @@
 (require racket/list
          "../../../common/api.rkt"
          "../../../common/module-spec.rkt"
+         "../../../macro/model.rkt"
          "../datum.rkt"
          "../names.rkt"
          "../errors.rkt")
@@ -16,7 +17,7 @@
 ;; provide resolution
 
 (define (resolve-provides provide-forms fun-by-key global-decls type-entries
-                          import-bindings const-decls)
+                          import-bindings [macro-module #f])
   ;; Deterministic local declaration list for all-defined-out: functions sorted
   ;; by label, then globals, then types.
   (define fun-defs
@@ -26,16 +27,13 @@
                #:when (list? rec)
                #:when (>= (length rec) 9))
       (list (caddr rec) 'value (car rec))))
-  (define const-defs
-    (for/list ([c (in-list const-decls)])
-      (list (const-decl-name c) 'value (const-decl-key c))))
   (define global-defs
     (for/list ([g (in-list global-decls)])
       (list (key-name-of-global g) 'value (global-decl-key g))))
   (define type-defs
     (for/list ([e (in-list type-entries)])
       (list (cadr e) 'type (caddr e))))
-  (define defs (append fun-defs const-defs global-defs type-defs))
+  (define defs (append fun-defs global-defs type-defs))
 
   ;; Imported bindings may be re-exported by name or all-from-out.
   ;; entry shape: (local-name space key payload [source-path export-name]).
@@ -71,8 +69,30 @@
   (define (export-for-def export-name space key)
     (make-export-decl export-name space key))
 
+  ;; Bare provide names may also name a macro owned by the macro frontend
+  ;; (for example compile-time constants defined with define-syntax and
+  ;; expanded to literals).  The macro projection exports those; rt declare
+  ;; must not report them as missing value exports.
+  (define (macro-visible? name)
+    (and macro-module
+         (let ([bindings (macro-module-bindings macro-module)]
+               [exports
+                (macro-interface-exports (macro-module-interface macro-module))])
+           (or (ormap (lambda (b)
+                        (and (eq? (macro-binding-name b) name)
+                             (eq? (macro-binding-kind b) 'transformer)
+                             (phase=? (macro-binding-phase b) phase-runtime)))
+                      bindings)
+               (ormap (lambda (e)
+                        (and (eq? (macro-export-name e) name)
+                             (phase=? (macro-export-phase e) phase-runtime)))
+                      exports)))))
+
   (define (expand-provide-name name space [src #f])
     (cond
+      [(and space (not (memq space '(value type label))))
+       ;; Explicit macro/other-space selectors are owned by other projections.
+       '()]
       [(eq? space 'value)
        (define d (or (lookup-local 'value name)
                      (lookup-imported 'value name)))
@@ -92,11 +112,14 @@
                           (filter (lambda (d)
                                     (memq (cadr d) '(value type label)))
                                   (lookup-imported-bare name))))
-       (if (pair? ds)
-           (for/list ([d (in-list ds)])
-             (export-for-def name (cadr d) (caddr d)))
-           (rt-fail 'rt-declare (format "undefined export: ~a" name)
-                    name src))]))
+       (cond
+         [(pair? ds)
+          (for/list ([d (in-list ds)])
+            (export-for-def name (cadr d) (caddr d)))]
+         [(macro-visible? name) '()]
+         [else
+          (rt-fail 'rt-declare (format "undefined export: ~a" name)
+                   name src)])]))
   (define (resolve-spec spec)
     (cond
       [(provide-name? spec)

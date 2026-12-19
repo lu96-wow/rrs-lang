@@ -7,9 +7,11 @@ module graph / parse / typecheck / lower / backend 全流程。
 
 - rt 可执行程序的 runtime 依赖由 `compiler/driver.rkt` 按入口源文件 require
   加载；示例/fixture 自行提供入口模块。
-- scheme 镜像由 `compiler/scheme-driver.rkt` 默认组合 `runtime/rt/{mem,rt,object}.rt`
-  与 `runtime/scheme/{abi,meta,trap,gc,objects,world_init}.rt`（见
-  `design/scheme-rt-boundary.md`）。
+- scheme 镜像由 `compiler/scheme-driver.rkt` 默认组合
+  `runtime/rt/{mem,rt,object}.rt` 与
+  `runtime/scheme/{abi,meta,trap,gc,objects,numbers,hash,world_init}.rt`
+  （见 `design/scheme-rt-boundary.md`）。其中 `meta.rt` 是纯编译期宏常量模块，
+  只参与宏展开，不产生运行时模块/符号。
 - `runtime/alloc/alloc.rt` 与 `runtime/rt/boot.asm` 是独立/参考 runtime 文件，
   不在默认 scheme rt world 列表中。
 - 用户模块占用同名 path 会按普通重复 module path 报错。
@@ -23,17 +25,18 @@ module graph / parse / typecheck / lower / backend 全流程。
 | `rt.memcpy` / `rt.memset` / `rt.memmove` / `rt.memcmp` | ✔ `runtime/rt/mem.rt` |
 | `alloc` | ✔ 对齐 + `ap/lim` 检查的 bump；慢路径当前自旋 |
 | `alloc-zero` | ✔ `runtime/alloc/alloc.rt` |
-| `rt.object` | ✔ 对象头/type code 的 raw 编解码（`runtime/rt/object.rt`） |
+| `rt.object` | ✔ 对象头/type code raw 编解码（`runtime/rt/object.rt`）；type code 为零参宏常量 |
 | `scheme.objects` | ✔ Scheme 堆对象 rt 实现（`runtime/scheme/objects.rt`）：alloc + pair/list/vector/string/bytevector/symbol/record/box raw helpers |
 | `scheme.numbers` | ✔ Scheme 精确整数 rt 实现（`runtime/scheme/numbers.rt`）：fixnum/bignum 归一化、任意精度整数算术、比较/谓词、安全 `fx*` |
 | `scheme.hash` | ✔ Scheme hash/equal 实现（`runtime/scheme/hash.rt`）：`equal?`/`eqv?`、key hash code、mutable/immutable hash handle+storage、开放寻址与扩容复制 |
 | boot / 段分配 / GC | boot 已由 `runtime/rt/boot.asm` + 静态 boot data 接管（asm 通过 `(layout-label arena)` 等引用）；段分配 / GC 见 `T2` |
-| `__init` / 模块级非字面量初值 | ✘ 当前模块初值只允许字面量 |
-| `alloc` 的真正慢路径 / GC | ✘ 当前 OOM 自旋，等 GC 接入 |
+| `__init` / 模块级非字面量初值 | ✔ rt 非字面量 global 走 `#%image-init`；scheme 模块 init / `__scheme-start` 已接入 |
+| `alloc` 慢路径 / GC | ✔ scheme 镜像 alloc 慢路径走 `runtime/scheme/gc.rt` 的 `gc-collect-boundary`；`runtime/alloc/alloc.rt` 仅作独立 bump 参考 |
 
-vasm 的 `fixed-reg` 与 `layout-bind` 已经可用；仍缺的是段分配 / GC 与
-模块 `__init` 的提取。静态段头/首帧/arena/heap 由 `backend/sections.rkt` 生成，
-boot asm 只负责装入固定寄存器。
+vasm 的 `fixed-reg` 与 `layout-bind` 已经可用；静态段头/首帧/arena/heap 由
+`backend/sections.rkt` 生成，boot asm 只负责装入固定寄存器。rt/scheme world 的
+`__init`、GC 与 section/linker 契约见 `../design/scheme-v1.md` 与
+`../design/scheme-rt-boundary.md`。
 
 > 跨世界调用协议（compiler-managed direct boundary、`world-context`、
 > `boundary-state`、`rt-abi-export`、GC/alloc 契约）见
@@ -44,6 +47,8 @@ boot asm 只负责装入固定寄存器。
 > scheme 镜像默认 rt world 源文件：
 > `runtime/rt/{mem,rt,object}.rt` +
 > `runtime/scheme/{abi,meta,trap,gc,objects,numbers,hash,world_init}.rt`。
+> 其中 `abi.rt`/`rt.object` 的 ABI offset/type code 与 `meta.rt` 的 metadata
+> offset 均为零参宏常量，展开为 literal，不产生运行时函数/global。
 >
 > RB1 独立 rt-only 运行时模块：`runtime/scheme/{context,init,alloc,segment}.rt`，
 > 仅由 `compiler/tests/scheme/runtime-rt-qemu-test.rkt` 与

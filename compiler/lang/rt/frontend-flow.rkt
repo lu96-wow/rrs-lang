@@ -85,15 +85,13 @@
      '(checked-module declarations)
      '(typed-module)
      (lambda (inputs options)
-       (define-values (typed diags)
-         (optimize-rt-module
-          (flow-data-ref inputs 'checked-module)
-          (flow-data-ref inputs 'declarations)
-          #:const-funs
-          (flow-option-ref options 'const-funs #f)
-          #:const-values
-          (flow-option-ref options 'const-values #f)))
-       (ok-output 'typed-module typed diags)))
+       (ok-output 'typed-module
+                  (optimize-rt-module
+                   (flow-data-ref inputs 'checked-module)
+                   (flow-data-ref inputs 'declarations)
+                   #:const-funs
+                   (flow-option-ref options 'const-funs #f))
+                  '())))
 
     (flow-stage
      'storage
@@ -124,7 +122,6 @@
                               #:entry-module [entry-module #f]
                               #:image-init? [image-init? #t]
                               #:const-funs [const-funs #f]
-                              #:const-values [const-values #f]
                               #:scope-world [scope-world (make-scope-world)])
   (run-flow rt-frontend-flow
             (list (cons 'macro-module mm)
@@ -133,5 +130,4 @@
             #:options
             (list (cons 'image-init? image-init?)
                   (cons 'const-funs const-funs)
-                  (cons 'const-values const-values)
                   (cons 'scope-world scope-world))))

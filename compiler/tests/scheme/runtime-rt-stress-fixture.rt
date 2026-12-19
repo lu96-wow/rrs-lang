@@ -123,7 +123,7 @@
       (return p)))
 
   (define (new-box (b64 ctxb) (b64 val)) b64
-    (let (((b64 p) (new-obj ctxb 16 type-box)))
+    (let (((b64 p) (new-obj ctxb 16 (type-box))))
       (store b64 p 8 val)
       (return p)))
 
@@ -140,19 +140,19 @@
           ((b64 b10) (new-box ctxb 110))
           ((b64 b11) (new-box ctxb 111))
           ((b64 b12) (new-box ctxb 112))
-          ((b64 clA) (new-obj ctxb 24 type-closure))
-          ((b64 clB) (new-obj ctxb 32 type-closure))
-          ((b64 clC) (new-obj ctxb 24 type-closure))
-          ((b64 winder) (new-obj ctxb 40 type-winder))
-          ((b64 mark) (new-obj ctxb 32 type-mark))
-          ((b64 prompt) (new-obj ctxb 80 type-prompt))
-          ((b64 pair) (new-obj ctxb 24 type-pair))
-          ((b64 vec) (new-obj ctxb 48 type-vector))
-          ((b64 rec) (new-obj ctxb 32 type-record))
-          ((b64 str) (new-obj ctxb 40 type-string))
-          ((b64 sym) (new-obj ctxb 16 type-symbol))
-          ((b64 cont) (new-obj ctxb 88 type-continuation))
-          ((b64 root) (new-obj ctxb 104 type-record))
+          ((b64 clA) (new-obj ctxb 24 (type-closure)))
+          ((b64 clB) (new-obj ctxb 32 (type-closure)))
+          ((b64 clC) (new-obj ctxb 24 (type-closure)))
+          ((b64 winder) (new-obj ctxb 40 (type-winder)))
+          ((b64 mark) (new-obj ctxb 32 (type-mark)))
+          ((b64 prompt) (new-obj ctxb 80 (type-prompt)))
+          ((b64 pair) (new-obj ctxb 24 (type-pair)))
+          ((b64 vec) (new-obj ctxb 48 (type-vector)))
+          ((b64 rec) (new-obj ctxb 32 (type-record)))
+          ((b64 str) (new-obj ctxb 40 (type-string)))
+          ((b64 sym) (new-obj ctxb 16 (type-symbol)))
+          ((b64 cont) (new-obj ctxb 88 (type-continuation)))
+          ((b64 root) (new-obj ctxb 104 (type-record)))
           ((b64 b13) (new-box ctxb 113))
           ((b64 b14) (new-box ctxb 114))
           ((b64 b15) (new-box ctxb 115))
@@ -319,9 +319,9 @@
           (store b64 (+ m #x3D0) 0 b1)
           (store b64 (+ m #x3D8) 0 0)
           ;; current scheme stack state = active child segment top frame
-          (store b64 ctxb wc-scheme-seg segA1)
-          (store b64 ctxb wc-scheme-sfp frameA1)
-          (store b64 ctxb wc-scheme-slim (+ segA1 256)))
+          (store b64 ctxb (wc-scheme-seg) segA1)
+          (store b64 ctxb (wc-scheme-sfp) frameA1)
+          (store b64 ctxb (wc-scheme-slim) (+ segA1 256)))
         (return))))
 
   (define (run-stress (b64 ctxb) (b64 stb) (b64 m)) void
@@ -354,7 +354,7 @@
             (if (= doomed 0)
                 (assert #f)
                 (begin
-                  (store b64 doomed 0 (object-header 16 type-box 0 0))
+                  (store b64 doomed 0 (object-header 16 (type-box) 0 0))
                   (store b64 doomed 8 999)
                   (store b64 frameA0 24 doomed)
                   (store b64 frameF1 24 doomed)
@@ -375,7 +375,7 @@
                             (set! full #t)
                             (begin
                               (store b64 p 0
-                                     (object-header 16 type-box 0 0))
+                                     (object-header 16 (type-box) 0 0))
                               (store b64 p 8 777)
                               (set! filled (+ filled 1))))))
                     (assert (> filled 10)))
@@ -384,8 +384,8 @@
                                     segA1 frameA1 lm-top (b64->ptr m)
                                     underflow (b64->ptr gtable))
                   ;; Verify post-GC invariants.
-                  (let (((b64 nf) (load b64 stb state-heap-from))
-                        ((b64 nfe) (load b64 stb state-heap-from-end))
+                  (let (((b64 nf) (load b64 stb (state-heap-from)))
+                        ((b64 nfe) (load b64 stb (state-heap-from-end)))
                         ((b64 nr) (load b64 g0 0))
                         ((b64 nc) (load b64 g1 0))
                         ((b64 nb1) (load b64 nr 8)))
@@ -396,10 +396,10 @@
                     (assert (!= nc old-cont))
                     (assert (= nc (load b64 nr 88)))
                     ;; exact copied bytes and context ap/lim
-                    (assert (= (- (load b64 stb state-gc-alloc) nf) 888))
-                    (assert (= (load b64 ctxb wc-scheme-heap-ap)
-                               (load b64 stb state-gc-alloc)))
-                    (assert (= (load b64 ctxb wc-scheme-heap-lim) nfe))
+                    (assert (= (- (load b64 stb (state-gc-alloc)) nf) 888))
+                    (assert (= (load b64 ctxb (wc-scheme-heap-ap))
+                               (load b64 stb (state-gc-alloc))))
+                    (assert (= (load b64 ctxb (wc-scheme-heap-lim)) nfe))
                     ;; forwarding markers on old copies
                     (assert (= (band (load b64 old-root 0) 7) 1))
                     (assert (= (band (load b64 old-root 0) (bnot 7)) nr))

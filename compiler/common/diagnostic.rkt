@@ -70,7 +70,7 @@
     [(reader) 'reader]
     [(rt-declare scheme-declare) 'declare]
     [(rt-parse scheme-parse) 'parse]
-    [(rt-check rt-optimize) 'typecheck]
+    [(rt-check) 'typecheck]
     [(rt-literal) 'literal]
     [(rt-storage) 'storage]
     [(rt-lower scheme-lower) 'lower]

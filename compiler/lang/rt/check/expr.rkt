@@ -242,9 +242,6 @@
   (case (place-tag p)
     [(var)
      (define key (place-ref p 0))
-     (when (hash-ref (cctx-consts-by-key c) key #f)
-       (fail 'rt-check (format "constant cannot be used as a place: ~a" key)
-             p src))
      (define type (env-lookup-type c key))
      (unless type
        (fail 'rt-check (format "unbound place variable: ~a" key) p src))
@@ -298,11 +295,6 @@
 
 (define (check-asm c e)
   (define binds (ast-asm-bind e))
-  (for ([b (in-list binds)])
-    (define key (caddr b))
-    (when (and key (hash-ref (cctx-consts-by-key c) key #f))
-      (fail 'rt-check (format "asm cannot bind a constant: ~a" key)
-            b (ast-src e))))
   (define first-out
     (for/first ([b (in-list binds)]
                 #:when (memq (cadr b) '(out inout)))

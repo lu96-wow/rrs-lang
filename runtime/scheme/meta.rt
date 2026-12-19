@@ -1,6 +1,10 @@
 (module scheme.meta rt
   ;; Binary metadata offsets consumed by the rt GC/stack scanner.
   ;; Layouts are frozen in design/scheme-core-ir.md §5.
+  ;;
+  ;; This is a macro-only module: every offset below is a zero-argument
+  ;; define-syntax constant expanded to a literal at its use site, so it adds
+  ;; no runtime function, symbol, or module to the rt world.
 
   (provide
    ;; live-map
@@ -17,39 +21,71 @@
    seg-link seg-owner seg-limit seg-used seg-flags
    seg-ur-ret seg-ur-parent seg-first-frame)
 
-  (define (lm-frame-layout-off) b64 (return 0))
-  (define (lm-frame-size) b64 (return 8))
-  (define (lm-nslots) b64 (return 16))
-  (define (lm-mask-words) b64 (return 24))
-  (define (lm-mask) b64 (return 32))
+  (define-syntax lm-frame-layout-off
+    (syntax-rules () [(_) 0]))
+  (define-syntax lm-frame-size
+    (syntax-rules () [(_) 8]))
+  (define-syntax lm-nslots
+    (syntax-rules () [(_) 16]))
+  (define-syntax lm-mask-words
+    (syntax-rules () [(_) 24]))
+  (define-syntax lm-mask
+    (syntax-rules () [(_) 32]))
 
-  (define (fl-size) b64 (return 0))
-  (define (fl-align) b64 (return 8))
-  (define (fl-header) b64 (return 16))
-  (define (fl-n-param) b64 (return 24))
-  (define (fl-n-slots) b64 (return 32))
-  (define (fl-params) b64 (return 40))
-  (define (fl-param-entry-size) b64 (return 32))
-  (define (fl-slot-entry-size) b64 (return 40))
-  (define (fl-slot-id-off) b64 (return 0))
-  (define (fl-slot-offset-off) b64 (return 8))
-  (define (fl-slot-kind-off) b64 (return 16))
+  (define-syntax fl-size
+    (syntax-rules () [(_) 0]))
+  (define-syntax fl-align
+    (syntax-rules () [(_) 8]))
+  (define-syntax fl-header
+    (syntax-rules () [(_) 16]))
+  (define-syntax fl-n-param
+    (syntax-rules () [(_) 24]))
+  (define-syntax fl-n-slots
+    (syntax-rules () [(_) 32]))
+  (define-syntax fl-params
+    (syntax-rules () [(_) 40]))
+  (define-syntax fl-param-entry-size
+    (syntax-rules () [(_) 32]))
+  (define-syntax fl-slot-entry-size
+    (syntax-rules () [(_) 40]))
+  (define-syntax fl-slot-id-off
+    (syntax-rules () [(_) 0]))
+  (define-syntax fl-slot-offset-off
+    (syntax-rules () [(_) 8]))
+  (define-syntax fl-slot-kind-off
+    (syntax-rules () [(_) 16]))
 
-  (define (cm-count) b64 (return 0))
-  (define (cm-entries) b64 (return 8))
-  (define (cm-entry-size) b64 (return 16))
-  (define (cm-point-off) b64 (return 0))
-  (define (cm-lm-off) b64 (return 8))
+  (define-syntax cm-count
+    (syntax-rules () [(_) 0]))
+  (define-syntax cm-entries
+    (syntax-rules () [(_) 8]))
+  (define-syntax cm-entry-size
+    (syntax-rules () [(_) 16]))
+  (define-syntax cm-point-off
+    (syntax-rules () [(_) 0]))
+  (define-syntax cm-lm-off
+    (syntax-rules () [(_) 8]))
 
-  (define (gr-count) b64 (return 0))
-  (define (gr-entries) b64 (return 8))
-  (define (gr-entry-size) b64 (return 8))
+  (define-syntax gr-count
+    (syntax-rules () [(_) 0]))
+  (define-syntax gr-entries
+    (syntax-rules () [(_) 8]))
+  (define-syntax gr-entry-size
+    (syntax-rules () [(_) 8]))
 
-  (define (seg-link) b64 (return 0))
-  (define (seg-owner) b64 (return 8))
-  (define (seg-limit) b64 (return 16))
-  (define (seg-used) b64 (return 24))
-  (define (seg-flags) b64 (return 32))
-  (define (seg-ur-ret) b64 (return 40))
-  (define (seg-ur-parent) b64 (return 48))
-  (define (seg-first-frame) b64 (return 64)))
+  (define-syntax seg-link
+    (syntax-rules () [(_) 0]))
+  (define-syntax seg-owner
+    (syntax-rules () [(_) 8]))
+  (define-syntax seg-limit
+    (syntax-rules () [(_) 16]))
+  (define-syntax seg-used
+    (syntax-rules () [(_) 24]))
+  (define-syntax seg-flags
+    (syntax-rules () [(_) 32]))
+  (define-syntax seg-ur-ret
+    (syntax-rules () [(_) 40]))
+  (define-syntax seg-ur-parent
+    (syntax-rules () [(_) 48]))
+  (define-syntax seg-first-frame
+    (syntax-rules () [(_) 64])))

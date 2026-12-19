@@ -1,8 +1,7 @@
 # rt frontend：literal、顺序 `let`、每步 s-exp 数据与算法约束
 
 > 状态：v1 已实现并测试；代码在 `compiler/lang/rt/`，
-> 测试在 `compiler/tests/rt/frontend-test.rkt
-compiler/tests/rt/const-test.rkt`。
+> 测试在 `compiler/tests/rt/frontend-test.rkt`。
 > 本阶段**不接 driver/后端主流程**；`frontend.rkt` 只在单模块内跑到 core IR，
 > 后端配合和最终接入方式待评估。
 
@@ -69,7 +68,6 @@ pass : input [x options] -> (values output (listof diagnostic))
   (types   ((type-decl key name type) ...))
   (funs    ((fun-decl key label ret param-types) ...))
   (globals ((global-decl key label type) ...))
-  (consts  ((const-decl key name type) ...))
   (structs ((struct-decl key size align fields) ...))
   (exports ((export name space key) ...))
   (imports ((import name space key) ...)))
@@ -100,7 +98,6 @@ pass : input [x options] -> (values output (listof diagnostic))
 (rt-module
   (path m)
   (globals ((rt-global key label type raw-init-or-#f) ...))
-  (consts  ((rt-const key name type init-or-#f) ...))
   (funs    ((typed-fun label name formals ret raw-body src) ...)))
 ```
 
@@ -433,11 +430,10 @@ compiler/lang/rt/
   declare.rkt       macro-module -> rt-declarations
   parse.rkt         syntax + declarations -> raw rt-module
   check.rkt         raw -> typed rt-module（含顺序 let、literal、place）
-  optimize.rkt      typed -> typed（纯常量折叠、let 常量传播、define-const 解析/内联）
+  optimize.rkt      typed -> typed（纯常量折叠与不可变 let 常量传播）
   storage.rkt       typed -> storage-plan-module
   lower.rkt         typed + plan -> core IR（含 char/string/bytes 投影）
   imports.rkt       value/type require 投影 -> rt-imports
-  const-value.rkt   （optimize/ 下）模块常量解析、内联、跨模块值收集
   program.rkt       多模块 runtime 顺序、逐模块分析、core-module 合并
   frontend.rkt      analyze-rt-module / compile-rt-module（单模块门面）
   api.rkt           门面
@@ -447,7 +443,6 @@ compiler/lang/rt/
 
 ```text
 compiler/tests/rt/frontend-test.rkt
-compiler/tests/rt/const-test.rkt
 ```
 
 ---

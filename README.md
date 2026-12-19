@@ -60,9 +60,10 @@ refs/          本机参考资料（不入库）
   共享 `module-graph`/`macro-graph` 投影。
 - ✔ rt 前端：`declare` / `parse` / `check` / `optimize` / `storage` / `lower`
   纯 s-exp pass；多模块 value/type require 投影、拓扑顺序与 core module 合并。
-- ✔ 模块级编译期常量 `define-const`：立即数标量、纯原语折叠、跨模块 value
-  provide/require、global/函数引用内联，无运行时存储（`runtime/rt/object.rt`、
-  `runtime/scheme/abi.rt` 的 ABI/type 常量已迁移）。
+- ✔ 编译期标量常量直接使用普通宏（`define-syntax`/`begin-for-syntax`）展开为
+  literal，不占运行时函数/global；`runtime/rt/object.rt`、
+  `runtime/scheme/{abi,meta,objects,numbers,hash}.rt` 的 type code/ABI/metadata
+  偏移常量已迁移为零参宏。
 - ✔ 标量/控制流/调用/global/place/顺序 `let`/block `define-var`/char/string/bytes/
   inline asm/tailcall lowering。
 - ✔ 值聚合：`struct`/`layout-struct`/`array`/`vector` 的构造、读写、整体赋值、

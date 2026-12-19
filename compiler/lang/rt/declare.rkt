@@ -23,8 +23,7 @@
  normalize-rt-module-forms
  effective-module-forms
  form-function-header
- form-variable-decl
- form-const-decl)
+ form-variable-decl)
 
 (require racket/list
          racket/match
@@ -88,7 +87,6 @@
        (if bundle? (rt-imports-bindings imports) imports))
      (define import-funs (if bundle? (rt-imports-funs imports) '()))
      (define import-globals (if bundle? (rt-imports-globals imports) '()))
-     (define import-consts (if bundle? (rt-imports-consts imports) '()))
      (define import-types (if bundle? (rt-imports-types imports) '()))
      (define import-structs (if bundle? (rt-imports-structs imports) '()))
      (define import-boundaries (if bundle? (rt-imports-boundaries imports) '()))
@@ -106,7 +104,6 @@
      ;; 1) collect headers in source order
      (define fun-headers-rev '())
      (define var-decls-rev '())
-     (define const-forms-rev '())
      (define type-forms-rev '())
      (define provide-forms-rev '())
      (define boundary-forms-rev '())
@@ -123,12 +120,6 @@
           => (lambda (h) (set! fun-headers-rev (cons (cons h f) fun-headers-rev)))]
          [(form-variable-decl f)
           => (lambda (v) (set! var-decls-rev (cons (cons v f) var-decls-rev)))]
-         [(form-const-decl f)
-          => (lambda (c) (set! const-forms-rev (cons (cons c f) const-forms-rev)))]
-         [(eq? (syntax-head-symbol f) 'define-const)
-          (rt-fail 'rt-declare
-                   "define-const expects (define-const ((type) name) init)"
-                   (stx->datum f) (src-of f))]
          [else
           (rt-fail 'rt-declare
                    (format "unsupported module-level form: ~a"
@@ -136,7 +127,6 @@
                    (stx->datum f) (src-of f))]))
      (define fun-headers (reverse fun-headers-rev))
      (define var-decls (reverse var-decls-rev))
-     (define const-forms (reverse const-forms-rev))
      (define type-forms (reverse type-forms-rev))
      (define provide-forms (reverse provide-forms-rev))
 
@@ -419,31 +409,6 @@
          (match-define (list name key label params ret flags) spec)
          (make-boundary-decl key name label params ret flags)))
 
-     ;; 5.5) compile-time constants
-     (define local-const-decls
-       (for/list ([pair (in-list const-forms)])
-         (define c (car pair))
-         (define form (cdr pair))
-         (match-define (list 'const name-id type-syn init-syn) c)
-         (define name (stx-e name-id))
-         (when (reserved-user-name? name-id)
-           (rt-fail 'rt-declare
-                    (format "reserved #% identifier cannot be bound: ~a" name)
-                    (stx->datum form) (src-of form)))
-         (define t (parse-type-expr-syntax type-syn))
-         (unless (or (type-bnum? t) (type-bool? t) (type-char? t))
-           (rt-fail 'rt-declare
-                    (format "constant type must be an immediate scalar (integer/bool/char): ~a"
-                            (type->string t))
-                    (stx->datum form) (src-of form)))
-         (define hn (new-module-hname 'value path name name-id module-scope
-                                      value-defined-table))
-         (define key (hname->datum hn))
-         (install-binding! scope-world (stx-scopes name-id) 'value name
-                           (make-rt-binding 'const key t)
-                           hn #f (src-of form) form)
-         (make-const-decl key name t)))
-
      ;; 6) module variables (globals)
      (define global-decls
        (for/list ([pair (in-list var-decls)])
@@ -467,7 +432,7 @@
      ;; 7) provide projection (local definitions + imported re-exports)
      (define exports
        (resolve-provides provide-forms fun-by-key global-decls type-entries
-                         import-bindings local-const-decls))
+                         import-bindings macro-module))
 
      ;; 8) assemble declarations: local definitions first, then imported
      ;; declarations needed by parse/check/lower.  Exports remain local.
@@ -478,12 +443,11 @@
                            (if (hname? key) (hname->datum key) key))))
      (define all-funs (append fun-decls import-funs))
      (define all-globals (append global-decls import-globals))
-     (define all-consts (append local-const-decls import-consts))
      (define all-types (append types import-types))
 
      (define all-boundaries (append local-boundary-decls import-boundaries))
      (values
       (make-rt-declarations path all-funs all-globals
                             structs all-types exports import-decls
-                            all-boundaries all-consts)
+                            all-boundaries)
       '()))))

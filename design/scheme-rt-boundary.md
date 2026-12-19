@@ -7,7 +7,8 @@
 > 与显式 may-gc 边界调用；**独立 world-artifact + section 表/linker + 编译器生成
 > rt `__init`/`init-desc` + 双世界 rt init/entry dispatch 已实现**；
 > world-artifact 文件序列化/读回、独立 `compiler/link.rkt` CLI 与 section-aware
-> relaxation 已实现；多逻辑进程调度与固定单栈/整栈 snapshot 尚未实现。
+> relaxation、固定单栈 A/B 栈块与有界帧切片 snapshot 已实现；多逻辑进程调度与
+> 整栈 snapshot 等后续演进尚未实现。
 >
 > 第一版机器/栈/GC 冻结以 `scheme-v1.md` 为准；本文记录当前代码架构与
 > scheme↔rt 交互契约，旧 RB1 `boundary-args`/通用 trampoline 方案已退役。
@@ -367,15 +368,17 @@ GC 前尚未把结果写入 dst，因此按 return-point 的“跨调用 live �
 ```text
 runtime/rt/mem.rt       raw memcpy/memset/memmove/memcmp
 runtime/rt/rt.rt        最小 rt runtime（put-char/exit/underflow）
-runtime/rt/object.rt    对象头/type code raw 编解码
-runtime/scheme/abi.rt   world-context/boundary-state/runtime-state 偏移常量
-runtime/scheme/meta.rt  live-map/frame-layout/code-map/global-roots/segment 偏移
+runtime/rt/object.rt    对象头 raw 编解码（type code 为零参宏常量）
+runtime/scheme/abi.rt   world-context/boundary-state/runtime-state 偏移常量（零参宏）+ ptr helpers
+runtime/scheme/meta.rt  live-map/frame-layout/code-map/global-roots/segment 偏移（纯编译期宏模块）
 runtime/scheme/trap.rt  TRAP 诊断停机
 runtime/scheme/gc.rt    精确 copying GC core + gc-collect-boundary
+runtime/scheme/objects.rt / numbers.rt / hash.rt  对象/整数/hash runtime（内部 immediate 常量为零参宏）
 runtime/scheme/world_init.rt  rt-world-init / scheme-world-init（raw 双世界初始化）
 ```
 
-这些模块经普通 rt 多模块编译（`analyze-rt-runtime-program`）得到 rt world；
+有运行时定义的模块经普通 rt 多模块编译（`analyze-rt-runtime-program`）得到
+rt world；纯宏模块（如 `scheme.meta`）只参与宏展开，不进入 runtime module 集。
 不引入 rt 流水线特判。
 
 ### 6.2 RB1 独立运行时模块
@@ -391,10 +394,10 @@ runtime/scheme/world_init.rt  rt-world-init / scheme-world-init（raw 双世界�
 
 - 多逻辑进程/线程模型：以 `x22 ctx`、per-process 栈/堆/context 和 per-call
   `boundary-state` 为基础接入调度与上下文切换；
-- 当前 scheme 仍使用分段栈 arena 支持 overflow/underflow；需收敛到 v1 固定
-  单栈 + `STACK OVERFLOW` 停机；
+- 固定单栈 A/B 栈块与 `STACK OVERFLOW` 停机已实现；RB1 分段栈 arena 仅保留在
+  独立 rt-only 测试模块中；
 - snapshot 回收/池化、整栈 vs 有界帧切片更多控制演进（有界 capture/resume/abort 已实现）；
-- pair/string/vector/record/prelude/REPL 等对象与库扩展。
+- 异常协议、I/O/打印/REPL、标准库与更多对象/数值 API 扩展。
 
 ---
 

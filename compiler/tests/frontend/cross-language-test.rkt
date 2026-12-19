@@ -87,7 +87,7 @@
      (require scheme.abi)
      (define (plus1 (s64 x)) s64 (return (+ x 1)))
      (define (check-state (s64 x)) s64
-       (let (((b64 lm) (load b64 bstate bs-live-map)))
+       (let (((b64 lm) (load b64 bstate (bs-live-map))))
          (return x)))
      (boundary-export plus1 (fixnum) fixnum (leaf))
      (boundary-export check-state (fixnum) fixnum (may-gc?))

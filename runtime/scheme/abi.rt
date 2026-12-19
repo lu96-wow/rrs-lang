@@ -1,6 +1,7 @@
 (module scheme.abi rt
   ;; Scheme runtime raw ABI constants and pointer helpers.
   ;; All addresses are 64-bit; this module defines no Scheme tagged values.
+  ;; Constant offsets are zero-argument syntax macros expanding to literals.
 
   (provide b64->ptr ptr->b64
            ;; init-desc raw word offsets (design/scheme-v1.md §2.3)
@@ -33,80 +34,145 @@
     (return (bitcast b64 p)))
 
   ;; init-desc raw word offsets (design/scheme-v1.md §2.3)
-  (define-const (b64 idesc-entry-world) 0)
-  (define-const (b64 idesc-entry) 8)
-  (define-const (b64 idesc-context) 16)
-  (define-const (b64 idesc-scheme-runtime-state) 24)
-  (define-const (b64 idesc-scheme-code-map) 32)
-  (define-const (b64 idesc-scheme-underflow-entry) 40)
-  (define-const (b64 idesc-scheme-global-roots) 48)
-  (define-const (b64 idesc-scheme-seg-arena) 56)
-  (define-const (b64 idesc-scheme-seg-arena-end) 64)
-  (define-const (b64 idesc-scheme-heap-a) 72)
-  (define-const (b64 idesc-scheme-heap-a-end) 80)
-  (define-const (b64 idesc-scheme-heap-b) 88)
-  (define-const (b64 idesc-scheme-heap-b-end) 96)
-  (define-const (b64 idesc-scheme-halt) 104)
-  (define-const (b64 idesc-rt-stack) 112)
-  (define-const (b64 idesc-rt-stack-end) 120)
-  (define-const (b64 idesc-rt-arena) 128)
-  (define-const (b64 idesc-rt-arena-end) 136)
-  (define-const (b64 idesc-scheme-seg-ap) 144)
-  (define-const (b64 idesc-scheme-seg-lim) 152)
-  (define-const (b64 idesc-scheme-snapshot-arena) 160)
-  (define-const (b64 idesc-scheme-snapshot-arena-end) 168)
-  (define-const (b64 idesc-size) 176)
+  (define-syntax idesc-entry-world
+    (syntax-rules () [(_) 0]))
+  (define-syntax idesc-entry
+    (syntax-rules () [(_) 8]))
+  (define-syntax idesc-context
+    (syntax-rules () [(_) 16]))
+  (define-syntax idesc-scheme-runtime-state
+    (syntax-rules () [(_) 24]))
+  (define-syntax idesc-scheme-code-map
+    (syntax-rules () [(_) 32]))
+  (define-syntax idesc-scheme-underflow-entry
+    (syntax-rules () [(_) 40]))
+  (define-syntax idesc-scheme-global-roots
+    (syntax-rules () [(_) 48]))
+  (define-syntax idesc-scheme-seg-arena
+    (syntax-rules () [(_) 56]))
+  (define-syntax idesc-scheme-seg-arena-end
+    (syntax-rules () [(_) 64]))
+  (define-syntax idesc-scheme-heap-a
+    (syntax-rules () [(_) 72]))
+  (define-syntax idesc-scheme-heap-a-end
+    (syntax-rules () [(_) 80]))
+  (define-syntax idesc-scheme-heap-b
+    (syntax-rules () [(_) 88]))
+  (define-syntax idesc-scheme-heap-b-end
+    (syntax-rules () [(_) 96]))
+  (define-syntax idesc-scheme-halt
+    (syntax-rules () [(_) 104]))
+  (define-syntax idesc-rt-stack
+    (syntax-rules () [(_) 112]))
+  (define-syntax idesc-rt-stack-end
+    (syntax-rules () [(_) 120]))
+  (define-syntax idesc-rt-arena
+    (syntax-rules () [(_) 128]))
+  (define-syntax idesc-rt-arena-end
+    (syntax-rules () [(_) 136]))
+  (define-syntax idesc-scheme-seg-ap
+    (syntax-rules () [(_) 144]))
+  (define-syntax idesc-scheme-seg-lim
+    (syntax-rules () [(_) 152]))
+  (define-syntax idesc-scheme-snapshot-arena
+    (syntax-rules () [(_) 160]))
+  (define-syntax idesc-scheme-snapshot-arena-end
+    (syntax-rules () [(_) 168]))
+  (define-syntax idesc-size
+    (syntax-rules () [(_) 176]))
 
   ;; world-context offsets (design/scheme-v1.md §3.1; frozen 192B)
-  (define-const (b64 wc-scheme-seg) 0)
-  (define-const (b64 wc-scheme-slim) 8)
-  (define-const (b64 wc-scheme-sfp) 16)
-  (define-const (b64 wc-scheme-heap-lim) 24)
-  (define-const (b64 wc-scheme-heap-ap) 32)
-  (define-const (b64 wc-scheme-live-map) 40)
-  (define-const (b64 wc-rt-seg) 48)
-  (define-const (b64 wc-rt-slim) 56)
-  (define-const (b64 wc-rt-sfp) 64)
-  (define-const (b64 wc-rt-arena-lim) 72)
-  (define-const (b64 wc-rt-arena-ap) 80)
-  (define-const (b64 wc-scheme-resume) 88)
-  (define-const (b64 wc-rt-entry) 96)
-  (define-const (b64 wc-rt-rv) 104)
-  (define-const (b64 wc-argc) 112)
-  (define-const (b64 wc-flags) 120)
-  (define-const (b64 wc-rt-desc) 128)
-  (define-const (b64 wc-scheme-code-map) 136)
-  (define-const (b64 wc-scheme-underflow-entry) 144)
-  (define-const (b64 wc-scheme-global-roots) 152)
-  (define-const (b64 wc-scheme-runtime-state) 160)
+  (define-syntax wc-scheme-seg
+    (syntax-rules () [(_) 0]))
+  (define-syntax wc-scheme-slim
+    (syntax-rules () [(_) 8]))
+  (define-syntax wc-scheme-sfp
+    (syntax-rules () [(_) 16]))
+  (define-syntax wc-scheme-heap-lim
+    (syntax-rules () [(_) 24]))
+  (define-syntax wc-scheme-heap-ap
+    (syntax-rules () [(_) 32]))
+  (define-syntax wc-scheme-live-map
+    (syntax-rules () [(_) 40]))
+  (define-syntax wc-rt-seg
+    (syntax-rules () [(_) 48]))
+  (define-syntax wc-rt-slim
+    (syntax-rules () [(_) 56]))
+  (define-syntax wc-rt-sfp
+    (syntax-rules () [(_) 64]))
+  (define-syntax wc-rt-arena-lim
+    (syntax-rules () [(_) 72]))
+  (define-syntax wc-rt-arena-ap
+    (syntax-rules () [(_) 80]))
+  (define-syntax wc-scheme-resume
+    (syntax-rules () [(_) 88]))
+  (define-syntax wc-rt-entry
+    (syntax-rules () [(_) 96]))
+  (define-syntax wc-rt-rv
+    (syntax-rules () [(_) 104]))
+  (define-syntax wc-argc
+    (syntax-rules () [(_) 112]))
+  (define-syntax wc-flags
+    (syntax-rules () [(_) 120]))
+  (define-syntax wc-rt-desc
+    (syntax-rules () [(_) 128]))
+  (define-syntax wc-scheme-code-map
+    (syntax-rules () [(_) 136]))
+  (define-syntax wc-scheme-underflow-entry
+    (syntax-rules () [(_) 144]))
+  (define-syntax wc-scheme-global-roots
+    (syntax-rules () [(_) 152]))
+  (define-syntax wc-scheme-runtime-state
+    (syntax-rules () [(_) 160]))
   ;; +168/+176/+184 are the two movable fixed-stack semispaces and their
   ;; fixed capacity.  They replace the old reserved words; frames are
   ;; segment-relative and move as one stack block (Chez copy_stack model).
-  (define-const (b64 wc-scheme-stack-a) 168)
-  (define-const (b64 wc-scheme-stack-b) 176)
-  (define-const (b64 wc-scheme-stack-size) 184)
-  (define-const (b64 wc-size) 192)
+  (define-syntax wc-scheme-stack-a
+    (syntax-rules () [(_) 168]))
+  (define-syntax wc-scheme-stack-b
+    (syntax-rules () [(_) 176]))
+  (define-syntax wc-scheme-stack-size
+    (syntax-rules () [(_) 184]))
+  (define-syntax wc-size
+    (syntax-rules () [(_) 192]))
 
   ;; per-call boundary-state offsets (design/scheme-v1.md §3.5).  The scheme
   ;; compiler allocates one 64B raw slot per call site in the caller frame and
   ;; passes its address as the hidden trailing raw parameter of every rt
   ;; boundary entry.
-  (define-const (b64 bs-live-map) 0)
-  (define-const (b64 bs-ctx) 8)
-  (define-const (b64 bs-scheme-seg) 16)
-  (define-const (b64 bs-scheme-slim) 24)
-  (define-const (b64 bs-scheme-sfp) 32)
-  (define-const (b64 bs-scheme-heap-lim) 40)
-  (define-const (b64 bs-scheme-heap-ap) 48)
-  (define-const (b64 bs-reserved) 56)
-  (define-const (b64 bs-size) 64)
+  (define-syntax bs-live-map
+    (syntax-rules () [(_) 0]))
+  (define-syntax bs-ctx
+    (syntax-rules () [(_) 8]))
+  (define-syntax bs-scheme-seg
+    (syntax-rules () [(_) 16]))
+  (define-syntax bs-scheme-slim
+    (syntax-rules () [(_) 24]))
+  (define-syntax bs-scheme-sfp
+    (syntax-rules () [(_) 32]))
+  (define-syntax bs-scheme-heap-lim
+    (syntax-rules () [(_) 40]))
+  (define-syntax bs-scheme-heap-ap
+    (syntax-rules () [(_) 48]))
+  (define-syntax bs-reserved
+    (syntax-rules () [(_) 56]))
+  (define-syntax bs-size
+    (syntax-rules () [(_) 64]))
 
   ;; runtime-state offsets (rt-private raw state)
-  (define-const (b64 state-heap-from) 0)
-  (define-const (b64 state-heap-from-end) 8)
-  (define-const (b64 state-heap-to) 16)
-  (define-const (b64 state-heap-to-end) 24)
-  (define-const (b64 state-seg-arena-ap) 32)
-  (define-const (b64 state-seg-arena-lim) 40)
-  (define-const (b64 state-gc-alloc) 48)
-  (define-const (b64 state-size) 64))
+  (define-syntax state-heap-from
+    (syntax-rules () [(_) 0]))
+  (define-syntax state-heap-from-end
+    (syntax-rules () [(_) 8]))
+  (define-syntax state-heap-to
+    (syntax-rules () [(_) 16]))
+  (define-syntax state-heap-to-end
+    (syntax-rules () [(_) 24]))
+  (define-syntax state-seg-arena-ap
+    (syntax-rules () [(_) 32]))
+  (define-syntax state-seg-arena-lim
+    (syntax-rules () [(_) 40]))
+  (define-syntax state-gc-alloc
+    (syntax-rules () [(_) 48]))
+  (define-syntax state-size
+    (syntax-rules () [(_) 64])))

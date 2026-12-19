@@ -55,11 +55,14 @@
 
 (define-runtime-path runtime-root "..")
 
-;; Default rt-world runtime sources shipped in every scheme image.  They are
-;; ordinary rt modules compiled before the scheme module so the scheme backend
-;; can consume a printable `rt-abi-export` table.  The RB1 bring-up modules
-;; (runtime/scheme/{context,init,alloc,segment}.rt) are exercised by the
-;; standalone rt runtime tests and are not part of the default scheme world.
+;; Default rt-world sources shipped in every scheme image.  Modules with
+;; runtime definitions are compiled as ordinary rt modules before the scheme
+;; module so the scheme backend can consume a printable `rt-abi-export` table.
+;; Macro-only modules such as `runtime/scheme/meta.rt` are loaded only for
+;; macro expansion and do not produce runtime modules/symbols.  The RB1
+;; bring-up modules (runtime/scheme/{context,init,alloc,segment}.rt) are
+;; exercised by the standalone rt runtime tests and are not part of the default
+;; scheme world.
 (define runtime-world-files
   (list "runtime/rt/mem.rt"
         "runtime/rt/rt.rt"

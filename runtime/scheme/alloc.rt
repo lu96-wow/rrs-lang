@@ -6,12 +6,12 @@
 
   (define (scheme-alloc ((ptr b8) ctx) (b64 n)) (ptr b8)
     (let (((b64 size) (band (+ n 7) (bnot 7)))
-          ((b64 ap) (load b64 ctx wc-scheme-heap-ap))
-          ((b64 lim) (load b64 ctx wc-scheme-heap-lim))
+          ((b64 ap) (load b64 ctx (wc-scheme-heap-ap)))
+          ((b64 lim) (load b64 ctx (wc-scheme-heap-lim)))
           ((b64 end) (+ ap size)))
       (if (<= end lim)
           (begin
-            (store b64 ctx wc-scheme-heap-ap end)
+            (store b64 ctx (wc-scheme-heap-ap) end)
             (return (b64->ptr ap)))
           (return (b64->ptr 0)))))
 

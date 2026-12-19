@@ -28,9 +28,12 @@
            hash-capacity-for hash-copy-to-handle
            value-eqv value-equal hash-code)
 
-  (define (imm-null) b64 (return 19))
-  (define (imm-undefined) b64 (return 35))
-  (define (imm-tombstone) b64 (return 51))
+  (define-syntax imm-null
+    (syntax-rules () [(_) 19]))
+  (define-syntax imm-undefined
+    (syntax-rules () [(_) 35]))
+  (define-syntax imm-tombstone
+    (syntax-rules () [(_) 51]))
 
   (define (ptr-type-p (b64 v) (b64 ty)) b64
     (if (lor (!= (band v 7) 0) (= v 0))
@@ -43,7 +46,7 @@
                   (return 0))))))
 
   (define (pair-obj-p (b64 v)) b64
-    (let (((b64 tv1) (ptr-type-p v type-pair))) (return tv1)))
+    (let (((b64 tv1) (ptr-type-p v (type-pair)))) (return tv1)))
 
   (define (string-obj-type (b64 v)) b64
     (if (lor (!= (band v 7) 0) (= v 0))
@@ -52,17 +55,17 @@
           (if (< (object-size h) 8)
               (return 0)
               (let (((b64 t) (object-type h)))
-                (if (= t type-string)
+                (if (= t (type-string))
                     (return t)
-                    (if (= t type-string-zero)
+                    (if (= t (type-string-zero))
                         (return t)
                         (return 0))))))))
 
   (define (str-offset (b64 v) (b64 ty)) b64
-    (if (= ty type-string) (return 12) (return 8)))
+    (if (= ty (type-string)) (return 12) (return 8)))
 
   (define (str-length (b64 v) (b64 ty)) b64
-    (if (= ty type-string)
+    (if (= ty (type-string))
         (return (zext b64 (load b32 v 8)))
         (let (((b64 i) 0))
           (while (!= (zext b64 (load b8 v (+ 8 i))) 0)
@@ -116,15 +119,15 @@
                         ((b64 tb) (object-type hb)))
                     (if (!= ta tb)
                         (return 0)
-                        (if (= ta type-pair)
+                        (if (= ta (type-pair))
                             (if (= (value-equal (load b64 a 8) (load b64 b 8)) 0)
                                 (return 0)
                                 (let (((b64 tv4) (value-equal (load b64 a 16)
                                                      (load b64 b 16)))) (return tv4)))
-                            (if (lor (= ta type-string)
-                                     (= ta type-string-zero))
+                            (if (lor (= ta (type-string))
+                                     (= ta (type-string-zero)))
                                 (let (((b64 tv5) (str-equal? a b))) (return tv5))
-                                (if (= ta type-bytevector)
+                                (if (= ta (type-bytevector))
                                     (let (((b64 sa) (object-size ha))
                                           ((b64 sb) (object-size hb)))
                                       (if (!= sa sb)
@@ -135,7 +138,7 @@
                                                   (set! ok 0)
                                                   (set! i (+ i 1))))
                                             (return ok))))
-                                    (if (= ta type-vector)
+                                    (if (= ta (type-vector))
                                         (let (((b64 na2) (shr (- (object-size ha) 8) 3))
                                               ((b64 nb2) (shr (- (object-size hb) 8) 3)))
                                           (if (!= na2 nb2)
@@ -149,12 +152,12 @@
                                                       (set! ok 0)
                                                       (set! i (+ i 1))))
                                                 (return ok))))
-                                        (if (= ta type-symbol)
+                                        (if (= ta (type-symbol))
                                             ;; Interned symbols have identity
                                             ;; equality; a and b are known
                                             ;; distinct here.
                                             (return 0)
-                                            (if (lor (= ta type-record) (>= ta 32))
+                                            (if (lor (= ta (type-record)) (>= ta 32))
                                                 (let (((b64 sa) (object-size ha))
                                                       ((b64 sb) (object-size hb)))
                                                   (if (!= sa sb)
@@ -207,17 +210,17 @@
                     (let (((b64 h) (load b64 v 0))
                           ((b64 t) (object-type h))
                           ((b64 sz) (object-size h)))
-                      (if (= t type-pair)
+                      (if (= t (type-pair))
                           (let (((b64 hc) (hash-code (load b64 v 8) mode))
                                 ((b64 hd) (hash-code (load b64 v 16) mode)))
                             (let (((b64 tv13) (mix-code (bxor (* hc 33) hd)))) (return tv13)))
-                          (if (lor (= t type-string)
-                                  (= t type-string-zero))
+                          (if (lor (= t (type-string))
+                                  (= t (type-string-zero)))
                               (let (((b64 tv14) (hash-bytes-loop v (str-offset v t)
                                                        (str-length v t)))) (return tv14))
-                              (if (= t type-bytevector)
+                              (if (= t (type-bytevector))
                                   (let (((b64 tv15) (hash-bytes-loop v 8 (- sz 8)))) (return tv15))
-                                  (if (= t type-vector)
+                                  (if (= t (type-vector))
                                       (let (((b64 n) (shr (- sz 8) 3))
                                             ((b64 hc) 5381)
                                             ((b64 i) 0))
@@ -229,9 +232,9 @@
                                                        mode)))
                                           (set! i (+ i 1)))
                                         (let (((b64 tv16) (mix-code hc))) (return tv16)))
-                                      (if (= t type-symbol)
+                                      (if (= t (type-symbol))
                                           (let (((b64 tv17) (load b64 v 16))) (return tv17))
-                                          (if (lor (= t type-record) (>= t 32))
+                                          (if (lor (= t (type-record)) (>= t 32))
                                               (let (((b64 hc) (* t 17))
                                                     ((b64 i) 8))
                                                 (while (< i sz)
@@ -248,7 +251,7 @@
   ;; hash handle / storage primitives
 
   (define (hash-p (b64 v)) b64
-    (let (((b64 tv20) (ptr-type-p v type-hash))) (return tv20)))
+    (let (((b64 tv20) (ptr-type-p v (type-hash)))) (return tv20)))
 
   (define (hash-handle-meta (b64 h)) b64
     (if (= (hash-p h) 0)
@@ -279,7 +282,7 @@
     (if (= (hash-mode h) 2) (return 1) (return 0)))
 
   (define (hash-init-handle (b64 h) (b64 mode) (b64 immutable)) void
-    (store b64 h 0 (object-header 24 type-hash 0 0))
+    (store b64 h 0 (object-header 24 (type-hash) 0 0))
     (store b64 h 8 (bor (band mode 3) (if (!= immutable 0) 256 0)))
     (store b64 h 16 (imm-undefined))
     (return))
@@ -303,7 +306,7 @@
       (scheme-runtime-trap)
       (return))
     (store b64 s 0
-           (object-header (+ 24 (* cap 16)) type-hash-storage 0 0))
+           (object-header (+ 24 (* cap 16)) (type-hash-storage) 0 0))
     (store b64 s 8 cap)
     (store b64 s 16 0)
     (let (((b64 i) 0))
@@ -507,7 +510,7 @@
           ((b64 mode) (hash-mode h))
           ((b64 i) 0))
       (store b64 ns 0
-             (object-header (+ 24 (* newcap 16)) type-hash-storage 0 0))
+             (object-header (+ 24 (* newcap 16)) (type-hash-storage) 0 0))
       (store b64 ns 8 newcap)
       (store b64 ns 16 0)
       (let (((b64 j) 0))
@@ -543,7 +546,7 @@
           ((b64 mode) (hash-mode old))
           ((b64 i) 0))
       (store b64 ns 0
-             (object-header (+ 24 (* newcap 16)) type-hash-storage 0 0))
+             (object-header (+ 24 (* newcap 16)) (type-hash-storage) 0 0))
       (store b64 ns 8 newcap)
       (store b64 ns 16 0)
       (let (((b64 j) 0))
