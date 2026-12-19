@@ -29,7 +29,8 @@
          "../../core/api.rkt"
          "datum.rkt"
          "frontend.rkt"
-         "imports.rkt")
+         "imports.rkt"
+         "optimize/const-fun.rkt")
 
 ;; A macro-only module (for example the default syntax module) has no runtime
 ;; forms and is not part of the runtime module set.
@@ -122,7 +123,8 @@
             (analyze-runtime-in-order program order image-init? scope-world)))))
 
 (define (analyze-runtime-in-order program order image-init? scope-world)
-  (let loop ([paths order] [decls (make-hash)] [cores-rev '()])
+  (let loop ([paths order] [decls (make-hash)] [const-funs (make-hash)]
+             [cores-rev '()])
     (cond
       [(null? paths)
        (define cores (reverse cores-rev))
@@ -148,12 +150,17 @@
                                #:imports imports
                                #:entry-module #f
                                #:image-init? image-init?
+                               #:const-funs const-funs
                                #:scope-world scope-world))
           (cond
             [(pair? analysis-diags) (values #f analysis-diags)]
             [else
              (hash-set! decls path (tagged-field analysis 'declarations))
-             (loop (cdr paths) decls
+             (merge-constant-funs!
+              const-funs
+              (collect-constant-funs
+               (tagged-field analysis 'typed-module)))
+             (loop (cdr paths) decls const-funs
                    (cons (tagged-field analysis 'core-module)
                          cores-rev))])])])))
 
@@ -200,6 +207,7 @@
 (define (analyze-in-order program order entry-path image-init? scope-world)
   (let loop ([paths order]
              [decls (make-hash)]
+             [const-funs (make-hash)]
              [results-rev '()])
     (cond
       [(null? paths)
@@ -225,13 +233,18 @@
              #:entry-module
              (and (equal? path entry-path) (entry-module path))
              #:image-init? image-init?
+             #:const-funs const-funs
              #:scope-world scope-world))
           (cond
             [(pair? analysis-diags)
              (values #f analysis-diags)]
             [else
              (hash-set! decls path (tagged-field analysis 'declarations))
-             (loop (cdr paths) decls
+             (merge-constant-funs!
+              const-funs
+              (collect-constant-funs
+               (tagged-field analysis 'typed-module)))
+             (loop (cdr paths) decls const-funs
                    (cons (make-module-result path analysis) results-rev))])])])))
 
 (define (finish-program order entry-path results)

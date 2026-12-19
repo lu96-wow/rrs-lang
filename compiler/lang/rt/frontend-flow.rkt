@@ -88,7 +88,9 @@
        (ok-output 'typed-module
                   (optimize-rt-module
                    (flow-data-ref inputs 'checked-module)
-                   (flow-data-ref inputs 'declarations))
+                   (flow-data-ref inputs 'declarations)
+                   #:const-funs
+                   (flow-option-ref options 'const-funs #f))
                   '())))
 
     (flow-stage
@@ -119,6 +121,7 @@
                               #:imports [imports '()]
                               #:entry-module [entry-module #f]
                               #:image-init? [image-init? #t]
+                              #:const-funs [const-funs #f]
                               #:scope-world [scope-world (make-scope-world)])
   (run-flow rt-frontend-flow
             (list (cons 'macro-module mm)
@@ -126,4 +129,5 @@
                   (cons 'entry-module entry-module))
             #:options
             (list (cons 'image-init? image-init?)
+                  (cons 'const-funs const-funs)
                   (cons 'scope-world scope-world))))

@@ -21,20 +21,24 @@
         (list 'core-module core)
         (list 'entry-function entry-function)))
 
-(define (run-rt-module-flow mm imports entry-module image-init? scope-world)
+(define (run-rt-module-flow mm imports entry-module image-init? const-funs
+                            scope-world)
   (run-rt-frontend-flow mm
                         #:imports imports
                         #:entry-module entry-module
                         #:image-init? image-init?
+                        #:const-funs const-funs
                         #:scope-world scope-world))
 
 (define (analyze-rt-module mm
                            #:imports [imports '()]
                            #:entry-module [entry-module #f]
                            #:image-init? [image-init? #t]
+                           #:const-funs [const-funs #f]
                            #:scope-world [scope-world (make-scope-world)])
   (define-values (result diags)
-    (run-rt-module-flow mm imports entry-module image-init? scope-world))
+    (run-rt-module-flow mm imports entry-module image-init? const-funs
+                        scope-world))
   (if (pair? diags)
       (values #f diags)
       (values (rt-analysis (flow-result-ref result 'declarations)
@@ -49,9 +53,11 @@
                            #:imports [imports '()]
                            #:entry-module [entry-module #f]
                            #:image-init? [image-init? #t]
+                           #:const-funs [const-funs #f]
                            #:scope-world [scope-world (make-scope-world)])
   (define-values (result diags)
-    (run-rt-module-flow mm imports entry-module image-init? scope-world))
+    (run-rt-module-flow mm imports entry-module image-init? const-funs
+                        scope-world))
   (if (pair? diags)
       (values #f diags)
       (values (flow-result-ref result 'core-module) diags)))
