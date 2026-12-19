@@ -42,7 +42,7 @@
       (store b64 ctx (wc-rt-arena-lim) 0)
       (store b64 ctx (wc-rt-arena-ap) 0)
       ;; boundary call state
-      (store b64 ctx (wc-scheme-resume) 0)
+      (store b64 ctx (wc-scheme-snapshot-base) 0)
       (store b64 ctx (wc-rt-entry) 0)
       (store b64 ctx (wc-rt-rv) 0)
       (store b64 ctx (wc-argc) 0)
@@ -59,4 +59,8 @@
       (store b64 state (state-seg-arena-lim)
              (+ (bitcast b64 seg-arena) seg-arena-size))
       (store b64 state (state-gc-alloc) 0)
+      ;; RB1 fixtures use a legacy raw segment arena, not snapshot blocks;
+      ;; free-list head is 0 and wc-scheme-snapshot-base stays 0 so GC sweep
+      ;; skips the snapshot arena.
+      (store b64 state (state-snapshot-free-list) 0)
       (return))))

@@ -313,6 +313,13 @@
                           (set! lm next-lm)))))))))
       (return)))
 
+  ;; Mark a bounded snapshot live for the current collection.  The mark bit is
+  ;; cleared by gc-sweep-snapshots after Cheney scanning.
+  (define (gc-mark-snapshot ((ptr b8) stack)) void
+    (let (((b64 flags) (load b64 stack (seg-flags))))
+      (store b64 stack (seg-flags) (bor flags (snapshot-live-flag))))
+    (return))
+
   ;; Scan a bounded continuation snapshot slice.  The snapshot block is
   ;; immobile (snapshot arena), its header +0/+8 are GC fields, and its frame
   ;; slice is [off .. top-off].  The top frame uses the live-map selected by
@@ -340,6 +347,7 @@
                    (< cur boundary) (> cur limit))
           (scheme-runtime-trap)
           (return))
+        (gc-mark-snapshot (b64->ptr stack))
         (while (lnot done)
           (when (lor (= cur-lm 0) (< cur frame-min) (>= cur limit))
             (scheme-runtime-trap)
@@ -452,6 +460,36 @@
         (set! i (+ i 1)))
       (return)))
 
+  ;; Reclaim unreachable snapshot blocks after Cheney scanning.  Live blocks
+  ;; were marked by gc-mark-snapshot; dead blocks are linked into the
+  ;; runtime-state free list (block +40 stores next free; owner cleared).
+  ;; Rebuild the free list every collection by walking [base, ap).
+  (define (gc-sweep-snapshots ((ptr b8) ctx) ((ptr b8) state)) void
+    (let (((b64 base) (load b64 ctx (wc-scheme-snapshot-base)))
+          ((b64 ap) (load b64 state (state-seg-arena-ap))))
+      (if (lor (= base 0) (= ap 0))
+          (return)
+          (let (((b64 cur) base)
+                ((b64 free-head) 0))
+            (while (< cur ap)
+              (let ((((ptr b8) p) (b64->ptr cur))
+                    ((b64 limit) (load b64 p (seg-limit)))
+                    ((b64 flags) (load b64 p (seg-flags))))
+                (if (lor (< limit 64) (> (+ cur limit) ap)
+                         (!= (band limit 15) 0))
+                    (begin (scheme-runtime-trap) (set! cur ap))
+                    (begin
+                      (if (!= (band flags (snapshot-live-flag)) 0)
+                          (store b64 p (seg-flags)
+                                 (band flags (bnot (snapshot-live-flag))))
+                          (begin
+                            (store b64 p (seg-owner) 0)
+                            (store b64 p (snapshot-free-next) free-head)
+                            (set! free-head cur)))
+                      (set! cur (+ cur limit))))))
+            (store b64 state (state-snapshot-free-list) free-head)
+            (return)))))
+
   ;; Cheney scan and semispace flip after all roots have been relocated.
   (define (gc-finish* ((ptr b8) ctx)
                       ((ptr b8) state)
@@ -484,6 +522,8 @@
       (let (((b64 new-ap) (load b64 state (state-gc-alloc))))
         (store b64 ctx (wc-scheme-heap-ap) new-ap)
         (store b64 ctx (wc-scheme-heap-lim) to-end))
+      ;; All live snapshot blocks have been marked during Cheney scanning.
+      (gc-sweep-snapshots ctx state)
       (return)))
 
   (define (gc-finish ((ptr b8) ctx)

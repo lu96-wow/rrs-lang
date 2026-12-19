@@ -4,13 +4,15 @@
 > （closure/box/prompt/continuation/winder/mark 对象扫描、精确栈/全局根扫描、
 > 有界帧切片 snapshot 扫描、moving 更新、双 semispace）。v1 栈模型为固定单栈 +
 > 从 prompt 帧边界到 top-end 的帧切片 snapshot；旧稿中的多段栈链/underflow 为后续演进。精确槽级 live-map 与
-> frame-layout/code-map 元数据见 `scheme-core-ir.md`；generation/weak 与固定
-> 单栈/有界帧切片 snapshot 控制语义仍待后续阶段。
+> frame-layout/code-map 元数据见 `scheme-core-ir.md`；固定单栈 A/B 栈块与有界
+> 帧切片 snapshot 控制语义已实现；generation/weak 与整栈（非有界）snapshot 仍待后续。
 > 目标位置是 `compiler/` 的 scheme consumer。
 > 本文分两部分：
 > 1. 记录 Chez Scheme 的 GC 工作方式与指针判定机制（源码依据）；
 > 2. 给出本项目纯 Scheme ABI 下的 GC 设计：精确、stop-the-world、单线程、
->    semispace copying，scheme 活动栈块与 snapshot stack-block 可按 Chez copy_stack 搬移（帧内相对偏移不变）。
+>    semispace copying，scheme 活动 A/B 栈块按 Chez copy_stack 搬移；snapshot
+>    stack-block 位于固定 immobile snapshot arena，由 GC 精确扫描并 mark/sweep
+>    回收到 free-list（不随 GC 搬移）。
 >
 > 帧/调用/段协议见 `scheme-abi.md`；控制与有界 continuation 见
 > `scheme-control.md`；借鉴 `refs/chez` 的运行时栈段/恢复/扫描结构见
@@ -489,7 +491,7 @@ v1：
   所有 scheme heap 对象可移动
   scheme 固定单栈由 A/B 两个可搬移栈块组成，帧随栈块一起搬移；
   continuation 快照为 prompt 帧边界到 top-end 的有界帧切片 stack-block，
-  内容只读但按 Chez copy_stack 可整体搬移
+  内容只读；位于固定 immobile snapshot arena，GC 不搬移块，只扫描/回收
   固定双 semispace（首版默认各 64 KiB）；耗尽 fatal
   严格 corruption trap（tag 101..111 / 非法 tag000 / 非法 ptr）
   不做分代 / 增量 / 并发 / mark-compact
@@ -509,12 +511,16 @@ v1：
 - scheme heap 从第一天就按 moving GC 设计；
 - 活动固定栈块可整体搬移（Chez copy_stack 模型），帧内只用 seg-relative 链接，
   GC 搬移后更新 ctx/boundary-state/prompt 的栈基址并原地更新 live 槽内堆指针；
-  快照 stack-block 也按 Chez copy_stack 随 GC 整体搬移并更新 continuation.stack；
+  快照 stack-block 位于固定 immobile snapshot arena，GC 原地扫描并更新
+  continuation.stack/owner 与 live 槽堆指针，并通过 mark/sweep 维护 free-list；
 - 常量图在 scheme heap 中建立（由编译生成的 scheme 初始化代码构造）并登记
   global roots，rodata 中不放指向可移动堆的指针；
 - GC 运行在 `rt` 栈上，只使用 raw 地址与 forwarding 信息，GC 自身不分配
   scheme heap；
-- v1 snapshot arena 不回收不可达 snapshot，耗尽打印 `SNAPSHOT OVERFLOW` 停机。
+- snapshot arena 通过 GC mark/sweep 回收不可达 snapshot block 并重建 free-list
+  （`runtime-state+56`）；分配优先 free-list（first-fit + 按需切分），否则 bump；
+  free-list 与 bump 都无法满足 live snapshot 时打印 `SNAPSHOT OVERFLOW` 停机；
+  snapshot 池化/压缩留作后续。
 
 ### 6.2 值表示和指针判定
 
@@ -622,7 +628,7 @@ scan_object(obj):
 | `box` | 一个 `value` 槽 |
 | `continuation` | `tag, prompt-boundary, winders, marks, mark-splice` 等 GC 字段；`kind/stack/top-off/resume-addr/flags` raw |
 | `prompt` | `tag, handler, parent, winders, marks` 是 GC 字段；`seg-pos/sfp-off/resume-addr` raw 边界描述 |
-| `segment` | 活动固定栈块/有界快照切片：栈块按 copy_stack 搬移后，从顶层帧按每帧 live-map + frame-layout 沿 `SFP[1]` 扫描；活动栈扫到 0，snapshot 扫到 `off` 边界帧 |
+| `segment` | 活动固定栈块/有界快照切片：活动栈块按 copy_stack 搬移后，从顶层帧按每帧 live-map + frame-layout 沿 `SFP[1]` 扫描；snapshot 在固定 arena 内原地扫描，从 `stack+top-off` 扫到 `stack+off` 边界帧；两者扫描后按精确 live-map 更新堆指针 |
 | `record` | 所有字段都是 tagged `value`；canonical type 12 与 user `>=32` 均扫 `+8..size`；v1 无需运行时 type-desc 表 |
 | `bignum` (type 15) | 无指针；`+8 sign`、`+16 limb count`、`+24` 起 raw 32-bit limbs |
 | `hash` handle (type 16) | 只扫 `+16` storage 指针 |
@@ -635,8 +641,8 @@ user record type `>=32` 按全字段 value 扫描。
 ### 6.5 栈扫描
 
 v1 有两类栈视图：固定活动栈（A/B 可搬移栈块）与有界 continuation snapshot
-（prompt 帧边界 off 到 top-end 的帧切片 stack-block，按 Chez copy_stack
-可搬移）。两者都使用同一个帧扫描器：
+（prompt 帧边界 off 到 top-end 的帧切片 stack-block，位于 immobile snapshot
+arena，GC 原地扫描并 mark/sweep 回收）。两者都使用同一个帧扫描器：
 
 ```text
 scan_stack(seg, top_frame, top_lm):
@@ -669,9 +675,10 @@ scan_stack(seg, top_frame, top_lm):
   `top_frame = seg + continuation.top-off`、
   `top_lm = code_map(continuation.resume-addr)`；沿 `SFP[1]` 扫描到
   `seg + continuation.off` 的 prompt 所属完整帧为止，不再跟随 slice 外父帧；
-- snapshot stack-block 可按 Chez copy_stack 整体搬移到新位置（更新
-  `continuation.stack`/`owner`，帧内 `SFP[1]` 相对偏移不变）；GC 只更新其活槽
-  中的堆指针，不改 `SFP[0]/SFP[1]/off/top-off/used`；
+- snapshot stack-block 位于固定 immobile snapshot arena（不搬移）；GC 扫描
+  live continuation 指到的 snapshot 时置 header live bit，只更新其活槽中的堆指针
+  与 `owner`，不改 `SFP[0]/SFP[1]/off/top-off/used`；Cheney 扫描后 sweep
+  `[snapshot-base, ap)`，清除 live bit 并把不可达 block 挂回 free-list；
 - v1 正常没有多段 underflow；段头 `link/ur.*` 与 underflow 检查保留作未来多段
   扩展；v1 扫描器遇到非法 `parent-off`/缺失 live-map 进入 fatal trap；
 - 不扫描机器 `sp` 栈；rt 栈/rt 帧不进入 scheme 扫描。
@@ -683,7 +690,7 @@ scan_stack(seg, top_frame, top_lm):
 | 栈元数据 | per-return-point `rp-header` + livemask + frame-size | 代码侧 per-safepoint/return-point `live-map` + `frame-layout` |
 | 死槽 | 按返回点精确跳过 | 按 `live-map` 精确跳过 |
 | 帧头 | `SFP[0]` 返回地址 + 代码内 header | 2 字头：`SFP[0]` 返回地址、`SFP[1]` 父帧偏移 |
-| 栈形态 | 多段 continuation stack + copy_stack | 固定单栈（A/B 可搬移栈块）+ 有界帧切片 snapshot（copy_stack 可搬移） |
+| 栈形态 | 多段 continuation stack + copy_stack | 固定单栈（A/B 可搬移栈块）+ 有界帧切片 snapshot（immobile arena，GC 原地扫描并 mark/sweep 回收） |
 
 ### 6.6 roots
 
@@ -760,9 +767,10 @@ forwarding 的关键约束：
 - forwarding 记录只出现在旧 semispace，mutator 不可见；
 - 新对象 header 低 3 位恒为 `000`；
 - 旧 semispace 回收后不再读取 forwarding；
-- 活动栈块与 snapshot stack-block 按 Chez copy_stack 整体搬移；GC 更新外部
-  stack/owner 句柄，但不改块内帧的 `SFP[0]`、`SFP[1]` 相对偏移和
-  continuation 的 `off/top-off`；帧内只更新 live 槽中的堆指针。
+- 活动栈块按 Chez copy_stack 整体搬移；GC 更新 ctx/boundary-state/prompt 的
+  栈基址与块内帧的 `SFP[0]` 相对偏移语义，不改 continuation 的 `off/top-off`；
+  snapshot block 位于固定 immobile arena 不搬移，GC 只扫描并更新 owner/live 槽
+  堆指针，并在 Cheney 扫描后 sweep 不可达 block 重建 free-list。
 
 ### 6.9 指针损坏检测
 
@@ -792,7 +800,8 @@ gc-collect-boundary(boundary-state*)
   ;   +0 live-map (may-gc?)、+8 ctx、+16/+24/+32 saved scheme seg/slim/sfp、
   ;   +40/+48 saved scheme heap-lim/ap
   ; 通过 ctx 读取 scheme-runtime-state/code-map/underflow-entry/global-roots；
-  ; 搬移/扫描 scheme 活动栈块、继续扫描有界 snapshot 切片与全局根并翻转 semispace；
+  ; 搬移/扫描 scheme 活动栈块、继续扫描有界 snapshot 切片与全局根、翻转 semispace，
+  ; 并 sweep 不可达 snapshot block 重建 free-list；
   ; 输出：根槽与 snapshot 帧槽原地更新，新 heap lim/ap 写回 boundary-state
   ; 自身帧/局部只用 raw 槽，不持有 scheme heap 指针
 ```
@@ -803,7 +812,8 @@ gc-collect-boundary(boundary-state*)
 - GC 只沿 scheme 固定活动栈、continuation snapshot、global roots 扫描，不扫描
   rt 栈/rt 帧；
 - 具体世界切换/边界协议见 `scheme-v1.md §3`、`scheme-rt-boundary.md §4–§5`；
-  GC 自身不分配 scheme heap；snapshot stack-block 空间按首版策略管理/回收。
+  GC 自身不分配 scheme heap；snapshot stack-block 空间由 GC sweep 标记/回收并
+  维护 free-list（+56），分配优先复用 free-list 否则 bump。
 
 如果 GC 需要用 rt 栈/临时根，它使用：
 
@@ -827,11 +837,14 @@ gc-collect-boundary(boundary-state*)
   有界帧切片 snapshot/栈块帧区递归扫描、以及 segment header `link/owner` 扫描；压力验证见
   `runtime-rt-stress-qemu-test.rkt`（50 次 full-heap semispace 翻转 + 精确
   复制字节/死槽/raw 槽/冻结段/segment.owner 检查）。
-- 独立内存区域：`compiler/core/scheme-boot.rkt` 预留
-  `scheme-seg-arena`（当前分段栈 bring-up arena）与 `scheme-heap-a/b` 两块
-  semispace；`scheme-seg-ap/lim` 存在 data 变量中；64B
-  `scheme-runtime-state` 保存 heap from/to 与 arena/gc-alloc，boot 初始化、
-  GC 翻转；
+- 独立内存区域：`compiler/core/scheme-boot.rkt` 预留 `scheme-seg-arena`
+  （由 `runtime/scheme/world_init.rt` 拆成 A/B 两个固定栈块）、
+  `scheme-snapshot-arena` 与 `scheme-heap-a/b` 两块 semispace；
+  `scheme-seg-ap/lim` data 变量仅保留兼容（当前不使用）；64B
+  `scheme-runtime-state` 保存 heap from/to、snapshot-arena ap/lim、
+  gc-alloc 与 snapshot free-list（+56）；snapshot arena base 保存在
+  `world-context+88`（复用退役 scheme-resume 槽位；0 表示 legacy RB1 禁用 sweep），
+  boot 初始化、GC 翻转/回收；
 - `x26/x25` 只表示当前 from-space 的 `ap/lim`；`x23/x24/x27` 继续表示
   `seg/slim/sfp`；分配慢路径与显式 may-gc 调用共用
   `scheme.gc/gc-collect-boundary`（per-call `boundary-state` + hidden trailing
@@ -864,11 +877,11 @@ top-off 扫到 off 边界帧；
 - 全局根由 `scheme-module-metadata-items` 发射 `scheme-global-roots`
   （count + 相对 cell offset 表），GC 逐个 value 追踪并写回；
 - 第一版冻结设计将 corruption 策略收紧为严格 trap（tag `101..111`、非法 tag
-  `000`、非法 `ptr` 槽均 fatal）；当前 RB1 rt 实现中的旧透传行为在 RB3/RB4
-  按 `scheme-v1.md §5.2` 更新；
+  `000`、非法 `ptr` 槽均 fatal）；`runtime/scheme/gc.rt` 已按该策略实现
+  `scheme-runtime-trap`（含对象 size/type、semispace 溢出、非法栈槽检查）；
 - `compiler/tests/scheme/backend-qemu-test.rkt` 已加入 GC 压力测试：
   跨 semispace 移动后的闭包/box 存活与调用、全局根更新、动态闭包递归 +
-  多段栈 overflow/underflow 下跨多次 GC 的指针更新；控制对象 v1 增加
+  固定栈溢出诊断与 GC 压测下跨多次 GC 的指针更新；控制对象 v1 增加
   prompt 链/嵌套 prompt、continuation marks key/value、dynamic-wind 正常
   路径在 GC 压测下的存活与查找测试。
 
@@ -878,7 +891,7 @@ top-off 扫到 off 边界帧；
 
 | ID | 不变量 |
 |---|---|
-| SG1 | v1 GC 是指针判定与活跃性都精确、stop-the-world、单线程、固定双 semispace Cheney copying；scheme 活动栈块与 snapshot stack-block 都可整体搬移（frames movable） |
+| SG1 | v1 GC 是指针判定与活跃性都精确、stop-the-world、单线程、固定双 semispace Cheney copying；scheme 活动 A/B 栈块可整体搬移；snapshot block 位于 immobile snapshot arena（不搬移，GC sweep 回收） |
 | SG2 | 所有 scheme heap 对象可移动；rodata 不保存指向可移动 scheme 堆对象的直接指针 |
 | SG3 | Scheme 值低 3 位 tag：`000` 堆指针、`001` fixnum、`010` char、`011` immediate、`100` foreign、`101..111` 保留/损坏 |
 | SG4 | `value` 槽只追踪 tag 000 且地址在 managed heap 区的值；`ptr` 槽必须是合法 managed heap 指针；`raw` 槽永不扫描 |
@@ -886,12 +899,12 @@ top-off 扫到 off 边界帧；
 | SG6 | 固定活动栈与有界帧切片 snapshot 按 segment header + 每帧 live-map/frame-layout 扫描；只扫 live-mask=1 的 value/ptr 槽，死槽/raw 槽跳过；活动栈沿 `SFP[1]` 到 0，snapshot 到 `off` 边界帧为止 |
 | SG7 | GC 只在 safepoint 进入；safepoint 上所有 scheme 活值都在帧槽，寄存器不是 GC root |
 | SG8 | GC 自身不分配 scheme heap；复制使用 to-space 的 scan/alloc 指针，forwarding 只存在旧 semispace |
-| SG9 | scheme 活动栈与 snapshot stack-block 按 Chez copy_stack 搬移并更新 ctx/boundary-state/prompt/continuation 栈句柄（帧内 seg-relative 链接不变）；GC 更新 live 槽内堆指针与 owner/link GC 字段；snapshot 扫描范围由 off/top-off 限定 |
+| SG9 | scheme 活动栈 A/B 栈块按 Chez copy_stack 搬移并更新 ctx/boundary-state/prompt 栈基址（帧内 seg-relative 链接不变）；snapshot block 在 immobile arena 内原地扫描，GC 更新 live 槽堆指针与 owner，sweep 回收不可达 block 到 free-list；snapshot 扫描范围由 off/top-off 限定 |
 | SG10 | 不扫描机器 `sp` 栈；不持有 scheme heap 指针的 raw 槽不得被当作 GC 根 |
 | SG11 | 与 Chez 的 tag 常量不同：不得把 Chez 的 `Sfixnump`/`Simmediatep` 编码直接搬到本项目 |
 | SG12 | 指针判定必须同时满足 tag 检查与 managed heap 区间检查；v1 严格 trap 非法 tag `101..111`/非法 tag `000`/非法 ptr，禁止保守猜测或静默透传 |
 | SG13 | 有界 continuation/prompt 的 GC 字段按 `scheme-control.md` 扫描；snapshot 通过 continuation `+56 stack/+64 off/+72 top-off/+80 resume-addr` 扫描；GC 入口从独立 `world-context` 段读取栈/分配/元数据状态，不依赖 rt 的 x25/x26 语义 |
-| SG14 | 栈扫描使用精确 live-map：GC 只扫当前 safepoint/return point 活跃的 value/ptr 槽，死槽不保活；snapshot stack-block 耗尽 fatal；帧内不存 layout 指针 |
+| SG14 | 栈扫描使用精确 live-map：GC 只扫当前 safepoint/return point 活跃的 value/ptr 槽，死槽不保活；snapshot block 由 GC mark/sweep 回收，真正耗尽（free-list+bump 均无可用）时 fatal；帧内不存 layout 指针 |
 
 ---
 
@@ -905,7 +918,7 @@ top-off 扫到 off 边界帧；
 | 对象形状 | `mkgc.ss` 生成 C 遍历；type field / pm / stencil mask / reloc | `type-desc` 的 `ptr-off/n-ptr` + 动态长度规则 |
 | 栈元数据 | return point `rp-header` + livemask + frame-size | 代码侧 per-return-point `live-map` + `frame-layout` |
 | 栈扫描精度 | per-return-point 精确 | per-return-point/safepoint 精确（死槽不保活） |
-| 栈段 | continuation stack 对象 + `copy_stack` | 活动 A/B 栈块 + 有界帧切片 snapshot stack-block，均可整体搬移 |
+| 栈段 | continuation stack 对象 + `copy_stack` | 活动 A/B 栈块可整体搬移；有界帧切片 snapshot stack-block 在 immobile arena 内扫描/回收 |
 | 写屏障 | dirty card + remembered set + `remember` | v1 无分代，不需要 write barrier |
 | C 栈 | 不扫描；C↔Scheme 用 cchain 桥接 | 纯 Scheme ABI 无 C 栈参与控制流；FFI 将来走独立 adapter |
 | GC 分配 | 不分配；使用 to-space/forwarding | 不分配；Cheney scan/alloc 指针 |

@@ -45,6 +45,12 @@
 (define cont-marks-off 32)
 (define cont-mark-splice-off 40)
 
+;; Continuation flags (+88).
+;;   bit 0: capture used the implicit root boundary (no matching prompt).
+;;   bit 1: one-shot/used marker (escape continuations).
+(define cont-flag-root-boundary 1)
+(define cont-flag-used 2)
+
 (define (store-raw-slot! st slot op)
   (emit! st 'store #f raw-type (core-s slot) (core-i 0) op))
 
@@ -353,9 +359,103 @@
   (start-block! st done-label)
   result-slot)
 
+;; Find the prompt in the current chain matching both tag and prompt.sfp-off.
+;; Uses caller-provided value slots to avoid growing every dynamic-app frame.
+(define (emit-find-prompt-by-tag-off! st tag-op off-op chain-op
+                                      result-slot cur-slot)
+  (define loop-label (fresh-block-label! st))
+  (define body-label (fresh-block-label! st))
+  (define check-off-label (fresh-block-label! st))
+  (define match-label (fresh-block-label! st))
+  (define next-label (fresh-block-label! st))
+  (define done-label (fresh-block-label! st))
+  (store-slot! st result-slot (core-i scheme-imm-false))
+  (store-slot! st cur-slot chain-op)
+  (emit-term! st 'jump #f loop-label)
+
+  (start-block! st loop-label)
+  (define cur-v (load-slot! st cur-slot val-type 'value "prompt-cur"))
+  (define live-flag (new-vreg! st raw-type 'raw "prompt-live"))
+  (emit! st 'cmp #f 'ne (core-v live-flag) cur-v
+         (core-i scheme-imm-false))
+  (emit-term! st 'brnz #f (core-v live-flag) body-label done-label)
+
+  (start-block! st body-label)
+  (define cur-b (load-slot! st cur-slot val-type 'value "prompt-cur"))
+  (define tag-field (new-vreg! st val-type 'value "prompt-tag"))
+  (emit! st 'load #f val-type (core-v tag-field) cur-b
+         (core-i prompt-tag-off))
+  (define tag-eq (new-vreg! st raw-type 'raw "prompt-tag-eq"))
+  (emit! st 'cmp #f 'eq (core-v tag-eq) (core-v tag-field) tag-op)
+  (emit-term! st 'brnz #f (core-v tag-eq) check-off-label next-label)
+
+  (start-block! st check-off-label)
+  (define cur-b2 (load-slot! st cur-slot val-type 'value "prompt-cur"))
+  (define off-field (new-vreg! st raw-type 'raw "prompt-sfp-off"))
+  (emit! st 'load #f raw-type (core-v off-field) cur-b2
+         (core-i prompt-sfp-off))
+  (define off-eq (new-vreg! st raw-type 'raw "prompt-off-eq"))
+  (emit! st 'cmp #f 'eq (core-v off-eq) (core-v off-field) off-op)
+  (emit-term! st 'brnz #f (core-v off-eq) match-label next-label)
+
+  (start-block! st match-label)
+  (define cur-m (load-slot! st cur-slot val-type 'value "prompt-hit"))
+  (store-slot! st result-slot cur-m)
+  (emit-term! st 'jump #f done-label)
+
+  (start-block! st next-label)
+  (define cur-n (load-slot! st cur-slot val-type 'value "prompt-cur"))
+  (define parent-field (new-vreg! st val-type 'value "prompt-parent"))
+  (emit! st 'load #f val-type (core-v parent-field) cur-n
+         (core-i prompt-parent-off))
+  (store-slot! st cur-slot (core-v parent-field))
+  (emit-term! st 'jump #f loop-label)
+
+  (start-block! st done-label))
+
+;; Find the prompt matching a continuation's tag+off and validate that it is
+;; the active prompt on the current stack block.  `root-op` is a raw operand;
+;; nonzero allows the captured implicit-root boundary.  Stores the found
+;; prompt in result-slot and traps on mismatch.
+(define (emit-require-target-prompt! st tag-op off-op root-op
+                                     result-slot cur-slot name)
+  (define chain-op (emit-control-global-get! st control-prompt-chain-label
+                                             (format "~a-chain" name)))
+  (emit-find-prompt-by-tag-off! st tag-op off-op chain-op
+                                result-slot cur-slot)
+  (define found-label (fresh-block-label! st))
+  (define maybe-root-label (fresh-block-label! st))
+  (define ok-label (fresh-block-label! st))
+  (define trap-label (fresh-block-label! st))
+  (define p-v (load-slot! st result-slot val-type 'value "target-prompt"))
+  (define p-flag (new-vreg! st raw-type 'raw "target-prompt-found"))
+  (emit! st 'cmp #f 'ne (core-v p-flag) p-v
+         (core-i scheme-imm-false))
+  (emit-term! st 'brnz #f (core-v p-flag) found-label maybe-root-label)
+
+  (start-block! st found-label)
+  (define p-b (load-slot! st result-slot val-type 'value "target-prompt"))
+  (define pseg (new-vreg! st raw-type 'raw "target-prompt-seg"))
+  (emit! st 'load #f raw-type (core-v pseg) p-b (core-i prompt-seg-off))
+  (define curseg (emit-state-vreg! st 'seg "apply-current-seg"))
+  (define seg-eq (new-vreg! st raw-type 'raw "target-seg-eq"))
+  (emit! st 'cmp #f 'eq (core-v seg-eq) (core-v pseg) curseg)
+  (emit-term! st 'brnz #f (core-v seg-eq) ok-label trap-label)
+
+  (start-block! st maybe-root-label)
+  (define root-ok (new-vreg! st raw-type 'raw "root-flag-ok"))
+  (emit! st 'cmp #f 'ne (core-v root-ok) root-op (core-i 0))
+  (emit-term! st 'brnz #f (core-v root-ok) ok-label trap-label)
+
+  (start-block! st trap-label)
+  (emit-term! st 'trap #f)
+
+  (start-block! st ok-label))
+
 ;; Resolve the target prompt off (frame-base offset) for a capture with the
 ;; given tag.  Missing prompts are allowed only for the default tag (root
-;; boundary off=64); other missing tags trap.
+;; boundary off=64); other missing tags trap.  Returns (values off-slot
+;; root-flag-slot), where root-flag-slot is 1 on the implicit root path.
 (define (emit-capture-off! st tag-slot)
   (define chain-slot (new-temp-slot! st 'capture-chain))
   (define chain-v (emit-control-global-get! st control-prompt-chain-label
@@ -363,6 +463,7 @@
   (store-slot! st chain-slot chain-v)
   (define prompt-slot (emit-find-prompt-in-chain! st tag-slot chain-slot))
   (define off-slot (new-slot! st 'raw "capture-off" raw-type))
+  (define root-slot (new-slot! st 'raw "capture-root-flag" raw-type))
   (define found-label (fresh-block-label! st))
   (define missing-label (fresh-block-label! st))
   (define root-label (fresh-block-label! st))
@@ -381,6 +482,7 @@
   (emit! st 'load #f raw-type (core-v off-v) p-b
          (core-i prompt-sfp-off))
   (store-raw-slot! st off-slot (core-v off-v))
+  (store-raw-slot! st root-slot (core-i 0))
   (emit-term! st 'jump #f ready-label)
 
   (start-block! st missing-label)
@@ -392,18 +494,21 @@
 
   (start-block! st root-label)
   (store-raw-slot! st off-slot (core-i 64))
+  (store-raw-slot! st root-slot (core-i 1))
   (emit-term! st 'jump #f ready-label)
 
   (start-block! st trap-label)
   (emit-term! st 'trap #f)
 
   (start-block! st ready-label)
-  off-slot)
+  (values off-slot root-slot))
 
 ;; Build a continuation object and its bounded snapshot in the current block.
 ;; `off-op` is a raw offset operand, `resume-block` is the block label whose
 ;; first instruction is a resume-point (also the code-map resume point).
-(define (emit-make-continuation! st kind tag-slot off-op resume-block)
+;; `flags-op` is stored in continuation.flags (+88).
+(define (emit-make-continuation! st kind tag-slot off-op resume-block
+                                 [flags-op (core-i 0)])
   ;; Allocate the continuation object first (safepoint + alloc + header store).
   (define ptr (emit-alloc-object! st continuation-size type-continuation 0))
   (define cont-slot (new-temp-slot! st 'continuation))
@@ -427,7 +532,7 @@
   (define resume-code
     (core-c (scheme-point-label (lstate-fun-label st) resume-block)))
   (emit-store-field! st raw-type ptr continuation-resume-off resume-code)
-  (emit-store-field! st raw-type ptr continuation-flags-off (core-i 0))
+  (emit-store-field! st raw-type ptr continuation-flags-off flags-op)
 
   ;; Capture the frame slice [off, sfp-off + current-frame-size) into the
   ;; snapshot arena.  Leaf machine operation: no safepoint/GC here.
@@ -445,21 +550,17 @@
   cont-slot)
 
 ;; Capture then invoke proc with the continuation: shared by
-;; call-with-composable-continuation, call/cc, and call/ec.
-(define (emit-capture-call! st kind tag-slot proc-slot escape? name)
+;; call-with-composable-continuation and call/cc.
+(define (emit-capture-call! st kind tag-slot proc-slot name)
   (define result-slot (new-temp-slot! st 'capture-result))
   (define resume-block (fresh-block-label! st))
   (define merge-label (fresh-block-label! st))
   (define normal-done-label (fresh-block-label! st))
-  (define off-op
-    (cond
-      [escape?
-       (define off-v (emit-state-vreg! st 'sfp-off "escape-off"))
-       off-v]
-      [else
-       (define off-slot (emit-capture-off! st tag-slot))
-       (core-s off-slot)]))
-  (define cont-slot (emit-make-continuation! st kind tag-slot off-op resume-block))
+  (define-values (off-slot root-flag-slot)
+    (emit-capture-off! st tag-slot))
+  (define cont-slot
+    (emit-make-continuation! st kind tag-slot (core-s off-slot) resume-block
+                             (core-s root-flag-slot)))
   ;; Normal path: apply proc to k.
   (define proc-result (emit-app-slots! st proc-slot (list cont-slot)
                                       (string-append name "-proc")))
@@ -479,6 +580,36 @@
 ;; ---------------------------------------------------------------------------
 ;; 3. continuation application (dynamic app slow path for type 9 values)
 
+;; Escape continuation object: no snapshot (stack = 0) and kind = 2.  Applying
+;; it finds the fresh call/ec prompt in the current prompt chain, travels
+;; winders, and aborts to that prompt.  Reuse after the prompt exits or after a
+;; first escape traps.
+(define (emit-make-escape-continuation! st tag-slot prompt-slot)
+  (define ptr (emit-alloc-object! st continuation-size type-continuation 0))
+  (define cont-slot (new-temp-slot! st 'escape-cont))
+  (store-slot! st cont-slot ptr)
+  (emit-store-field! st val-type ptr cont-tag-off (core-s tag-slot))
+  (define chain-v (emit-control-global-get! st control-prompt-chain-label
+                                            "escape-prompt-chain"))
+  (emit-store-field! st val-type ptr cont-prompt-chain-off chain-v)
+  (define winders-v (emit-control-global-get! st control-winders-label
+                                              "escape-winders"))
+  (emit-store-field! st val-type ptr cont-winders-off winders-v)
+  (define marks-v (emit-control-global-get! st control-marks-label
+                                            "escape-marks"))
+  (emit-store-field! st val-type ptr cont-marks-off marks-v)
+  (emit-store-field! st val-type ptr cont-mark-splice-off marks-v)
+  (emit-store-field! st raw-type ptr continuation-kind-off (core-i 2))
+  (emit-store-field! st raw-type ptr continuation-stack-off (core-i 0))
+  (define p-b (load-slot! st prompt-slot val-type 'value "escape-prompt"))
+  (define off-v (new-vreg! st raw-type 'raw "escape-off"))
+  (emit! st 'load #f raw-type (core-v off-v) p-b (core-i prompt-sfp-off))
+  (emit-store-field! st raw-type ptr continuation-off-off (core-v off-v))
+  (emit-store-field! st raw-type ptr continuation-top-off (core-i 0))
+  (emit-store-field! st raw-type ptr continuation-resume-off (core-i 0))
+  (emit-store-field! st raw-type ptr continuation-flags-off (core-i 0))
+  cont-slot)
+
 (define (emit-value-eq? st a-op b-op name)
   (define id (new-vreg! st raw-type 'raw name))
   (emit! st 'cmp #f 'eq (core-v id) a-op b-op)
@@ -490,7 +621,11 @@
   ;; zero or one argument (single value); dispatch on continuation.kind:
   ;;   0 composable -> capture caller C, transition winders, register compose
   ;;                   target, restore k;
-  ;;   1/2 non-composable / escape -> transition winders, restore k.
+  ;;   1 non-composable -> validate target prompt, transition winders, restore k;
+  ;;   2 escape -> validate fresh call/ec prompt + one-shot flag, transition
+  ;;               winders, abort to prompt.
+  ;; All new logic reuses the existing dispatch slots (compose-c and
+  ;; cont-winders-target) so normal dynamic-app frames do not grow.
   (define (fail!)
     (emit-term! st 'trap #f))
   (cond
@@ -505,6 +640,8 @@
           (define s (new-temp-slot! st 'cont-zero-arg))
           (store-slot! st s (core-i scheme-imm-unspecified))
           s]))
+     (define esc-label (fresh-block-label! st))
+     (define kind-check-label (fresh-block-label! st))
      (define comp-label (fresh-block-label! st))
      (define noncomp-label (fresh-block-label! st))
      (define no-target-label (fresh-block-label! st))
@@ -512,6 +649,7 @@
      (define travel-entry-label (fresh-block-label! st))
      (define direct-run-label (fresh-block-label! st))
      (define comp-run-label (fresh-block-label! st))
+     (define esc-run-label (fresh-block-label! st))
      (define target-slot #f)
      (define c-slot (new-temp-slot! st 'compose-c))
      (define target-winders-slot (new-temp-slot! st 'cont-winders-target))
@@ -521,15 +659,77 @@
      (define kind-v (new-vreg! st raw-type 'raw "cont-kind"))
      (emit! st 'load #f raw-type (core-v kind-v) k-v
             (core-i continuation-kind-off))
+     (define esc-flag (new-vreg! st raw-type 'raw "cont-escape?"))
+     (emit! st 'cmp #f 'eq (core-v esc-flag) (core-v kind-v) (core-i 2))
+     (emit-term! st 'brnz #f (core-v esc-flag) esc-label kind-check-label)
+
+     (start-block! st kind-check-label)
      (define comp-flag (new-vreg! st raw-type 'raw "cont-composable?"))
      (emit! st 'cmp #f 'eq (core-v comp-flag) (core-v kind-v) (core-i 0))
      (emit-term! st 'brnz #f (core-v comp-flag) comp-label noncomp-label)
 
-     ;; Non-composable / escape: transition to k's winder chain then restore.
+     ;; Escape (call/ec): one-shot flag check, target prompt validation, then
+     ;; share the common winder transition and abort in esc-run-label.
+     (start-block! st esc-label)
+     (define esc-k (load-slot! st rator-slot val-type 'value "cont-k"))
+     (define esc-flags-v (new-vreg! st raw-type 'raw "escape-flags"))
+     (emit! st 'load #f raw-type (core-v esc-flags-v) esc-k
+            (core-i continuation-flags-off))
+     (define esc-used-v (new-vreg! st raw-type 'raw "escape-used"))
+     (emit! st 'binop #f 'and (core-v esc-used-v) (core-v esc-flags-v)
+            (core-i cont-flag-used))
+     (define esc-already (new-vreg! st raw-type 'raw "escape-already-used"))
+     (emit! st 'cmp #f 'ne (core-v esc-already) (core-v esc-used-v) (core-i 0))
+     (define esc-fresh-label (fresh-block-label! st))
+     (define esc-used-trap-label (fresh-block-label! st))
+     (emit-term! st 'brnz #f (core-v esc-already)
+                 esc-used-trap-label esc-fresh-label)
+     (start-block! st esc-used-trap-label)
+     (emit-term! st 'trap #f)
+     (start-block! st esc-fresh-label)
+     (define esc-k2 (load-slot! st rator-slot val-type 'value "cont-k"))
+     (emit! st 'store #f raw-type esc-k2 (core-i continuation-flags-off)
+            (core-i cont-flag-used))
+     (define esc-tag-v (new-vreg! st val-type 'value "escape-target-tag"))
+     (emit! st 'load #f val-type (core-v esc-tag-v) esc-k2
+            (core-i cont-tag-off))
+     (define esc-off-v (new-vreg! st raw-type 'raw "escape-target-off"))
+     (emit! st 'load #f raw-type (core-v esc-off-v) esc-k2
+            (core-i continuation-off-off))
+     (emit-require-target-prompt! st (core-v esc-tag-v) (core-v esc-off-v)
+                                  (core-i 0) c-slot target-winders-slot
+                                  "escape")
+     (define ep-b (load-slot! st c-slot val-type 'value "escape-prompt"))
+     (define ep-w (new-vreg! st val-type 'value "escape-prompt-winders"))
+     (emit! st 'load #f val-type (core-v ep-w) ep-b
+            (core-i prompt-winders-off))
+     (store-slot! st target-winders-slot (core-v ep-w))
+     (store-raw-slot! st mode-slot (core-i 2))
+     (emit-term! st 'jump #f travel-entry-label)
+
+     ;; Non-composable (call/cc): validate the target prompt/extent before
+     ;; restoring the captured slice.  The implicit root boundary is allowed
+     ;; only when the continuation recorded that capture path.
      (start-block! st noncomp-label)
      (define nc-k (load-slot! st rator-slot val-type 'value "cont-k"))
+     (define nc-tag-v (new-vreg! st val-type 'value "cont-target-tag"))
+     (emit! st 'load #f val-type (core-v nc-tag-v) nc-k
+            (core-i cont-tag-off))
+     (define nc-off-v (new-vreg! st raw-type 'raw "cont-target-off"))
+     (emit! st 'load #f raw-type (core-v nc-off-v) nc-k
+            (core-i continuation-off-off))
+     (define nc-flags-v (new-vreg! st raw-type 'raw "cont-target-flags"))
+     (emit! st 'load #f raw-type (core-v nc-flags-v) nc-k
+            (core-i continuation-flags-off))
+     (define nc-root-v (new-vreg! st raw-type 'raw "cont-root-flag"))
+     (emit! st 'binop #f 'and (core-v nc-root-v) (core-v nc-flags-v)
+            (core-i cont-flag-root-boundary))
+     (emit-require-target-prompt! st (core-v nc-tag-v) (core-v nc-off-v)
+                                  (core-v nc-root-v)
+                                  c-slot target-winders-slot "callcc")
      (define nc-w (new-vreg! st val-type 'value "cont-winders"))
-     (emit! st 'load #f val-type (core-v nc-w) nc-k (core-i cont-winders-off))
+     (emit! st 'load #f val-type (core-v nc-w) nc-k
+            (core-i cont-winders-off))
      (store-slot! st target-winders-slot (core-v nc-w))
      (store-raw-slot! st mode-slot (core-i 0))
      (emit-term! st 'jump #f travel-entry-label)
@@ -584,10 +784,21 @@
      (emit! st 'load #f raw-type (core-v mode-v) (core-s mode-slot) (core-i 0))
      (define mode-comp (new-vreg! st raw-type 'raw "cont-mode-compose?"))
      (emit! st 'cmp #f 'eq (core-v mode-comp) (core-v mode-v) (core-i 1))
-     (emit-term! st 'brnz #f (core-v mode-comp) comp-run-label direct-run-label)
+     (define check-esc-label (fresh-block-label! st))
+     (emit-term! st 'brnz #f (core-v mode-comp)
+                 comp-run-label check-esc-label)
+
+     (start-block! st check-esc-label)
+     (define mode-esc (new-vreg! st raw-type 'raw "cont-mode-escape?"))
+     (emit! st 'cmp #f 'eq (core-v mode-esc) (core-v mode-v) (core-i 2))
+     (emit-term! st 'brnz #f (core-v mode-esc) esc-run-label direct-run-label)
 
      (start-block! st direct-run-label)
      (emit! st 'resume-continuation #f (core-s rator-slot) (core-s arg-slot))
+     (emit-term! st 'jump #f merge-label)
+
+     (start-block! st esc-run-label)
+     (emit! st 'abort-to-prompt #f (core-s c-slot) (core-s arg-slot))
      (emit-term! st 'jump #f merge-label)
 
      (start-block! st comp-run-label)
@@ -622,17 +833,8 @@
      (store-slot! st s (core-i imm))
      s]))
 
-(define (lower-call-with-prompt! st arg-slots src)
-  (when (or (< (length arg-slots) 1) (> (length arg-slots) 3))
-    (scheme-fail 'scheme-lower
-                 "call-with-continuation-prompt expects 1 to 3 arguments"
-                 'call-with-continuation-prompt src))
-  (define proc-slot (car arg-slots))
-  (define tag-slot
-    (arg-slot-or-default! st arg-slots 1 (scheme-tag-fixnum 0) 'prompt-tag))
-  (define handler-slot
-    (arg-slot-or-default! st arg-slots 2 scheme-imm-false 'prompt-handler))
-
+(define (lower-prompt-call! st proc-slot tag-slot handler-slot
+                            proc-args-builder src)
   (define result-slot (new-temp-slot! st 'prompt-result))
   (define abort-arg-slot (new-temp-slot! st 'prompt-abort-arg))
   (define abort-block (fresh-block-label! st))
@@ -674,9 +876,11 @@
   (store-slot! st prompt-slot ptr)
   (emit-control-global-set! st control-prompt-chain-label (core-s prompt-slot))
 
-  ;; Call proc.
-  (define proc-result-slot (emit-app-slots! st proc-slot '()
-                                           "prompt-proc-result"))
+  ;; Call proc.  proc-args-builder runs after the prompt is installed so
+  ;; call/ec can build its escape continuation with the fresh prompt boundary.
+  (define proc-result-slot
+    (emit-app-slots! st proc-slot (proc-args-builder prompt-slot)
+                     "prompt-proc-result"))
 
   ;; Normal return: if compose-targets head is (this-prompt . C), return to C;
   ;; otherwise pop this prompt and deliver proc-result.
@@ -795,6 +999,20 @@
   (start-block! st merge-label)
   (core-s result-slot))
 
+(define (lower-call-with-prompt! st arg-slots src)
+  (when (or (< (length arg-slots) 1) (> (length arg-slots) 3))
+    (scheme-fail 'scheme-lower
+                 "call-with-continuation-prompt expects 1 to 3 arguments"
+                 'call-with-continuation-prompt src))
+  (define proc-slot (car arg-slots))
+  (define tag-slot
+    (arg-slot-or-default! st arg-slots 1 (scheme-tag-fixnum 0) 'prompt-tag))
+  (define handler-slot
+    (arg-slot-or-default! st arg-slots 2 scheme-imm-false 'prompt-handler))
+  (lower-prompt-call! st proc-slot tag-slot handler-slot
+                      (lambda (_prompt-slot) '())
+                      src))
+
 ;; ---------------------------------------------------------------------------
 ;; dynamic-wind / marks normal paths
 
@@ -853,6 +1071,15 @@
 
 ;; ---------------------------------------------------------------------------
 ;; 5. primitive entry (arg-slots are already evaluated left-to-right)
+
+(define (emit-fresh-prompt-tag! st name)
+  (define old-id (new-vreg! st val-type 'value name))
+  (emit! st 'global-get #f (core-v old-id) (core-g control-next-tag-label))
+  (define next-id (new-vreg! st val-type 'value (format "~a-next" name)))
+  (emit! st 'binop #f 'add (core-v next-id) (core-v old-id) (core-i 8))
+  (emit-control-global-set! st control-next-tag-label (core-v next-id))
+  old-id)
+
 (define (lower-control-prim! st name arg-slots src)
   (define (need n)
     (unless (= (length arg-slots) n)
@@ -862,12 +1089,7 @@
   (case name
     [(make-continuation-prompt-tag)
      (need 0)
-     (define old-id (new-vreg! st val-type 'value "prompt-tag"))
-     (emit! st 'global-get #f (core-v old-id) (core-g control-next-tag-label))
-     (define next-id (new-vreg! st val-type 'value "next-prompt-tag"))
-     (emit! st 'binop #f 'add (core-v next-id) (core-v old-id) (core-i 8))
-     (emit-control-global-set! st control-next-tag-label (core-v next-id))
-     (core-v old-id)]
+     (core-v (emit-fresh-prompt-tag! st "prompt-tag"))]
     [(default-continuation-prompt-tag)
      (need 0)
      (core-i (scheme-tag-fixnum 0))]
@@ -939,7 +1161,7 @@
      (define proc-slot (car arg-slots))
      (define tag-slot
        (arg-slot-or-default! st arg-slots 1 (scheme-tag-fixnum 0) 'cap-tag))
-     (emit-capture-call! st 0 tag-slot proc-slot #f "composable")]
+     (emit-capture-call! st 0 tag-slot proc-slot "composable")]
     [(call-with-current-continuation call/cc)
      (when (or (< (length arg-slots) 1) (> (length arg-slots) 2))
        (scheme-fail 'scheme-lower
@@ -948,13 +1170,20 @@
      (define proc-slot (car arg-slots))
      (define tag-slot
        (arg-slot-or-default! st arg-slots 1 (scheme-tag-fixnum 0) 'cc-tag))
-     (emit-capture-call! st 1 tag-slot proc-slot #f "call/cc")]
+     (emit-capture-call! st 1 tag-slot proc-slot "call/cc")]
     [(call-with-escape-continuation call/ec)
      (need 1)
      (define proc-slot (car arg-slots))
-     (define tag-slot (new-temp-slot! st 'escape-tag))
-     (store-slot! st tag-slot (core-i (scheme-tag-fixnum 0)))
-     (emit-capture-call! st 2 tag-slot proc-slot #t "call/ec")]
+     (define tag-v (emit-fresh-prompt-tag! st "escape-tag"))
+     (define tag-slot (new-temp-slot! st 'escape-tag-slot))
+     (store-slot! st tag-slot (core-v tag-v))
+     (define handler-slot (new-temp-slot! st 'escape-handler))
+     (store-slot! st handler-slot (core-i scheme-imm-false))
+     (lower-prompt-call! st proc-slot tag-slot handler-slot
+                         (lambda (prompt-slot)
+                           (list (emit-make-escape-continuation!
+                                  st tag-slot prompt-slot)))
+                         src)]
     [(%with-continuation-mark)
      (need 3)
      (define key-slot (car arg-slots))

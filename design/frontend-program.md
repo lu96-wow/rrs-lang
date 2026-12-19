@@ -10,7 +10,7 @@
 > rt driver 也已接到同一统一图，并与其他 world 一样产出独立 world-artifact，
 > 再由 section linker 组合成 flat image（rt 入口使用 `init-desc.entry-world = rt`
 > 的 `__init` 分发路径）。
-> scheme 多 runtime module 的 value require/provide 投影、拓扑分析与 core 合并
+> scheme 多 runtime module 的 value/type require/provide 投影、拓扑分析与 core 合并
 > 已实现（见 `scheme-modules.md`）。
 
 ## 1. 构造流水线
@@ -60,7 +60,7 @@ source text / files
   只注入 scheme default；selector 按语言 partition defaults）。
 - **scheme -> rt require 作为 boundary 依赖**：scheme 模块可以 require rt 文件/
   模块，rt 模块及其依赖进入 rt world 编译闭包；rt 的类型/struct/global 不进入
-  scheme 作用域，scheme 仍通过 `%rt-call` / boundary manifest 调用 raw entry。
+  scheme 作用域，scheme 仍通过 rt `boundary-export` / boundary manifest 调用 raw entry。
 - `rt -> scheme` 跨世界 require 由 frontend 图直接拒绝。
 
 ## 3. 统一 frontend program graph
@@ -146,9 +146,8 @@ source text / files
 
 后续：
 
-1. 多语言文件依赖的逐模块 reader policy 已按 module header 语言精确判断
-   （rt/scheme 简写与 `(module ...)` 完整写法）；进一步可支持完整符号模块
-   路径与文件路径的 alias 归一；
-2. scheme 多 runtime module value require/provide 投影已实现（见
-   `scheme-modules.md`）；后续扩展 type/label/record space 与模块初始化 wrapper；
-3. 常量图/module 初始化 wrapper `__scheme-start`。
+1. **完整模块路径 alias 归一**：符号模块路径与文件路径模块身份统一（当前
+   reader/file loader 已有绝对文件模块路径；跨文件符号路径别名待补）；
+2. 默认语法/prelude 仍由 reader 注入，后续可按普通模块走同一投影继续扩展；
+3. scheme 其他延后项（整栈 snapshot、prelude/REPL、多值/数值塔等）见根 README
+   与 `design/scheme-*.md`。

@@ -132,6 +132,7 @@ v1 垂直片复用现有 core 指令并新增 scheme 操作：
 ```text
 const mov binop cmp norm lea load store copy-bytes zero-bytes
 global-get global-set call call-ptr tailcall tailcall-ptr
+tailcall-app tailcall-app-list
 jump brz brnz ret
 asm
 safepoint        ; 无机器字节，只发代码侧标签与 live-map
@@ -226,7 +227,7 @@ state-get        ; (state-get src kind dst)：读 seg/sfp-off/slim 到 raw vreg
 - rest clause：`argc >= required`，复制 required 个元素到 param[0..m-1] 后，
   把 list 剩余 tail 指针直接写入 rest 槽（不重新分配列表），再复制 hidden env；
 - 非 proper list / 无匹配 / arity 不符进入 scheme-trap；continuation 作为
-  rator 的 apply 尚未接入；
+  rator 的 apply 也支持（校验 0/1 参数列表并复用 continuation-apply dispatch）；
 - 是 call barrier/return-point，进入 live-map/code-map。
 
 closure 对象布局：
@@ -340,8 +341,9 @@ jalr x0, x30, 0
 ### 3.3 尾调用
 
 - scheme 尾调用原地复用帧：保持 `SFP[0]` 与 `SFP[1]` 不变，不写 no-scan 字；
-- 覆盖参数槽/局部槽前做重叠检查，必要时退化为普通 call + return；
-- 后续阶段把尾调用优先路径与动态调用一起优化；ABI 语义不变。
+- 覆盖参数槽/局部槽前做重叠检查，必要时用 temp 区搬运；
+- 已实现 direct `tailcall`、动态 `tailcall-app` 与 `tailcall-app-list`
+  （fixed/rest-arity/apply 均复用当前 frame）；ABI 语义不变。
 
 ---
 
@@ -387,10 +389,10 @@ jalr x0, x30, 0
 - continuation 捕获/恢复点使用带 `live-map` 的 safepoint/resume point label：
   捕获时把该 label 地址写入 continuation `resume-addr(+72)`；恢复时 `rv` 携带
   交付值并跳到该 label，由代码把 `rv` 写入捕获表达式结果槽；GC 用该 label
-  查 live-map 扫描整栈 snapshot 顶层帧；
+  查 live-map 扫描有界帧切片 snapshot 顶层帧；
 - return-point live-map 描述“callee 运行期间 caller 帧仍需要保留的槽”：
   取该 call 点的 slot live-after 去掉 call 写入的槽（call 结果此时尚未写回）；
-- 捕获/恢复点的 live-map 由后续 continuation 阶段复用同一格式。
+- 捕获/恢复点使用同一 live-map/point 格式（`resume-point`/`resume-addr`）。
 
 ### 4.3 code-desc
 
@@ -598,7 +600,7 @@ source (.scm)
   -> image
 ```
 
-v1 垂直片语言子集（已实现 S2 + 部分 S3）：
+当前已实现语言子集与运行时切面（S1–S7 主体已落地；后续项见 `scheme-v1.md` §6）：
 
 - 模块级 `define` 函数（`lambda` 固定 arity）与常量全局；
 - 表达式：立即数字面量、变量引用、`quote`/字面量 `s-const` 复合常量隐藏
@@ -619,18 +621,18 @@ v1 垂直片语言子集（已实现 S2 + 部分 S3）：
   `boundary-call`（compiler-managed direct boundary，见 §3.1）；
 - 变量/参数/临时/结果都使用显式 frame 槽（`value` 槽），vreg 只承担短生命期
   计算；这样 slot liveness 直接对应 GC 根；
-- v1 已把 scheme 栈段与 GC 堆分离：栈段从 immobile 段 arena
-  (`scheme-seg-arena/ap/lim`) 分配；堆对象从两块 semispace (`scheme-heap-a/b`)
-  分配，`x26/x25` 是当前 from-space 的 `ap/lim`；GC v1 精确扫描 closure/box/
-  prompt/continuation/winder/mark 对象、固定活动栈（当前 safepoint +
-  `scheme-code-map` live-map）、continuation 指向的整栈 snapshot（按 raw
-  `stack` 指针专门扫描）和 module globals（含隐藏常量/control globals）；
-  第一版 `scheme-live-map` 存在独立 `world-context` 段；
-  compiler-managed `boundary-call` 首片（`core/boundary.rkt` +
-  `emit/boundary.rkt`）已接入；外部 `rt-abi-export`/raw 类型/GC-safe 分类与
-  完整 capture/abort/resume 语义在后续阶段按 `scheme-v1.md` 加入；
-- continuation/marks/winders 在后续阶段加入，不改变 frame/live-map/code-map
-  协议；record 类型 12 与 user `>=32` 全字段 value 扫描，v1 无运行时 type-desc 表。
+- scheme 栈与 GC 堆分离：固定单栈由 `world_init` 拆成 A/B 两个可搬移栈块
+  （`scheme-seg-arena`，GC 在二者间整体搬移帧区）；堆对象从两块 semispace
+  (`scheme-heap-a/b`) 分配，`x26/x25` 是当前 from-space 的 `ap/lim`；GC 精确
+  扫描 closure/box/record/hash/prompt/continuation/winder/mark 对象、固定活动栈
+  （当前 safepoint + `scheme-code-map` live-map）、continuation 指向的有界帧切片
+  snapshot（按 raw `stack` 指针专门扫描）和 module globals（含隐藏常量/control
+  globals）；`scheme-live-map` 存在独立 `world-context` 段；
+  compiler-managed `boundary-call`（`core/boundary.rkt` + `emit/boundary.rkt`）与
+  外部 `rt-abi-export`/raw 类型/GC-safe 分类已接入；完整 capture/abort/resume
+  语义按 `scheme-v1.md` 以有界帧切片 snapshot 实现；
+- continuation/marks/winders 已实现，不改变 frame/live-map/code-map 协议；
+  record 类型 12 与 user `>=32` 全字段 value 扫描，v1 无运行时 type-desc 表。
 
 ---
 

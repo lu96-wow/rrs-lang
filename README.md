@@ -83,16 +83,18 @@ refs/          本机参考资料（不入库）
   语言/角色/依赖、各语言 core、entry 路径/语言/label），入口可在图中选择
   `scheme` 或 `rt`；支持 scheme 通过 require 依赖 rt 文件/模块（boundary 边，
   rt 类型不进入 scheme 作用域，rt 模块并入 rt world），拒绝 rt→scheme
-  require；scheme driver 已接入统一图分析；scheme 多 runtime module value
-  require/provide 投影、provider-first 拓扑分析、冲突/replace、core 合并、
+  require；scheme driver 已接入统一图分析；scheme 多 runtime module value/type
+  require/provide 投影（含 record/`struct-out`）、provider-first 拓扑分析、
+  冲突/replace、core 合并、
   模块 init/`__scheme-start` 与 entry 选择已实现（见
-  `design/scheme-modules.md`）；rt 入口镜像 driver 接线后续补齐。
+  `design/scheme-modules.md`）；rt 入口镜像 driver 也已接入统一图分析、
+  独立 world-artifact 与 section linker（走 `init-desc.entry-world = rt` 分发）。
 - ✔ scheme v1 垂直片（`compiler/lang/scheme/` + core scheme 切面）：reader
   quote policy、默认宏模块、declare/parse/closure/lower（拆分为 state/
-  boundary/prim/control 子模块）单模块子集、16B 帧头 call/return/overflow/
+  boundary/prim/control 等子模块）、16B 帧头 call/return/overflow/
   underflow、closure/box/动态 `#%app`、精确槽级 live-map/frame-layout/
-  code-desc/code-map rodata、独立不移动栈段 arena + 双 semispace 精确 copying
-  GC（closure/box/prompt/winder/mark 对象扫描、栈/全局根/冻结快照扫描）、
+  code-desc/code-map rodata、固定单栈 A/B 可搬移栈块 + 双 semispace 精确 copying
+  GC（closure/box/prompt/winder/mark 对象扫描、活动栈/全局根/有界快照扫描）、
   prompt/winder/mark 正常路径与 control globals、**有界延续 capture/resume/abort**：
   prompt tag/`call-with-continuation-prompt`（含 abort handler 与 composable
   边界返回拦截）、`abort-current-continuation`、`call-with-composable-continuation`、
@@ -116,8 +118,9 @@ refs/          本机参考资料（不入库）
   `rt-abi-export` 可打印元数据生成与 manifest 校验、leaf/may-gc? flag
   代码生成特化、**per-call-site `boundary-state` raw frame slot**（隐藏尾参数
   传 rt 入口；无全局 live-map 写入）、scheme 后端直接消费外部
-  `rt-abi-export`（不再要求目标在 scheme module code-info 中）、`%rt-call` 与
-  `compile-scheme-source/file` 的 `#:runtime-sources`/`#:boundaries` 已接入；
+  `rt-abi-export`（不再要求目标在 scheme module code-info 中）、scheme 源码
+  直接调用 rt `boundary-export` 函数、`compile-scheme-source/file` 的
+  `#:runtime-sources` 已接入；
   rt runtime sources 支持多模块 require 编译（`analyze-rt-runtime-program`），
   boot 初始化 `scheme-runtime-state`/ctx GC 元数据；QEMU 测试通过
   `runtime/scheme/gc.rt` 的真实 `gc-collect-stack` 完成两次 semispace GC，验证
@@ -126,7 +129,8 @@ refs/          本机参考资料（不入库）
   `refs/racket`）：对象头/type code、`object-alloc`（may-gc? 边界 slow path
   调用 rt GC）与 pair/list、vector、UTF-8 string、bytevector、symbol/record
   raw helper；scheme lower 以“size-only may-gc? 分配 + leaf 初始化/访问”
-  组合保证 GC-safe（`lower/object.rkt` + `runtime-boundaries.rkt`）；已接入
+  组合保证 GC-safe（`lower/object.rkt` + `runtime/scheme/*.rt` 的
+  `boundary-export` manifest）；已接入
   原语 `cons`/`car`/`cdr`/`pair?`/`null?`/`list?`/`length`/`list-ref`、
   `make-vector`/`vector?`/`vector-length`/`vector-ref`/`vector-set!`/
   `list->vector`、`make-string`/`string?`/`string-length`/`string-ref`/
@@ -142,7 +146,7 @@ refs/          本机参考资料（不入库）
   `symbol->string`、`symbol?`、跨模块同名字面量 `eq?`、symbol key hash 表与
   GC 搬迁后 canonical identity；共享 syntax 空列表哨兵改为宿主 `'()`，使
   `'nil`/`'()`/symbol `nil` 不再冲突；QEMU 测试见
-  `tests/scheme/symbol-qemu-test.rkt`。
+  `compiler/tests/scheme/symbol-qemu-test.rkt`。
 - ✔ scheme `case-lambda` 与 variadic lambda/define/apply：prelude 宏展开为内部
   `#%case-lambda`，每个 clause 编成独立 core function，一个 type 18 case
   closure 通过 rodata `case-desc` 按实参个数分派（源码顺序第一个匹配 clause、
@@ -160,7 +164,7 @@ refs/          本机参考资料（不入库）
   `s-fun-ref`），lower 通过确定性的隐藏 global 缓存零环境 closure，程序级
   预扫描保证仅被 importer 作为值引用的 provider 函数也在其模块 init 中
   物化（同模块/跨模块 `eq?` 身份稳定、GC 搬迁后可用，QEMU 见
-  `tests/scheme/function-value-qemu-test.rkt`）；新增 `module` body 表达式按
+  `compiler/tests/scheme/function-value-qemu-test.rkt`）；新增 `module` body 表达式按
   源码顺序在模块 init 中求值（隐藏 `%top-expr` global）；默认 prelude 增加
   `letrec`/`letrec*`/named `let`/`begin0`、`cond` 的 `=>`/单表达式子句/
   空子句；原语增加 `boolean?`/`char?`/`procedure?`/`void`/`void?`。
@@ -177,7 +181,7 @@ refs/          本机参考资料（不入库）
   复用 frame；尾位置 `apply` lower 为 `tailcall-app-list`（fixed 逐项拷贝，
   rest 复用 list tail，无分配）；QEMU 覆盖 100k 深度 direct/mutual/named-let/
   env-copy/rest-arity/apply/static-overlap 尾递归、primitive values、apply
-  continuation 与 trap（见 `tests/scheme/tco-qemu-test.rkt`、
+  continuation 与 trap（见 `compiler/tests/scheme/tco-qemu-test.rkt`、
   `function-value-qemu-test.rkt`）。
 - ✔ scheme record/type space（`define-struct`/`struct` 宏展开为内部
   `#%define-struct`）：编译期按 provider-first 模块顺序 + 声明顺序确定性分配
@@ -208,7 +212,7 @@ refs/          本机参考资料（不入库）
   `member`/`memv`/`memq`、`append`（`%append2` 二元 copy/link lower）和
   `quasiquote`/`unquote`/`unquote-splicing`（模板/dotted/vector 支持，
   unquote 内表达式正常宏展开）；QEMU 测试见
-  `tests/scheme/constant-qemu-test.rkt`。
+  `compiler/tests/scheme/constant-qemu-test.rkt`。
 - ✔ alloc slow path 已迁到 rt GC：`alloc` IR 携带函数级 raw
   `alloc-boundary-state` 槽，slow path 通过 `boundary-call` 调用
   `scheme.gc/gc-collect-boundary`；删除生成 asm 的 `emit/scheme-gc.rkt` 及旧
@@ -229,17 +233,19 @@ refs/          本机参考资料（不入库）
   支持文件序列化/读回校验，`compiler/link.rkt` 可读取独立 `.world` 文件并
   组合 image；relaxation 已按 section align/start 计算跨 section 距离。
 - ✘ `layout-bind`/`bind-rt-entry` 的 driver/link 消费、label space module-graph 投影。
-- ✘ code-map、hole/bss 正式段、完整运行时栈段服务。
+- ✘ hole/bss 正式段、完整运行时栈段服务（code-map 精确线性查找已实现，二分优化后续）。
 - ✔ scheme 固定单栈与可搬移函数帧：活动栈由 A/B 两个固定大小栈块组成，
   调用/动态调用/尾调用检查失败打印 `STACK OVERFLOW` 停机；GC 通过 rt 将有效
   帧区整块搬移到另一块并更新 ctx/boundary-state/prompt 的栈基址，帧内保持
   seg-relative 链接（Chez `copy_stack` 模型，为后续分代 GC 保留可搬移帧）。
 - ✔ scheme 有界延续：`call-with-continuation-prompt`/`abort-current-continuation`/
   composable/`call/cc`/`call/ec`、winders post/pre 转移、prompt 边界返回组合与
-  多 shot 快照恢复；QEMU 测试见 `tests/scheme/continuation-qemu-test.rkt`。
+  多 shot 快照恢复；QEMU 测试见 `compiler/tests/scheme/continuation-qemu-test.rkt`。
 - ✘ scheme 后续：整栈 snapshot continuation（当前为 prompt 帧边界到 top-end 的
-  有界帧切片）、snapshot 回收/池化、多逻辑进程调度、更多对象 API/prelude/REPL
-  （边界/init/段契约见 `design/scheme-rt-boundary.md` / `scheme-v1.md`）。
+  有界帧切片）、snapshot 池化/压缩（不可达块回收/free-list 已实现）、多逻辑进程调度、更多对象 API/prelude/REPL、
+  error/异常协议、多值/关键字/optional、flonum/ratio/complex、堆扩容/分代/弱引用、
+  submodule/动态 require 与模块路径 alias 归一（边界/init/段契约见
+  `design/scheme-rt-boundary.md` / `scheme-v1.md`）。
 
 ## 跑
 
@@ -260,7 +266,7 @@ timeout 3 qemu-system-riscv64 -machine virt -nographic -bios none -kernel /tmp/a
 racket compiler/main.rkt path.rt --core
 racket compiler/main.rkt path.rt --asm
 
-# scheme v1 单模块垂直片：.scm -> flat image
+# scheme v1 多模块/混合程序：.scm -> flat image
 racket compiler/scheme-main.rkt path.scm -o /tmp/app.bin
 racket compiler/scheme-main.rkt path.scm --core
 racket compiler/scheme-main.rkt path.scm --asm

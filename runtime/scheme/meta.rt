@@ -19,7 +19,9 @@
    gr-count gr-entries gr-entry-size
    ;; segment header
    seg-link seg-owner seg-limit seg-used seg-flags
-   seg-ur-ret seg-ur-parent seg-first-frame)
+   seg-ur-ret seg-ur-parent seg-first-frame
+   ;; snapshot header extensions (same 64B header; +40 is free next when free)
+   snapshot-free-next snapshot-live-flag)
 
   (define-syntax lm-frame-layout-off
     (syntax-rules () [(_) 0]))
@@ -88,4 +90,8 @@
   (define-syntax seg-ur-parent
     (syntax-rules () [(_) 48]))
   (define-syntax seg-first-frame
-    (syntax-rules () [(_) 64])))
+    (syntax-rules () [(_) 64]))
+  (define-syntax snapshot-free-next
+    (syntax-rules () [(_) 40]))
+  (define-syntax snapshot-live-flag
+    (syntax-rules () [(_) 4])))

@@ -17,7 +17,7 @@
            wc-scheme-seg wc-scheme-slim wc-scheme-sfp
            wc-scheme-heap-lim wc-scheme-heap-ap wc-scheme-live-map
            wc-rt-seg wc-rt-slim wc-rt-sfp wc-rt-arena-lim wc-rt-arena-ap
-           wc-scheme-resume wc-rt-entry wc-rt-rv wc-argc wc-flags
+           wc-scheme-resume wc-scheme-snapshot-base wc-rt-entry wc-rt-rv wc-argc wc-flags
            wc-rt-desc wc-scheme-code-map wc-scheme-underflow-entry
            wc-scheme-global-roots wc-scheme-runtime-state
            wc-scheme-stack-a wc-scheme-stack-b wc-scheme-stack-size wc-size
@@ -25,7 +25,8 @@
            bs-live-map bs-ctx bs-scheme-seg bs-scheme-slim bs-scheme-sfp
            bs-scheme-heap-lim bs-scheme-heap-ap bs-reserved bs-size
            state-heap-from state-heap-from-end state-heap-to state-heap-to-end
-           state-seg-arena-ap state-seg-arena-lim state-gc-alloc state-size)
+           state-seg-arena-ap state-seg-arena-lim state-gc-alloc
+           state-snapshot-free-list state-size)
 
   (define (b64->ptr (b64 a)) (ptr b8)
     (return (bitcast (ptr b8) a)))
@@ -106,6 +107,10 @@
     (syntax-rules () [(_) 80]))
   (define-syntax wc-scheme-resume
     (syntax-rules () [(_) 88]))
+  ;; Retired scheme-resume slot is reused as the snapshot-arena base pointer
+  ;; for GC sweep (RB1 fixtures keep it 0 so sweep is disabled).
+  (define-syntax wc-scheme-snapshot-base
+    (syntax-rules () [(_) 88]))
   (define-syntax wc-rt-entry
     (syntax-rules () [(_) 96]))
   (define-syntax wc-rt-rv
@@ -174,5 +179,10 @@
     (syntax-rules () [(_) 40]))
   (define-syntax state-gc-alloc
     (syntax-rules () [(_) 48]))
+  ;; +32/+40 are the snapshot arena ap/lim in full scheme images (legacy RB1
+  ;; fixtures reuse them as a raw segment arena).  +56 is the reclaimed
+  ;; snapshot free-list head.
+  (define-syntax state-snapshot-free-list
+    (syntax-rules () [(_) 56]))
   (define-syntax state-size
     (syntax-rules () [(_) 64])))

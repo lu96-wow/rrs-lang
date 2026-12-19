@@ -8,7 +8,7 @@
 > rt `__init`/`init-desc` + 双世界 rt init/entry dispatch 已实现**；
 > world-artifact 文件序列化/读回、独立 `compiler/link.rkt` CLI 与 section-aware
 > relaxation、固定单栈 A/B 栈块与有界帧切片 snapshot 已实现；多逻辑进程调度与
-> 整栈 snapshot 等后续演进尚未实现。
+> 整栈（非有界）snapshot 等后续演进尚未实现。
 >
 > 第一版机器/栈/GC 冻结以 `scheme-v1.md` 为准；本文记录当前代码架构与
 > scheme↔rt 交互契约，旧 RB1 `boundary-args`/通用 trampoline 方案已退役。
@@ -22,8 +22,8 @@
 | 值/对象 | tagged value、tag 检查、闭包/box/控制对象布局与字段 store | 只把对象头/字段当 raw word 扫描，不构造 scheme 对象 |
 | 分配 fast path | inline bump `ap+size <= lim`（x26/x25） | semispace 管理、GC 后发布新 `ap/lim` |
 | GC | 发射 `frame-layout`/`live-map`/`code-map`/global roots；safepoint 约束 | `gc-collect-stack`：relocate/Cheney、栈/对象/根扫描、semispace flip |
-| 栈 | 16B 帧、caller 建帧、SFP/seg/slim 语义 | raw 初始化/栈段/arena 辅助；scheme 当前仍用分段栈 bring-up 实现 |
-| 控制 | prompt/winder/mark/continuation 对象与语义 | raw snapshot/段复制辅助（后续阶段补全） |
+| 栈 | 16B 帧、caller 建帧、SFP/seg/slim 语义、固定单栈 A/B 可搬移栈块 | raw 初始化/栈段/arena 辅助（`world_init.rt` 初始化栈块/堆/context） |
+| 控制 | prompt/winder/mark/continuation 对象与语义、有界帧切片 snapshot | `gc.rt` 精确扫描 continuation/snapshot 帧区并随 GC 更新 stack/owner |
 | boot/link | 发射元数据、globals/roots、scheme boot stub | runtime init、raw world state |
 
 约束：
@@ -57,7 +57,7 @@
 | 文件 | 职责 |
 |---|---|
 | `api.rkt` | scheme 语言门面，重导出全部前端/分析 API |
-| `reader.rkt` | 复用 rt reader，套用 scheme quote policy |
+| `reader.rkt` + `reader/{datum,syntax,module,loader,error}.rkt` | 独立 scheme 后端 reader：词法/datum/quote policy、module 规范化、默认语法模块注入与依赖加载（不共享 rt reader 核心） |
 | `datum.rkt` | declarations / raw AST / analysis 的可打印数据形状 |
 | `names.rkt` | binding payload、tagged immediate、原语表、control 原语谓词 |
 | `objects.rkt` | 对象 type code、header 编码、closure/box/控制对象尺寸与字段偏移 |
@@ -66,8 +66,13 @@
 | `closure.rkt` | lambda 自由键顺序、boxed?、closure 代码 label 表 |
 | `lower.rkt` | 表达式/函数/模块 lowering 编排 |
 | `lower/state.rkt` | lstate、vreg/slot/block、safepoint/alloc、env/box/操作数 helper |
+| `lower/expr.rkt` | 表达式分派、调用、闭包、let/beta |
+| `lower/function.rkt` | 模块函数、closure、case-clause 函数 lowering |
 | `lower/boundary.rkt` | boundary import 参数/结果转换与 `boundary-call` 发射 |
-| `lower/prim.rkt` | 原语分派与 box 等值原语 |
+| `lower/prim.rkt` | 原语分派与 box/apply 等值原语 |
+| `lower/constant.rkt` | quoted/字面量常量收集与 GC-safe 物化 |
+| `lower/symbol.rkt` | symbol intern 与 symbol 原语 |
+| `lower/object.rkt` | pair/vector/string/bytevector/record 与 runtime 调用 |
 | `lower/number.rkt` | fixnum/bignum 字面量、精确整数算术/比较/安全 `fx*` |
 | `lower/hash.rkt` | hash 表构造/查询/更新/扩容与 equal?/eqv? |
 | `lower/control.rkt` | prompt/abort/composable/call-cc/call-ec、marks/winders 与控制转移 |
@@ -86,7 +91,8 @@
 | `linker.rkt` | section 表校验、代码连续 relaxation、数据/代码分段 place、组合独立 world artifact |
 | `world-init.rkt` | 生成 rt `__init`（调用 rt/scheme world init 后 entry dispatch）与 raw `init-desc` 字表 |
 | `scheme-boot.rkt` | 最小 boot：从 `init-desc` 取 ctx/rt-stack/arena 并跳 `__init`；boot-owned 数据 section 与 UART 报告 |
-| `emit/scheme.rkt` | scheme alloc slow path 接线、动态 closure `app`、state-get、trap helper |
+| `emit/scheme.rkt` | scheme alloc slow path 接线、state-get、snapshot/resume/abort、trap helper |
+| `emit/scheme-app.rkt` | 动态 closure/case-lambda `app`/`app-list` 与 TCO 展开 |
 | `emit/scheme-data.rkt` | frame-layout/live-map/code-desc/code-map/global-roots rodata |
 | `schema.rkt` / `verify.rkt` | `alloc`、`state-get`、`boundary-call` 的角色与形状校验 |
 | `liveness.rkt` | 把 `boundary-call` 视为 call barrier（home-slot 保证与调用返回 live 集） |
@@ -136,7 +142,7 @@
 +24  scheme-heap-lim   +32  scheme-heap-ap    +40  scheme-live-map (retired; 0)
 +48  rt-seg            +56  rt-slim           +64  rt-sfp
 +72  rt-arena-lim      +80  rt-arena-ap
-+88  scheme-resume (retired)  +96  rt-entry (retired)  +104 rt-rv (retired)
++88  scheme-snapshot-base (reuses retired scheme-resume slot)  +96 rt-entry (retired)  +104 rt-rv (retired)
 +112 argc (retired)    +120 flags (retired)   +128 rt-desc (retired)
 +136 scheme-code-map   +144 scheme-underflow-entry
 +152 scheme-global-roots +160 scheme-runtime-state
@@ -168,12 +174,15 @@ rt side 常量在 `runtime/scheme/abi.rt`：`bs-live-map` … `bs-size`。
 
 ```text
 +0 heap-from  +8 heap-from-end  +16 heap-to  +24 heap-to-end
-+32 snapshot/segment-arena-ap   +40 limit
-+48 gc-alloc  +56 reserved
++32 snapshot-arena-ap          +40 snapshot-arena-lim
++48 gc-alloc  +56 snapshot-free-list
 ```
 
 scheme 编译期不解释这些字段；rt GC 通过 `ctx.scheme-runtime-state` 访问。
-boot 当前把 `+32/+40` 指向 scheme 分段栈 arena，供现有 bring-up 栈分配使用。
+boot 当前把 `+32/+40` 指向 scheme snapshot arena（有界 continuation snapshot
+分配/上限），`+56` 为 GC sweep 重建的 free-list head；snapshot arena base 存在
+`world-context+88`（复用退役 `scheme-resume` 槽，0 表示 legacy RB1 禁用 sweep）；
+legacy `scheme-seg-ap/lim` data 变量保留但不再用于 scheme 调用栈。
 
 ### 2.5 `init-desc`（`boundary-rodata` 中 176B raw 字表）
 
@@ -354,8 +363,8 @@ GC 前尚未把结果写入 dst，因此按 return-point 的“跨调用 live �
 - slow path 复用 `emit-boundary-call-sequence` 调
   `scheme.gc/gc-collect-boundary`，flags `(may-gc?)`，live-map 取前导
   safepoint；
-- GC 返回后重试一次；仍放不下跳 `scheme-trap`（后续按 v1 输出 `GC OVERFLOW`
-  诊断）。
+- GC 返回后重试一次；仍放不下跳 `scheme-trap`（当前输出 `TRAP`；独立
+  `GC OVERFLOW` 诊断文案尚未实现，见 `scheme-v1.md` §5）。
 
 ---
 
@@ -396,7 +405,8 @@ rt world；纯宏模块（如 `scheme.meta`）只参与宏展开，不进入 run
   `boundary-state` 为基础接入调度与上下文切换；
 - 固定单栈 A/B 栈块与 `STACK OVERFLOW` 停机已实现；RB1 分段栈 arena 仅保留在
   独立 rt-only 测试模块中；
-- snapshot 回收/池化、整栈 vs 有界帧切片更多控制演进（有界 capture/resume/abort 已实现）；
+- snapshot 池化/压缩、整栈（非有界）continuation 等控制演进（有界
+  capture/resume/abort 与 snapshot GC sweep/free-list 回收已实现）；
 - 异常协议、I/O/打印/REPL、标准库与更多对象/数值 API 扩展。
 
 ---

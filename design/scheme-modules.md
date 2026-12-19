@@ -1,7 +1,7 @@
-# scheme 前端多模块：value require/provide 投影与 program 合并
+# scheme 前端多模块：value/type require/provide 投影与 program 合并
 
-> 状态：v1 多 runtime module 与模块初始化/`__scheme-start` 已实现并接入统一
-> 前端图/driver。
+> 状态：v1 多 runtime module、value/type 投影与模块初始化/`__scheme-start`
+> 已实现并接入统一前端图/driver。
 > 代码：`compiler/lang/scheme/{forms,imports,provides,program,lower}.rkt`；
 > 测试：`compiler/tests/scheme/{multi-module-test,module-init-test}.rkt`。
 > 相关：`scheme-syntax.md`（语言核心与模块协议）、`frontend-program.md`
@@ -29,9 +29,10 @@ macro-program（多模块 syntax）
 
 关键决定：
 
-1. **只投影 `value` space**：scheme 当前只有函数和 module global 两种 value
-   声明；macro space 继续由共享宏前端处理；type/label space 留给后续阶段，
-   显式 `(type x)` 等 selector 在本投影中忽略，不报“scheme 缺类型导出”。
+1. **投影 `value` + `type` space**：value 声明包含函数和 module global，
+   type 声明包含用户 record；macro space 继续由共享宏前端处理；label space
+   留给后续阶段，显式 label selector 在本投影中忽略。`(type x)` 与
+   `(struct-out x)` 已接入 record 导出/导入。
 2. **跨世界 require 不作为 value 依赖**：scheme require 的 rt 模块由统一前端图
    标记为 `boundary` 边，并进入 rt world 编译闭包；scheme imports 投影找不到
    该 provider 的 scheme declarations 时直接跳过，不把 rt 名字投影进 scheme。
@@ -55,18 +56,19 @@ macro-program（多模块 syntax）
   (path <module-path>)
   (funs    ((scheme-fun-decl <key> <name> <label> <arity>) ...))
   (globals ((scheme-global-decl <key> <name> <label>) ...))
-  (exports ((scheme-export-decl <name> <space> <key>) ...))
+  (types   ((scheme-record-decl <key> <name> <type-code> <fields>) ...))
+  (exports ((scheme-export-decl <name> <space> <key>) ...))   ; space = value | type
   (imports ((scheme-import-decl <local> <space> <key> <kind> <label>
                                 <source-path> <export-name>) ...)))
 ```
 
-- `funs`/`globals` 只包含**本模块定义**，按源码顺序；imported 名字不进入这两个
-  列表，因此 entry 选择只看本地函数。
-- `exports` 是解析 provide 后的有效导出，按首次导出顺序；`space` 当前只会是
-  `value`。`key` 是 `(scheme-module-ref <defining-path> <defined-name>)`，
+- `funs`/`globals`/`types` 只包含**本模块定义**，按源码顺序；imported 名字不进入
+  这些列表，因此 entry 选择只看本地函数。
+- `exports` 是解析 provide 后的有效导出，按首次导出顺序；`space` 是 `value`
+  或 `type`。`key` 是 `(scheme-module-ref <defining-path> <defined-name>)`，
   重导出/rename 后 key 仍指向最初定义模块。
 - `imports` 是按 require 投影、应用冲突/replace 后的有效导入；它同时保存
-  `kind`（`fun` / `global`）和 provider `label`，供：
+  `kind`（`fun` / `global` / `type` / `boundary`）和 provider `label`，供：
   - importer declare 安装正确 payload；
   - 后续模块 re-export 时按 key 找到实际 label（不需要把所有 provider 声明
     复制进当前模块）。
@@ -127,17 +129,19 @@ declare 和 parse 都使用同一份有效 form 列表，避免“declare 看到
    - 有 scheme declarations 的 provider -> 用其 `exports` 解析 selector。
 
 支持的 selector 与共享协议一致：裸路径、`only-in`、`rename-in`、`prefix-in`、
-`except-in`、`for-phase runtime`。裸名字同时可匹配 value 导出；显式
-`(value x)` 精确匹配；显式其他 space 的 missing 不归 scheme value 投影报错。
+`except-in`、`struct-out`、`for-phase runtime`。裸名字同时可匹配 value/type
+导出；显式 `(value x)` / `(type x)` 精确匹配；显式 label/macro 等未支持 space
+不归 scheme 投影报错。
 
 ### 3.2 查找 provider 声明
 
 provider export 只存 key；实际 label/kind 查找顺序：
 
-1. provider 本地 `funs`（同 key）-> `fun` + fun label；
-2. provider 本地 `globals`（同 key）-> `global` + global label；
-3. provider 自己的 `imports`（同 key）-> 转发的 `kind` + `label`（支持任意
-   层 re-export / rename-out）。
+1. value space：provider 本地 `funs` -> `fun` + fun label；本地 `globals` ->
+   `global` + global label；provider 自己的 `imports` -> 转发的 `kind` + `label`
+   （支持任意层 re-export / rename-out）；
+2. type space：provider 本地 `types` -> `record-type` + type-code/fields；provider
+   自己的 `imports` -> 转发的 record-type payload。
 
 都找不到时产生 `scheme-require` 诊断
 `provider <path> has no declaration for export <local>`。
@@ -147,18 +151,21 @@ provider export 只存 key；实际 label/kind 查找顺序：
 投影按 require form 源码顺序累计 import bindings：
 
 - 同 `(space local)` 且同 key：幂等，不产生新条目；
-- 同 `(space local)` 但 key 不同：
-  - 普通 require -> 诊断 `conflicting value imports for <local>`；
-  - `(replace (require ...))` 包住的 form -> 用新 import 覆盖旧值；
-- 显式 value selector 缺失 -> 诊断 `no such value export: <name>`。
+- 同 `(space local)` 但 key 不同：普通 require 产生冲突诊断（当前实现文案为
+  `conflicting value imports for <local>`）；`(replace (require ...))` 包住的
+  form 用新 import 覆盖旧值；
+- 显式 selector 缺失：value 报 `no such value export: <name>`，type 报
+  `no such type export: <name>`。
 
 ### 3.4 安装到 declare 环境
 
 `declare-scheme-module #:imports` 接收 `scheme-imports`：
 
 - 在本地定义安装前，用 `macro-module-scope` 把每个 import 以 local 名安装到
-  scope-world 的 value space；binding payload 是
-  `scheme-fun-binding` 或 `scheme-global-binding`，携带 provider key/label；
+  scope-world 的 value/type space；value binding payload 是
+  `scheme-fun-binding` / `scheme-global-binding`（或 rt boundary binding），
+  type binding payload 是 `scheme-record-binding`，携带 provider key/label；
+  显式 `(type x)`/`struct-out` 导入会安装 record type 与生成 value 绑定；
 - 本地定义安装时检查同名 import：
   - 普通本地定义同名 import -> 诊断 `import conflicts with local definition`；
   - 若本地定义位于 `(replace (#%define-values ...))` 下，该同名 import 在安装前
@@ -170,6 +177,7 @@ parse 通过共享 scope resolution 拿到 import binding 后：
 
 - 函数调用位置 -> 直接 `s-call` 到 provider function label；
 - 值引用/set! 位置 -> `s-global` / `s-set-global` 到 provider global label；
+- record 类型位置 -> 直接使用 provider `scheme-record-binding` 的 type-code/fields；
 - 因为 key/label 都是模块限定的，跨模块同名字符串不会冲突。
 
 ## 4. provide 投影
@@ -184,7 +192,8 @@ parse 通过共享 scope resolution 拿到 import binding 后：
 | spec | 行为 |
 |---|---|
 | `x` / `(value x)` | 查本地定义或 import 的 value 绑定，导出其 key |
-| `(all-defined-out)` | 导出全部本地定义 |
+| `(type x)` / `(struct-out x)` | 导出 record 类型及 constructor/predicate/accessor value 绑定 |
+| `(all-defined-out)` | 导出全部本地 value/type 定义 |
 | `(all-from-out p ...)` | 导出 source-path 匹配的 imports；无路径表示全部 imports |
 | `(rename-out [spec new] ...)` | 对 spec 产出的每个 export 改名 |
 | `(prefix-out pre spec ...)` | 给每个 export 名加前缀 |
@@ -197,11 +206,10 @@ parse 通过共享 scope resolution 拿到 import binding 后：
 - 同 `(space name)` 不同 key：诊断 `conflicting exports for <name>`；
 - `(replace (provide ...))`：先按被包装 form 实际产出的 `(space name)` 删除旧
   export，再安装新 export（旧 export 和顺序项都移除）；
-- 未定义导出：裸名字报 `undefined export`，显式 `(value x)` 报
-  `undefined value export`。
+- 未定义导出：裸名字报 `undefined export`，显式 `(value x)` / `(type x)` 报
+  对应 `undefined ... export`。
 
-其他显式 space（`type`/`macro`/`label`）不由 scheme value 投影导出/报错，
-留给对应 consumer。
+其他显式 space（`macro`/`label`）不由 scheme 投影导出/报错，留给对应 consumer。
 
 ## 5. 模块顺序、核心合并与入口
 
@@ -222,7 +230,7 @@ phase = runtime
 ```
 
 因此 scheme→rt boundary require、宏模块 require 不参与 scheme runtime 拓扑
-顺序；runtime value require cycle 在拓扑阶段报 `module dependency cycle` 诊断
+顺序；runtime value/type require cycle 在拓扑阶段报 `module dependency cycle` 诊断
 （若裸 require 可能先被宏前端的 macro require cycle 捕获，属于共享宏协议
 语义）。
 
@@ -305,8 +313,8 @@ decls-by-path[path] = analysis.declarations
 - scheme record 是 GC 管理的 heap object（对象头 + type code + 全 value 字段），
   属于 scheme 自己的 type space；其值不能被当作 rt struct 传入 rt，反之亦然；
 - 多模块 require/provide 只在同一语言世界内投影：scheme require rt 模块仅产生
-  boundary 依赖，不导入 rt 的 value/type 声明；scheme 未来的 `type` space
-  只服务 scheme 模块间 record/type 导出与编译期 type code 分配，不合并 rt
+  boundary 依赖，不导入 rt 的 value/type 声明；scheme 的 `type` space
+  服务 scheme 模块间 record/type 导出与编译期 type code 分配，不合并 rt
   `struct-decl`；
 - 跨世界边界只传 raw 标量/地址，rt 不构造或扫描 scheme 对象。
 
@@ -314,26 +322,25 @@ decls-by-path[path] = analysis.declarations
 
 已完成：
 
-- 多 scheme runtime module 的 value require/provide 投影、selector/rename/
-  prefix/only/except/all-defined/all-from-out/for-phase runtime；
-- provider-first 拓扑分析、core 合并、entry 选择、跨模块函数/global 引用与
+- 多 scheme runtime module 的 value/type require/provide 投影、selector/rename/
+  prefix/only/except/struct-out/all-defined/all-from-out/for-phase runtime；
+- provider-first 拓扑分析、core 合并、entry 选择、跨模块函数/global/record 引用与
   set!、QEMU 运行验证；
 - 冲突诊断、replace require/provide/local define、文件级多模块 scheme require；
-- 模块级 init 函数、任意非字面量 global initializer、GC-safe 未初始化 global
-  根、`__scheme-start` 包装与 `init-desc.scheme-entry` 接线、QEMU 验证。
+- 模块级 init 函数、任意非字面量 global initializer、复合常量/符号常量图、
+  GC-safe 未初始化 global 根、`__scheme-start` 包装与 `init-desc.scheme-entry`
+  接线、QEMU 验证；
+- scheme record/type space：`define-struct`/`struct` 与 record 类型码 32 起确定性
+  分配、type/value 导出/导入（含 `(type x)`、`struct-out`）、selector/冲突/
+  re-export 规则与 rt struct 完全独立（见 §6.1）。
 
 后续：
 
-1. **常量图/复合常量**：`quote` 复合常量与共享常量 globals 在模块初始化阶段
-   构造（当前只有 immediate literal）；
-2. **完整模块路径 alias 归一**：符号模块路径与文件路径模块身份统一（当前
+1. **完整模块路径 alias 归一**：符号模块路径与文件路径模块身份统一（当前
    reader/file loader 已有绝对文件模块路径；跨文件符号路径别名待补）；
-3. ✔ **scheme record/type space**：`define-struct`/`struct` 与 record 类型码
-   32 起确定性分配、type/value 导出/导入（含 `(type x)`、`struct-out`）、
-   selector/冲突/re-export 规则与 rt struct 完全独立（见 §6.1）；
-4. **子模块/动态 require**：v1 不做 submodule/动态加载；
-5. **prelude 多模块化**：默认语法/prelude 目前由 reader 注入，后续可按普通
-   scheme 模块走同一投影继续扩展。
+2. **子模块/动态 require**：v1 不做 submodule/动态加载；
+3. **prelude 多模块化与标准库扩展**：默认语法/prelude 目前由 reader 注入，
+   后续可按普通 scheme 模块走同一投影继续扩展。
 
 ## 8. 不变量
 
@@ -341,7 +348,7 @@ decls-by-path[path] = analysis.declarations
 |---|---|
 | SMM1 | scheme 多模块按 runtime-phase 依赖拓扑 provider-first 分析；跨世界/宏模块依赖不参与 scheme runtime 排序 |
 | SMM2 | module 名字身份由 `(path, name)` 决定；跨模块引用直接解析到定义模块的 key/label；re-export 保留最初定义 key |
-| SMM3 | scheme 只投影 value space；显式其他 space 的 selector 不由 scheme 消费；跨世界 rt require 不向 scheme 投影名字 |
+| SMM3 | scheme 投影 value + type space；显式 label/macro selector 不由 scheme 消费；跨世界 rt require 不向 scheme 投影名字 |
 | SMM4 | import/local/export 冲突默认诊断；replace 仅对包装的 form 生效并移除旧数据 |
 | SMM5 | declarations/imports/exports/analysis 全部是确定顺序、可打印 s-exp；诊断是数据 |
 | SMM6 | 合并 core 的 globals 按 label 去重且保持首次出现顺序；函数按 provider-first 顺序 |

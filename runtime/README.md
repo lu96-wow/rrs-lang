@@ -29,14 +29,14 @@ module graph / parse / typecheck / lower / backend 全流程。
 | `scheme.objects` | ✔ Scheme 堆对象 rt 实现（`runtime/scheme/objects.rt`）：alloc + pair/list/vector/string/bytevector/symbol/record/box raw helpers |
 | `scheme.numbers` | ✔ Scheme 精确整数 rt 实现（`runtime/scheme/numbers.rt`）：fixnum/bignum 归一化、任意精度整数算术、比较/谓词、安全 `fx*` |
 | `scheme.hash` | ✔ Scheme hash/equal 实现（`runtime/scheme/hash.rt`）：`equal?`/`eqv?`、key hash code、mutable/immutable hash handle+storage、开放寻址与扩容复制 |
-| boot / 段分配 / GC | boot 已由 `runtime/rt/boot.asm` + 静态 boot data 接管（asm 通过 `(layout-label arena)` 等引用）；段分配 / GC 见 `T2` |
+| boot / 段分配 / GC | boot 由 `compiler/core/scheme-boot.rkt` 生成；栈块/堆/context 初始化与 GC 由 `runtime/scheme/world_init.rt`、`gc.rt` 接管 |
 | `__init` / 模块级非字面量初值 | ✔ rt 非字面量 global 走 `#%image-init`；scheme 模块 init / `__scheme-start` 已接入 |
 | `alloc` 慢路径 / GC | ✔ scheme 镜像 alloc 慢路径走 `runtime/scheme/gc.rt` 的 `gc-collect-boundary`；`runtime/alloc/alloc.rt` 仅作独立 bump 参考 |
 
 vasm 的 `fixed-reg` 与 `layout-bind` 已经可用；静态段头/首帧/arena/heap 由
-`backend/sections.rkt` 生成，boot asm 只负责装入固定寄存器。rt/scheme world 的
-`__init`、GC 与 section/linker 契约见 `../design/scheme-v1.md` 与
-`../design/scheme-rt-boundary.md`。
+`compiler/core/scheme-boot.rkt` 与 `runtime/scheme/world_init.rt` 生成，boot asm
+只负责装入固定寄存器。rt/scheme world 的 `__init`、GC 与 section/linker 契约见
+`../design/scheme-v1.md` 与 `../design/scheme-rt-boundary.md`。
 
 > 跨世界调用协议（compiler-managed direct boundary、`world-context`、
 > `boundary-state`、`rt-abi-export`、GC/alloc 契约）见

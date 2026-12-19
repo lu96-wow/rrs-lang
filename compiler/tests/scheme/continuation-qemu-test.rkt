@@ -264,6 +264,105 @@
         (f b))))"
  42)
 
+;; call/ec returns proc's normal value when the escape continuation is unused
+(check-program
+ "(module m scheme
+    (define (main)
+      (call/ec (lambda (k) 42))))"
+ 42)
+
+;; call/ec escape travels winders (post runs before delivering the value)
+(check-program
+ "(module m scheme
+    (define log (quote ()))
+    (define (main)
+      (let ((v (call/ec
+                (lambda (esc)
+                  (dynamic-wind
+                    (lambda () (set! log (cons 1 log)))
+                    (lambda () (esc 40))
+                    (lambda () (set! log (cons 2 log))))))))
+        (if (= v 40)
+            (if (= (length log) 2)
+                (if (= (car log) 2) 42 0)
+                0)
+            0))))"
+ 42)
+
+;; nested call/ec escapes to the outer fresh prompt
+(check-program
+ "(module m scheme
+    (define (main)
+      (call/ec (lambda (k1)
+        (call/ec (lambda (k2) (k1 40)))))))"
+ 40)
+
+;; applying an escape continuation after call/ec returned traps
+(check-trap
+ "(module m scheme
+    (define saved #f)
+    (define (main)
+      (let ((v (call/ec (lambda (k) (set! saved k) 1))))
+        (saved 2))))")
+
+;; applying a non-composable continuation after its prompt exited traps
+(check-trap
+ "(module m scheme
+    (define saved #f)
+    (define (main)
+      (let ((tag (make-continuation-prompt-tag)))
+        (let ((v (call-with-continuation-prompt
+                   (lambda ()
+                     (call/cc (lambda (k) (set! saved k) 1) tag))
+                   tag
+                   (lambda (v) v))))
+          (saved 2)))))")
+
+;; GC reclaims unreachable continuation snapshots (bounded arena reused
+;; across many captures + moving collections).
+(check-program
+ "(module m scheme
+    (define saved #f)
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+            (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+            (churn (- n 1)))))
+    (define (loop n)
+      (if (zero? n) 42
+          (begin
+            (call/cc (lambda (k) (set! saved k) 0))
+            (churn 24)
+            (loop (- n 1)))))
+    (define (main) (loop 400)))"
+ 42)
+
+;; A live saved continuation's snapshot survives other captures + GC sweeps
+;; (free-list reuse must not overwrite or reclaim a marked snapshot).
+(check-program
+ "(module m scheme
+    (define saved #f)
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (box n) (box (+ n 1)) (box (+ n 2)) (box (+ n 3))
+            (box (+ n 4)) (box (+ n 5)) (box (+ n 6)) (box (+ n 7))
+            (churn (- n 1)))))
+    (define (discard n)
+      (if (zero? n) 0
+          (begin
+            (call/cc (lambda (k) k 0))
+            (churn 8)
+            (discard (- n 1)))))
+    (define (f)
+      (let ((v (call/cc (lambda (k) (set! saved k) 1))))
+        (if (= v 1)
+            (begin (discard 200) (churn 200) (saved 41))
+            (+ v 1))))
+    (define (main) (f)))"
+ 42)
+
 ;; v1 single-value continuation called with too many arguments traps
 (check-trap
  "(module m scheme

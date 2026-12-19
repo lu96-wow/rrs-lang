@@ -87,7 +87,8 @@ GC：
   split/扩容；跨段 underflow 为后续扩展。
 - 有界 continuation 由从目标 prompt 所属完整帧边界 `off` 到 top-end 的帧切片
   snapshot stack-block + top-off + resume 指令点表示；恢复时保留外层低地址帧，
-  复制帧切片回固定活动栈同偏移区；snapshot 块按 Chez copy_stack 可整体搬移。
+  复制帧切片回固定活动栈同偏移区；snapshot 块位于固定 immobile arena，
+  GC 原地扫描并 sweep/free-list 回收。
 - safepoint 上活值全部落在帧槽，寄存器不承载 GC root。
 
 ### 1.2 去掉 C 语义并保留功能项
@@ -447,8 +448,8 @@ jmp rentry                      ; sfp 不变；GC 用当前返回点 live-map
 - 参数槽偏移恒 ≥ 16，因此不会覆盖 `[0]/[1]`。
 - 源/目标参数槽可能重叠时按升序复制（等价 memmove）。
 - 尾调用栈空间 O(1)。
-- v1 scheme 若尚未实现尾调用优化，可以先 lower 成普通 call + ret；ABI 语义
-  不变。
+- 尾调用优化已实现：direct `tailcall`、动态 `tailcall-app` 与 `tailcall-app-list`
+  复用当前帧；ABI 语义不变。
 
 ### 4.4 返回
 
@@ -543,7 +544,7 @@ seg+64  第一个帧
   （当前实现每块 128 KiB），`seg=active-block-base`、`slim=seg+size`；
 - 活动栈块可整体搬移：帧只用 seg-relative 链接，GC 复制当前有效帧区到另一块并
   更新 ctx/boundary-state/prompt 的 stack base；continuation snapshot stack-block
-  同样按 Chez copy_stack 整体搬移，GC 更新 continuation.stack/owner；
+  位于 immobile arena，GC 原地扫描并更新 continuation.stack/owner 后 sweep 回收；
 - 初始 top-level frame 位于 `seg+64`：`SFP[0]=halt/trap`、`SFP[1]=0`；
 - v1 不进行多段链分配；`link/owner/ur.*` 格式保留供后续多段扩展。
 
@@ -678,7 +679,7 @@ continuation :=
     (kind         <raw>)     ; composable | non-composable | escape
     (tag          <value>)   ; 目标 prompt tag（GC 字段）
     (prompt-boundary ...)    ; 目标边界/内部 prompt 链（GC 字段）
-    (stack        <stack-block>) ; 有界帧切片 snapshot stack-block（GC 可搬移）
+    (stack        <stack-block>) ; 有界帧切片 snapshot stack-block（immobile arena；GC sweep 可回收）
     (off          <bytes>)   ; 切片下边界：prompt 所属完整帧基址 offset
     (top-off      <bytes>)   ; 捕获顶层帧基址 offset（sfp - seg）
     (resume-addr  <code-addr>) ; 捕获/resume 代码 label 地址
@@ -687,9 +688,9 @@ continuation :=
     (flags        <raw>))    ; one-shot/multi-shot 等
 ```
 
-- continuation 对象本身可在 scheme heap 上移动；snapshot stack-block 也按
-  Chez `copy_stack` 可整体搬移：GC 搬移块并更新 continuation 的 `stack`/`owner`，
-  帧随块移动且 `SFP[1]` 相对偏移不变；
+- continuation 对象本身可在 scheme heap 上移动；snapshot stack-block 位于固定
+  immobile arena：GC 原地扫描并更新 continuation 的 `owner` 与帧槽堆指针，
+  Cheney 扫描后 sweep 不可达块重建 free-list（不搬移块）；
 - `resume-addr` 是代码 label 地址/链接期常量，不是堆指针；它同时是带
   `live-map` 的 safepoint/resume 点，GC 从 `stack+top-off` 扫到 `stack+off`；
 - 默认 multi-shot/re-entrant：snapshot 只读，每次应用复制帧切片
@@ -701,9 +702,10 @@ continuation :=
 ### 7.4 capture / resume（ABI 展开边界）
 
 - capture：找到目标 prompt，`off=prompt.sfp-off`，`top-end=sfp+current_frame_size`；
-  把活动栈 `[seg+off, seg+top-end)` 的**完整帧切片**复制到可搬移 snapshot
-  stack-block 同偏移区，写 snapshot 头（`link=0, owner=continuation, used=top-end,
-  flags`），continuation 记录 `stack/off/top-off/resume-addr`；
+  把活动栈 `[seg+off, seg+top-end)` 的**完整帧切片**复制到 snapshot
+  stack-block 同偏移区（先复用 GC free-list，失败再 bump），写 snapshot 头
+  （`link=0, owner=continuation, used=top-end, flags`），continuation 记录
+  `stack/off/top-off/resume-addr`；
 - 帧是最小数据单位：prompt 所属帧及其上所有帧整体捕获，不按 live-map 裁槽；
   `SFP[1]` 是相对栈基址偏移、返回地址是代码地址，恢复时零逐帧重定位；
 - resume：保留活动栈 `[base+64, base+off)` 的外层帧，把 snapshot
@@ -805,7 +807,7 @@ jalr x0, x30, 0
 | SA5 | 返回由 callee 执行 `r=SFP[0]; p=SFP[1]; sfp=seg+p; jr r`；caller 不恢复 `sfp` |
 | SA6 | 实参只经 callee frame-layout 的参数槽传递；无参数寄存器上限、无溢出区 |
 | SA7 | 尾调用原地重建目标帧，`SFP[0]/SFP[1]` 不变，参数槽不覆盖帧头 |
-| SA8 | v1 每个世界一条固定单栈；scheme 活动栈 A/B 块及 snapshot stack-block 都可按 Chez copy_stack 整体搬移，帧内引用全部是段内偏移；continuation 捕获为从 prompt 所属完整帧边界到 top-end 的有界帧切片 |
+| SA8 | v1 每个世界一条固定单栈；scheme 活动 A/B 栈块可按 Chez copy_stack 整体搬移，snapshot stack-block 位于 immobile arena、由 GC 原地扫描并 sweep/free-list 回收，帧内引用全部是段内偏移；continuation 捕获为从 prompt 所属完整帧边界到 top-end 的有界帧切片 |
 | SA9 | v1 栈溢出打印 `STACK OVERFLOW` 并停机，不做 split/扩容；多段 underflow 为后续扩展 |
 | SA10 | safepoint 上所有 `value`/`ptr` 活值在帧槽；寄存器不承载 GC root |
 | SA11 | GC 只按当前 safepoint/return-point `live-map` 扫描活的 value/ptr 槽，跳过 raw 与死槽；不扫描机器栈 |
@@ -831,4 +833,4 @@ jalr x0, x30, 0
 | S7 | 尾调用优化 | 尾递归 O(1) 栈测试 |
 | S8 | 独立 C adapter（可选，非本 ABI 一部分） | FFI 样例不改变 Scheme ABI |
 
-当前 `compiler/` 已实现 scheme ABI 垂直片与 compiler-managed `boundary-call`；后续按 `scheme-v1.md` 收敛固定单栈/有界帧切片快照并扩展对象/控制语义。
+当前 `compiler/` 已实现 scheme ABI 垂直片、compiler-managed `boundary-call`、固定单栈 A/B 栈块、有界帧切片 continuation、对象/record/hash、精确 GC、一等函数/primitive 与 TCO；后续项见 `scheme-v1.md` §6 与根 README。

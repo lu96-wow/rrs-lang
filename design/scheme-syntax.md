@@ -1,13 +1,13 @@
 # scheme 语言核心：Racket 参考的表面语法与展开边界
 
-> 状态：设计稿 + v1 垂直片部分实现。语言核心参考 `refs/racket`（Racket 的
+> 状态：设计稿 + 当前 v1 语言子集已实现。语言核心参考 `refs/racket`（Racket 的
 > expander / core-syntax / module 系统）；控制语义见 `scheme-control.md`，
-> 运行时见 `scheme-runtime.md`，ABI 见 `scheme-abi.md`。当前已实现共享 reader
-> 的 scheme policy、默认 prelude 宏模块（define/let/let*/case/cond/when/
-> unless/and/or/append/list/vector）、`case-lambda`（fixed + dotted/bare rest clause）、
-`define-struct`/`struct`/record type
-> space、复合 `quote`/字面量常量图、`quasiquote`/`unquote`/`unquote-splicing`
-> 与 v1 core-form 子集；repl 等后续补齐。
+> 运行时见 `scheme-runtime.md`，ABI 见 `scheme-abi.md`。当前已实现独立 scheme
+> reader、默认语法模块 `lang-lib/scheme-default-syntax.scm`、`case-lambda`
+> （fixed + dotted/bare rest clause）、`define-struct`/`struct`/record type
+> space、复合 `quote`/字面量常量图、`quasiquote`/`unquote`/`unquote-splicing`、
+> 精确整数/bignum、对象/record/hash、一等函数/primitive、`apply` 与 TCO；
+> 多值/关键字/optional、REPL 等仍后续补齐。
 >
 > 与 rt 的区别：rt 是静态类型 raw 语言；scheme 是 Racket 风格的动态语言
 > consumer，核心只负责展开后的 13 个 core forms 与模块/绑定边界，语法糖全部
@@ -99,28 +99,30 @@ if  begin  lambda  set!
   模块 body 表达式按源码顺序在模块初始化期求值（隐藏 `%top-expr` global，结果丢弃）；
 - `if`：三支必需；真值规则为 Scheme/Racket 的“仅 `#f` 为假”；
 - `quote` / `#%datum` 生成常量；`quote-syntax` 只在 phase 1/宏展开期使用；
-- `set!` 只作用于 variable binding；被闭包捕获且被 `set!` 的变量由后续 pass
-  决定是否装箱；
+- `set!` 只作用于 variable binding；被闭包捕获且被 `set!` 的变量由 closure pass
+  装箱；
 - `#%define-syntaxes` / `begin-for-syntax` 在共享宏前端中消费，不进入运行期
   core-expr。
 
 ### 2.1 prelude 宏
 
-以下名字由 `scheme` 的默认语法/prelude 模块提供，不进入 core forms：
+默认语法模块 `lang-lib/scheme-default-syntax.scm` 导出以下宏（不进入 core forms）：
 
 ```text
-define define-syntax define-for-syntax
-define let let* letrec letrec* let-values case-lambda begin0
-cond when unless and or
-list vector quasiquote
-define-struct
+define let let* letrec letrec* begin0 case-lambda case cond when unless and or
+with-continuation-mark append list vector define-struct struct
 ```
 
-- `(define (f x ...) body ...)` 展开为 `#%define-values` + `lambda`；
-- `let` 等展开为 `lambda`/`set!`/`begin`，不建立运行期帧（lambda 才是帧边界）；
-- `cond`/`when`/`unless` 按 Racket 风格宏实现，不依赖编译器特殊路径；
-- `define-struct` 是宏，分配 record 类型码并生成构造器/谓词/访问器；
-- prelude 模块本身也是 scheme 模块，走同一 reader/expander/frontend。
+- `define`/`let`/`let*` 等展开为 `#%define-values`/`lambda`/`set!`/`begin`，
+  不建立运行期帧（lambda 才是帧边界）；
+- `cond`/`when`/`unless`/`and`/`or`/`case` 按 Racket 风格宏实现，不依赖编译器特殊路径；
+- `define-struct`/`struct` 是宏，展开为内部 `#%define-struct`；
+- `define-syntax`、`syntax-rules`、`begin-for-syntax`/`#%define-syntaxes` 由共享
+  宏前端初始环境提供；
+- `quasiquote`/`unquote`/`unquote-splicing` 由 scheme parse + 常量图构造直接处理，
+  不属于默认语法模块宏；
+- `let-values`、`define-for-syntax` 尚未提供（与多值支持一起后续补齐）；
+- 默认语法模块本身也是 scheme 模块，走同一 reader/expander/frontend。
 
 ---
 
@@ -139,7 +141,7 @@ define-struct
   `(<path> #%module-init)` 按 provider-first 顺序由 `__scheme-start` 调用；
 - `require` / `provide` 支持现有 `common/module-spec` 的 rename/prefix/only/
   except/for-phase 形式；冲突默认报错，`(replace ...)` 是唯一覆盖方式；
-- 多 runtime module 的 value require/provide 投影、provider-first 拓扑分析、
+- 多 runtime module 的 value/type require/provide 投影、provider-first 拓扑分析、
   re-export 与 core 合并已实现，详见 `scheme-modules.md`；scheme require rt
   模块是 boundary 依赖，不把 rt 名字投影进 scheme；
 - 命名空间：`value`、`type`（record 名）、`macro`、`label` 内部分离，用户主要
@@ -194,12 +196,12 @@ v1 运行时值：
 | 维度 | Racket | 本项目 v1 |
 |---|---|---|
 | 数值塔 | fixnum/flonum/bignum/ratio/complex | fixnum+bignum 精确整数；无 flonum/ratio/complex |
-| 参数/多值 | 变参、关键字、多值 | 固定 arity、单值；后续扩展 |
+| 参数/多值 | 变参、关键字、多值 | 已支持 fixed/rest arity、`case-lambda`、`apply`、一等 primitive 与 TCO；多值/关键字/optional 后续 |
 | phase 表示 | 整数 phase | 命名 phase（`runtime`/`syntax`/…），语义隔离对齐 |
 | core forms | `#%kernel` 多套 plain forms | 保留 13 个 language-facing core forms，不暴露 plain 层 |
 | 模块语法 | `#lang` / `module` / 子模块 | `module` + 文件简写；v1 不做子模块/动态加载 |
 | 运行时 | Chez/CS 运行时、大量 Racket 原语 | 自研 Racket 风格语言核心 + Chez 风格 runtime；只实现 v1 原语 |
-| continuation | prompt/tags/composable/`call/cc`/marks/winders 完整语义 | 基础语义对齐 Racket，按实现阶段逐步补齐 marks/dynamic-wind |
+| continuation | prompt/tags/composable/`call/cc`/marks/winders 完整语义 | 有界 prompt/abort/composable/`call/cc`/`call/ec`、marks 与 dynamic-wind 正常/转移路径已实现；one-shot 优化、整栈 capture、多进程后续 |
 | hash 表 | immutable/mutable、weak/ephemeron、custom/custom equal、序列 API | mutable/immutable、strong、equal?/eqv?/eq? 基础 API |
 
 ---

@@ -13,18 +13,19 @@ block `define-var`、struct/place、asm；多模块 value/type require 投影与
 把各模块 core IR 合并后接入 flat image：`compiler/driver.rkt` /
 `compiler/main.rkt`。
 
-scheme v1 垂直片（`lang/scheme/` + core scheme 切面）已可把单模块 `.scm`
-编译为 flat image：独立 scheme reader（quote + 默认宏模块）、
+scheme v1 垂直片（`lang/scheme/` + core scheme 切面）已可把多模块 `.scm` /
+混合 scheme+rt 程序编译为 flat image：独立 scheme reader（quote + 默认宏模块）、
 declare/parse/closure/lower（module/define/lambda/if/begin/let/set!/常量/
-直接/动态调用、flat closure/box/fixnum 原语、`case-lambda`/variadic lambda/define fixed/rest
-  arity dispatch/rest list 构造与 `apply`/`app-list`）、16B 方案帧头、固定单栈（A/B
+直接/动态调用、flat closure/box、精确整数/bignum、对象/record/hash、
+`case-lambda`/variadic lambda/define fixed/rest arity dispatch/rest list 构造与
+`apply`/`app-list`、一等函数/primitive 与 TCO）、16B scheme 帧头、固定单栈（A/B
 可搬移栈块，Chez copy_stack 模型，帧随块移动）/溢出停机、精确槽级
 live-map/frame-layout/code-desc/code-map rodata；双 semispace 精确 GC
-（closure/box/prompt/winder/mark、活动栈搬移与槽更新、全局根、冻结快照扫描、
-forwarding/Cheney）已接入；CLI 为 `compiler/scheme-main.rkt`。
+（closure/box/prompt/winder/mark、对象/record/hash、活动栈搬移与槽更新、全局根、
+有界快照扫描、forwarding/Cheney）已接入；CLI 为 `compiler/scheme-main.rkt`。
 统一前端首片（独立 rt/scheme 后端 reader + 前端 reader 选择器 +
-frontend-program 图 + entry language/label 选择）已接入，scheme driver 使用
-统一图分析；
+frontend-program 图 + entry language/label 选择）已接入，scheme/rt driver
+均使用统一图分析与独立 world-artifact/linker；
 compiler-managed scheme→rt direct boundary（`boundary-call`、per-call
 `boundary-state`、`rt-abi-export`、`x22 ctx`、rt GC alloc slow path）已接入；
 world-artifact/section-table linker、world artifact 文件序列化/独立
@@ -84,7 +85,7 @@ inline asm 切面：
 require forms
   -> module-graph                完整 require 边，带 form/spec/phase
        -> macro-graph            宏展开相关性投影
-       -> (future) value/type/label subgraph
+       -> (consumer-owned) value/type projection；label 投影后续
 
 provide forms
   -> module-node 数据，不产生依赖边
@@ -155,10 +156,10 @@ compiler/
       module.rkt             scheme module/shorthand/scheme 默认语法/路径规范化
       loader.rkt             scheme 文件/字符串/程序加载与依赖遍历
     datum.rkt                declarations / raw AST / analysis 数据形状
-    names.rkt                绑定 payload / tagged immediate / fixnum 原语表
+    names.rkt                绑定 payload / tagged immediate / 原语表与 arity spec
     forms.rkt                顶层 form 规范化（begin/replace/有效定义）
-    imports.rkt              value require 投影 -> scheme-imports
-    provides.rkt             value provide 投影 -> scheme-export-decl
+    imports.rkt              value/type require 投影 -> scheme-imports
+    provides.rkt             value/type provide 投影 -> scheme-export-decl
     declare.rkt              macro-module -> scheme-declarations（安装 imports/letrec/exports）
     parse.rkt                declarations -> raw scheme-module（名字解析成 key）
     closure.rkt              自由变量 / 捕获+修改 -> boxed? 与 closure 表
@@ -166,7 +167,7 @@ compiler/
     lower.rkt                raw AST -> core-module 编排（表达式/函数/模块/
                              每模块 #%module-init/__scheme-start）
     lower/state.rkt           lstate/slot/block/safepoint/alloc/env helper
-    lower/boundary.rkt       %rt-call manifest 转换与 boundary-call lowering
+    lower/boundary.rkt       boundary import 参数/结果转换与 boundary-call lowering
     lower/expr.rkt           expression/let/beta/closures/app/primitive dispatch
     lower/function.rkt       module/closure/case-clause function bodies
     lower/constant.rkt       constant collection + GC-safe materialization
@@ -176,7 +177,6 @@ compiler/
     lower/number.rkt         fixnum/bignum arithmetic + numeric predicates
     lower/hash.rkt           hash table constructors/operations
     lower/control.rkt        prompt/abort/composable/call-cc/call-ec、marks/winders 与控制转移
-    runtime-boundaries.rkt   scheme 对象/数值/hash raw boundary manifests
     frontend.rkt             analyze/compile-scheme-module
     program.rkt              多 runtime module 拓扑分析/import 投影/core 合并/
                              __scheme-start/entry
@@ -424,16 +424,17 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 
 - 默认使用全部 CPU 线程
 - 每个测试独立 OS 进程
-- 每个测试 60 秒超时，超时杀进程组
+- 每个测试默认 300 秒超时，超时杀进程组
 - 先 `raco make -j N` 预编译
 - 不需要命令行参数
 
 ## 尚未实现
 
-- lower 的聚合构造/赋值/返回、sret、vector literal、多模块路径
-- string/bytes 常量 global 的 data/rodata 发射
-- hole/bss 段、code-map、正式 boot
-- spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
-- label 的 module-graph 投影
-- scheme 后续：prelude/标准库扩展、error/异常协议、打印/IO/REPL、
-  更多 continuation/GC 演进、多逻辑进程调度、asm module
+- `layout-bind` / `bind-rt-entry` 的 driver/link 消费；label space 的
+  module-graph 投影
+- hole/bss 正式段、完整运行时栈段服务（scheme code-map 精确线性查找已实现，
+  二分优化后续）
+- scheme 后续：整栈 snapshot continuation（当前为有界帧切片）、snapshot
+  池化/压缩（不可达回收/free-list 已实现）、多逻辑进程调度、prelude/标准库扩展、error/异常协议、
+  打印/IO/REPL、多值/关键字/optional、flonum/ratio/complex、堆扩容/分代/
+  弱引用、submodule/动态 require、模块路径 alias 归一、asm module
