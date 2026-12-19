@@ -1,8 +1,9 @@
 # scheme ↔ rt 边界与 scheme 侧架构
 
 > 状态：**compiler-managed scheme→rt direct boundary 已实现**（core
-> `boundary-call` + `%rt-call` + `rt-abi-export` + per-call `boundary-state` +
-> `x22 ctx`）；rt `scheme.gc/gc-collect-boundary` 已承担 scheme alloc slow path
+> `boundary-call` + rt 源码 `boundary-export` 直接调用 + `rt-abi-export` +
+> per-call `boundary-state` + `x22 ctx`）；rt `scheme.gc/gc-collect-boundary`
+> 已承担 scheme alloc slow path
 > 与显式 may-gc 边界调用；**独立 world-artifact + section 表/linker + 编译器生成
 > rt `__init`/`init-desc` + 双世界 rt init/entry dispatch 已实现**；
 > world-artifact 文件序列化/读回、独立 `compiler/link.rkt` CLI 与 section-aware
@@ -60,13 +61,15 @@
 | `names.rkt` | binding payload、tagged immediate、原语表、control 原语谓词 |
 | `objects.rkt` | 对象 type code、header 编码、closure/box/控制对象尺寸与字段偏移 |
 | `declare.rkt` | 顶层 `#%define-values`/provide 收集、letrec 名字绑定 |
-| `parse.rkt` | scope 解析、局部键分配、core forms、`%rt-call`/prim 解析 |
+| `parse.rkt` | scope 解析、局部键分配、core forms、boundary import/prim 解析 |
 | `closure.rkt` | lambda 自由键顺序、boxed?、closure 代码 label 表 |
 | `lower.rkt` | 表达式/函数/模块 lowering 编排 |
 | `lower/state.rkt` | lstate、vreg/slot/block、safepoint/alloc、env/box/操作数 helper |
-| `lower/boundary.rkt` | `%rt-call` manifest 参数/结果转换与 `boundary-call` 发射 |
-| `lower/prim.rkt` | fixnum/比较/box 等值原语 |
-| `lower/control.rkt` | prompt tag/chain、mark、dynamic-wind 正常路径原语 |
+| `lower/boundary.rkt` | boundary import 参数/结果转换与 `boundary-call` 发射 |
+| `lower/prim.rkt` | 原语分派与 box 等值原语 |
+| `lower/number.rkt` | fixnum/bignum 字面量、精确整数算术/比较/安全 `fx*` |
+| `lower/hash.rkt` | hash 表构造/查询/更新/扩容与 equal?/eqv? |
+| `lower/control.rkt` | prompt/abort/composable/call-cc/call-ec、marks/winders 与控制转移 |
 | `program.rkt` | 多 runtime module 拓扑分析 / import 投影 / core 合并 / entry 选择（见 `scheme-modules.md`） |
 | `errors.rkt` | scheme pass 诊断异常边界 |
 | `frontend.rkt` | declare→parse→lower facade |
@@ -171,7 +174,7 @@ rt side 常量在 `runtime/scheme/abi.rt`：`bs-live-map` … `bs-size`。
 scheme 编译期不解释这些字段；rt GC 通过 `ctx.scheme-runtime-state` 访问。
 boot 当前把 `+32/+40` 指向 scheme 分段栈 arena，供现有 bring-up 栈分配使用。
 
-### 2.5 `init-desc`（`boundary-rodata` 中 160B raw 字表）
+### 2.5 `init-desc`（`boundary-rodata` 中 176B raw 字表）
 
 字段顺序与 `compiler/core/boundary.rkt` / `runtime/scheme/abi.rt` 的
 `idesc-*` 一致；所有指针字段为相对 `init-desc` 基址的标签相对偏移（不依赖
@@ -188,6 +191,7 @@ boot 当前把 `+32/+40` 指向 scheme 分段栈 arena，供现有 bring-up 栈�
 +112 rt-stack                        +120 rt-stack-end
 +128 rt-arena                        +136 rt-arena-end
 +144 scheme-seg-ap cell              +152 scheme-seg-lim cell
++160 scheme-snapshot-arena          +168 scheme-snapshot-arena-end
 ```
 
 `__init` 的临时调用帧放在 `rt-stack+128`（`rt-world-init` 会初始化
@@ -197,7 +201,35 @@ boot 当前把 `+32/+40` 指向 scheme 分段栈 arena，供现有 bring-up 栈�
 
 ## 3. 边界声明与 ABI 元数据
 
-### 3.1 scheme 侧 `boundary-entry` manifest
+### 3.1 scheme 侧 `boundary-entry` manifest 与源码规范化
+
+rt 模块通过源码级模块形式声明边界导出：
+
+```scheme
+(define (inc (s64 x)) s64 (return (+ x 1)))
+(boundary-export inc (fixnum) fixnum (leaf))
+(provide inc)
+```
+
+- `(boundary-export <local-fn> (<param-kind> ...) <ret-kind> [(<flags> ...)])`
+  只接受当前模块的本地函数；
+- 编译器校验 arity、参数/结果 kind、flags，并把它投影为可打印的
+  `boundary-entry` manifest 和 `rt-declarations.boundaries`；
+- 规范化后的 rt 函数可以省略隐藏尾参 `(b64 bstate)`；declare 会自动补隐藏
+  b64 formal，parse 在该函数作用域内隐式绑定 `bstate`；legacy 显式写 hidden
+  `bstate` 的 rt 函数仍兼容；
+- scheme `require` rt 模块时，只有带 `boundary-export` 的导出会被投影为
+  scheme value import；scheme 源码直接调用该名字，例如 `(inc 41)`，parse
+  生成内部 `s-boundary`，lower 自动发 `boundary-call`。`%rt-call` 和
+  driver `#:boundaries` 兼容入口已删除；
+- `runtime/scheme/*.rt` 自身也带 `boundary-export` 声明，统一前端 rt-first
+  分析后把全部内置 manifest 自动投影给 scheme lowering；旧的静态
+  `runtime-boundaries.rkt` 已删除；
+- 所有 boundary-exported 函数在源码中都省略 hidden `bstate` formal，
+  编译器统一注入并在函数作用域绑定 `bstate`；rt 内部调用自动转发 caller
+  `bstate`（无则传 0）。
+
+内部 `boundary-entry` 数据形状：
 
 ```scheme
 (boundary-entry
@@ -361,7 +393,7 @@ runtime/scheme/world_init.rt  rt-world-init / scheme-world-init（raw 双世界�
   `boundary-state` 为基础接入调度与上下文切换；
 - 当前 scheme 仍使用分段栈 arena 支持 overflow/underflow；需收敛到 v1 固定
   单栈 + `STACK OVERFLOW` 停机；
-- 整栈 snapshot continuation/capture/resume/abort 完整控制语义；
+- snapshot 回收/池化、整栈 vs 有界帧切片更多控制演进（有界 capture/resume/abort 已实现）；
 - pair/string/vector/record/prelude/REPL 等对象与库扩展。
 
 ---

@@ -12,6 +12,7 @@
 (provide runtime-module?
          analyze-rt-program
          analyze-rt-runtime-program
+         analyze-rt-runtime-program-analysis
          rt-program-analysis?
          rt-program-analysis-runtime-order
          rt-program-analysis-entry-path
@@ -94,14 +95,13 @@
 ;; ---------------------------------------------------------------------------
 ;; entry
 
-;; Analyze a set of rt runtime modules (no entry module/function required) with
-;; provider-first import projection and return one combined core module.  Used
-;; by the scheme compiler when compiling rt runtime sources as a separate
-;; world artifact.
-(define (analyze-rt-runtime-program program
-                                    #:image-init? [image-init? #f]
-                                    #:scope-world
-                                    [scope-world (make-scope-world)])
+;; Analyze a set of rt runtime modules (no entry module/function required) and
+;; return the full printable analysis (including per-module declarations) so
+;; callers such as the unified frontend can project boundary exports.
+(define (analyze-rt-runtime-program-analysis program
+                                             #:image-init? [image-init? #f]
+                                             #:scope-world
+                                             [scope-world (make-scope-world)])
   (define source-order (macro-program-source-order program))
   (define runtime-paths
     (for/list ([p (in-list source-order)]
@@ -122,16 +122,39 @@
             (values #f order-diags)
             (analyze-runtime-in-order program order image-init? scope-world)))))
 
+;; Compatibility view returning only the combined rt core module.
+(define (analyze-rt-runtime-program program
+                                    #:image-init? [image-init? #f]
+                                    #:scope-world
+                                    [scope-world (make-scope-world)])
+  (define-values (analysis diags)
+    (analyze-rt-runtime-program-analysis program
+                                         #:image-init? image-init?
+                                         #:scope-world scope-world))
+  (if (pair? diags)
+      (values #f diags)
+      (values (rt-program-analysis-core-module analysis) '())))
+
 (define (analyze-runtime-in-order program order image-init? scope-world)
   (let loop ([paths order] [decls (make-hash)] [const-funs (make-hash)]
-             [cores-rev '()])
+             [results-rev '()])
     (cond
       [(null? paths)
-       (define cores (reverse cores-rev))
-       (values (make-core-module
-                'rt-runtime
-                (append* (map core-module-globals cores))
-                (append* (map core-module-funs cores)))
+       (define results (reverse results-rev))
+       (define cores
+         (for/list ([r (in-list results)])
+           (tagged-field (module-result-analysis r) 'core-module)))
+       (define core
+         (make-core-module
+          'rt-runtime
+          (append* (map core-module-globals cores))
+          (append* (map core-module-funs cores))))
+       (values (make-rt-program-analysis
+                order #f
+                (for/list ([r (in-list results)])
+                  (list (module-result-path r)
+                        (module-result-analysis r)))
+                core #f)
                '())]
       [else
        (define path (car paths))
@@ -161,8 +184,8 @@
               (collect-constant-funs
                (tagged-field analysis 'typed-module)))
              (loop (cdr paths) decls const-funs
-                   (cons (tagged-field analysis 'core-module)
-                         cores-rev))])])])))
+                   (cons (make-module-result path analysis)
+                         results-rev))])])])))
 
 (define (analyze-rt-program program
                             [entry-mod-info #f]

@@ -9,6 +9,7 @@
          "../../common/api.rkt"
          "../../macro/api.rkt"
          "../../core/api.rkt"
+         "../../flow/api.rkt"
          "../../lang/scheme/api.rkt"
          "../../scheme-driver.rkt")
 
@@ -23,13 +24,18 @@
   (define-values (mm world) (expand-scheme src path))
   (analyze-scheme-module mm #:scope-world world))
 
+(define rt-boundary-abi
+  (let ([c (compile-scheme-source "(module abi scheme (define (main) 0))" 'abi)])
+    (scheme-compilation-rt-abi c)))
+
 (define (finish-core core)
   (check-equal? (verify-core core) '())
-  (define r (run-module-backend core))
-  (check-equal? (cadr (assq 'diagnostics (cdr r))) '())
-  (define final (cadr (assq 'final (cdr r))))
-  (define fm (cadr (assq 'frame-map (cdr r))))
-  (define asm (cadr (assq 'asm (cdr r))))
+  (define-values (result diags)
+    (run-backend-module-flow core #:boundary-abi rt-boundary-abi))
+  (check-equal? diags '())
+  (define final (flow-result-ref result 'final-module))
+  (define fm (flow-result-ref result 'frame-map))
+  (define asm (flow-result-ref result 'asm))
   (values final fm asm))
 
 (define (find-fun m label)
@@ -100,12 +106,13 @@
 (define main-layout (frame-map-layout fm1 '(m main)))
 (check-true (frame-layout-scheme? main-layout))
 (check-equal? (frame-layout-header main-layout) 16)
-(check-equal? (frame-layout-size main-layout) 72)
-(check-equal? (map caddr (frame-layout-slots main-layout)) (make-list 7 'value))
+(check-equal? (frame-layout-size main-layout) 128)
+(check-equal? (map caddr (frame-layout-slots main-layout))
+              '(value value value value value raw value))
 (check-equal? (map caddr (frame-layout-params main-layout)) '())
-;; main has one safepoint and one call return point
+;; main has a call safepoint/return plus the comparison boundary return point.
 (define main-live (frame-map-live-maps fm1 '(m main)))
-(check-equal? (map car main-live) '((sp 0) (ret 0)))
+(check-equal? (map car main-live) '((sp 0) (ret 0) (ret 1)))
 
 ;; safepoint is a liveness barrier and its live-map selects frame slots.
 (define add-fun (find-fun core1 '(m add)))
@@ -208,6 +215,135 @@
 (define-values (_final-clos fm-clos _asm-clos) (finish-core core-clos))
 (check-equal? (length (frame-layout-params (frame-map-layout fm-clos '(m make-adder lambda 0))))
               2)
+
+;; case-lambda: one closure with clause core functions and a case-desc table.
+(define-values (a-case d-case)
+  (analyze-scheme
+   "(module m scheme
+      (define f (case-lambda
+                  [() 0]
+                  [(x) x]
+                  [(x y) (+ x y)]))
+      (define (main) (f 40 2)))"))
+(check-equal? (diag-msgs d-case) '())
+(define core-case (s-analysis-core a-case))
+(check-equal? (verify-core core-case) '())
+(check-equal? (map scheme-global-decl-name
+                   (scheme-declarations-globals (s-analysis-declarations a-case)))
+              '(f))
+(define case-clause-funs
+  (filter (lambda (f)
+            (and (core-fun-scheme? f)
+                 (assq 'case-lambda
+                       (core-scheme-meta-flags (core-fun-scheme-meta f)))))
+          (core-module-funs core-case)))
+(check-equal? (length case-clause-funs) 3)
+(check-equal?
+ (map (lambda (f)
+        (core-scheme-meta-n-param (core-fun-scheme-meta f)))
+      case-clause-funs)
+ '(0 1 2))
+(check-equal?
+ (map (lambda (f)
+        (core-scheme-meta-n-env (core-fun-scheme-meta f)))
+      case-clause-funs)
+ '(0 0 0))
+(define-values (final-case fm-case asm-case) (finish-core core-case))
+(define data-case (emit-module-data final-case fm-case))
+(define (has-case-label? name)
+  (for/or ([it (in-list data-case)])
+    (and (asm-label? it)
+         (equal? (asm-label-name it) name))))
+(check-true (has-case-label? '(m #%module-init lambda 0 case-desc)))
+(check-true (has-case-label? 'scheme-empty-case-desc))
+
+;; case-lambda free-key union is shared by every clause function.
+(define-values (a-case2 d-case2)
+  (analyze-scheme
+   "(module m scheme
+      (define (make n)
+        (case-lambda
+          [(x) (+ n x)]
+          [(x y) (+ n x y)]))
+      (define (main) ((make 40) 2)))"))
+(check-equal? (diag-msgs d-case2) '())
+(define core-case2 (s-analysis-core a-case2))
+(check-equal? (verify-core core-case2) '())
+(define case2-clauses
+  (filter (lambda (f)
+            (and (core-fun-scheme? f)
+                 (assq 'case-lambda
+                       (core-scheme-meta-flags (core-fun-scheme-meta f)))))
+          (core-module-funs core-case2)))
+(check-equal? (map (lambda (f)
+                     (core-scheme-meta-n-env (core-fun-scheme-meta f)))
+                   case2-clauses)
+              '(1 1))
+(check-equal? (map (lambda (f) (length (core-fun-params f))) case2-clauses)
+              '(2 3))
+
+;; case-lambda dotted/bare rest clauses: required+rest frame slots and
+;; rest arity metadata in code-desc.
+(define-values (a-case-rest d-case-rest)
+  (analyze-scheme
+   "(module m scheme
+      (define f (case-lambda
+                  [(x . rest) (cons x rest)]
+                  [args (length args)]))
+      (define (main) (f 1 2 3)))"))
+(check-equal? (diag-msgs d-case-rest) '())
+(define core-case-rest (s-analysis-core a-case-rest))
+(check-equal? (verify-core core-case-rest) '())
+(define case-rest-funs
+  (filter (lambda (f)
+            (and (core-fun-scheme? f)
+                 (assq 'case-lambda
+                       (core-scheme-meta-flags (core-fun-scheme-meta f)))))
+          (core-module-funs core-case-rest)))
+(check-equal? (length case-rest-funs) 2)
+(check-equal? (map (lambda (f)
+                     (core-scheme-arity-info (core-fun-scheme-meta f)))
+                   case-rest-funs)
+              '((1 1) (1 0)))
+(check-equal? (map (lambda (f) (length (core-fun-params f))) case-rest-funs)
+              '(2 1))
+(check-equal? (map (lambda (f)
+                     (core-scheme-meta-n-param (core-fun-scheme-meta f)))
+                   case-rest-funs)
+              '(2 1))
+
+;; ordinary variadic lambda / define and apply: closure arity metadata,
+;; module variadic define lowered as a global closure, and app-list IR.
+(define-values (a-var d-var)
+  (analyze-scheme
+   "(module m scheme
+      (define (sum acc . xs) acc)
+      (define (f . args) (length args))
+      (define (main)
+        (let ((g (lambda (a . rest) (+ a (length rest)))))
+          (apply g 1 '(2 3)))))"))
+(check-equal? (diag-msgs d-var) '())
+(define core-var (s-analysis-core a-var))
+(check-equal? (verify-core core-var) '())
+(check-equal? (map scheme-global-decl-name
+                   (scheme-declarations-globals (s-analysis-declarations a-var)))
+              '(sum f))
+(define main-var (find-fun core-var '(m main)))
+(check-true
+ (ormap (lambda (i) (eq? (core-instr-op i) 'tailcall-app-list))
+        (core-fun-instrs main-var)))
+(define var-closure-funs
+  (filter (lambda (f)
+            (and (core-fun-scheme? f)
+                 (assq 'arity
+                       (core-scheme-meta-flags (core-fun-scheme-meta f)))))
+          (core-module-funs core-var)))
+(check-equal? (length var-closure-funs) 3)
+(check-equal?
+ (map (lambda (f)
+        (core-scheme-arity-info (core-fun-scheme-meta f)))
+      var-closure-funs)
+ '((1 1) (1 1) (1 0)))
 
 ;; driver facade: source -> flat image with scheme boot
 (define c1 (compile-scheme-source src1 'm))

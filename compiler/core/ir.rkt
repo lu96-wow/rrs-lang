@@ -37,7 +37,10 @@
  core-fun-meta core-fun-with-meta core-fun-scheme? core-fun-scheme-meta
  core-scheme-meta? make-core-scheme-meta
  core-scheme-meta-n-param core-scheme-meta-n-env core-scheme-meta-flags
+ core-scheme-arity-info
  scheme-frame-layout-label scheme-code-desc-label scheme-live-map-label
+ scheme-case-desc-label scheme-empty-case-desc-label
+ scheme-app-args-label
  scheme-point-label
  core-param? make-core-param
  core-param-slot
@@ -120,6 +123,17 @@
 (define (core-scheme-meta-n-env m)
   (let ([p (assq 'n-env (cdr m))]) (if p (cadr p) 0)))
 (define (core-scheme-meta-flags m) (tagged-field m 'flags))
+
+;; Effective call arity metadata for code-desc:
+;;   (list arity-flags required-arity)
+;; arity-flags: 0 = fixed, 1 = rest.  Rest functions carry an `(arity rest N)`
+;; flag; all other functions are fixed with required = n-param.
+(define (core-scheme-arity-info meta)
+  (define flags (and meta (core-scheme-meta-flags meta)))
+  (define a (and (list? flags) (assq 'arity flags)))
+  (if a
+      (list (if (eq? (cadr a) 'rest) 1 0) (caddr a))
+      (list 0 (core-scheme-meta-n-param meta))))
 (define (core-fun-scheme-meta f)
   (define m (core-fun-meta f))
   (and (core-scheme-meta? m) m))
@@ -139,6 +153,11 @@
   (append (label-chain fun-label) (list 'frame-layout)))
 (define (scheme-code-desc-label fun-label)
   (append (label-chain fun-label) (list 'code-desc)))
+(define (scheme-case-desc-label fun-label)
+  (append (label-chain fun-label) (list 'case-desc)))
+(define scheme-empty-case-desc-label 'scheme-empty-case-desc)
+(define (scheme-app-args-label fun-label ret-label)
+  (append (label-chain fun-label) (list 'app-args) (label-chain ret-label)))
 (define (scheme-point-label fun-label point-label)
   (append (label-chain fun-label) (label-chain point-label)))
 (define (scheme-live-map-label fun-label point-label)
@@ -239,7 +258,7 @@
   (for/list ([pair (in-list (core-asm-instrs x))])
     (if (pair? pair) (car pair) pair)))
 
-(define term-ops '(jump brz brnz ret tailcall tailcall-ptr))
+(define term-ops '(jump brz brnz ret tailcall tailcall-ptr tailcall-app tailcall-app-list trap))
 
 (define (core-term-op? op) (memq op term-ops))
 (define (core-term? x)

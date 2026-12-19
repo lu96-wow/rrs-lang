@@ -89,7 +89,14 @@ refs/          本机参考资料（不入库）
   underflow、closure/box/动态 `#%app`、精确槽级 live-map/frame-layout/
   code-desc/code-map rodata、独立不移动栈段 arena + 双 semispace 精确 copying
   GC（closure/box/prompt/winder/mark 对象扫描、栈/全局根/冻结快照扫描）、
-  prompt/winder/mark 正常路径与 control globals、`compiler/scheme-main.rkt`
+  prompt/winder/mark 正常路径与 control globals、**有界延续 capture/resume/abort**：
+  prompt tag/`call-with-continuation-prompt`（含 abort handler 与 composable
+  边界返回拦截）、`abort-current-continuation`、`call-with-composable-continuation`、
+  `call/cc`/`call-with-current-continuation`、`call/ec`/`call-with-escape-continuation`、
+  96B continuation 对象 + 有界帧切片 snapshot（`scheme-snapshot-arena`）、
+  `snapshot-capture`/`resume-continuation`/`abort-to-prompt`/`resume-point`
+  core 操作、精确 live-map 捕获/恢复点、winders 转移（post/pre）与 marks
+  恢复、快照帧区 GC 精确扫描；`compiler/scheme-main.rkt`
   CLI 与 QEMU smoke；每模块 `(<path> #%module-init)` 按源码顺序初始化任意
   非字面量 globals（global 槽初值为 `undefined` immediate，初始化期 GC-safe），
   `__scheme-start` 按 provider-first 调用模块 init 后尾调用用户 entry，作为
@@ -111,6 +118,93 @@ refs/          本机参考资料（不入库）
   boot 初始化 `scheme-runtime-state`/ctx GC 元数据；QEMU 测试通过
   `runtime/scheme/gc.rt` 的真实 `gc-collect-stack` 完成两次 semispace GC，验证
   live closure/box 经 hidden `boundary-state` 往返搬迁后仍可用；
+- ✔ scheme 堆对象运行时（`runtime/scheme/objects.rt`，rt 实现、语义参考
+  `refs/racket`）：对象头/type code、`object-alloc`（may-gc? 边界 slow path
+  调用 rt GC）与 pair/list、vector、UTF-8 string、bytevector、symbol/record
+  raw helper；scheme lower 以“size-only may-gc? 分配 + leaf 初始化/访问”
+  组合保证 GC-safe（`lower/object.rkt` + `runtime-boundaries.rkt`）；已接入
+  原语 `cons`/`car`/`cdr`/`pair?`/`null?`/`list?`/`length`/`list-ref`、
+  `make-vector`/`vector?`/`vector-length`/`vector-ref`/`vector-set!`/
+  `list->vector`、`make-string`/`string?`/`string-length`/`string-ref`/
+  `string=?`/`string-append`、`make-bytes`/`bytes?`/`bytes-length`/
+  `bytes-ref`/`bytes-set!`、`symbol?`/`symbol->string`/`string->symbol`/
+  `box?`，以及默认宏 `list`/`vector`；GC 扫描扩展 user record 类型码 >=32；
+  QEMU 测试覆盖对象构造/访问/越界 trap/移动 GC 后指针更新/构造参数跨 GC 保活。
+- ✔ scheme interned symbol（语义参考 `refs/racket`/Chez）：symbol 对象 type 4
+  size 24（`+8` name string、`+16` cached raw FNV-1a hash）；`quote` symbol
+  在 parse 生成 `s-const`，lower 建立确定性隐藏常量 global 并在模块 init 中
+  经 program-wide symbol intern table（`__scheme-start` 初始化的 vector bucket
+  链 + hidden global root）规范化为唯一对象；支持 `string->symbol`、
+  `symbol->string`、`symbol?`、跨模块同名字面量 `eq?`、symbol key hash 表与
+  GC 搬迁后 canonical identity；共享 syntax 空列表哨兵改为宿主 `'()`，使
+  `'nil`/`'()`/symbol `nil` 不再冲突；QEMU 测试见
+  `tests/scheme/symbol-qemu-test.rkt`。
+- ✔ scheme `case-lambda` 与 variadic lambda/define/apply：prelude 宏展开为内部
+  `#%case-lambda`，每个 clause 编成独立 core function，一个 type 18 case
+  closure 通过 rodata `case-desc` 按实参个数分派（源码顺序第一个匹配 clause、
+  支持重复 arity）；fixed clause 精确匹配，dotted/bare rest clause 按
+  `required-arity` 匹配并在 `app` caller 侧把多余实参一次性 bump 分配成
+  rest list（连续 pair 块、GC slow path 复用 preceding safepoint live-map 并
+  重试分派）；普通 `lambda` 与 `define` 也支持 dotted/bare rest formals；
+  `apply` 构建参数 list 后经 `app-list`（按 list 长度分派、rest clause 直接
+  复用 tail）调用 closure/case-lambda；所有 clause 共享 union free-key/boxed
+  捕获与 GC 扫描，空 `case-lambda`/无匹配 arity/非 proper list apply 走 trap；
+  QEMU 测试覆盖 fixed/rest 分派、重复 arity、rest list 内容/后续 GC、rest
+  分配阶段强制 GC、variadic lambda/define、apply、闭包捕获/共享 box、嵌套
+  case-lambda 与 trap。
+- ✔ scheme 一等函数值与模块顶层表达式：命名模块函数可在值位置引用（parse
+  `s-fun-ref`），lower 通过确定性的隐藏 global 缓存零环境 closure，程序级
+  预扫描保证仅被 importer 作为值引用的 provider 函数也在其模块 init 中
+  物化（同模块/跨模块 `eq?` 身份稳定、GC 搬迁后可用，QEMU 见
+  `tests/scheme/function-value-qemu-test.rkt`）；新增 `module` body 表达式按
+  源码顺序在模块 init 中求值（隐藏 `%top-expr` global）；默认 prelude 增加
+  `letrec`/`letrec*`/named `let`/`begin0`、`cond` 的 `=>`/单表达式子句/
+  空子句；原语增加 `boolean?`/`char?`/`procedure?`/`void`/`void?`。
+- ✔ scheme primitive 一等值与 TCO：值位置的 primitive 在 parse 期合成模块
+  局部 wrapper global/closure（exact arity -> fixed lambda；有限 arity range ->
+  case-lambda；无上界变参 -> rest lambda + 隐藏递归 helper：fold/比较链/
+  `apply` 参数打包/even hash pair 构造/`void`），随模块 init 初始化；
+  `procedure?` 对 primitive 返回 `#t`，`apply` 支持 continuation rator
+  （校验 0/1 参数列表并复用 continuation-apply dispatch，多参/非法列表 trap）；
+  TCO：尾位置 direct call lower 为 core `tailcall`（slot 重叠时也用 temp 区
+  搬运参数复用 frame）；动态 fixed-arity closure 调用 lower 为 `tailcall-app`
+  （复用当前 frame、temp 区搬运参数、复制 hidden env、jump code-desc entry），
+  rest-arity 动态尾调用先构造 rest list（GC slow path 后从 dispatch 重启）再
+  复用 frame；尾位置 `apply` lower 为 `tailcall-app-list`（fixed 逐项拷贝，
+  rest 复用 list tail，无分配）；QEMU 覆盖 100k 深度 direct/mutual/named-let/
+  env-copy/rest-arity/apply/static-overlap 尾递归、primitive values、apply
+  continuation 与 trap（见 `tests/scheme/tco-qemu-test.rkt`、
+  `function-value-qemu-test.rkt`）。
+- ✔ scheme record/type space（`define-struct`/`struct` 宏展开为内部
+  `#%define-struct`）：编译期按 provider-first 模块顺序 + 声明顺序确定性分配
+  type code（32 起）；生成 constructor/predicate/accessor value 函数，
+  lowering 走 rt `record-init`/`record-set`/`record-type-p`/`record-type-ref`；
+  declarations 增加 `types`/`scheme-record-decl`；require/provide 支持
+  value+type space、显式 `(type x)`、`(struct-out x)`、rename/prefix/except/
+  all-defined/all-from-out 与冲突/replace；多模块跨模块 record 构造/访问、
+  GC 搬迁与错型 trap 已由 QEMU 测试覆盖。
+- ✔ scheme 精确整数与 hash 表（语义参考 `refs/racket`）：
+  `runtime/scheme/numbers.rt`（module `scheme.numbers`）实现 fixnum/bignum
+  （type 15，sign + 32-bit limbs）归一化、任意精度 `+ - * quotient remainder
+  modulo`、符号运算、比较/谓词/min/max 与安全 `fx*` 运算（溢出/非 fixnum trap）；
+  `runtime/scheme/hash.rt`（module `scheme.hash`）实现 `equal?`/`eqv?` 与
+  `equal?/eqv?/eq?` 三种 key 模式的 mutable/immutable hash 表（handle type 16
+  + storage type 17，开放寻址、tombstone、原位扩容、assoc-list 构造），
+  GC 扫描 handle/storage 的 key/value 窗口；lower 以 `lower/number.rkt` /
+  `lower/hash.rkt` 生成 GC-safe “size query + object-alloc + leaf op” 调用；
+  已接入 bignum 字面量、数值谓词/比较、多参数算术、`fx*`、`make-hash`/
+  `hasheq`/`hasheqv`/`hash`/`hasheq`/`hasheqv`、`hash-ref`/`hash-set!`/
+  `hash-remove!`/`hash-clear!`/`hash-length` 等，QEMU 覆盖大整数符号/除法/GC
+  搬迁、hash 扩容/删除/immutable copy/GC 与错误 trap。
+- ✔ scheme 复合常量与字面量：`quote` 常量图与 reader 字面量统一为 `s-const`
+  可打印描述符（null/boolean/integer/char/symbol/string/bytes/vector/pair），
+  每处常量分配确定性隐藏 global，模块 init 按依赖顺序以 GC-safe “分配 +
+  leaf 初始化”构造；支持 `'()`/列表/虚线对/vector/UTF-8 string/bytevector
+  literal、嵌套 bignum/符号/字符串/字符、以及跨 GC 搬迁；补 `case` 宏与
+  `member`/`memv`/`memq`、`append`（`%append2` 二元 copy/link lower）和
+  `quasiquote`/`unquote`/`unquote-splicing`（模板/dotted/vector 支持，
+  unquote 内表达式正常宏展开）；QEMU 测试见
+  `tests/scheme/constant-qemu-test.rkt`。
 - ✔ alloc slow path 已迁到 rt GC：`alloc` IR 携带函数级 raw
   `alloc-boundary-state` 槽，slow path 通过 `boundary-call` 调用
   `scheme.gc/gc-collect-boundary`；删除生成 asm 的 `emit/scheme-gc.rkt` 及旧
@@ -132,10 +226,16 @@ refs/          本机参考资料（不入库）
   组合 image；relaxation 已按 section align/start 计算跨 section 距离。
 - ✘ `layout-bind`/`bind-rt-entry` 的 driver/link 消费、label space module-graph 投影。
 - ✘ code-map、hole/bss 正式段、完整运行时栈段服务。
-- ✘ scheme 后续：固定单栈与整栈 snapshot continuation、完整
-  capture/resume/abort 语义、多逻辑进程调度、更多堆对象类型/prelude/REPL
-  （当前 scheme 世界仍用分段栈 arena；边界/init/段契约见
-  `design/scheme-rt-boundary.md` / `scheme-v1.md`）。
+- ✔ scheme 固定单栈与可搬移函数帧：活动栈由 A/B 两个固定大小栈块组成，
+  调用/动态调用/尾调用检查失败打印 `STACK OVERFLOW` 停机；GC 通过 rt 将有效
+  帧区整块搬移到另一块并更新 ctx/boundary-state/prompt 的栈基址，帧内保持
+  seg-relative 链接（Chez `copy_stack` 模型，为后续分代 GC 保留可搬移帧）。
+- ✔ scheme 有界延续：`call-with-continuation-prompt`/`abort-current-continuation`/
+  composable/`call/cc`/`call/ec`、winders post/pre 转移、prompt 边界返回组合与
+  多 shot 快照恢复；QEMU 测试见 `tests/scheme/continuation-qemu-test.rkt`。
+- ✘ scheme 后续：整栈 snapshot continuation（当前为 prompt 帧边界到 top-end 的
+  有界帧切片）、snapshot 回收/池化、多逻辑进程调度、更多对象 API/prelude/REPL
+  （边界/init/段契约见 `design/scheme-rt-boundary.md` / `scheme-v1.md`）。
 
 ## 跑
 
@@ -143,7 +243,7 @@ refs/          本机参考资料（不入库）
 源码位置用于调试，规范见 `design/diagnostics.md`。
 
 ```sh
-# 全量测试：自动发现、raco make 预编译、多进程并行、每测试 60s 超时
+# 全量测试：自动发现、raco make 预编译、多进程并行、每测试 300s 超时
 racket compiler/tests/run.rkt
 racket compiler/tests/run.rkt --list
 racket compiler/tests/run.rkt -c core,rt -j 4

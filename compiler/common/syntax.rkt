@@ -57,26 +57,24 @@
 (define (stx-props x) (list-ref x 4))
 
 (define (identifier? x)
-  ;; `nil` is the empty list, not an identifier, even though it is a symbol.
-  (and (stx? x) (symbol? (stx-e x)) (not (eq? (stx-e x) 'nil))))
+  (and (stx? x) (symbol? (stx-e x))))
 
 ;; Return the leading identifier symbol of a proper syntax list, or #f.
 (define (syntax-head-symbol x)
   (define elems (stx->list x))
   (and elems (identifier? (car elems)) (stx-e (car elems))))
 
-;; The canonical empty list.
+;; The canonical empty list is the host empty list.  Using a symbol (formerly
+;; `nil`) as the sentinel made the datum symbol `nil` indistinguishable from
+;; `()` in quoted data.
 (define (syntax-nil? x)
-  (and (stx? x) (eq? (stx-e x) 'nil)))
+  (and (stx? x) (null? (stx-e x))))
 
-;; A list terminator: `nil` (new) or host `'()` (old producers).
 (define (syntax-end? x)
-  (and (stx? x)
-       (let ([e (stx-e x)])
-         (or (eq? e 'nil) (null? e)))))
+  (and (stx? x) (null? (stx-e x))))
 
 (define (make-syntax-nil scopes loc [props '()])
-  (stx 'nil scopes loc props))
+  (stx '() scopes loc props))
 
 (define (syntax-list-rebuild elems loc scopes [props (hash)])
   (for/fold ([out (make-syntax-nil scopes loc props)])
@@ -125,8 +123,7 @@
     [(stx? x)
      (define e (stx-e x))
      (cond
-       [(eq? e 'nil) 'nil]
-       [(null? e) 'nil]
+       [(null? e) '()]
        [(pair? e)
         (if (nil-terminated? x)
             (let loop ([s x] [acc '()])

@@ -8,6 +8,7 @@
 (provide (all-from-out "bitset.rkt")
          (all-from-out "types.rkt")
          (all-from-out "ir.rkt")
+         (all-from-out "scheme-layout.rkt")
          (all-from-out "schema.rkt")
          (all-from-out "cfg.rkt")
          (all-from-out "liveness.rkt")
@@ -40,6 +41,7 @@
 (require "bitset.rkt"
          "types.rkt"
          "ir.rkt"
+         "scheme-layout.rkt"
          "schema.rkt"
          "cfg.rkt"
          "liveness.rkt"

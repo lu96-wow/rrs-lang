@@ -1,13 +1,14 @@
 #lang racket/base
 
-;; Scheme runtime value require projection from the shared module protocol.
+;; Scheme runtime value/type require projection from the shared module
+;; protocol.
 ;;
 ;; The macro frontend owns macro/phase projection.  The scheme language core
-;; projects the same require forms onto value declarations exported by provider
-;; scheme modules: functions and module globals.  Cross-world requires
-;; (scheme -> rt) are boundary dependencies handled by the unified frontend
-;; graph; they have no scheme declarations here and are ignored by this
-;; projection.
+;; projects the same require forms onto value declarations (functions/globals)
+;; and record type declarations exported by provider scheme modules.
+;; Cross-world requires (scheme -> rt) are boundary dependencies handled by the
+;; unified frontend graph; they have no scheme declarations here and are
+;; ignored by this projection.
 
 (provide project-scheme-imports
          scheme-import-provider-value)
@@ -18,6 +19,8 @@
          "../../common/diagnostic.rkt"
          "../../common/error.rkt"
          "../../macro/model.rkt"
+         "../../core/api.rkt"
+         "../../lang/rt/datum.rkt"
          "datum.rkt"
          "forms.rkt")
 
@@ -67,10 +70,33 @@
              (list (scheme-import-decl-kind imp)
                    (scheme-import-decl-label imp)))] )]))
 
+(define (scheme-import-provider-type provider key)
+  (define td
+    (findf (lambda (d)
+             (and (scheme-record-decl? d)
+                  (equal? key (scheme-record-decl-key d))))
+           (scheme-declarations-types provider)))
+  (cond
+    [td (list 'type
+              (list 'record-type
+                    (scheme-record-decl-type-code td)
+                    (scheme-record-decl-fields td)))]
+    [else
+     (define imp
+       (findf (lambda (i)
+                (and (eq? (scheme-import-decl-space i) 'type)
+                     (equal? key (scheme-import-decl-key i))))
+              (scheme-declarations-imports provider)))
+     (and imp
+          (list (scheme-import-decl-kind imp)
+                (scheme-import-decl-label imp)))]))
+
 (define (declaration-export-entries decls)
   (for/list ([e (in-list (scheme-declarations-exports decls))]
-             #:when (eq? (scheme-export-decl-space e) 'value))
-    (list (scheme-export-decl-name e) 'value e)))
+             #:when (memq (scheme-export-decl-space e) '(value type)))
+    (list (scheme-export-decl-name e)
+          (scheme-export-decl-space e)
+          e)))
 
 ;; ---------------------------------------------------------------------------
 ;; projection
@@ -78,7 +104,8 @@
 ;; project-scheme-imports :
 ;;   macro-module x provider-decls-hash[path -> scheme-declarations]
 ;;   -> (values scheme-imports diagnostics)
-(define (project-scheme-imports macro-module provider-decls)
+(define (project-scheme-imports macro-module provider-decls
+                                #:rt-providers [rt-providers (hash)])
   (define diags-rev '())
   (define binding-order-rev '())
   (define binding-table (make-hash)) ; (space . local) -> import decl
@@ -111,7 +138,11 @@
     (define key (scheme-export-decl-key export))
     (define source-path (scheme-declarations-path provider))
     (define export-name (scheme-export-decl-name export))
-    (define found (scheme-import-provider-value provider key))
+    (define found
+      (case space
+        [(value) (scheme-import-provider-value provider key)]
+        [(type) (scheme-import-provider-type provider key)]
+        [else #f]))
     (cond
       [found
        (define kind (car found))
@@ -127,6 +158,47 @@
   (define (project-spec! spec replace? provider)
     (define entries (declaration-export-entries provider))
     (define-values (selected missing) (resolve-require-spec spec entries))
+    (for ([n (in-list missing)])
+      (case (name-spec-space n)
+        [(value)
+         (add-diag! 'scheme-require
+                    (format "no such value export: ~a" (name-spec-name n))
+                    (name-spec->datum n))]
+        [(type)
+         (add-diag! 'scheme-require
+                    (format "no such type export: ~a" (name-spec-name n))
+                    (name-spec->datum n))]
+        [else (void)]))
+    (for ([x (in-list selected)])
+      (define local (car x))
+      (define space (cadr x))
+      (define export (caddr x))
+      (when (memq space '(value type))
+        (import-export! provider local space export replace?))))
+
+  (define (rt-boundary-entries provider)
+    (define by-key (make-hash))
+    (for ([bd (in-list (rt-declarations-boundaries provider))])
+      (hash-set! by-key (boundary-decl-key bd) bd))
+    (values
+     (for/list ([e (in-list (rt-declarations-exports provider))]
+                #:when (eq? (export-decl-space e) 'value)
+                #:when (hash-has-key? by-key (export-decl-key e)))
+       (list (export-decl-name e) 'value e))
+     by-key))
+
+  (define (import-rt-export! provider boundary-by-key local export replace?)
+    (define key (export-decl-key export))
+    (define source-path (rt-declarations-path provider))
+    (define export-name (export-decl-name export))
+    (define bd (hash-ref boundary-by-key key))
+    (define entry-name (boundary-label->entry-name (boundary-decl-label bd)))
+    (record-binding! local 'value key 'boundary entry-name replace?
+                     source-path export-name))
+
+  (define (project-rt-spec! spec replace? provider)
+    (define-values (entries boundary-by-key) (rt-boundary-entries provider))
+    (define-values (selected missing) (resolve-require-spec spec entries))
     (for ([n (in-list missing)]
           #:when (eq? (name-spec-space n) 'value))
       (add-diag! 'scheme-require
@@ -137,7 +209,7 @@
       (define space (cadr x))
       (define export (caddr x))
       (when (eq? space 'value)
-        (import-export! provider local space export replace?))))
+        (import-rt-export! provider boundary-by-key local export replace?))))
 
   (define require-forms
     (collect-runtime-require-forms
@@ -148,10 +220,13 @@
     (define replace? (cdr item))
     (for ([path (in-list (require-spec-paths spec))])
       (define provider (hash-ref provider-decls path #f))
-      ;; Macro-only modules, default syntax layers, and rt boundary modules
-      ;; carry no scheme runtime declarations here.
-      (when provider
-        (project-spec! spec replace? provider))))
+      (define rt-provider (hash-ref rt-providers path #f))
+      ;; Scheme providers project normal value/type declarations; rt providers
+      ;; project only explicit boundary-exported functions.
+      (cond
+        [provider (project-spec! spec replace? provider)]
+        [rt-provider (project-rt-spec! spec replace? rt-provider)]
+        [else (void)])))
 
   (define bindings
     (for/list ([k (in-list (reverse binding-order-rev))])

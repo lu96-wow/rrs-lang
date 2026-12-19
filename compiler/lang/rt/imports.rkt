@@ -62,6 +62,9 @@
 (define (find-fun decls key)
   (find-by-key (rt-declarations-funs decls) key fun-decl-key))
 
+(define (find-boundary decls key)
+  (find-by-key (rt-declarations-boundaries decls) key boundary-decl-key))
+
 (define (find-global decls key)
   (find-by-key (rt-declarations-globals decls) key global-decl-key))
 
@@ -82,6 +85,7 @@
   (define binding-order-rev '())
   (define binding-table (make-hash))       ; (space . local) -> binding entry
   (define fun-table (make-hash))
+  (define boundary-table (make-hash))
   (define global-table (make-hash))
   (define type-table (make-hash))
   (define struct-table (make-hash))
@@ -112,6 +116,7 @@
       (set-box! order-rev-box (cons key (unbox order-rev-box)))))
 
   (define fun-order-box (box '()))
+  (define boundary-order-box (box '()))
   (define global-order-box (box '()))
   (define type-order-box (box '()))
   (define struct-order-box (box '()))
@@ -133,6 +138,9 @@
                            (make-rt-binding 'procedure key #f)
                            replace? source-path export-name)
           (record-decl! fun-table fun-order-box key fd)
+          (define bd (find-boundary provider key))
+          (when bd
+            (record-decl! boundary-table boundary-order-box key bd))
           (merge-structs! provider)]
          [else
           (define gd (find-global provider key))
@@ -203,6 +211,7 @@
     (for/list ([k (in-list (reverse (unbox order-rev-box)))])
       (hash-ref table k)))
   (define funs (ordered-decls fun-table fun-order-box))
+  (define boundaries (ordered-decls boundary-table boundary-order-box))
   (define globals (ordered-decls global-table global-order-box))
   (define types (ordered-decls type-table type-order-box))
   (define structs (ordered-decls struct-table struct-order-box))
@@ -210,5 +219,5 @@
     (for/list ([k (in-list (reverse binding-order-rev))])
       (hash-ref binding-table k)))
 
-  (values (make-rt-imports bindings funs globals types structs)
+  (values (make-rt-imports bindings funs globals types structs boundaries)
           (reverse diags-rev)))

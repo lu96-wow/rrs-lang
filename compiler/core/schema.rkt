@@ -83,8 +83,22 @@
        [(= pos 0) 'dst-mem]
        [(= pos (sub1 nargs)) 'label]
        [else 'mem-value])]
+    [(app-list)
+     ;; Dynamic scheme closure call with argument list:
+     ;; (app-list dst rator args-list ret-label).
+     (cond
+       [(= pos 0) 'dst-mem]
+       [(= pos (sub1 nargs)) 'label]
+       [else 'mem-value])]
     [(tailcall)
      (if (= pos 0) 'code 'mem-value)]
+    [(tailcall-app)
+     ;; Dynamic scheme closure tailcall: (tailcall-app rator arg ... label).
+     (if (= pos (sub1 nargs)) 'label 'mem-value)]
+    [(tailcall-app-list)
+     ;; Dynamic scheme closure tailcall with args list:
+     ;; (tailcall-app-list rator args-list label).
+     (if (= pos (sub1 nargs)) 'label 'mem-value)]
     [(call-ptr)
      (cond
        [(= pos 0) 'dst-mem]
@@ -108,6 +122,21 @@
        [(= pos 4) 'state]
        [(= pos (sub1 nargs)) 'label]
        [else 'mem-value])]
+    [(snapshot-capture)
+     ;; (snapshot-capture dst off top-end resume-code): allocate bounded stack
+     ;; snapshot into snapshot arena and copy active [off, top-end) slice.
+     (if (= pos 0) 'dst-mem 'mem-value)]
+    [(resume-point)
+     ;; (resume-point dst-slot): entry of a continuation resume block; stores
+     ;; machine rv into dst-slot.  The block label is also the resume point.
+     'mem-value]
+    [(resume-continuation)
+     ;; (resume-continuation k value): restore snapshot and jump resume-addr.
+     'mem-value]
+    [(abort-to-prompt)
+     ;; (abort-to-prompt prompt value): truncate to prompt boundary and enter
+     ;; prompt's abort resume label with value in rv.
+     'mem-value]
     [(asm)
      ;; Asm operand roles are carried by the asm fields (reads/writes/fixed),
      ;; not by the generic schema; expose value roles for shape diagnostics.

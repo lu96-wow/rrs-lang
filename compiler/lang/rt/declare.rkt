@@ -89,6 +89,7 @@
      (define import-globals (if bundle? (rt-imports-globals imports) '()))
      (define import-types (if bundle? (rt-imports-types imports) '()))
      (define import-structs (if bundle? (rt-imports-structs imports) '()))
+     (define import-boundaries (if bundle? (rt-imports-boundaries imports) '()))
 
      ;; 0) install imported bindings: each entry is
      ;; (local-name space key payload), or a legacy (name space hname payload).
@@ -105,8 +106,11 @@
      (define var-decls-rev '())
      (define type-forms-rev '())
      (define provide-forms-rev '())
+     (define boundary-forms-rev '())
      (for ([f (in-list forms)])
        (cond
+         [(boundary-export-form? f)
+          (set! boundary-forms-rev (cons f boundary-forms-rev))]
          [(protocol-form? f)
           (when (eq? (syntax-head-symbol f) 'provide)
             (set! provide-forms-rev (cons f provide-forms-rev)))]
@@ -154,6 +158,82 @@
          (define rec (list key label name name-id formals ret body form))
          (hash-set! fun-by-key key rec)
          rec))
+
+     ;; 2.5) parse source-level boundary exports against local functions
+     (define boundary-param-kinds '(fixnum boolean raw addr))
+     (define boundary-ret-kinds '(fixnum boolean raw addr void))
+     (define boundary-flag-kinds '(leaf may-gc?))
+     (define fun-rec-by-name (make-hash))
+     (for ([rec (in-list fun-headers*)])
+       (hash-set! fun-rec-by-name (caddr rec) rec))
+     (define boundary-specs
+       (for/list ([f (in-list (reverse boundary-forms-rev))])
+         (define es (syntax-list-elements f))
+         (define src (src-of f))
+         (unless (and es (memq (length es) '(4 5)) (identifier? (cadr es)))
+           (rt-fail 'rt-declare
+                    "boundary-export expects (boundary-export name (param ...) ret [flags])"
+                    (stx->datum f) src))
+         (define name (stx-e (cadr es)))
+         (define params-el (syntax-list-elements (caddr es)))
+         (unless (list? params-el)
+           (rt-fail 'rt-declare "boundary-export parameters must be a list"
+                    (stx->datum f) src))
+         (define params (map stx-e params-el))
+         (unless (andmap symbol? params)
+           (rt-fail 'rt-declare "boundary-export parameter kinds must be symbols"
+                    (stx->datum f) src))
+         (for ([p (in-list params)])
+           (unless (memq p boundary-param-kinds)
+             (rt-fail 'rt-declare
+                      (format "unknown boundary parameter kind: ~a" p)
+                      (stx->datum f) src)))
+         (define ret-id (cadddr es))
+         (unless (identifier? ret-id)
+           (rt-fail 'rt-declare "boundary-export result kind must be a symbol"
+                    (stx->datum f) src))
+         (define ret (stx-e ret-id))
+         (unless (memq ret boundary-ret-kinds)
+           (rt-fail 'rt-declare
+                    (format "unknown boundary result kind: ~a" ret)
+                    (stx->datum f) src))
+         (define flags
+           (if (= (length es) 5)
+               (let ([fel (syntax-list-elements (list-ref es 4))])
+                 (unless (list? fel)
+                   (rt-fail 'rt-declare
+                            "boundary-export flags must be a list"
+                            (stx->datum f) src))
+                 (map stx-e fel))
+               '()))
+         (unless (andmap symbol? flags)
+           (rt-fail 'rt-declare "boundary-export flags must be symbols"
+                    (stx->datum f) src))
+         (for ([fl (in-list flags)])
+           (unless (memq fl boundary-flag-kinds)
+             (rt-fail 'rt-declare
+                      (format "unknown boundary flag: ~a" fl)
+                      (stx->datum f) src)))
+         (when (and (memq 'leaf flags) (memq 'may-gc? flags))
+           (rt-fail 'rt-declare
+                    "boundary-export cannot be both leaf and may-gc?"
+                    (stx->datum f) src))
+         (define rec (hash-ref fun-rec-by-name name #f))
+         (unless rec
+           (rt-fail 'rt-declare
+                    (format "boundary-export target is not a local function: ~a"
+                            name)
+                    (stx->datum f) src))
+         (define formals (list-ref rec 4))
+         (unless (= (length formals) (length params))
+           (rt-fail 'rt-declare
+                    (format "boundary-export ~a declares ~a params but function ~a has ~a formals"
+                            name (length params) name (length formals))
+                    (stx->datum f) src))
+         (list name (car rec) (cadr rec) params ret flags)))
+     (define boundary-spec-by-key
+       (for/hash ([spec (in-list boundary-specs)])
+         (values (cadr spec) spec)))
 
      ;; 3) assign type names and install type placeholders
      (define type-defined-table (make-hash))
@@ -311,10 +391,23 @@
                 (parse-type-expr-syntax t)]
                [_ (rt-fail 'rt-declare "bad formal" (stx->datum fm) (src-of fm))])))
          (define ret-t (parse-type-expr-syntax ret))
-         (define fd (make-fun-decl key label ret-t formal-types))
+         (define spec (hash-ref boundary-spec-by-key key #f))
+         (define formal-types*
+           (if spec
+               ;; Boundary-exported functions omit the hidden ABI
+               ;; boundary-state formal in source; declare always adds it so
+               ;; frame layout and call arity match the boundary ABI.
+               (append formal-types (list (make-bnum 64 #f)))
+               formal-types))
+         (define fd (make-fun-decl key label ret-t formal-types*))
          (hash-set! fun-by-key key (list key label name name-id formals ret body form fd))
-         (hash-set! fun-sig-cache key (list formal-types ret-t))
+         (hash-set! fun-sig-cache key (list formal-types* ret-t))
          fd))
+
+     (define local-boundary-decls
+       (for/list ([spec (in-list boundary-specs)])
+         (match-define (list name key label params ret flags) spec)
+         (make-boundary-decl key name label params ret flags)))
 
      ;; 6) module variables (globals)
      (define global-decls
@@ -352,7 +445,9 @@
      (define all-globals (append global-decls import-globals))
      (define all-types (append types import-types))
 
+     (define all-boundaries (append local-boundary-decls import-boundaries))
      (values
       (make-rt-declarations path all-funs all-globals
-                            structs all-types exports import-decls)
+                            structs all-types exports import-decls
+                            all-boundaries)
       '()))))

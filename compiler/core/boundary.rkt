@@ -114,9 +114,9 @@
     (scheme-underflow-entry . 144)
     (scheme-global-roots . 152)
     (scheme-runtime-state . 160)
-    (reserved0 . 168)
-    (reserved1 . 176)
-    (reserved2 . 184)))
+    (scheme-stack-a . 168)
+    (scheme-stack-b . 176)
+    (scheme-stack-size . 184)))
 
 (define (world-context-offset key)
   (define p (assq key world-context-offsets))
@@ -128,7 +128,7 @@
 ;; Frozen raw-word `init-desc` layout (emitted in boundary-rodata).  All pointer
 ;; fields are absolute labels resolved by the linker; rt world init reads this
 ;; table instead of referring to scheme/rt data labels directly.
-(define init-desc-size 160)
+(define init-desc-size 176)
 (define init-desc-offsets
   '((entry-world . 0)
     (entry . 8)
@@ -149,7 +149,9 @@
     (rt-arena . 128)
     (rt-arena-end . 136)
     (scheme-seg-ap . 144)
-    (scheme-seg-lim . 152)))
+    (scheme-seg-lim . 152)
+    (scheme-snapshot-arena . 160)
+    (scheme-snapshot-arena-end . 168)))
 
 (define (init-desc-offset key)
   (define p (assq key init-desc-offsets))

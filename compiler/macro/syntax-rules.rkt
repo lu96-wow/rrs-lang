@@ -102,7 +102,9 @@
     [(syntax-end? pat)
      (and (syntax-end? form) '())]
     [(pair? (stx-e pat))
-     (and (pair? (stx-e form))
+     ;; A list pattern may match the empty list too; for example `let`'s
+     ;; `((x e) ...)` binding-list pattern must accept `()` (zero bindings).
+     (and (or (pair? (stx-e form)) (syntax-end? form))
           (match-list pat form lits lit-syms cmp))]
     [(vector? (stx-e pat))
      (and (vector? (stx-e form))

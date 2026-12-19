@@ -312,4 +312,221 @@
  "(module m scheme
     (define (main) (let ((f (lambda (x) x))) (f 1 2))))")
 
+;; case-lambda: arity dispatch across clauses, duplicate arity first-match,
+;; closure capture/shared box, nested case-lambda, and GC relocation.
+(check-program
+ "(module m scheme
+    (define f (case-lambda
+                [() 0]
+                [(x) x]
+                [(x y) (+ x y)]))
+    (define (main) (+ (f) (f 1) (f 40 2))))"
+ 43)
+
+(check-program
+ "(module m scheme
+    (define f (case-lambda
+                [(x) 999]
+                [(x) x]
+                [(x y) (+ x y)]))
+    (define (main) (f 42)))"
+ 999)
+
+(check-program
+ "(module m scheme
+    (define (main)
+      (let ((make (lambda (n)
+                    (case-lambda
+                      [() n]
+                      [(x) (+ n x)]
+                      [(x y) (+ n x y)]))))
+        (let ((g (make 1)))
+          (+ (g) (g 1) (g 40 1))))))"
+ 45)
+
+;; A set!-mutated captured variable is one shared box across all clauses.
+(check-program
+ "(module m scheme
+    (define (main)
+      (let ((counter 0))
+        (let ((f (case-lambda
+                   [() counter]
+                   [(x) (begin (set! counter (+ counter x)) counter)])))
+          (begin
+            (f 40)
+            (f 2)
+            (f))))))"
+ 42)
+
+;; Case closure free values are relocated by moving GC.
+(check-program
+ "(module m scheme
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (cons n n)
+            (make-vector 2 n)
+            (make-bytes 8 1)
+            (churn (- n 1)))))
+    (define (main)
+      (let ((v (make-vector 1 40)))
+        (let ((g (case-lambda
+                   [() (vector-ref v 0)]
+                   [(x) (+ (vector-ref v 0) x)])))
+          (begin
+            (churn 400)
+            (g 2))))))"
+ 42)
+
+;; no matching clause and an empty case-lambda both trap.
+(check-trap
+ "(module m scheme
+    (define f (case-lambda [() 1] [(x) x]))
+    (define (main) (f 1 2)))")
+
+(check-trap
+ "(module m scheme
+    (define f (case-lambda))
+    (define (main) (f)))")
+
+;; case-lambda dotted/rest clauses: dotted list, exact required (empty rest),
+;; bare rest matching zero/many args, source-order interaction, and rest list
+;; relocation across a later GC.
+(check-program
+ "(module m scheme
+    (define f (case-lambda
+                [(x . rest) (length (cons x rest))]
+                [args 0]))
+    (define (main) (f 1 2 3 4)))"
+ 4)
+
+(check-program
+ "(module m scheme
+    (define f (case-lambda
+                [(x y . rest) (length rest)]))
+    (define (main) (f 10 20)))"
+ 0)
+
+(check-program
+ "(module m scheme
+    (define f (case-lambda
+                [() 99]
+                [args (length args)]))
+    (define (main) (f 1 2 3 4 5)))"
+ 5)
+
+(check-program
+ "(module m scheme
+    (define f (case-lambda
+                [(x) 1]
+                [(x y) 2]
+                [(x . rest) (+ 10 (length rest))]
+                [args (+ 20 (length args))]))
+    (define (main)
+      (+ (f 1) (+ (f 1 2) (+ (f 1 2 3) (f 1 2 3 4))))))"
+ 28)
+
+(check-program
+ "(module m scheme
+    (define f (case-lambda
+                [(x y . rest)
+                 (+ (+ x y)
+                    (if (pair? rest)
+                        (+ (car rest)
+                           (if (pair? (cdr rest)) (car (cdr rest)) 0))
+                        0))]))
+    (define (main) (f 1 2 39 0)))"
+ 42)
+
+(check-program
+ "(module m scheme
+    (define (churn n)
+      (if (zero? n) 0
+          (begin
+            (cons n n)
+            (make-vector 2 n)
+            (churn (- n 1)))))
+    (define f (case-lambda
+                [(x . rest)
+                 (begin
+                   (churn 200)
+                   (+ x (length rest)))]))
+    (define (main) (f 40 1 2)))"
+ 42)
+
+;; Force the rest-list allocation itself through the GC slow path: 450 dead
+;; pairs fill the semispace, then 298 extra pointer args need a 7.1KB pair
+;; block.  GC relocates v and the caller's argument slots; the retried app
+;; builds the rest list from the relocated slots.
+(define case-rest-gc-src
+  (string-append
+   "(module m scheme\n"
+   "  (define (churn n)\n"
+   "    (if (zero? n) 0 (begin (cons n n) (churn (- n 1)))))\n"
+   "  (define f (case-lambda\n"
+   "              [(a . rest)\n"
+   "               (+ (vector-ref a 0)\n"
+   "                  (vector-ref (car rest) 1)\n"
+   "                  (length rest))]))\n"
+   "  (define (main)\n"
+   "    (let ((v (vector 40 2)))\n"
+   "      (begin\n"
+   "        (churn 450)\n"
+   "        (f v"
+   (apply string-append (make-list 298 " v"))
+   ")))))"))
+(check-program case-rest-gc-src 340)
+
+;; Ordinary variadic lambda / module define and apply.
+(check-program
+ "(module m scheme
+    (define (main)
+      (let ((f (lambda (a . rest) (+ a (length rest)))))
+        (f 1 2 3))))"
+ 3)
+
+(check-program
+ "(module m scheme
+    (define (main) ((lambda args (length args)) 1 2 3)))"
+ 3)
+
+(check-program
+ "(module m scheme
+    (define (f a . rest) (+ a (length rest)))
+    (define (main) (f 1 2 3)))"
+ 3)
+
+(check-program
+ "(module m scheme
+    (define (sum-list xs)
+      (if (null? xs) 0 (+ (car xs) (sum-list (cdr xs)))))
+    (define (sum . xs) (sum-list xs))
+    (define (main) (sum 1 2 3 4)))"
+ 10)
+
+(check-program
+ "(module m scheme
+    (define (main) (apply (lambda (a b) (+ a b)) '(40 2))))"
+ 42)
+
+(check-program
+ "(module m scheme
+    (define (main) (apply (lambda (a b) (+ a b)) 40 '(2))))"
+ 42)
+
+(check-program
+ "(module m scheme
+    (define (main) (apply (lambda args (length args)) '(1 2 3 4))))"
+ 4)
+
+(check-program
+ "(module m scheme
+    (define f (case-lambda [(x) x] [(x . r) (+ x (length r))]))
+    (define (main) (apply f 1 '(2 3))))"
+ 3)
+
+(check-trap
+ "(module m scheme
+    (define (main) (apply (lambda (x) x) 1)))")
+
 (printf "tests/scheme/backend-qemu: ok\n")

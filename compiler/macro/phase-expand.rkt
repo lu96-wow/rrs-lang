@@ -28,7 +28,6 @@
     (raise-syntax-error 'expand "phase macro expansion does not terminate" s))
   (define e (stx-e s))
   (cond
-    [(and (symbol? e) (eq? e 'nil)) s]
     [(symbol? e) (expand-phase-identifier s ctx fuel)]
     [(and (pair? e) (identifier? (car e))) (expand-phase-form s ctx fuel)]
     [(or (pair? e) (null? e)) (expand-phase-implicit '#%app s ctx)]

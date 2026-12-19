@@ -13,7 +13,7 @@
 > compiler-managed scheme→rt `boundary-call` 首片（按 rt frame-layout 直建 rt 帧、
 > 直写参数槽、`world-context` 状态切换、无 `boundary-args`/运行期 trampoline）
 > 已接入并有 QEMU 测试；continuation/marks/winders、扩展对象与外部
-> `rt-abi-export`/GC-safe 边界仍待实现。
+> `rt-abi-export`/GC-safe 边界与有界 continuation 已实现；snapshot 回收/多进程待后续。
 > 第一版机器/边界/栈/continuation/GC 具体冻结（分别编译再组合、rt `__init`、
 > 独立 section、compiler-managed direct boundary、固定单栈、整栈 snapshot、
 > 严格精确 GC）以 `scheme-v1.md` 为准；core IR 契约见 `scheme-core-ir.md`。
@@ -57,7 +57,7 @@ scheme  = 独立的 language consumer：tagged value、闭包、移动 GC、
   core forms；`scheme-control.md` 固定 Racket prompt/delimited continuation /
   marks/winders 模型；`scheme-abi.md`、`scheme-gc.md` 给出 2 字帧头、代码侧
   live-map、精确 GC 与 semispace copying 方向；`scheme-runtime.md`/`scheme-v1.md`
-  冻结 v1 固定单栈 + 整栈 snapshot 捕获恢复 + snapshot/活动栈精确扫描结构
+  冻结 v1 固定单栈 + 有界帧切片 snapshot 捕获恢复 + snapshot/活动栈精确扫描结构
   （Chez 多段栈 split 作为后续演进）。
 
 当前真正缺的是**scheme 语言/consumer 这一层**：表面语法、前端 pass 划分、
@@ -213,14 +213,20 @@ if  begin  lambda  set!
 
 ### 3.2 v1 能力清单
 
-- 固定 arity 的 `lambda`、flat closure、词法捕获；
+- `lambda`（fixed 与 dotted/bare rest formals）、`define` variadic
+  global closure、flat closure、词法捕获；`case-lambda`（type 18 closure +
+  `case-desc` arity dispatch，fixed 与 rest clause，caller-side rest list
+  构造）；`apply`（`app-list` 按 list 动态分派，rest clause 复用 tail）；
 - 词法 `set!`；被捕获且被修改的变量 lowering 成 box；
 - 动态调用 `(rator rand ...)`：closure 检查、arity 检查、trap；
 - `if` 的真值规则：仅 `#f` 为假；
 - 单值返回，`rv` 返回；
-- 值域：fixnum（仅整数，溢出/除零 trap）、char、boolean/immediate、
-  pair/list、symbol、immutable string（utf-string/utf-string-zero）、vector、
-  bytevector、box、record；无 flonum/bignum/fxvector；
+- 值域：精确整数 fixnum/bignum（fixnum 61-bit tagged；bignum type 15、
+  32-bit limbs，算术结果归一化回 fixnum；除零/安全 fixnum 溢出 trap）、
+  char、boolean/immediate、pair/list、symbol、immutable string
+  （utf-string/utf-string-zero）、vector、bytevector、box、record、hash
+  （type 16 handle + type 17 storage；mutable/immutable，`equal?`/`eqv?`/`eq?`
+  key 模式）；无 flonum/ratio/complex/fxvector；
 - `define-struct`：模块级 record 类型码分配；字段全部为 tagged value；
 - 分配、safepoint、GC；`value/ptr/raw` 槽分类、代码侧 `frame-layout` 与
   per-safepoint/return-point `live-map`（精确活跃性，死槽不保活）；
@@ -232,13 +238,14 @@ if  begin  lambda  set!
   `call/cc`（non-composable）、`call/ec`（escape）由同一套 prompt/
   metacontinuation 机制构造，不进入 IR/ABI 独立原语（见 `scheme-control.md`）；
 - `trap` 走同一 prompt/abort 机制；one-shot 标记作为优化；
-- prelude 与运行时原语：谓词、pair/list、fixnum、char、string、symbol、
-  vector、bytevector、box、record、过程谓词、I/O、error/trap。
+- prelude 与运行时原语：谓词、pair/list、fixnum/bignum 精确整数、char、string、
+  symbol、vector、bytevector、box、record、hash、过程谓词、I/O、error/trap。
 
 明确不做（v1 非目标）：
 
-- 变参、`apply`、`case-lambda`、多值返回、`call-with-values`；
-- flonum/bignum/浮点寄存器类；
+- primitive 作为一等值/continuation apply、多值返回、`call-with-values`、
+  关键字/optional 参数；
+- flonum/ratio/complex/浮点寄存器类；
 - 线程、锁、并发原语；
 - C ABI / FFI（将来独立 adapter，不污染 scheme ABI）；
 - `define-struct` 字段的 raw 布局/未装箱聚合（以后可加，不改帧/GC 主协议）；
@@ -385,7 +392,8 @@ winder-push/winder-pop                ; dynamic-wind 边界
   偏移，活值是 home 槽；
 - **对象**：scheme lower 生成 `alloc` + 对象头/字段 store；type-desc 是 rodata
   数据；GC 按 tag + managed heap/immobile 区判定指针，再按 type-desc 扫描；
-- **段**：v1 固定单栈段 + immobile snapshot 段，段头 64B；GC 按当前 safepoint/
+- **段**：v1 固定单栈（scheme 活动栈 A/B 可搬移栈块，帧随块搬移）+ v1
+  immobile snapshot 段，段头 64B；GC 按当前 safepoint/
   return-point `live-map` + 代码侧 `frame-layout` 扫描活槽，死槽与 raw 槽跳过；
   两世界栈/段互不可见；snapshot arena 首版不回收，耗尽 fatal；
 - **rt 运行时**：`runtime/` 下用 rt 实现 mem/alloc/object/gc/segment/io/trap
@@ -423,22 +431,23 @@ winder-push/winder-pop                ; dynamic-wind 边界
 3. **边界**：`world-context` 独立段（192B）只保存两世界状态/GC 元数据；
    compiler-managed `boundary-call` 按 rt frame-layout 直建 rt 帧并写参数槽；
    只传 raw 标量/地址；无 `boundary-args`/运行期 trampoline。
-4. **栈**：每个世界固定单栈（默认 64 KiB），溢出打印 `STACK OVERFLOW` 停机；
+4. **栈**：每个世界固定单栈；scheme 活动栈 A/B 栈块可整体搬移（Chez copy_stack，
+   为后续分代/可搬移函数帧保留），溢出打印 `STACK OVERFLOW` 停机；
    不做 split/扩容/多段 underflow。
-5. **continuation**：整栈捕获到 immobile snapshot 段 + `top-off` + `resume-addr`
+5. **continuation**：从 prompt 所属完整栈帧到 top-end 的帧切片捕获到可搬移 snapshot stack-block + off/top-off + `resume-addr`
    指令点；恢复零重定位纯字节复制；multi-shot 复用只读 snapshot；composable 用
    调用者快照 C 组合；snapshot arena 首版不回收，耗尽 fatal。
 6. **GC**：固定双 semispace（默认各 64 KiB），严格精确指针判定与 corruption trap；
    record type12 与 user `>=32` 全字段 value 扫描，v1 无运行时 type-desc 表；
    复合常量由 scheme 世界初始化并由隐藏 globals 进入 roots。
-7. **v1 延后**：变参/`case-lambda`/`apply`、多值、TCO 优化、多段栈 split/段切片、
-   snapshot 回收、堆扩容/分代/弱引用、flonum/bignum、FFI、REPL。
+7. **v1 延后**：primitive 一等值/continuation apply、多值、TCO 优化、多段栈 split/段切片、
+   snapshot 回收、堆扩容/分代/弱引用、flonum/ratio/complex、FFI、REPL。
 
 ### 7.2 后续设计项（不阻塞 v1 冻结）
 
 - 首版实现后的性能优化：边界 raw 类型/寄存器快速路径、外部 `rt-abi-export` 组合、code-map 二分、
   snapshot 回收/池化、TCO、Chez 式段切片 continuation；
-- prelude 错误对象/异常协议、REPL/打印、动态 `string->symbol` intern 表；
+- prelude 错误对象/异常协议、REPL/打印、复合 `quote` 常量图；
 - record raw 字段/运行时 type-desc 表。
 
 ## 8. 不变量（scheme consumer）
@@ -456,5 +465,5 @@ winder-push/winder-pop                ; dynamic-wind 边界
 | SC9 | 动态调用做 closure/arity 检查；错误经 trap 路径，不静默执行 |
 | SC10 | 所有布局/类型码/编译顺序确定；相同输入产生相同 s-exp/asm 结果 |
 | SC11 | 控制模型参考 Racket：prompt tag/prompt frame/abort/composable capture/marks/winders 为基础；`call/cc`/`call/ec` 由同一机制构造，不进入 IR/ABI 独立原语 |
-| SC12 | scheme 运行时结构：SFP 低地址帧、2 字帧头、固定单栈+溢出停机、整栈 snapshot 捕获/恢复、活动栈/snapshot 精确 GC 扫描（Chez 多段栈 split 为后续演进）；不得退回机器栈调用约定 |
+| SC12 | scheme 运行时结构：SFP 低地址帧、2 字帧头、固定单栈+溢出停机、prompt 帧边界到 top-end 的有界帧切片 snapshot 捕获/恢复（可重入、栈块可搬移）、活动栈/snapshot 精确 GC 扫描（Chez 多段栈 split 为后续演进）；不得退回机器栈调用约定 |
 | SC13 | scheme 帧内无 layout 指针；所有 safepoint/return point 必须有代码侧 `frame-layout` + `live-map` 映射；GC/捕获恢复按 live-map 精确重建活槽 |

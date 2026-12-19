@@ -83,8 +83,8 @@ reader 产出的字段约定：
 - `scopes`：`empty-scope-set`；卫生 scope 由宏展开阶段添加；
 - `srcloc`：`(srcloc source start end)`，来自原 surface token；
 - `props`：空 alist / hash 规范化为确定性 alist；
-- 列表 spine 以 `nil`（符号 `nil`）终结，不用宿主 `'()`；见
-  `syntax-nil?` / `syntax-end?` / `make-syntax-nil`；
+- 列表 spine 以宿主空列表 `'()` 终结；`nil` 是普通 symbol datum（见
+  `syntax-nil?` / `syntax-end?` / `make-syntax-nil`）；
 - 元素保留各自 srcloc；合成形式（如 `#%string`、注入的 `require`）把原
   token/form 的 loc 复用到新头和 spine；
 - reader 允许读取带点尾的 datum（`(a . b)`）；是否合法由语言层判断。
@@ -296,7 +296,7 @@ reader 自动包成：
    reader 通过真实 module 解析得到 path，宏能力不硬编码进 reader。
 5. **宏前卫生边界**：reader 产出的 syntax scope 为空；`#%...` 对宏展开器 opaque；
    quote 在 reader 阶段拒绝，不伪装成宏或求值形式。
-6. **确定性与可打印**：输出为 nil 结尾的 s-exp syntax；依赖顺序按首次出现；
+6. **确定性与可打印**：输出为空列表结尾的 s-exp syntax；依赖顺序按首次出现；
    hash/props 规范化顺序；错误带 srcloc。
 7. **诊断边界**：reader 错误以 `reader-error`（`exn:fail` 子类，带 `srcloc`）
    抛出；普通 pass 的诊断才以 `(listof diagnostic)` 返回，driver 边界统一转为

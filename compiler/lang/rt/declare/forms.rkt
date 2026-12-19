@@ -7,6 +7,7 @@
  effective-module-forms
  form-function-header
  form-variable-decl
+ boundary-export-form?
  type-form?
  protocol-form?
  type-form-deps
@@ -193,6 +194,9 @@
                   (datum->syntax f (list 'lambda-ptr target))
                   (datum->syntax f (list 'lambda-ptr target)))))]
     [else #f]))
+
+(define (boundary-export-form? f)
+  (eq? (syntax-head-symbol f) 'boundary-export))
 
 (define (type-form? f)
   (memq (syntax-head-symbol f) '(struct layout-struct)))

@@ -5,16 +5,23 @@
 ;; The lowerer is split into small pass-local modules:
 ;;   state.rkt    : lstate, frame slots/vregs/blocks, allocation, env/box access
 ;;   boundary.rkt : compiler-managed scheme -> rt call lowering
-;;   prim.rkt     : value/numeric/box primitives
-;;   control.rkt  : prompt/mark/winder control primitives
-;;   ../lower.rkt : expression, function, and module lowering
+;;   prim.rkt     : small core primitives + apply
+;;   control.rkt  : prompt/mark/winder/continuation control primitives
+;;   object.rkt   : pairs/vectors/strings/bytes/records + runtime call bridge
+;;   number.rkt   : fixnum/bignum arithmetic and numeric predicates
+;;   hash.rkt     : hash table constructors/operations
+;;   symbol.rkt   : symbol interning and symbol primitives
+;;   expr.rkt     : expression dispatch, calls, closures, let/beta reduction
+;;   function.rkt : module/closure/case-clause function bodies
+;;   constant.rkt : quoted/literal constant collection + materialization
+;;   ../lower.rkt : module orchestration and entry wrapper
 ;;
 ;; All lowering state is explicit in `lstate`; no Racket-level mutable global
 ;; is shared between lowering runs.
 
-(provide raw-type
+(provide raw-type terminated
          lstate lstate? make-lstate
-         lstate-fun-label lstate-boundaries
+         lstate-fun-label lstate-boundaries lstate-constant-labels
          lstate-alloc-boundary-state
          lstate-next-vreg lstate-next-slot
          lstate-next-block lstate-next-point lstate-next-ret
@@ -32,10 +39,12 @@
          start-block! ensure-block! emit! emit-term!
          emit-safepoint!
          emit-alloc! emit-alloc-object! emit-store-field!
+         emit-global-load!
          emit-control-global-get! emit-control-global-set!
          emit-state-vreg! emit-app-slots!
          control-prompt-chain-label control-winders-label
          control-marks-label control-next-tag-label
+         control-compose-targets-label
          literal->tagged ensure-vreg! store-slot! load-slot!
          raw-arg! tag-fixnum! tag-bool! bool-eq!
          env-lookup env-extend value-loc box-loc loc-kind loc-slot
@@ -51,21 +60,27 @@
 
 (define raw-type '(bnum 64 #t))
 
+;; Sentinel returned by tail-position lowering after it emits a terminator.
+(define terminated 'scheme-lower-terminated)
+
 ;; Internal control-state globals are ordinary module value globals so the
 ;; existing global-roots table scans/updates them without a separate root list.
 (define control-prompt-chain-label '(%scheme-control prompt-chain))
 (define control-winders-label '(%scheme-control winders))
 (define control-marks-label '(%scheme-control marks))
 (define control-next-tag-label '(%scheme-control next-prompt-tag))
+(define control-compose-targets-label '(%scheme-control compose-targets))
 
 (struct lstate
-  (fun-label boundaries alloc-boundary-state next-vreg next-slot
+  (fun-label boundaries constant-labels alloc-boundary-state next-vreg next-slot
    next-block next-point next-ret
    vregs-rev slots-rev blocks-rev current-label current-instrs-rev)
   #:mutable #:transparent)
 
-(define (make-lstate fun-label [boundaries '()])
-  (lstate fun-label boundaries #f 0 0 1 0 0 '() '() '() 'entry '()))
+(define (make-lstate fun-label [boundaries '()]
+                     [constant-labels (hash)])
+  (lstate fun-label boundaries constant-labels #f 0 0 1 0 0
+          '() '() '() 'entry '()))
 
 ;; ---------------------------------------------------------------------------
 ;; vregs / slots / blocks / instruction emission
@@ -161,10 +176,13 @@
 (define (emit-store-field! st type ptr off value)
   (emit! st 'store #f type ptr (core-i off) value))
 
-(define (emit-control-global-get! st label name)
+(define (emit-global-load! st label name)
   (define id (new-vreg! st val-type 'value name))
   (emit! st 'global-get #f (core-v id) (core-g label))
   (core-v id))
+
+(define (emit-control-global-get! st label name)
+  (emit-global-load! st label name))
 
 (define (emit-control-global-set! st label value)
   (emit! st 'global-set #f (core-g label) value))
@@ -176,6 +194,9 @@
 
 ;; Call a closure value held in a frame slot with zero or more slot args.
 (define (emit-app-slots! st rator-slot arg-slots name)
+  ;; Dynamic app may need the rest-list allocation slow path, which uses the
+  ;; caller frame's raw alloc-boundary-state slot.
+  (ensure-alloc-boundary-state-slot! st)
   (emit-safepoint! st)
   (define result-slot (new-temp-slot! st (string->symbol name)))
   (define ret-label (fresh-ret! st))
@@ -191,7 +212,6 @@
   (cond
     [(boolean? d) (if d scheme-imm-true scheme-imm-false)]
     [(exact-integer? d) (scheme-tag-fixnum d)]
-    [(eq? d 'nil) scheme-imm-null]
     [(null? d) scheme-imm-null]
     [(and (pair? d) (eq? (car d) 'char))
      (scheme-tag-char (char->integer (cadr d)))]

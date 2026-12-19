@@ -156,7 +156,10 @@
              (list boundary-section)
              (rt-boot-data-sections))))
   (define world
-    (make-world-artifact 'rt sections (rt-abi-exports rt-final rt-fm)))
+    (make-world-artifact
+     'rt sections
+     (rt-abi-exports rt-final rt-fm
+                     #:boundaries (frontend-program-rt-boundaries frontend))))
   (compiled-rt-world-set source entry-path entry-function core-module
                          rt-final rt-asm world))
 

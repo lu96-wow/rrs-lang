@@ -135,15 +135,17 @@
     [(pair? d) (and (core-datum? (car d)) (core-datum? (cdr d)))]
     [else #f]))
 
-;; Display view: render a nil-terminated chain as a proper list.  `nil` in a
-;; car position stays `nil`, so `(#%quote nil)` prints unchanged.
+;; Display view: render a nil-terminated chain as a proper list.  The syntax
+;; representation uses the host empty list as its terminator; `nil` remains an
+;; ordinary datum symbol.
 (define (core->datum d)
   (cond
     [(eq? d 'nil) 'nil]
+    [(null? d) '()]
     [(pair? d)
      (let loop ([d d] [acc '()])
        (cond
-         [(eq? d 'nil) (reverse acc)]
+         [(or (eq? d 'nil) (null? d)) (reverse acc)]
          [(pair? d) (loop (cdr d) (cons (core->datum (car d)) acc))]
          [else
           (let build ([acc acc] [tail (core->datum d)])
@@ -159,7 +161,7 @@
   (stx d empty-scope-set loc (hash)))
 
 (define (nil-stx loc)
-  (atom-stx 'nil loc))
+  (atom-stx '() loc))
 
 ;; Build a Lisp list: elems in order, then `tail` (normally nil-stx).
 (define (chain-stx elems tail loc)
@@ -170,7 +172,7 @@
   (chain-stx (cons (atom-stx head loc) args) (nil-stx loc) loc))
 
 (define (self-evaluating-core? d)
-  (or (integer? d) (boolean? d) (eq? d 'nil)))
+  (or (integer? d) (boolean? d) (null? d) (eq? d 'nil)))
 
 (define (normalize r spec)
   (define loc (raw-loc r))
@@ -179,7 +181,7 @@
     [(symbol) (atom-stx payload loc)]
     [(integer) (atom-stx payload loc)]
     [(boolean) (atom-stx payload loc)]
-    [(nil) (atom-stx 'nil loc)]
+    [(nil) (nil-stx loc)]
     [(list) (chain-stx (map (lambda (x) (normalize x spec)) payload)
                        (nil-stx loc) loc)]
     [(quote)

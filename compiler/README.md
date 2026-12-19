@@ -16,10 +16,12 @@ block `define-var`、struct/place、asm；多模块 value/type require 投影与
 scheme v1 垂直片（`lang/scheme/` + core scheme 切面）已可把单模块 `.scm`
 编译为 flat image：独立 scheme reader（quote + 默认宏模块）、
 declare/parse/closure/lower（module/define/lambda/if/begin/let/set!/常量/
-直接/动态调用、flat closure/box/fixnum 原语）、16B 方案帧头、溢出/underflow、
-精确槽级 live-map/frame-layout/code-desc/code-map rodata；独立不移动栈段
-arena 与双 semispace 精确 GC（closure/box/prompt/winder/mark、栈/全局根/
-冻结快照扫描、forwarding/Cheney）已接入；CLI 为 `compiler/scheme-main.rkt`。
+直接/动态调用、flat closure/box/fixnum 原语、`case-lambda`/variadic lambda/define fixed/rest
+  arity dispatch/rest list 构造与 `apply`/`app-list`）、16B 方案帧头、固定单栈（A/B
+可搬移栈块，Chez copy_stack 模型，帧随块移动）/溢出停机、精确槽级
+live-map/frame-layout/code-desc/code-map rodata；双 semispace 精确 GC
+（closure/box/prompt/winder/mark、活动栈搬移与槽更新、全局根、冻结快照扫描、
+forwarding/Cheney）已接入；CLI 为 `compiler/scheme-main.rkt`。
 统一前端首片（独立 rt/scheme 后端 reader + 前端 reader 选择器 +
 frontend-program 图 + entry language/label 选择）已接入，scheme driver 使用
 统一图分析；
@@ -27,8 +29,8 @@ compiler-managed scheme→rt direct boundary（`boundary-call`、per-call
 `boundary-state`、`rt-abi-export`、`x22 ctx`、rt GC alloc slow path）已接入；
 world-artifact/section-table linker、world artifact 文件序列化/独立
 `compiler/link.rkt` CLI、section-aware relaxation、raw `init-desc` 与编译器
-生成 `__init` + rt 双世界 init/entry dispatch 已接入；完整 abort/capture/resume、固定单栈/
-整栈 snapshot 与后续对象类型尚未实现。
+生成 `__init` + rt 双世界 init/entry dispatch 已接入；固定单栈（可搬移帧）与
+栈溢出诊断已接入；有界帧切片 continuation capture/resume/abort、composable/call-cc/call-ec、winders 转移与 snapshot arena 已实现。
 
 ## Current slice
 
@@ -165,8 +167,16 @@ compiler/
                              每模块 #%module-init/__scheme-start）
     lower/state.rkt           lstate/slot/block/safepoint/alloc/env helper
     lower/boundary.rkt       %rt-call manifest 转换与 boundary-call lowering
-    lower/prim.rkt           fixnum/比较/box 值原语
-    lower/control.rkt        prompt/mark/winder 控制对象原语
+    lower/expr.rkt           expression/let/beta/closures/app/primitive dispatch
+    lower/function.rkt       module/closure/case-clause function bodies
+    lower/constant.rkt       constant collection + GC-safe materialization
+    lower/prim.rkt           eq?/not/box/apply 等核心原语
+    lower/symbol.rkt         symbol interning + symbol primitives
+    lower/object.rkt         pairs/vectors/strings/bytes/records + runtime call bridge
+    lower/number.rkt         fixnum/bignum arithmetic + numeric predicates
+    lower/hash.rkt           hash table constructors/operations
+    lower/control.rkt        prompt/abort/composable/call-cc/call-ec、marks/winders 与控制转移
+    runtime-boundaries.rkt   scheme 对象/数值/hash raw boundary manifests
     frontend.rkt             analyze/compile-scheme-module
     program.rkt              多 runtime module 拓扑分析/import 投影/core 合并/
                              __scheme-start/entry
@@ -257,9 +267,10 @@ compiler/
       ops.rkt            binop / cmp / norm / const / mov / global
       call.rkt           call / tailcall / stack check / overflow / return
       data.rkt           image 数据项（u64 / word / label / base-relative pointer）
-      scheme.rkt         scheme alloc（rt GC 慢路径）/ app 动态 closure / trap helper
+      scheme.rkt         scheme alloc（rt GC 慢路径）/ continuation ops / trap helper
+      scheme-app.rkt     scheme 动态 app / app-list（apply）发射
       boundary.rkt       compiler-managed scheme→rt boundary 发射
-      scheme-data.rkt    scheme frame-layout / live-map / code-desc / code-map rodata
+      scheme-data.rkt    scheme frame-layout / live-map / code-desc / case-desc / rodata
     riscv-api.rkt        RISC-V 后端的唯一导入点（refs 路径）
     image.rkt            asm/data -> core-flow -> build -> flat image（旧二段入口）
     world.rkt            printable section / world-artifact 数据形状
@@ -267,6 +278,7 @@ compiler/
     world-init.rkt       编译器生成 `__init` + raw `init-desc`
     boot.rkt             固定 boot：初始化 seg/slim/sfp/seg-arena、假调用帧、UART OK
     boundary.rkt         scheme↔rt boundary manifest / 偏移 / rt-abi-export / init-desc 偏移
+    scheme-layout.rkt   scheme code-desc/case-desc/app-args/closure 布局常量
     scheme-live-map.rkt  scheme 槽级 liveness + per-point live-map/code-desc
     scheme-boot.rkt      最小 scheme boot（读 init-desc 跳 __init）+ boot-owned data sections
     backend-flow.rkt     后端 flow：单函数 stages + 模块 stages 的数据依赖编排
@@ -423,6 +435,5 @@ runner 自动发现 `tests/<category>/**/*.rkt`：
 - hole/bss 段、code-map、正式 boot
 - spill-plan（段常驻 / 完整 remat 策略）、ranges、frame compaction
 - label 的 module-graph 投影
-- scheme 后续：固定单栈与整栈 snapshot、完整 capture/resume/abort/composable/
-  call/cc、pair/string/vector/record 等堆对象与 prelude、多逻辑进程调度、REPL；
-  asm module
+- scheme 后续：prelude/标准库扩展、error/异常协议、打印/IO/REPL、
+  更多 continuation/GC 演进、多逻辑进程调度、asm module

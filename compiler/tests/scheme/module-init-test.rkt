@@ -179,4 +179,39 @@
                      (regexp-match? #rx"entry function must take no parameters" s))
                    (diag-msgs bad-d)))
 
+;; ---------------------------------------------------------------------------
+;; module-body expressions evaluate for effect in source order
+
+(define top-expr-src
+  "(module m scheme
+     (define n (box 0))
+     (set-box! n (early 1))
+     (define (early x) (+ x 1))
+     (set-box! n (+ (unbox n) 40))
+     (define after (unbox n))
+     (define (main) after))")
+
+(define-values (top-a top-d) (analyze-multi top-expr-src 'm))
+(check-equal? (diag-msgs top-d) '())
+(define top-core (scheme-program-analysis-core-module top-a))
+(check-equal? (verify-core top-core) '())
+(define top-init (find-fun top-core '(m #%module-init)))
+(check-not-false (findf (lambda (g)
+                          (equal? (core-global-label g) '(m %top-expr 0)))
+                        (core-module-globals top-core)))
+(check-not-false (findf (lambda (g)
+                          (equal? (core-global-label g) '(m %top-expr 1)))
+                        (core-module-globals top-core)))
+(define top-init-labels
+  (for/list ([instr (in-list (core-fun-instrs top-init))]
+             #:when (eq? (core-instr-op instr) 'global-set))
+    (core-operand-global-label (list-ref (core-instr-args instr) 0))))
+(check-equal? top-init-labels
+              '((m n) (m %top-expr 0) (m %top-expr 1) (m after)))
+(define top-comp
+  (compile-scheme-source top-expr-src 'top-expr
+                         #:expected (scheme-tag-fixnum 42)))
+(check-regexp-match #rx"AOK"
+                    (run-qemu (scheme-compilation-image top-comp) "top-expr"))
+
 (printf "tests/scheme/module-init: ok\n")

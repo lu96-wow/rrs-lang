@@ -40,9 +40,9 @@
 | `scheme-core-ir.md` | v1 垂直片契约已实现 | **scheme core IR**：scheme fun 元数据、槽类别、safepoint、frame-layout/live-map/code-desc/code-map 的 s-exp 与 rodata 编码、槽级 live-map 算法 |
 | `scheme-syntax.md` | 设计稿 + v1 子集已实现 | **语言核心（参考 `refs/racket`）**：reader/宏前端、13 core forms、prelude 宏、模块/letrec、值域与 Racket 偏离 |
 | `scheme-modules.md` | 多 runtime module + 模块初始化/`__scheme-start` 已实现 | **scheme 多模块前端**：value require/provide 投影（selector/re-export/冲突/replace）、provider-first 拓扑分析、core 合并、模块 init/`__scheme-start`、entry、跨世界边界与 record/rt-struct 隔离 |
-| `scheme-control.md` | 设计稿 + v1 控制对象/正常路径已实现 + v1 冻结 | **控制模型（参考 `refs/racket`）**：prompt tag、call-with-continuation-prompt/abort、composable/non-composable/escape、marks/winders；v1 用固定栈整栈 snapshot 实现 |
-| `scheme-runtime.md` | 设计稿 + 栈/元数据/GC v1 部分已实现 + v1 冻结 | **scheme 运行时**：2 字帧头、代码侧 return-point live-map、v1 固定单栈+溢出停机、整栈 snapshot continuation 复制恢复、活动栈/snapshot 精确 GC 扫描、独立段 world context；Chez 多段栈 split 作后续演进 |
-| `scheme-abi.md` | 设计稿 + v1 垂直片已实现（含精确 GC v1）；固定单栈/snapshot 待收敛 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、固定单栈、safepoint、整栈 snapshot 有界 continuation/prompt |
+| `scheme-control.md` | 设计稿 + v1 有界 continuation 实现完成 + v1 冻结 | **控制模型（参考 `refs/racket`）**：prompt tag、call-with-continuation-prompt/abort、composable/non-composable/escape、marks/winders；v1 用固定栈整栈 snapshot 实现 |
+| `scheme-runtime.md` | 设计稿 + 栈/元数据/GC v1 部分已实现 + v1 冻结 | **scheme 运行时**：2 字帧头、代码侧 return-point live-map、v1 固定单栈+溢出停机、有界帧切片 continuation 捕获/恢复/abort、winders 转移、活动栈/snapshot 精确 GC 扫描、独立段 world context；Chez 多段栈 split 作后续演进 |
+| `scheme-abi.md` | 设计稿 + v1 垂直片与有界 continuation 已实现 | 纯 Scheme ABI：非 C/FFI 调用约定、固定寄存器、2 字帧头、代码侧 frame-layout/live-map、固定单栈、safepoint、整栈 snapshot 有界 continuation/prompt |
 | `scheme-gc.md` | v1 精确 GC 已实现 + v1 冻结（当前活动栈仍为分段栈 arena bring-up） | Chez GC 参考、严格 tag/区间指针判定、精确 STW semispace copying GC、活动栈/整栈 snapshot 扫描设计、record/常量决定 |
 | `scheme-rt-boundary.md` | 已实现契约（direct boundary + per-call state + x22 ctx）+ v1 冻结 | **scheme 侧架构与 scheme ↔ rt 交互**：文件/流水线职责、`world-context`/`boundary-state`/`runtime-state`、compiler-managed direct boundary、rt-abi-export、GC/alloc 契约、rt runtime sources 与后续演进 |
 
@@ -88,7 +88,7 @@
   `scheme-boot.rkt` 与 core/scheme 切面；module/define/lambda/if/begin/let/
   set!/常量/直接/动态调用、closure/box/fixnum 原语、16B 帧头、溢出/underflow、
   精确槽级 live-map/frame-layout/code-desc/code-map rodata、scheme driver/CLI
-  已接入；独立不移动栈段 arena + 精确 STW semispace copying GC（closure/box、
+  已接入；固定单栈（A/B 可搬移栈块，帧随块搬移）+ 精确 STW semispace copying GC（closure/box、
   栈段 live-map 扫描、全局根、forwarding/Cheney）已接通。
 - compiler-managed scheme→rt 边界：`core/boundary.rkt` +
   `emit/boundary.rkt`，core `boundary-call` 指令贯穿
@@ -97,8 +97,8 @@
   `x22 ctx` 切换/恢复两世界状态，rt 返回到 scheme 调用点 label 恢复世界；
   `boundary-entry` manifest
   （fixnum/boolean/raw/addr/void 转换，leaf/may-gc flags）、`rt-abi-exports`
-  生成与校验、`%rt-call` 与 `compile-scheme-source/file
-  #:runtime-sources/#:boundaries` 接入多世界 core 合并；`boundary-qemu-test.rkt`
+  生成与校验、rt 源码 `boundary-export` 与 `compile-scheme-source/file
+  #:runtime-sources` 接入多世界 core 合并；`boundary-qemu-test.rkt`
   覆盖多参数、fixnum/boolean 转换、递归/闭包/box live 值、重复调用与错误
   manifest 诊断；同时验证 leaf 跳过 live-map 发布、may-gc 写入 live-map、
   scheme 后端在目标不在 code-info 时直接消费外部 `rt-abi-export` 生成边界调用；

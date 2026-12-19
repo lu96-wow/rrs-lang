@@ -8,7 +8,8 @@ module graph / parse / typecheck / lower / backend 全流程。
 - rt 可执行程序的 runtime 依赖由 `compiler/driver.rkt` 按入口源文件 require
   加载；示例/fixture 自行提供入口模块。
 - scheme 镜像由 `compiler/scheme-driver.rkt` 默认组合 `runtime/rt/{mem,rt,object}.rt`
-  与 `runtime/scheme/{abi,meta,trap,gc}.rt`（见 `design/scheme-rt-boundary.md`）。
+  与 `runtime/scheme/{abi,meta,trap,gc,objects,world_init}.rt`（见
+  `design/scheme-rt-boundary.md`）。
 - `runtime/alloc/alloc.rt` 与 `runtime/rt/boot.asm` 是独立/参考 runtime 文件，
   不在默认 scheme rt world 列表中。
 - 用户模块占用同名 path 会按普通重复 module path 报错。
@@ -23,6 +24,9 @@ module graph / parse / typecheck / lower / backend 全流程。
 | `alloc` | ✔ 对齐 + `ap/lim` 检查的 bump；慢路径当前自旋 |
 | `alloc-zero` | ✔ `runtime/alloc/alloc.rt` |
 | `rt.object` | ✔ 对象头/type code 的 raw 编解码（`runtime/rt/object.rt`） |
+| `scheme.objects` | ✔ Scheme 堆对象 rt 实现（`runtime/scheme/objects.rt`）：alloc + pair/list/vector/string/bytevector/symbol/record/box raw helpers |
+| `scheme.numbers` | ✔ Scheme 精确整数 rt 实现（`runtime/scheme/numbers.rt`）：fixnum/bignum 归一化、任意精度整数算术、比较/谓词、安全 `fx*` |
+| `scheme.hash` | ✔ Scheme hash/equal 实现（`runtime/scheme/hash.rt`）：`equal?`/`eqv?`、key hash code、mutable/immutable hash handle+storage、开放寻址与扩容复制 |
 | boot / 段分配 / GC | boot 已由 `runtime/rt/boot.asm` + 静态 boot data 接管（asm 通过 `(layout-label arena)` 等引用）；段分配 / GC 见 `T2` |
 | `__init` / 模块级非字面量初值 | ✘ 当前模块初值只允许字面量 |
 | `alloc` 的真正慢路径 / GC | ✘ 当前 OOM 自旋，等 GC 接入 |
@@ -38,7 +42,8 @@ boot asm 只负责装入固定寄存器。
 > `runtime/scheme/gc.rt` 的 `gc-collect-boundary`。
 >
 > scheme 镜像默认 rt world 源文件：
-> `runtime/rt/{mem,rt,object}.rt` + `runtime/scheme/{abi,meta,trap,gc,world_init}.rt`。
+> `runtime/rt/{mem,rt,object}.rt` +
+> `runtime/scheme/{abi,meta,trap,gc,objects,numbers,hash,world_init}.rt`。
 >
 > RB1 独立 rt-only 运行时模块：`runtime/scheme/{context,init,alloc,segment}.rt`，
 > 仅由 `compiler/tests/scheme/runtime-rt-qemu-test.rkt` 与
@@ -57,10 +62,29 @@ boot asm 只负责装入固定寄存器。
 
 - **段头不增加 world 字段**：rt 与 scheme 各自维护自己的段链；GC 只从 scheme 的
   段链/根集合出发，不扫描 rt 栈。rt 段对 GC 不可见即可，不需要在段头里标记世界。
-- **`rt` 不构造 Scheme 对象。** 对象由 scheme lower 构造（`i-alloc` + store）；
-  `rt` 只在 GC/慢路径里把 Scheme 对象当作 raw 内存/对象头来扫描。
+- **Scheme 对象运行时用 rt 实现（语义参考 `refs/racket`）**：
+  `runtime/scheme/objects.rt` 提供对象头、`object-alloc`（slow path 调
+  `scheme.gc/gc-collect-boundary`，并从 per-call boundary-state 同步 scheme
+  fast allocator 的 ap/lim）以及 pair/list/vector/string/bytevector/
+  symbol（intern find/commit、cached FNV-1a hash）/record 的构造初始化、
+  字段访问、谓词与边界检查，以及 list `memq`/`memv`/`member`、常量
+  string/bytevector 分块写入；对象布局遵守
+  `design/scheme-core-ir.md` 与 `05-objects.md` 的冻结布局。精确整数在
+  `runtime/scheme/numbers.rt`（bignum 为 type 15 raw limbs，结果归一化回
+  fixnum），hash 表在 `runtime/scheme/hash.rt`（handle type 16 + storage
+  type 17；GC 扫描 handle 的 storage 指针与 storage 的 key/value 表）。
+- **GC-safe 分配由 scheme lower 编排**：变量大小构造器先以 leaf rt 调用查询
+  字节数，再用只传 raw size 的 `may-gc?` boundary call
+  (`scheme.objects/object-alloc`) 分配，最后从 scheme frame 槽重新加载参数并
+  以 leaf rt 调用初始化字段/字节；悬挂 live-map 覆盖分配点，活值始终有
+  scheme home 槽，rt frame 不跨 GC 持有 scheme 指针。
 - **GC 是 rt 实现的独立运行时**，不是 rt/scheme 混用的 GC。rt 自己的栈、
   分配和临时内存不属于 scheme 的 GC 根。
+- **scheme 固定单栈可搬移帧**：`scheme.world-init` 在 `scheme-stack-arena`
+  中初始化 A/B 两个固定容量栈块并把基址/容量写入 world-context；`scheme.gc`
+  的 `gc-collect-boundary` 在每次收集时把活动帧区整块复制到另一栈块并更新
+  ctx/boundary-state/prompt 栈基址，帧内保持 seg-relative 父帧偏移；后续分代
+  GC 可把栈块作为普通可搬移对象继续演进。
 - **rt ABI 是 scheme ABI 去掉高阶控制流（闭包/延续）后的子集**，用于互调；
   但两边的内存模型、栈实例和 GC 视图保持独立。
 - **调用方向只有 scheme → rt**：rt 不调用 scheme，不接收 scheme 回调，不做
@@ -85,13 +109,23 @@ boot asm 只负责装入固定寄存器。
 
 不在 `rt` 里写：
 
-- `cons` / `box` / `vector` / `string` / `symbol` 的构造；
-- `map` / `assoc` / `write` / `display`；
-- Scheme 对象字段布局的“构造器”；
+- `map` / `assoc` / `write` / `display` 等 prelude 库函数（后续用 Scheme 写）；
+- record 类型码分配与 `define-struct` 展开（前端/编译期职责；rt 只提供
+  `record-init`/`record-ref` 等通用 raw helper）；
+- 复合常量图（编译期生成隐藏常量 global/初始化；symbol intern table 的
+  storage 由 scheme world 持有并通过 global root 扫描，rt 仅提供 leaf find/commit helper）；
 - `addr/b64 -> val` 的通用桥（`make-value` 已被 rejected）。
 
-原则：
+对象实现约定：
 
-- `rt.alloc` 返回 `addr`；`i-alloc` 在 scheme lower 里直接产出 `value` 槽。
-- `rt` 接收 `val` 时只当“不透明 tagged word”传递，或经 `unsafe-borrow` 当 raw 地址扫描。
-- `rt` 不把 raw 地址“变成” Scheme 对象；那是 scheme lower 的职责。
+- 所有 rt 对象 helper 末参数是隐藏 raw `boundary-state` 指针（编译器
+  boundary-call 追加）；leaf helper 忽略它，分配 helper 用它触发 GC。
+- 对象构造采用“分配与初始化分离”：`object-alloc` 只接收 raw size（不含任何
+  scheme value 参数），GC 后可安全继续；初始化/访问/查询均为 leaf，调用期间
+  不触发 GC。bignum 算术与 hash 扩容遵循同一协议：先 leaf 查询 size/capacity，
+  再 may-gc? 分配，最后从 scheme 槽重载参数走 leaf 写入；hash resize 分配新
+  storage 后原位安装到 handle，保持 mutable hash 对象身份不变。
+- box/closure/control 对象的构造目前仍由 scheme lower 直接发射 `alloc` +
+  store；`scheme.objects` 为其提供 `box?` 与 GC 扫描/类型码基础。
+- rt 接收 `val` 时只当“不透明 tagged word”传递/存字段；GC 仍只扫描 scheme
+  栈/全局/snapshot 和 heap 对象字段。

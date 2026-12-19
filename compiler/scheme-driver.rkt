@@ -139,11 +139,9 @@
 
 (define (build-world-set program entry-mod-info source
                          #:expected [expected #f]
-                         #:boundaries [boundaries '()]
                          #:scope-world [scope-world (make-scope-world)])
   (define-values (frontend diags)
     (analyze-frontend-program program entry-mod-info
-                              #:boundaries boundaries
                               #:scope-world scope-world))
   (raise-if-diags! diags)
   (unless (eq? (frontend-program-entry-language frontend) 'scheme)
@@ -157,14 +155,16 @@
   (define rt-core
     (and (frontend-program-rt-present? frontend)
          (frontend-program-rt-core frontend)))
+  (define all-boundaries
+    (frontend-program-rt-boundaries frontend))
   ;; The unified frontend analyzed runtime sources + user rt modules together.
   (define-values (rt-final rt-fm _rt-asm rt-sections rt-code-items)
     (compile-rt-core-to-world rt-core))
   (define rt-abi
     (if (not rt-final)
         '()
-        (rt-abi-exports rt-final rt-fm #:boundaries boundaries)))
-  (raise-if-diags! (validate-boundary-entries boundaries rt-abi))
+        (rt-abi-exports rt-final rt-fm #:boundaries all-boundaries)))
+  (raise-if-diags! (validate-boundary-entries all-boundaries rt-abi))
   (define core (if rt-core
                   (combine-core-modules scheme-core (list rt-core))
                   scheme-core))
@@ -222,11 +222,9 @@
 (define (finish-compilation program entry-mod-info source
                             #:base [base default-image-base]
                             #:expected [expected #f]
-                            #:boundaries [boundaries '()]
                             #:scope-world [scope-world (make-scope-world)])
   (define ws (build-world-set program entry-mod-info source
                               #:expected expected
-                              #:boundaries boundaries
                               #:scope-world scope-world))
   (define image
     (link-world-artifacts (list (compiled-world-set-scheme-world ws)
@@ -248,8 +246,7 @@
 (define (compile-scheme-file path
                              #:base [base default-image-base]
                              #:expected [expected #f]
-                             #:runtime-sources [runtime-sources #f]
-                             #:boundaries [boundaries '()])
+                             #:runtime-sources [runtime-sources #f])
   (with-diagnostic-boundary
    (lambda ()
      (define-values (user-modules entry-module)
@@ -260,15 +257,13 @@
                                 #:scope-world scope-world))
      (finish-compilation program entry-module path
                          #:base base #:expected expected
-                         #:boundaries boundaries
                          #:scope-world scope-world))))
 
 (define (compile-scheme-source source [name '<scheme>]
                                #:module-path [module-path #f]
                                #:base [base default-image-base]
                                #:expected [expected #f]
-                               #:runtime-sources [runtime-sources #f]
-                               #:boundaries [boundaries '()])
+                               #:runtime-sources [runtime-sources #f])
   (with-diagnostic-boundary
    (lambda ()
      (define user-modules
@@ -280,13 +275,11 @@
                                 #:scope-world scope-world))
      (finish-compilation program entry-module name
                          #:base base #:expected expected
-                         #:boundaries boundaries
                          #:scope-world scope-world))))
 
 (define (compile-scheme-file-worlds path
                                      #:expected [expected #f]
-                                     #:runtime-sources [runtime-sources #f]
-                                     #:boundaries [boundaries '()])
+                                     #:runtime-sources [runtime-sources #f])
   (with-diagnostic-boundary
    (lambda ()
      (define-values (user-modules entry-module)
@@ -298,7 +291,6 @@
      (define ws
        (build-world-set program entry-module path
                         #:expected expected
-                        #:boundaries boundaries
                         #:scope-world scope-world))
      (values (compiled-world-set-scheme-world ws)
              (compiled-world-set-rt-world ws)))))
@@ -306,8 +298,7 @@
 (define (compile-scheme-source-worlds source [name '<scheme>]
                                       #:module-path [module-path #f]
                                       #:expected [expected #f]
-                                      #:runtime-sources [runtime-sources #f]
-                                      #:boundaries [boundaries '()])
+                                      #:runtime-sources [runtime-sources #f])
   (with-diagnostic-boundary
    (lambda ()
      (define user-modules
@@ -320,7 +311,6 @@
      (define ws
        (build-world-set program entry-module name
                         #:expected expected
-                        #:boundaries boundaries
                         #:scope-world scope-world))
      (values (compiled-world-set-scheme-world ws)
              (compiled-world-set-rt-world ws)))))

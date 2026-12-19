@@ -127,8 +127,8 @@ source text / files
   - 缺入口函数的 frontend 诊断；
   - graph 打印/重新读取仍是有效 graph；
 - `compiler/tests/frontend/cross-language-test.rkt` 覆盖：
-  - 源串中 scheme module require rt module，scheme `%rt-call` 调用 rt 函数，
-    QEMU 运行确认边界调用；
+  - 源串中 scheme module require rt module，scheme 直接调用 `boundary-export`
+    函数，QEMU 运行确认边界调用；
   - 文件级 scheme `.scm` require rt `.rt` 文件（混合 reader 按语言注入默认语法/
     编译 rt world），QEMU 运行确认。
 

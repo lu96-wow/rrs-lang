@@ -1225,7 +1225,7 @@
                  (provide m))")))
 
 ;; ---------------------------------------------------------------------------
-;; nil is the only empty list; the syntax spine ends in nil
+;; the syntax spine uses the host empty list; nil is an ordinary symbol datum
 
 (define (stx-tail s n)
   (if (zero? n) s (stx-tail (cdr (stx-e s)) (sub1 n))))
@@ -1237,10 +1237,10 @@
 
 (check-false (identifier? (make-syntax-nil empty-scope-set #f)))
 (check-true (syntax-nil? (datum->syntax #f '())))
-(check-equal? (stx->datum (datum->syntax #f '())) 'nil)
+(check-equal? (stx->datum (datum->syntax #f '())) '())
 
-;; () reads as nil; quote syntax is rejected by the rt reader
-(check-equal? (stx->datum (car (read-syntax-string "()"))) 'nil)
+;; () reads as the empty list; quote syntax is rejected by the rt reader
+(check-equal? (stx->datum (car (read-syntax-string "()"))) '())
 (check-exn #rx"quote/quasiquote"
            (lambda () (read-syntax-string "'()")))
 
@@ -1255,21 +1255,21 @@
 (check-equal? (map stx->datum (module-syntax (program-module pe34 'm)))
               '((define (s64 a) 1) (define (s64 b) 2)))
 
-;; phase data uses nil for the empty list
+;; phase data uses the host empty list
 (define pe35
   (expand-src
    "(module m rt
       (begin-for-syntax
         (define e (syntax->datum (quote-syntax ())))
         (define n (null? e))
-        (define c (car e)))
+        (define p (pair? e)))
       (define-syntax getn (lambda (stx) (datum->syntax stx n)))
-      (define-syntax getc (lambda (stx) (datum->syntax stx c)))
+      (define-syntax getp (lambda (stx) (datum->syntax stx p)))
       (define (s64 a) (getn))
-      (define (s64 b) (getc))
+      (define (s64 b) (getp))
       (provide a b))"))
 (check-equal? (map stx->datum (module-syntax (program-module pe35 'm)))
-              '((define (s64 a) #t) (define (s64 b) nil)))
+              '((define (s64 a) #t) (define (s64 b) #f)))
 
 ;; ---------------------------------------------------------------------------
 ;; An independent rt reader normalizes surface datum to core s-exp and injects

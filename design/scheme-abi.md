@@ -4,7 +4,7 @@
 > 直接/动态调用与返回、compiler-managed scheme→rt `boundary-call`、
 > 精确 live-map/frame-layout/code-desc/code-map、留 closure/box、
 > 精确 STW semispace GC v1、scheme boot）。**v1 栈/continuation 机器模型改为
-> 固定单栈 + 整栈快照 + 指令偏移**；旧稿多段栈/溢出扩容/段切片为后续演进。
+> 固定单栈 + 有界帧切片快照 + 指令偏移**；旧稿多段栈/溢出扩容/段切片为后续演进。
 > 目标位置是 `compiler/` 的 scheme consumer。
 > 本文只定义 **纯 Scheme ABI**：不继承 C ABI、FFI ABI、C 栈或 C callee-save 约定。
 > rt 与 scheme 共用同一套帧/调用/段协议；scheme 额外拥有 closure、safepoint、
@@ -50,8 +50,9 @@
   单值结果在 rv
 
 栈：
-  每个世界一条固定单栈（默认 64 KiB）；溢出打印诊断并停机；
-  延续 = 整栈 snapshot 段 + 顶层偏移 + resume 指令点，恢复纯字节复制零重定位。
+  每个世界一条固定单栈；scheme 活动栈由两个固定大小可搬移栈块组成，
+  GC 按 Chez copy_stack 模型整块搬移帧区（帧链接保持 seg-relative）；
+  溢出打印诊断并停机；延续 = prompt 帧边界到 top-end 的帧切片 snapshot + off/top-off + resume 指令点。
 
 GC：
   safepoint 上活值全部在帧槽；寄存器不是 GC root；
@@ -84,8 +85,9 @@ GC：
 - caller 建帧、栈传参、帧内槽表达局部变量。
 - 固定单栈（保留 64B 段头格式）；v1 溢出打印 `STACK OVERFLOW` 并停机，不做
   split/扩容；跨段 underflow 为后续扩展。
-- 有界 continuation 由整栈 snapshot 段 + 顶层偏移 + resume 指令点表示，恢复时
-  原样复制回固定栈；基础原语是 prompt/abort/capture/resume（`call/cc` 由它们构造）。
+- 有界 continuation 由从目标 prompt 所属完整帧边界 `off` 到 top-end 的帧切片
+  snapshot stack-block + top-off + resume 指令点表示；恢复时保留外层低地址帧，
+  复制帧切片回固定活动栈同偏移区；snapshot 块按 Chez copy_stack 可整体搬移。
 - safepoint 上活值全部落在帧槽，寄存器不承载 GC root。
 
 ### 1.2 去掉 C 语义并保留功能项
@@ -124,7 +126,7 @@ layout 指针**。每个 safepoint/return point 的精确活跃信息采用 Chez
   `frame-layout`，精确活跃信息在每个 safepoint/return point 的 `live-map`；
 - caller 建帧、纯栈传参、`sfp = new; jmp entry`；
 - callee 通过 `SFP[1]` 恢复 `sfp`，返回序列固定为 `SFP[0]/SFP[1]/seg/jr`；
-- 固定单栈、溢出诊断停机；有界 continuation 用整栈 snapshot 捕获 + 同偏移复制恢复；
+- 固定单栈、溢出诊断停机；有界 continuation 用帧切片 snapshot 捕获 + 同偏移复制恢复；
 - safepoint 上活值全在帧槽、寄存器不是 GC root。
 
 保留设计项（§2.3）的变化不得破坏以上基础帧与返回协议；新增寄存器角色或
@@ -374,11 +376,17 @@ layout 指针；帧大小、槽 kind、参数偏移在代码侧 `frame-layout`/`
 
 ```scheme
 closure := { header (type=7, immutable), desc-ptr, free... }
+case-closure := { header (type=18, immutable), case-desc-ptr, free... }
+;; case closure free values share the same layout; rest clause callee frame =
+;; required formals + rest-list slot + hidden env (static frame-size)
 ```
 
 - `desc-ptr` 指向只读 `code-desc`；v1 `free...` 是 flat 值或 box 指针，
   动态调用时复制到 callee 的隐藏 env frame 参数槽（`code-desc.n-env`）。
-- 动态调用前做 tag=000 + header type=7 + arity 检查；失败进入 scheme-trap。
+- 动态调用前做 tag=000 + header type 检查（7 普通 closure / 18 case closure）；
+  case closure 先按 `case-desc` 选 clause code-desc，再检查 arity（fixed 精确，rest >= required）；失败进入 scheme-trap；
+- rest clause 由 caller app 在 caller 侧将多余实参一次性分配成 pair list 并写入 rest 槽（慢路径复用 preceding safepoint live-map/GC retry）。
+- `apply` 使用独立 `app-list` 调用路径：先按 args list 长度分派 code-desc/case-desc；fixed 逐元素复制，rest 直接共享 list tail，不重新分配参数列表。
 - 被捕获且被 `set!` 的变量存 box（type=8）指针；box 内容在 `+8`。
 - 元数据布局见 `scheme-core-ir.md §4–§5`；closure 布局是 Scheme 对象布局的
   一部分，不是 C ABI 布局。
@@ -513,7 +521,7 @@ rt 入口仍是普通 rt ABI 函数；scheme 编译器在 `boundary-call` 调用
 
 ---
 
-## 5. 固定栈、溢出停机与整栈快照
+## 5. 固定栈、溢出停机与有界帧切片快照
 
 > v1 冻结方案见 `scheme-v1.md §4`；以下保留段头格式，移除 v1 的多段分配/切分。
 
@@ -531,8 +539,11 @@ seg+56  reserved
 seg+64  第一个帧
 ```
 
-- 每个世界一条固定栈 section（默认 64 KiB）；`seg=stack-base`、`slim=seg+size`；
-- 段/快照是 immobile GC 容器：GC 不搬移，按 `link/owner` 与帧区扫描；
+- 每个世界一条固定栈 section；scheme 活动栈由 A/B 两个固定大小可搬移栈块组成
+  （当前实现每块 128 KiB），`seg=active-block-base`、`slim=seg+size`；
+- 活动栈块可整体搬移：帧只用 seg-relative 链接，GC 复制当前有效帧区到另一块并
+  更新 ctx/boundary-state/prompt 的 stack base；continuation snapshot stack-block
+  同样按 Chez copy_stack 整体搬移，GC 更新 continuation.stack/owner；
 - 初始 top-level frame 位于 `seg+64`：`SFP[0]=halt/trap`、`SFP[1]=0`；
 - v1 不进行多段链分配；`link/owner/ur.*` 格式保留供后续多段扩展。
 
@@ -579,16 +590,17 @@ sfp + rsize <= slim
 GC 扫描 Scheme 固定活动栈与 continuation snapshot：
 
 ```text
-active stack (top sfp + current live-map) 或 snapshot (stack+top-off + resume-addr live-map)
+active stack (top sfp + current live-map) 或 snapshot slice (stack+top-off 到 stack+off + resume-addr live-map)
   → 每个 frame 由返回地址/当前 safepoint 找到 live-map 与 frame-layout
     → live-mask=1 的 value 槽：tag 检查（000 才追踪）
     → live-mask=1 的 ptr 槽：无条件追踪
     → live-mask=0 的死槽 / raw 槽：跳过
 ```
 
-- 固定单栈下顶层活跃帧用当前 safepoint `live-map`；snapshot 顶层帧用
-  continuation 的 `resume-addr` 对应 `live-map`；其余帧用各自 `SFP[0]` 返回
-  地址查 code-map；`SFP[1]==0` 结束；
+- 活动栈先整体搬移到另一 stack block（帧随块移动），再用新 `sfp` 扫描；顶层
+  活跃帧用当前 safepoint `live-map`；snapshot 顶层帧用 continuation 的
+  `resume-addr` 对应 `live-map`；其余帧用各自 `SFP[0]` 返回地址查 code-map；
+  `SFP[1]==0` 结束；
 - 段头 `link`/`owner` 是 GC 字段（snapshot `owner` 指向 continuation）；
 - 不扫描机器 `sp` 栈，也不保留 C `cchain`。
 
@@ -598,7 +610,7 @@ active stack (top sfp + current live-map) 或 snapshot (stack+top-off + resume-a
 scheme roots
   ├─ 固定活动栈 + 当前 sfp
   ├─ scheme globals（含隐藏常量 globals）
-  ├─ continuation 的整栈 snapshot
+  ├─ continuation 的有界帧切片 snapshot
   ├─ prompt 链 / winders / marks（control globals）
   └─ 显式 root table
 ```
@@ -647,8 +659,9 @@ prompt :=
 ```
 
 - prompt 是独立记录，不占帧槽；`parent` 构成活跃 prompt 链，链是 GC root；
-- v1 固定单栈下 `stack-base` 是固定 scheme 栈基址（immobile），`sfp-off` 是
-  边界帧段内偏移；`resume-addr` 是边界 handler 分发代码 label；
+- `stack-base` 指向 prompt 所属的活动栈块（A/B 可搬移，GC 更新栈基址），
+  `sfp-off` 是 prompt 所属**完整栈帧基址**的段内偏移，同时作为有界捕获切片的
+  下边界 `off`；`resume-addr` 是边界 handler 分发代码 label；
 - `call-with-continuation-prompt` 压入记录，正常返回弹出；
 - `abort-current-continuation` 查找到匹配 tag 的 prompt，把活跃 `sfp` 截断到
   `stack-base+sfp-off`（运行 winders），调用 handler 并传入 abort 参数；需要
@@ -665,35 +678,39 @@ continuation :=
     (kind         <raw>)     ; composable | non-composable | escape
     (tag          <value>)   ; 目标 prompt tag（GC 字段）
     (prompt-boundary ...)    ; 目标边界/内部 prompt 链（GC 字段）
-    (stack        <raw>)     ; 整栈 snapshot 段指针（immobile）
-    (top-off      <bytes>)   ; 捕获顶层帧在 snapshot 内偏移，不是绝对地址
+    (stack        <stack-block>) ; 有界帧切片 snapshot stack-block（GC 可搬移）
+    (off          <bytes>)   ; 切片下边界：prompt 所属完整帧基址 offset
+    (top-off      <bytes>)   ; 捕获顶层帧基址 offset（sfp - seg）
     (resume-addr  <code-addr>) ; 捕获/resume 代码 label 地址
     (winders      <value>)   ; 捕获时 winder 链（GC 字段）
     (marks        <value>)   ; 捕获时 continuation marks（GC 字段）
     (flags        <raw>))    ; one-shot/multi-shot 等
 ```
 
-- continuation 对象本身可在 scheme heap 上移动；snapshot 是 immobile 整栈段；
+- continuation 对象本身可在 scheme heap 上移动；snapshot stack-block 也按
+  Chez `copy_stack` 可整体搬移：GC 搬移块并更新 continuation 的 `stack`/`owner`，
+  帧随块移动且 `SFP[1]` 相对偏移不变；
 - `resume-addr` 是代码 label 地址/链接期常量，不是堆指针；它同时是带
-  `live-map` 的 safepoint/resume 点，GC 由此找到 snapshot 顶层帧 live-map；
-- 默认 multi-shot：snapshot 只读，每次应用复制整栈回固定活动栈；`kind`
-  决定应用语义：composable 与当前 continuation 组合（先保存调用者快照），
-  non-composable 截断当前上下文到目标 prompt 且不调其 handler，escape 只允许
-  单向逃逸；
+  `live-map` 的 safepoint/resume 点，GC 从 `stack+top-off` 扫到 `stack+off`；
+- 默认 multi-shot/re-entrant：snapshot 只读，每次应用复制帧切片
+  `[off, top-end)` 回固定活动栈同偏移区；`kind` 决定应用语义：composable 与
+  当前 continuation 组合（先保存调用者切片快照），non-composable 截断当前
+  上下文到目标 prompt 且不调其 handler，escape 只允许单向逃逸；
 - one-shot 只作为显式优化并需 trap 检测。
 
 ### 7.4 capture / resume（ABI 展开边界）
 
-- capture：复制整条活跃栈 `[seg+64, sfp+current_frame_size)` 到 snapshot arena
-  中的冻结段，写 snapshot 头（`link=0, owner=continuation, used, flags`），
-  记录 `top-off=sfp-seg`、`resume-addr=resume-label`；
-- 帧内 `SFP[1]` 是段内偏移、返回地址是代码地址，snapshot 与固定栈同基址布局，
-  恢复时零重定位；
-- resume：把 `[snapshot+64, snapshot+used)` 原样复制回固定栈同偏移区，
-  `sfp = seg + top-off`，按 `resume-addr` 对应 `live-map` 恢复活跃视图；
-  恢复 prompt 链/winders/marks，`rv=arg`，`jr resume-addr`（resume label 把
-  `rv` 写入捕获表达式结果槽）；
-- composable 应用先用同一机制保存当前调用者继续点快照 C，再恢复目标快照；
+- capture：找到目标 prompt，`off=prompt.sfp-off`，`top-end=sfp+current_frame_size`；
+  把活动栈 `[seg+off, seg+top-end)` 的**完整帧切片**复制到可搬移 snapshot
+  stack-block 同偏移区，写 snapshot 头（`link=0, owner=continuation, used=top-end,
+  flags`），continuation 记录 `stack/off/top-off/resume-addr`；
+- 帧是最小数据单位：prompt 所属帧及其上所有帧整体捕获，不按 live-map 裁槽；
+  `SFP[1]` 是相对栈基址偏移、返回地址是代码地址，恢复时零逐帧重定位；
+- resume：保留活动栈 `[base+64, base+off)` 的外层帧，把 snapshot
+  `[off, snapshot.used)` 原样复制回活动栈同偏移区；`sfp = base + top-off`，
+  按 `resume-addr` 对应 `live-map` 恢复活跃视图；恢复 prompt 链/winders/marks，
+  `rv=arg`，`jr resume-addr`（resume label 把 `rv` 写入捕获表达式结果槽）；
+- composable 应用先保存当前调用者继续点的有界切片快照 C，再恢复目标快照；
   目标栈到达 prompt 边界时通过边界返回路径恢复到 C 并交付结果；
 - 语义对齐 `refs/racket/racket/src/cs/demo/control.ss`；机器细节见
   `scheme-v1.md §4` / `scheme-runtime.md §3–§4`。
@@ -788,11 +805,11 @@ jalr x0, x30, 0
 | SA5 | 返回由 callee 执行 `r=SFP[0]; p=SFP[1]; sfp=seg+p; jr r`；caller 不恢复 `sfp` |
 | SA6 | 实参只经 callee frame-layout 的参数槽传递；无参数寄存器上限、无溢出区 |
 | SA7 | 尾调用原地重建目标帧，`SFP[0]/SFP[1]` 不变，参数槽不覆盖帧头 |
-| SA8 | v1 每个世界一条固定单栈；段头 64 字节；段内引用全部是段内偏移；snapshot 为 immobile 整栈段 |
+| SA8 | v1 每个世界一条固定单栈；scheme 活动栈 A/B 块及 snapshot stack-block 都可按 Chez copy_stack 整体搬移，帧内引用全部是段内偏移；continuation 捕获为从 prompt 所属完整帧边界到 top-end 的有界帧切片 |
 | SA9 | v1 栈溢出打印 `STACK OVERFLOW` 并停机，不做 split/扩容；多段 underflow 为后续扩展 |
 | SA10 | safepoint 上所有 `value`/`ptr` 活值在帧槽；寄存器不承载 GC root |
 | SA11 | GC 只按当前 safepoint/return-point `live-map` 扫描活的 value/ptr 槽，跳过 raw 与死槽；不扫描机器栈 |
-| SA12 | 基础控制模型对齐 Racket：prompt tag/prompt frame/abort/composable capture/marks/winders；`call/cc`/`call/ec` 由同一机制构造，不进入 ABI 独立原语；continuation 由整栈 snapshot + top-off + resume-addr/code-side live-map 恢复 |
+| SA12 | 基础控制模型对齐 Racket：prompt tag/prompt frame/abort/composable capture/marks/winders；`call/cc`/`call/ec` 由同一机制构造，不进入 ABI 独立原语；continuation 由 prompt 帧边界到 top-end 的帧切片 snapshot + off/top-off + resume-addr/code-side live-map 恢复 |
 | SA13 | 任何 C/FFI 支持只能通过独立 adapter 层；不得改变 Scheme 帧、返回、段、GC 协议 |
 | SA14 | `sp`/`ra` 不是 Scheme ABI 角色；`rv` 是 Scheme 返回寄存器，不是 C 寄存器别名 |
 | SA15 | 被去掉/隔离的 Chez 寄存器功能（`%tc/%trap/%eap/%esp/%ac0/%ac1/%cp/%xp/%yp/%ts/%td/%ret/%Carg*/%Cfparg*/%sp/%ra` 等）必须作为保留设计项记录；当前不固定占寄存器，未来可自由设计，但启用时须显式修订 ABI 与分配约束 |
@@ -810,8 +827,8 @@ jalr x0, x30, 0
 | S3 | 帧 frame-layout / live-map / code-desc / 栈检查 | 手写 layout/live-map golden + 精确死槽不保活测试 |
 | S4 | 固定单栈 + overflow 诊断停机 | 超深栈强制 `STACK OVERFLOW` 诊断测试 |
 | S5 | safepoint + live-map + moving GC 精确扫描 | GC 压力/死槽不保活/保活测试 |
-| S6 | 整栈 snapshot capture/resume + Racket 风格 prompt/abort/composable/call/cc/call/ec + marks/winders | prompt tag/abort/composable 组合、call/cc 正常/逃逸/多次调用、call/ec、dynamic-wind、multi-shot 恢复测试 |
+| S6 | 有界帧切片 snapshot capture/resume + Racket 风格 prompt/abort/composable/call/cc/call/ec + marks/winders | prompt tag/abort/composable 组合、call/cc 正常/逃逸/多次调用、call/ec、dynamic-wind、multi-shot 恢复测试 |
 | S7 | 尾调用优化 | 尾递归 O(1) 栈测试 |
 | S8 | 独立 C adapter（可选，非本 ABI 一部分） | FFI 样例不改变 Scheme ABI |
 
-当前 `compiler/` 已实现 scheme ABI 垂直片与 compiler-managed `boundary-call`；后续按 `scheme-v1.md` 收敛固定单栈/整栈快照并扩展对象/控制语义。
+当前 `compiler/` 已实现 scheme ABI 垂直片与 compiler-managed `boundary-call`；后续按 `scheme-v1.md` 收敛固定单栈/有界帧切片快照并扩展对象/控制语义。

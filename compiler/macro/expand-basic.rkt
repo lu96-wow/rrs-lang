@@ -43,6 +43,107 @@
   (if (and (pair? t) (procedure? (cdr t))) (cdr t) t))
 
 ;; ---------------------------------------------------------------------------
+;; quasiquote template walking
+;;
+;; `quasiquote` is a scheme reader form, not a macro-frontend core form.  Leave
+;; template data opaque while still expanding runtime expressions under
+;; `unquote`/`unquote-splicing` at depth 1.  The scheme parser lowers the
+;; resulting quasi-template into cons/%append2 expressions.
+
+(define (split-syntax-template s)
+  (let loop ([x s] [rev '()])
+    (cond
+      [(syntax-end? x) (values (reverse rev) #f)]
+      [(syntax-pair? x) (loop (syntax-cdr x) (cons (syntax-car x) rev))]
+      [else (values (reverse rev) x)])))
+
+(define (rebuild-quasiquote-list orig elems tail depth ctx)
+  (define loc (stx-srcloc orig))
+  (define scopes (stx-scopes orig))
+  (define props (stx-props orig))
+  (cond
+    [(not tail)
+     (make-syntax-list elems loc scopes props)]
+    [else
+     (define new-tail (expand-generic-quasiquote-template tail depth ctx))
+     (for/fold ([out new-tail]) ([x (in-list (reverse elems))])
+       (stx (cons x out) scopes loc props))]))
+
+(define (expand-generic-quasiquote-template s depth ctx)
+  (define e (stx-e s))
+  (cond
+    [(vector? e)
+     (stx (for/vector ([x (in-vector e)])
+            (expand-generic-quasiquote-template x depth ctx))
+          (stx-scopes s) (stx-srcloc s) (stx-props s))]
+    [else
+     (define-values (elems tail) (split-syntax-template s))
+     (cond
+       [(and (not tail) (null? elems)) s]
+       [(and (not tail) (pair? elems))
+        (define head (car elems))
+        (define head-sym (and (identifier? head) (stx-e head)))
+        (cond
+          [(and (eq? head-sym 'unquote) (= (length elems) 2))
+           (rebuild-quasiquote-list
+            s (list head
+                    (if (= depth 1)
+                        (expand-generic (cadr elems) ctx)
+                        (expand-generic-quasiquote-template
+                         (cadr elems) (sub1 depth) ctx)))
+            #f depth ctx)]
+          [(and (eq? head-sym 'unquote-splicing) (= (length elems) 2))
+           (rebuild-quasiquote-list
+            s (list head
+                    (if (= depth 1)
+                        (expand-generic (cadr elems) ctx)
+                        (expand-generic-quasiquote-template
+                         (cadr elems) (sub1 depth) ctx)))
+            #f depth ctx)]
+          [(and (= depth 1) (>= (length elems) 3)
+                (identifier? (list-ref elems (- (length elems) 2)))
+                (eq? (stx-e (list-ref elems (- (length elems) 2)))
+                     'unquote))
+           ;; Reader flattens `(a . ,x)` to `(a unquote x)`; restore the dotted
+           ;; unquote interpretation while expanding only the expression.
+           (define n (length elems))
+           (define prefix (take elems (- n 2)))
+           (define marker-id (list-ref elems (- n 2)))
+           (define expr (list-ref elems (sub1 n)))
+           (rebuild-quasiquote-list
+            s (append (for/list ([x (in-list prefix)])
+                        (expand-generic-quasiquote-template x depth ctx))
+                      (list marker-id (expand-generic expr ctx)))
+            #f depth ctx)]
+          [(and (eq? head-sym 'quasiquote) (= (length elems) 2))
+           (rebuild-quasiquote-list
+            s (list head
+                    (expand-generic-quasiquote-template
+                     (cadr elems) (add1 depth) ctx))
+            #f depth ctx)]
+          [else
+           (rebuild-quasiquote-list
+            s (for/list ([x (in-list elems)])
+                (expand-generic-quasiquote-template x depth ctx))
+            #f depth ctx)])]
+       [(null? elems) s]
+       [else
+        ;; improper list: transform head cells and the non-null tail
+        (rebuild-quasiquote-list
+         s (for/list ([x (in-list elems)])
+             (expand-generic-quasiquote-template x depth ctx))
+         tail depth ctx)])]))
+
+(define (expand-generic-quasiquote-form s ctx)
+  (define els (syntax-list-elements s))
+  (if (and els (= (length els) 2))
+      (make-syntax-list
+       (list (car els)
+             (expand-generic-quasiquote-template (cadr els) 1 ctx))
+       (stx-srcloc s) (stx-scopes s) (stx-props s))
+      s))
+
+;; ---------------------------------------------------------------------------
 ;; expansion entry
 
 (define (expand-generic s ctx [fuel 10000])
@@ -66,6 +167,10 @@
          ctx (sub1 fuel))]
        [(core-form-binding? head-binding)
         (expand-generic-core (binding-payload head-binding) s ctx)]
+       [(and (identifier? head)
+             (eq? (stx-e head) 'quasiquote)
+             (not head-binding))
+        (expand-generic-quasiquote-form s ctx)]
        [else (expand-generic-list s ctx)])]
     [(vector? e)
      (stx (for/vector ([x (in-vector e)]) (expand-generic x ctx))

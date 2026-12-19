@@ -33,6 +33,7 @@
          "emit/call.rkt"
          "emit/data.rkt"
          "emit/scheme.rkt"
+         "emit/scheme-app.rkt"
          "emit/scheme-data.rkt"
          "emit/boundary.rkt")
 
@@ -54,6 +55,16 @@
      (emit-tailcall fun layout globals code-info instr tid)]
     [(eq? op 'tailcall-ptr)
      (emit-tailcall-ptr fun layout instr tid)]
+    [(eq? op 'tailcall-app)
+     (values (emit-tailcall-app fun layout globals code-info boundary-abi
+                                (unbox point-box) instr)
+             tid)]
+    [(eq? op 'tailcall-app-list)
+     (values (emit-tailcall-app-list fun layout instr) tid)]
+    [(eq? op 'snapshot-capture)
+     (values (emit-snapshot-capture fun layout instr tid) (add1 tid))]
+    [(eq? op 'resume-continuation)
+     (values (emit-resume-continuation fun layout instr tid) (add1 tid))]
     [else
      (define insns
        (case op
@@ -92,7 +103,8 @@
                            (instr-arg instr 1))]
          [(call) (emit-call fun layout globals code-info instr)]
          [(boundary-call) (emit-boundary-call fun layout globals code-info instr boundary-abi)]
-         [(app) (emit-app fun layout instr)]
+         [(app) (emit-app fun layout globals code-info boundary-abi (unbox point-box) instr)]
+         [(app-list) (emit-app-list fun layout instr)]
          [(alloc)
           (define point (unbox point-box))
           (unless point
@@ -100,7 +112,16 @@
                     (core-fun-label fun)))
           (emit-alloc fun layout globals code-info boundary-abi instr point)]
          [(state-get)
-          (emit-state-get (instr-arg instr 0) (instr-arg instr 1))]
+          (emit-state-get (instr-arg instr 0) (instr-arg instr 1) layout)]
+         [(snapshot-capture)
+          (error 'emit "unreachable snapshot-capture dispatch")]
+         [(resume-point)
+          (emit-resume-point fun layout instr)]
+         [(resume-continuation)
+          (error 'emit "unreachable resume-continuation dispatch")]
+         [(abort-to-prompt)
+          (emit-abort-to-prompt fun layout instr)]
+         [(trap) (emit-trap)]
          [(call-ptr) (emit-call-ptr fun layout instr)]
          [(safepoint)
           (set-box! point-box (instr-arg instr 0))
@@ -159,19 +180,30 @@
   (define scheme-module?
     (for/or ([f (in-list funs)]) (core-fun-scheme? f)))
   (define base-helpers
-    (list
-     (asm-label 'underflow_entry)
-     (asm-insn 'ld 'x30 abi-seg 40)
-     (asm-insn 'ld 'x31 abi-seg 48)
-     (asm-insn 'ld 'x29 abi-seg 0)
-     (asm-insn 'beq 'x29 abi-zero (asm-sym 'stack-fault))
-     (asm-insn 'addi abi-seg 'x29 0)
-     (asm-insn 'ld 'x29 abi-seg 16)
-     (asm-insn 'add abi-slim abi-seg 'x29)
-     (asm-insn 'add abi-sfp abi-seg 'x31)
-     (asm-insn 'jalr 'x0 'x30 0)
-     (asm-label 'stack-fault)
-     (asm-insn 'j (asm-sym 'stack-fault))))
+    (append
+     (list
+      (asm-label 'underflow_entry)
+      (asm-insn 'ld 'x30 abi-seg 40)
+      (asm-insn 'ld 'x31 abi-seg 48)
+      (asm-insn 'ld 'x29 abi-seg 0)
+      (asm-insn 'beq 'x29 abi-zero (asm-sym 'stack-fault))
+      (asm-insn 'addi abi-seg 'x29 0)
+      (asm-insn 'ld 'x29 abi-seg 16)
+      (asm-insn 'add abi-slim abi-seg 'x29)
+      (asm-insn 'add abi-sfp abi-seg 'x31)
+      (asm-insn 'jalr 'x0 'x30 0)
+      (asm-label 'stack-fault))
+     (list (asm-insn 'li 'x31 #x10000000))
+     (append*
+      (for/list ([ch (in-list (string->list "STACK OVERFLOW\n"))])
+        (list (asm-insn 'li 'x30 (char->integer ch))
+              (asm-insn 'sb 'x30 'x31 0))))
+     (list
+      (asm-insn 'li 'x17 93)
+      (asm-insn 'li 'x10 0)
+      (asm-insn 'ecall)
+      (asm-label 'stack-fault-spin)
+      (asm-insn 'j (asm-sym 'stack-fault-spin)))))
   (define runtime-helpers
     (if scheme-module?
         (append base-helpers (scheme-runtime-helpers))

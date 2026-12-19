@@ -1,7 +1,8 @@
-# scheme v1 第一版冻结设计：独立编译、段边界、固定栈与整栈快照
+# scheme v1 第一版冻结设计：独立编译、段边界、固定栈与有界延续帧切片
 
-> 状态：第一版设计冻结 + **compiler-managed scheme→rt 边界与独立 world/section
-> linker、`__init`/`init-desc` 已落地**（`boundary-call` + `%rt-call` +
+> 状态：第一版设计冻结 + **compiler-managed scheme→rt 边界、独立 world/section
+> linker、`__init`/`init-desc` 与有界 continuation capture/resume/abort 已落地**
+> （`boundary-call` + `%rt-call` +
 > `boundary-state` + `x22 ctx` + rt frame-layout 直建帧；见 §3.5；
 > `world-artifact`/`linker.rkt` 与 `world-init.rkt` 实现 §1–§2 的首版）。
 > 其余实现阶段按本文与既有 ABI/GR 文档同步推进。
@@ -15,7 +16,8 @@
 > - 只允许 `scheme -> rt` 单向跨世界调用；
 > - 精确 GC、精确 live-map、可打印 s-exp、确定性输出；
 > - Racket 风格有界 continuation 为基础控制模型；
-> - v1 只做 fixnum、固定 arity、单值；变参/`case-lambda`/`apply` 后续再做。
+> - v1 只做 fixnum、固定 arity、单值；变参/`apply` 后续再做；固定 arity clause 的
+>   `case-lambda` 已作为后续扩展落地（type 18 closure + `case-desc`，含 fixed/rest clause）。
 >
 > 冲突处理：v1 实现以本文冻结的机器布局/流程为准；其余文档中关于多段栈切分、
 > 段链冻结、未收紧 corruption 策略等描述在 v1 中视为“后续演进”。
@@ -31,19 +33,19 @@
 | 段 | 每个逻辑部分独立 section：rt 栈/arena、scheme 栈/heap/snapshot、rodata、globals、`world-context`、`boundary-args`、`boundary-rodata`；组合到同一段只作为后续优化 |
 | `world-context` | 独立段，固定偏移 raw 表；最终 v1 大小 192B（保留 RB1 前 128B 前缀，尾部追加边界/GC 元数据指针）；**职责是保存两世界 `x23..x27` 状态与 GC 元数据指针，不是参数 mailbox** |
 | raw 参数 | **compiler-managed direct boundary**：scheme 编译器按 rt `frame-layout` 直接建 rt 帧并写参数槽，不再使用 `boundary-args`/运行期 entry-desc/trampoline；`boundary-args`/`argc`/`scheme-resume`/`rt-rv` 字段退役（保留偏移兼容） |
-| 活动栈 | rt 与 scheme 各自一条**固定大小单栈**（默认各 64 KiB），仍保留标准 64B segment header 与 `seg/slim/sfp`；不再分配新段、不切分旧段 |
+| 活动栈 | rt 与 scheme 各自一条**固定大小单栈**；scheme 单栈由两个固定大小的可搬移栈块（A/B，默认每块 128 KiB）组成，GC 按 Chez `copy_stack` 模型整块搬移帧区；保留 64B header 与 `seg/slim/sfp`，不分配新段、不切分旧段 |
 | 栈溢出 | 固定栈检查失败 → 打印 `STACK OVERFLOW` 信息并停机；v1 不做 split/扩容 |
-| continuation 捕获 | **整栈捕获 + 指令偏移**：复制当前活跃栈全部有效帧到 immobile snapshot 段；不做 prompt 切片、不做段 split |
-| continuation 恢复 | 把 snapshot 帧区原样复制回固定活动栈（基址相同、帧内偏移零重定位），恢复 `sfp`/指令偏移/控制状态；multi-shot 复用只读 snapshot |
-| composable 组合 | 应用 composable continuation 时先用同一整栈快照机制保存当前调用者继续点，再恢复目标 snapshot；目标边界返回时恢复到调用者继续点 |
-| snapshot 存储 | 独立固定 snapshot arena bump 分配；v1 不回收不可达快照，耗尽时打印 `SNAPSHOT OVERFLOW` 停机（明确的首版限制） |
-| GC | 固定双 semispace、精确 STW Cheney copying；首版默认每半空间 64 KiB；堆不足打印 `GC OVERFLOW`/进入 trap；v1 不做分代/弱引用 |
+| continuation 捕获 | **有界帧切片捕获 + 指令偏移**：从目标 prompt 所属完整栈帧边界 `off=prompt.sfp-off` 到 `top-end` 复制帧区到 snapshot stack-block；帧是最小数据单位；snapshot 只读、可被 GC 整体搬移（Chez copy_stack） |
+| continuation 恢复 | 把 snapshot `[off, top-end)` 原样复制回固定活动栈同偏移区（低地址外层帧保留，帧内偏移零重定位），恢复 `sfp=base+top-off`/resume 指令点/控制状态；multi-shot/re-entrant 复用只读 snapshot |
+| composable 组合 | 应用 composable continuation 时先用同一有界帧切片机制保存当前调用者继续点，再恢复目标 snapshot；目标边界返回时恢复到调用者继续点 |
+| snapshot 存储 | 可搬移 snapshot stack-block（按 Chez copy_stack 模型 GC 整体搬移并更新 continuation.stack/owner）；首版可由 snapshot 空间分配，耗尽打印 `SNAPSHOT OVERFLOW` 停机 |
+| GC | 固定双 semispace、精确 STW Cheney copying；首版默认每半空间 64 KiB；活动栈块随 GC 在 A/B 间搬移，帧内只用 seg-relative 链接；为后续分代 GC/可搬移函数帧保留模型；堆不足打印 `GC OVERFLOW`/进入 trap；v1 不做分代/弱引用 |
 | 指针判定 | 严格精确：value 槽 tag `000` 只允许指向 from-space 或 to-space；`101..111` trap；ptr 槽必须合法；raw 不扫；tag `100` 为合法 foreign pointer 不追踪 |
 | record | 内置 type 12 与用户 `define-struct` 类型码（32 起，编译期确定性分配）都按全 value 字段扫描；v1 不需要运行时 type-desc 表 |
 | 常量/全局 | `quote` 复合常量与模块非字面量初值由编译器生成 scheme 初始化函数在 scheme world 构造；每模块 `(<path> #%module-init)` 由 `__scheme-start` 按 provider-first 调用；所有 global 槽初始为 `undefined` immediate；隐藏常量 globals 进入 global-roots；rt 不构造 scheme 对象 |
 | trap/error | v1 fallback：无匹配 prompt 的错误/栈/堆/GC/snapshot overflow 打印固定诊断并停机；后续 prelude 再扩展 error 对象协议 |
 | 尾调用优化 | ABI 保留 TCO 语义；首版允许 call+return fallback，随后单独优化；固定栈下深非尾递归/未优化尾递归可能触发 overflow 停机 |
-| 首版不做 | 变参、`case-lambda`、`apply`、多值、flonum/bignum、FFI、线程、分代 GC、snapshot 回收、多段栈 split |
+| 首版不做 | primitive 一等值/continuation apply、多值、flonum/ratio/complex、FFI、线程、分代 GC、snapshot 回收、多段栈 split |
 
 ---
 
@@ -64,10 +66,10 @@ section 合并作为优化而不改变 ABI。
 | `scheme-text` | scheme 函数代码 | 16B 帧 |
 | `scheme-rodata` | `frame-layout`/`live-map`/`code-desc`/`scheme-code-map`/type 描述/entry 表 | immutable |
 | `scheme-data` | scheme globals（含隐藏常量 globals、control globals）、`scheme-global-roots` | value 槽 |
-| `scheme-stack` | scheme 固定栈段：64B header + 帧区 | 默认 64 KiB |
+| `scheme-stack` | scheme 固定单栈的两个可搬移块 A/B：每块 64B header + 帧区 | 默认每块 128 KiB |
 | `scheme-heap-a` | semispace A | 默认 64 KiB |
 | `scheme-heap-b` | semispace B | 默认 64 KiB |
-| `scheme-snapshot-arena` | 整栈快照段 arena | 默认 256 KiB；immobile |
+| `scheme-snapshot-arena` | 有界帧切片 snapshot stack-block 空间 | 默认 256 KiB；GC copy_stack 可搬移 |
 | `world-context` | 独立 raw context 块（192B） | §3.1 |
 | `boundary-args` | 固定 raw 参数区（16×8B） | v1 首版布局保留兼容，**编译器不再使用**（direct boundary 取代） |
 | `boundary-rodata` | `runtime-entry-desc` 表、`init-desc`、区域/标签地址表 | 只读 |
@@ -83,8 +85,8 @@ section 合并作为优化而不改变 ABI。
 ```text
 rt-stack-size              = 65536   ; 64 KiB
 rt-arena-size              = 65536   ; 64 KiB
-scheme-stack-size          = 65536   ; 64 KiB
-scheme-snapshot-arena-size = 262144  ; 256 KiB
+scheme-stack-size          = 131072  ; 每块 128 KiB，A/B 两块
+scheme-snapshot-arena-size = 262144  ; 256 KiB（stack-block 空间）
 scheme-semispace-size      = 65536   ; 每半空间 64 KiB
 ```
 
@@ -217,9 +219,9 @@ __init（编译器生成的 rt 函数；末尾 dispatch 由后端生成）
 | +144 | `scheme-underflow-entry` | scheme underflow/trap 入口地址（v1 防御保留） |
 | +152 | `scheme-global-roots` | scheme global-roots 表地址 |
 | +160 | `scheme-runtime-state` | runtime-state 地址 |
-| +168 | `reserved0` | 首版 0 |
-| +176 | `reserved1` | 首版 0 |
-| +184 | `reserved2` | 首版 0 |
+| +168 | `scheme-stack-a` | scheme 可搬移固定栈块 A 基址 |
+| +176 | `scheme-stack-b` | scheme 可搬移固定栈块 B 基址 |
+| +184 | `scheme-stack-size` | 每块固定容量（字节） |
 
 约束：
 - offsets 冻结；新增字段只能追加并同步修订本文/常量表；
@@ -250,14 +252,14 @@ compiler-managed direct boundary 取代，编译器不再读写该区。section 
 | +8 | `heap-from-end` | from-space 上限 |
 | +16 | `heap-to` | 当前 to-space 基址 |
 | +24 | `heap-to-end` | to-space 上限 |
-| +32 | `snapshot-arena-ap` | 整栈快照/段 arena bump 指针 |
+| +32 | `snapshot-arena-ap` | 有界帧切片 snapshot stack-block 空间 bump/分配指针 |
 | +40 | `snapshot-arena-lim` | snapshot arena 上限 |
 | +48 | `gc-alloc` | GC to-space 分配指针 |
 | +56 | `reserved` | 0 |
 | size | 64 | |
 
 注：+32/+40 沿用 RB1 的 `state-seg-arena-ap/lim` 偏移名；v1 固定单栈后不再
-用它分配活动栈段，而用于 continuation 整栈快照段分配。
+用它分配活动栈段，而用于 continuation 有界帧切片 snapshot stack-block 分配（GC 可搬移）。
 
 ### 3.4 `rt-abi-export`（编译期入口描述；运行期 descriptor 退役）
 
@@ -361,97 +363,102 @@ ret-label:
 
 ---
 
-## 4. 固定栈与整栈快照控制机器
+## 4. 固定栈与有界延续帧切片控制机器
 
 ### 4.1 固定活动栈
 
-每个世界一条固定活动栈：
+每个世界一条固定活动栈；scheme 的单栈由两个固定大小的栈块组成，GC 以 Chez
+`copy_stack` 的方式整块搬移活动帧区（未来分代 GC 可把栈块作为可搬移代对象）：
 
 ```text
-stack section:
-  +0   64B segment header（沿用 scheme-abi §5.1 / runtime §1.2）
-  +64  frame area
-  ...  固定大小（默认 64 KiB）
+scheme stack arena:
+  block A: +0 64B header, +64 frame area, ... fixed capacity
+  block B: +0 64B header, +64 frame area, ... fixed capacity
 ```
 
-- `seg = stack-base`，`slim = stack-base + size`；`seg.link = 0`；
-  `seg.limit = size`，`flags = bottom(1)`；
-- 初始 top-level frame 位于 `seg+64`：`SFP[0]=halt/trap`、`SFP[1]=0`；
-  boot/init 设置 `sfp=seg+64` 后跳 entry；
-- 调用/返回协议、2 字帧头、caller 建帧、`SFP[1]` 父帧偏移保持不变；
+- `ctx` 中保存 `scheme-stack-a`/`scheme-stack-b`/`scheme-stack-size`；当前
+  活动块由 `seg = ctx.scheme-seg`、`slim = seg + size` 表示，`seg.link = 0`、
+  `seg.limit = size`、`flags = bottom(1)`；
+- 初始 top-level frame 位于 A 块 `seg+64`：`SFP[0]=halt/trap`、`SFP[1]=0`；
+- 调用/返回协议、2 字帧头、caller 建帧、`SFP[1]` 父帧偏移保持不变；帧间不存
+  绝对栈指针，因此整块搬移 A<->B 时所有帧零逐帧重定位一起搬走；
+- GC 搬移活动栈时用 `ctx.scheme-sfp`/boundary-state saved sfp 定位顶层帧，
+  复制 `[seg+64, sfp+frame_size)` 到另一块，更新 `ctx`、boundary-state 及其
+  镜像槽、prompt 对象保存的 stack base；只对活动槽内堆指针做 GC 更新；
 - 栈检查失败：
 
 ```text
 stack-fault:
-  打印 "STACK OVERFLOW\n"（UART/syscall 边界）
-  exit / spin
+  打印 "STACK OVERFLOW\n" 并停机
 ```
 
-- **v1 不分配新栈段、不 split 旧段、不实现跨段 underflow**；segment header 中
-  `link/ur.*/used` 字段保留格式兼容/未来扩展；`underflow_entry` 保留标签但
-  正常 v1 路径不产生跨段返回；
-- rt 栈同样固定单栈；rt overflow 使用同一条诊断停机路径（可加 world 前缀，
-  但首版文本固定为 `STACK OVERFLOW`）。
+- **v1 不分配新栈段、不 split 旧段、不实现跨段 underflow**；scheme 正常
+  调用/动态调用/尾调用全部走固定栈检查，不再访问 `scheme-seg-ap/lim`；
+- rt 栈使用独立固定栈；rt overflow 走同一 `STACK OVERFLOW` 诊断；
 
-### 4.2 整栈快照段
+### 4.2 有界帧切片快照块
 
-continuation 捕获时在 `scheme-snapshot-arena` bump 分配一个 immobile 冻结段：
+continuation 捕获时在可搬移 stack-block 空间分配一个 snapshot stack-block：
 
 ```text
-snapshot segment:
+snapshot stack-block:
   +0   link = 0
   +8   owner = continuation value pointer（GC 字段）
-  +16  limit = 分配的段大小（align16）
-  +24  used = 从段基址到顶层帧末尾的有效总字节数（含 64B 头）
+  +16  limit = 分配的块大小（align16）
+  +24  used = 顶层帧末尾偏移（top-end，含 64B 头偏移）
   +32  flags = bottom(1) | frozen(2) = 3
   +40  ur.ret-addr = 0
   +48  ur.parent-sfp = 0
   +56  reserved = 0
-  +64  复制的帧区：[active-stack+64, top-end)
+  +64  frame area（仅 [off, top-end) 区间有效，按原偏移放置）
 ```
 
 捕获算法（在 safepoint 点）：
-1. 当前顶层帧必须处于 safepoint/live-map 点；由当前 `live-map` 的 frame-size
+1. 找到目标 prompt，`off = prompt.sfp-off`（prompt 所属栈帧基址偏移）；
+   当前顶层帧必须处于 safepoint/live-map 点，由当前 `live-map` 的 frame-size
    得到 `top-end = sfp + frame_size`；
-2. 需要字节数 `total = top-end - seg`（含 64B 头，align16 向上取整）；
-3. 从 snapshot arena bump 分配；不足 → 打印 `SNAPSHOT OVERFLOW\n` 停机；
-4. 写 snapshot header（`link=0, owner=cont, limit, used=top-end-seg, flags=3`）；
-5. 把 `[seg+64, top-end)` 原样逐字节复制到 `snapshot+64`；不重定位帧内偏移
-   （`SFP[1]` 是相对段基址偏移，snapshot 与 active stack 基址/布局同构）；
-6. 在 continuation 对象写入 `stack=snapshot`、`top-off=sfp-seg`、
+2. 捕获数据边界是**完整栈帧边界**：从包含 prompt 的完整帧起始 `off` 到顶层
+   完整帧末尾 `top-end`；编译器不按槽裁剪，整帧字节一起捕获；
+3. 从 snapshot stack-block 分配（失败 → `SNAPSHOT OVERFLOW` 停机）；
+4. 写 snapshot header（`link=0, owner=cont, limit, used=top-end, flags=3`）；
+5. 把 `[seg+off, seg+top-end)` 原样复制到 `snapshot+off` 对应偏移区；不重定位
+   帧内偏移（`SFP[1]` 是相对栈基址偏移，snapshot 与 active stack 布局同构）；
+6. 在 continuation 对象写入 `stack=snapshot`、`off=off`、`top-off=sfp-seg`、
    `resume-addr=resume-label` 等；
-7. snapshot 写入后视为 immutable；GC 扫描其帧区并就地更新槽内堆指针，不移动
-   snapshot 段；continuation 的 `owner` 指向该 continuation，GC 更新 owner/frames。
-
-v1 限制：snapshot arena 不回收不可达 snapshot；arena 耗尽即停机。这保证首版
-GC/控制实现简洁，回收/池化后续再加。
+7. snapshot 写入后视为 immutable；GC 按 Chez `copy_stack` 把 snapshot 块整体
+   搬移（forwarding/owner/continuation.stack 更新），帧随块移动、帧内偏移不变；
+   GC 扫描帧区时从 `stack+top-off` 到 `stack+off` 为止，只就地更新 live 槽内
+   堆指针；continuation `owner` 字段随 continuation 移动更新。
 
 ### 4.3 continuation 与恢复
 
-沿用 `scheme-control.md` 冻结的 continuation 对象布局（type=9, size=88）：
+沿用 `scheme-control.md` 冻结的 continuation 对象布局（type=9, size=96）：
 
 ```text
-+56 stack       = snapshot 段指针（raw；GC 专门扫描其帧区）
-+64 top-off     = 捕获顶层帧在段内偏移 `sfp - seg`
-+72 resume-addr = 捕获点/resume 代码 label 地址（scheme-code-map -> live-map）
-+80 flags       = one-shot/multi-shot 等
++56 stack       = 有界 snapshot stack-block 指针（GC copy_stack 可搬移）
++64 off         = 帧切片下边界 = prompt 所属帧基址 offset
++72 top-off     = 捕获顶层帧基址 offset `sfp - seg`
++80 resume-addr = 捕获点/resume 代码 label 地址（scheme-code-map -> live-map）
++88 flags       = one-shot/multi-shot 等
 ```
 
 - `resume-addr` 是编译器在捕获点发射的 resume label；它同时是 safepoint/
   return-point 点，带精确 live-map；`rv` 携带重新交付给捕获表达式的值；
 - **恢复（non-composable / escape / 直接恢复）**：
-  1. 取 `used = snapshot.used`；
-  2. 把 `[snapshot+64, snapshot+used)` 原样复制到固定活动栈 `[seg+64, seg+used)`；
+  1. `off = continuation.off`，`used = snapshot.used`（= top-end）；
+  2. 保留活动栈 `[seg+64, seg+off)` 的外层帧，把 snapshot
+     `[snapshot+off, snapshot+used)` 原样复制到活动栈同偏移区；
   3. 恢复 `sfp = seg + top-off`、`seg/slim` 不变；
   4. 恢复 prompt 链、winders、marks（见 `scheme-control.md`）；
   5. `rv = arg`，`jr resume-addr`；
-- 由于 snapshot 与 active stack 同基址布局、帧内引用全是段内偏移/代码地址，
-  恢复是**纯字节复制 + 零重定位**；multi-shot 每次重复同样复制；
-- **composable continuation 应用**：先用同一整栈快照机制把当前调用者继续点
+- 由于 snapshot 与 active stack 同布局、帧内引用全是相对偏移/代码地址，
+  恢复是**帧切片纯字节复制 + 零重定位**；multi-shot/re-entrant 每次从只读
+  snapshot 重复同样复制；
+- **composable continuation 应用**：先用同一有界帧切片机制把当前调用者继续点
   保存为一个临时 continuation/snapshot C（resume label 在应用点之后），再恢复
   目标 continuation 的 snapshot；捕获栈执行到其目标 prompt 边界时，通过边界
   返回路径把结果从 C 恢复并交付给 `k` 的调用者；这样 composable 组合不需要
-  页/段切片，只需两份整栈快照和固定边界的控制转移；
+  页/段切片，只需两份有界帧切片快照和固定边界的控制转移；
 - **abort-to-prompt**：匹配 prompt 后把活跃 `sfp` 直接截断到 prompt 保存的
   边界帧偏移（固定单栈下低地址帧保持有效，无需复制），恢复该 prompt 的
   prompt/winder/mark 状态，运行 winder 转移并调用 handler；handler 返回结果
@@ -459,16 +466,19 @@ GC/控制实现简洁，回收/池化后续再加。
 - 以上语义细节与 prompt 布局见 `scheme-control.md`；机器快照/恢复原语由 rt
   raw helper + scheme 控制组合实现，不引入 `callcc/nuate` 独立原语。
 
-### 4.4 v1 栈扫描
+### 4.4 v1 栈扫描与可搬移活动栈
 
-- **活动栈**：从 `ctx.scheme-sfp`（或 rt 边界 helper 的 hidden `boundary-state` saved sfp）开始，顶层帧用当前 boundary-state 的 live-map（或 `ctx.scheme-live-map` 兼容路径）；
-  之后每帧用 `SFP[0]` 返回地址经 `scheme-code-map` 查 `live-map`；
-  `SFP[1] == 0` 结束。v1 正常没有跨段 underflow；扫描器保留 underflow 检查
-  作为防御/未来多段扩展。
-- **冻结快照**：continuation `+56 stack` 指向 snapshot 段；顶层帧位置
-  `stack + top-off`，顶层 live-map 由 `resume-addr` 查 code-map；其余帧按
-  `SFP[0]` 返回地址查 code-map；`SFP[1] == 0` 结束。
-- 两者都只扫描 live-mask=1 的 value/ptr 槽；raw/死槽跳过；segment header
+- **活动栈**：GC 入口先从 boundary-state 取 saved sfp / live-map，将活动栈块
+  从当前 A/B 块复制到另一块并更新 `ctx`/boundary-state/prompt 的 stack base；
+  随后从新 `sfp` 开始，顶层帧用当前 safepoint/return-point live-map，之后每帧
+  用 `SFP[0]` 返回地址经 `scheme-code-map` 查 `live-map`，沿 `SFP[1]` 父帧偏移
+  扫描到 0；扫描时直接更新新栈块 live 槽中的堆指针。
+- **快照切片**：continuation `+56 stack` 指向 snapshot stack-block；GC 可按
+  Chez `copy_stack` 整体搬移该 block 并更新 `continuation.stack`/`owner`；
+  顶层帧位置 `stack + top-off`，顶层 live-map 由 `resume-addr` 查 code-map；
+  沿 `SFP[1]` 扫描到 `stack + off` 的 prompt 所属完整帧为止，不再追 slice 外
+  父帧。
+- 两者都只扫描 live-mask=1 的 value/ptr 槽；raw/死槽跳过；header
   `+0 link`、`+8 owner` 作为 GC 字段扫描（owner 随 continuation 移动更新）。
 
 ---
@@ -492,20 +502,21 @@ GC/控制实现简洁，回收/池化后续再加。
   - tag `001/010/011/100`：普通立即数/fixnum/char/foreign pointer，跳过；
   - tag `101..111`：保留/损坏 → trap；
 - `ptr` 槽：低 3 位必须为 000 且指向 from-space/to-space/合法 immobile 对象；
-  v1 无 scheme immobile value 对象（segment/snapshot 只以 raw 指针引用），
+  v1 无 scheme immobile value 对象（snapshot stack-block 以可搬移栈块句柄引用），
   因此只允许 from/to-space，否则 trap；
 - `raw` 槽：永不扫描，内容任意；
 - 首版去掉 RB1 文档中“tag 000 不在 from-space 直接透传”的临时宽容策略。
 
 ### 5.3 record / type-desc
 
-- canonical 内置类型 1–14 冻结不变；user `define-struct` 类型码从 32 起，
+- canonical 内置类型 1–17（含 15 bignum/16 hash/17 hash-storage）与 18
+  case-closure 冻结；user `define-struct` 类型码从 32 起，
   在 scheme program 编译期按模块拓扑顺序 + 声明顺序确定性分配；
 - v1 不需要运行时 type-desc 表：GC 对 canonical type 12 以及所有 `>=32` 的
   record 类型一律扫描 `+8..size` 的全部字段为 tagged `value`（record 字段
   全部是 value，无 raw 字段）；谓词用对象头 type 码比较；
 - 后续若引入 raw 字段/大 record 指针位图，再引入 rodata type-desc 表；
-- GC 遇到未实现的保留 type（15..31 或未知类型）按 corruption trap 处理。
+- GC 遇到未实现的保留 type（19..31 或未知类型）按 corruption trap 处理。
 
 ### 5.4 常量、全局与符号
 
@@ -515,16 +526,25 @@ GC/控制实现简洁，回收/池化后续再加。
   scheme heap 构造，并存入隐藏常量 globals / 模块 globals；
 - 所有 globals（含隐藏常量 globals、control globals）进入
   `scheme-global-roots`，由 GC 精确扫描；
-- v1 symbol：编译期按名字建立唯一 symbol 常量 global（同名字面量共享同一
-  object）；动态 `string->symbol` 后续如需加入，在 prelude/scheme world 建
-  intern 表并登记为 root；rt 不构造 symbol；
+- v1 复合常量/字面量已实现：`s-const` 描述符覆盖 symbol/string/bytes/vector/
+  pair/嵌套 immediate；每处常量建立隐藏 global 并在模块 init 中按确定性顺序
+  构造，`quote`/reader 字面量统一走该路径；`case`/`quasiquote`/`append` 等
+  prelude 依赖已接通；
+- v1 symbol 已实现：type 4 对象 size 24（`+8` name string、`+16` raw
+  cached FNV-1a 32-bit hash）；`quote` symbol 由每个模块建立确定性隐藏常量
+  global，并在模块 init 中调用 program-wide intern table 规范化；
+  `__scheme-start` 先初始化 `(%scheme-runtime symbol-intern-table)` vector
+  bucket 表，该 hidden global 进入 `scheme-global-roots`；`string->symbol`
+  与 quote 常量共享 canonical symbol identity；rt 只提供 leaf find/commit
+  helper，不持有 scheme 对象；
 - 模块初始化顺序按共享 module-graph 拓扑顺序；`__scheme-start` 依次运行
   模块初始化后进入用户 entry。
 
 ### 5.5 对象/prelude 首版顺序与 trap
 
 - 已实现：fixnum/char/immediate、box、closure、prompt/winder/mark/continuation
-  布局；
+  布局；精确整数 fixnum/bignum（type 15）与 hash handle/storage（type 16/17）
+  已按同一 object-alloc + leaf helper 协议补齐；
 - 后续按顺序补：pair/list → symbol/string → vector/bytevector → record/
   `define-struct` → prelude 库函数；
 - v1 fatal/trap：
@@ -539,12 +559,12 @@ GC/控制实现简洁，回收/池化后续再加。
 ## 6. 明确延后的事项
 
 以下不属于 v1 冻结范围，后续单独设计/优化，不改变 v1 ABI 基础：
-- 变参、`case-lambda`、`apply`、多值、`call-with-values`；
+- primitive 一等值/continuation apply、多值、`call-with-values`、关键字/optional；
 - TCO 优化（保留 ABI 语义，首版可 fallback 普通 call+return）；
 - 多段栈 overflow/split/underflow 恢复、Chez 式段切片 continuation；
 - snapshot 回收/池化/weak 处理；
 - 堆扩容、分代/增量/并发 GC、弱引用/finalizer；
-- flonum/bignum/fxvector/flvector；
+- flonum/ratio/complex/fxvector/flvector；
 - 运行时 type-desc 表/record raw 字段；
 - FFI/C adapter、REPL/调试打印协议；
 - 跨世界参数固定区消失后的直接 ABI/寄存器传参优化（由 compiler/ABI 协作层做，
@@ -559,9 +579,9 @@ GC/控制实现简洁，回收/池化后续再加。
 | SV1 | 两个世界分别编译，由组合器按确定性 section 表合并；首版 section 独立不合并；组合/优化不得改变边界 ABI |
 | SV2 | `init` 是 rt 函数；boot 进入编译器生成的 `__init`，依次调用 rt/scheme world init，再由 entry dispatch 跳到 rt 或 scheme entry；rt 与 scheme 栈/堆独立 |
 | SV3 | `world-context` 独立段、192B 冻结偏移，仅保存两世界状态/GC 元数据；跨世界由 compiler-managed `boundary-call` 按 rt frame-layout 直建帧并直写参数槽，不使用 mailbox/运行期 trampoline；跨世界只传 raw 标量/地址，不传 tagged value |
-| SV4 | rt/scheme 各一条固定单栈；栈溢出打印诊断停机，不 split/扩容；段头格式保持兼容，underflow/多段为后续扩展 |
-| SV5 | continuation 捕获复制整条活跃栈到 immobile snapshot 段并保存顶层偏移+resume 指令点；恢复零重定位纯字节复制；multi-shot 复用只读 snapshot |
-| SV6 | snapshot arena bump 分配、首版不回收；耗尽 fatal；GC 扫描 snapshot 帧区并就地更新堆指针 |
+| SV4 | rt/scheme 各一条固定单栈；scheme 活动栈块 A/B 可整体搬移（帧随块移动，seg-relative 链接），栈溢出打印诊断停机，不 split/扩容；段头格式保持兼容 |
+| SV5 | continuation 捕获从目标 prompt 所属完整帧边界 `off` 到 top-end 的帧切片到可搬移 snapshot stack-block，保存 off/top-off/resume 指令点；恢复保留外层帧、同偏移帧切片复制零重定位；multi-shot/re-entrant 复用只读 snapshot |
+| SV6 | snapshot stack-block 耗尽 fatal；GC 按 Chez copy_stack 可整体搬移并更新 continuation.stack/owner；扫描仅覆盖 [off, top-off] 帧切片并更新 live 槽堆指针 |
 | SV7 | GC 精确 STW semispace copying；严格 tag/区间判定；root/槽/lifi-map 精确；raw/死槽不保活 |
 | SV8 | record type 12 与 `>=32` 用户 record 全字段 value 扫描；类型码编译期确定性分配；v1 无运行时 type-desc |
 | SV9 | 复合常量/模块初值由 scheme world 的编译器生成初始化代码构造；隐藏常量 globals 进入 global-roots；rt 不构造 scheme 对象 |

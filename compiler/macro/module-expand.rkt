@@ -291,20 +291,21 @@
       (raise-syntax-error who "expected a list of identifiers" h))
     (values ids (caddr e)))
 
-  (define (expand-define-values! h _replace?)
+  (define (expand-define-values-form h)
     (define e (syntax-list-elements h))
     (define-values (ids rhs) (define-parts h '#%define-values))
     ;; Value definitions belong to the language core.  The macro frontend only
     ;; expands macros in the RHS and preserves the form; it does not allocate a
     ;; value binding or insert a value definition.
     (define rhs* (expand-generic rhs mectx))
-    (set! syntax-rev
-          (cons (make-form-syntax '#%define-values (stx-srcloc h) (stx-scopes h)
-                                  (list (make-syntax-list ids
-                                                          (stx-srcloc (cadr e))
-                                                          (stx-scopes (cadr e)))
-                                        rhs*))
-                syntax-rev)))
+    (make-form-syntax '#%define-values (stx-srcloc h) (stx-scopes h)
+                      (list (make-syntax-list ids
+                                              (stx-srcloc (cadr e))
+                                              (stx-scopes (cadr e)))
+                            rhs*)))
+
+  (define (expand-define-values! h _replace?)
+    (set! syntax-rev (cons (expand-define-values-form h) syntax-rev)))
 
   (define (expand-define-syntaxes! h replace?)
     (define-values (ids rhs) (define-parts h '#%define-syntaxes))
@@ -418,8 +419,10 @@
       [(core)
        (case (head-ref-tag hr)
          [(#%define-values)
-          ;; value definition: keep the replace wrapper for the language core
-          (set! syntax-rev (cons h syntax-rev))]
+          ;; Value definition: expand macros in the RHS, then keep the replace
+          ;; wrapper so the language core applies replace semantics.
+          (define inner* (expand-define-values-form inner))
+          (set! syntax-rev (cons (make-replace-form h inner*) syntax-rev))]
          [(#%define-syntaxes) (expand-define-syntaxes! inner #t)]
          [(begin)
           ;; Rebuild the begin from language-facing children only; pure macro
@@ -540,22 +543,28 @@
        (define e (syntax-list-elements f))
        (unless (and e (= (length e) 2))
          (raise-syntax-error 'replace "expected (replace form)" f))
-       (define inner (cadr e))
+       (define inner0 (cadr e))
+       ;; Expand a leading module-level macro (notably `define` ->
+       ;; `#%define-values`) before classifying the wrapped form.
+       (define inner (expand-head inner0 mectx))
        (env-handle-form! inner #t)
-       ;; A begin has to be rebuilt from its surviving language-facing
-       ;; children, so leave it for the body pass.  A replace around such a
-       ;; begin is also left unhandled so the body pass sees the same shape.
        (define inner-mode (hash-ref handled-forms inner #f))
        (define inner-head (syntax-head-symbol inner))
        (define inner*
          (hash-ref normalized-forms inner inner))
-       (unless (eq? inner* inner)
+       (when (or (not (eq? inner* inner))
+                 (not (eq? inner inner0)))
          (hash-set! normalized-forms f
                     (make-form-syntax 'replace (stx-srcloc f) (stx-scopes f)
                                       (list inner*) (stx-props f))))
-       (unless (or (eq? inner-head 'begin)
-                   (and (eq? inner-head 'replace) (not inner-mode)))
-         (mark-handled! f (if (eq? inner-mode 'skip) 'skip 'emit)))]
+       ;; Pure macro definitions are dropped; protocol forms were handled in
+       ;; the env pass and are emitted as-is.  Begins, value definitions, and
+       ;; expressions stay unhandled so the body pass expands their contents
+       ;; and preserves the replace wrapper.
+       (cond
+         [(eq? inner-mode 'skip) (mark-handled! f 'skip)]
+         [(eq? inner-mode 'emit) (mark-handled! f 'emit)]
+         [else (void)])]
       [(define-syntax)
        (define h (expand-head f mectx))
        (env-prepare-syntaxes! h replace?)

@@ -139,6 +139,10 @@
           (binding->export b))
         '())]
 
+      [(provide-struct-out? spec)
+       ;; struct-out exports value/type bindings, not macro bindings.
+       (values '() '())]
+
       [(provide-all-from? spec)
        (define wanted (provide-all-from-paths spec))
        (define (wanted-source? p)

@@ -2,7 +2,8 @@
   ;; Raw precise semispace copying GC core for scheme runtime.
   ;; Covers object layout scanning, semispace copy/forwarding, stack frame
   ;; scanning through code-map/live-map/frame-layout, frozen continuation
-  ;; segment chains, segment header fields, and global-root tables.
+  ;; segment chains, segment header fields, global-root tables, bignum raw
+  ;; objects, and hash handle/storage objects.
 
   (require scheme.abi scheme.meta scheme.trap rt.object)
   (provide gc-relocate
@@ -10,6 +11,7 @@
            gc-lookup-live-map
            gc-scan-frame
            gc-scan-stack
+           gc-scan-fixed-stack
            gc-scan-globals
            gc-collect
            gc-collect-stack
@@ -67,57 +69,99 @@
   ;; Scan one heap object in to-space.  code-map/underflow-entry are needed
   ;; when a continuation object freezes a segment chain whose frame slots may
   ;; hold heap pointers.
-  (define (gc-scan-object ((ptr b8) state)
-                          (b64 obj)
-                          (b64 code-map)
-                          (b64 underflow-entry)) void
+  (define (gc-scan-object* ((ptr b8) state)
+                           (b64 obj)
+                           (b64 code-map)
+                           (b64 underflow-entry)
+                           (b64 old-stack)
+                           (b64 new-stack)) void
     (let ((((ptr b8) p) (b64->ptr obj)))
       (let (((b64 header) (load b64 p 0))
             ((b64 size) (object-size header))
             ((b64 type) (object-type header)))
-        (if (= type 7)
+        (if (lor (= type 7) (= type 18))
             (gc-scan-fields state obj 16 size)
             (if (= type 8)
                 (gc-scan-fields state obj 8 size)
                 (if (= type 9)
                     (begin
-                      ;; continuation: +8..+40 value fields, +48.. raw
+                      ;; continuation: +8..+40 value fields; both layout
+                      ;; generations share this value window.
                       (gc-scan-fields state obj 8 48)
-                      ;; +56 frozen stack segment, +64 top-frame offset,
-                      ;; +72 capture/resume code point -> live-map
-                      (let (((b64 stack) (load b64 p 56)))
-                        (when (!= stack 0)
-                          (let (((b64 top-off) (load b64 p 64))
-                                ((b64 resume) (load b64 p 72)))
-                            (if (= code-map 0)
-                                (begin (scheme-runtime-trap) 0)
-                                (let (((b64 lm)
-                                       (gc-lookup-live-map
-                                        (b64->ptr code-map) resume)))
-                                  (if (= lm 0)
+                      (let (((b64 csize) (object-size header)))
+                        (if (= csize 88)
+                            ;; Legacy 88B fixture/continuation layout:
+                            ;; +56 stack, +64 top-off, +72 resume-addr.
+                            (let (((b64 stack) (load b64 p 56)))
+                              (when (!= stack 0)
+                                (let (((b64 top-off) (load b64 p 64))
+                                      ((b64 resume) (load b64 p 72)))
+                                  (if (= code-map 0)
                                       (begin (scheme-runtime-trap) 0)
-                                      (let (((b64 top-frame) (+ stack top-off)))
-                                        (gc-scan-stack state stack top-frame
-                                                       lm code-map
-                                                       underflow-entry)))))))))
+                                      (let (((b64 lm)
+                                             (gc-lookup-live-map
+                                              (b64->ptr code-map) resume)))
+                                        (if (= lm 0)
+                                            (begin (scheme-runtime-trap) 0)
+                                            (let (((b64 top-frame) (+ stack top-off)))
+                                              (gc-scan-stack state stack top-frame
+                                                             lm code-map
+                                                             underflow-entry))))))))
+                            ;; v1 96B bounded-slice layout:
+                            ;; +48 kind raw, +56 stack, +64 off, +72 top-off,
+                            ;; +80 resume-addr, +88 flags.
+                            (let (((b64 stack) (load b64 p 56)))
+                              (when (!= stack 0)
+                                (let (((b64 off) (load b64 p 64))
+                                      ((b64 top-off) (load b64 p 72))
+                                      ((b64 resume) (load b64 p 80)))
+                                  (if (= code-map 0)
+                                      (begin (scheme-runtime-trap) 0)
+                                      (gc-scan-bounded-stack
+                                       state stack off top-off resume code-map))))))))
                     (if (= type 10)
-                        (gc-scan-fields state obj 8 48)
+                        (begin
+                          ;; prompt: tag/handler/parent/winders/marks are GC
+                          ;; fields; +48 raw stack base must follow a moved
+                          ;; active stack block.
+                          (gc-scan-fields state obj 8 48)
+                          (when (!= old-stack 0)
+                            (let (((b64 saved-seg) (load b64 p 48)))
+                              (when (= saved-seg old-stack)
+                                (store b64 p 48 new-stack)))))
                         (if (= type 13)
                             (gc-scan-fields state obj 8 32)
                             (if (= type 14)
                                 (gc-scan-fields state obj 8 size)
-                                ;; pair / vector / record / symbol value windows
-                                (if (= type 1)
-                                    (gc-scan-fields state obj 8 size)
-                                    (if (= type 5)
-                                        (gc-scan-fields state obj 8 size)
-                                        (if (= type 4)
-                                            ;; symbol: one value field at +8 (name)
-                                            (gc-scan-fields state obj 8 16)
-                                            (if (= type 12)
+                                (if (= type 16)
+                                    ;; hash handle: storage pointer at +16
+                                    (gc-scan-fields state obj 16 24)
+                                    (if (= type 17)
+                                        ;; hash storage: key/value entries from +24
+                                        (gc-scan-fields state obj 24 size)
+                                        ;; pair / vector / record / symbol value windows
+                                        (if (= type 1)
+                                            (gc-scan-fields state obj 8 size)
+                                            (if (= type 5)
                                                 (gc-scan-fields state obj 8 size)
-                                                (when #t 0))))))))))))
+                                                (if (= type 4)
+                                                    ;; symbol: one value field at +8 (name)
+                                                    (gc-scan-fields state obj 8 16)
+                                                    (if (= type 12)
+                                                        (gc-scan-fields state obj 8 size)
+                                                        (if (>= type 32)
+                                                            ;; user records: all fields are value words
+                                                            (gc-scan-fields state obj 8 size)
+                                                            ;; bignum (15) and immediates/raw objects
+                                                            (when #t 0)))))))))))))))
       (return)))
+
+  (define (gc-scan-object ((ptr b8) state)
+                          (b64 obj)
+                          (b64 code-map)
+                          (b64 underflow-entry)) void
+    (gc-scan-object* state obj code-map underflow-entry 0 0)
+    (return))
 
   ;; Exact linear lookup in the code-map table:
   ;;   code-map: count, entries [point-code-offset, live-map-offset] relative
@@ -228,6 +272,172 @@
                           (set! cur-lm next-lm))))))))
       (return)))
 
+  ;; Scan the fixed single scheme stack (active or frozen snapshot frame
+  ;; region).  Frames live in one contiguous block and link to their caller
+  ;; with segment-relative parent offsets; only live-map selected slots are
+  ;; scanned, and the stack block itself is never forwarded by this walk.
+  (define (gc-scan-fixed-stack ((ptr b8) state)
+                               (b64 stack-base)
+                               (b64 stack-limit)
+                               (b64 top-frame)
+                               (b64 top-lm)
+                               (b64 code-map)) void
+    (let (((b64 frame-min) (+ stack-base 64))
+          ((b64 cur) top-frame)
+          ((b64 lm) top-lm)
+          ((bool done) #f))
+      (while (lnot done)
+        (when (lor (= lm 0) (< cur frame-min) (>= cur stack-limit))
+          (scheme-runtime-trap)
+          (return))
+        (let (((b64 frame-size) (load b64 (b64->ptr lm) (lm-frame-size))))
+          (when (lor (< frame-size 16) (> (+ cur frame-size) stack-limit))
+            (scheme-runtime-trap)
+            (return)))
+        (gc-scan-frame state cur lm)
+        (let (((b64 ret) (load b64 (b64->ptr cur) 0))
+              ((b64 parent-off) (load b64 (b64->ptr cur) 8)))
+          (if (= parent-off 0)
+              (set! done #t)
+              (begin
+                (let (((b64 parent) (+ stack-base parent-off)))
+                  (when (lor (< parent frame-min) (>= parent cur))
+                    (scheme-runtime-trap)
+                    (return))
+                  (let (((b64 next-lm)
+                         (gc-lookup-live-map (b64->ptr code-map) ret)))
+                    (if (= next-lm 0)
+                        (begin (scheme-runtime-trap) (set! done #t))
+                        (begin
+                          (set! cur parent)
+                          (set! lm next-lm)))))))))
+      (return)))
+
+  ;; Scan a bounded continuation snapshot slice.  The snapshot block is
+  ;; immobile (snapshot arena), its header +0/+8 are GC fields, and its frame
+  ;; slice is [off .. top-off].  The top frame uses the live-map selected by
+  ;; resume-addr; following SFP[1] stops *after* scanning the frame whose base
+  ;; is stack+off (the prompt boundary frame), without chasing its parent.
+  (define (gc-scan-bounded-stack ((ptr b8) state)
+                                 (b64 stack)
+                                 (b64 off)
+                                 (b64 top-off)
+                                 (b64 resume)
+                                 (b64 code-map)) void
+    (let (((b64 lm0) (gc-lookup-live-map (b64->ptr code-map) resume)))
+      (when (= lm0 0)
+        (scheme-runtime-trap)
+        (return))
+      (gc-scan-fields state stack 0 16)
+      (let (((b64 used) (load b64 (b64->ptr stack) (seg-used)))
+            ((b64 frame-min) (+ stack 64))
+            ((b64 boundary) (+ stack off))
+            ((b64 limit) (+ stack used))
+            ((b64 cur) (+ stack top-off))
+            ((b64 cur-lm) lm0)
+            ((bool done) #f))
+        (when (lor (< boundary frame-min) (> boundary limit)
+                   (< cur boundary) (> cur limit))
+          (scheme-runtime-trap)
+          (return))
+        (while (lnot done)
+          (when (lor (= cur-lm 0) (< cur frame-min) (>= cur limit))
+            (scheme-runtime-trap)
+            (return))
+          (let (((b64 frame-size)
+                 (load b64 (b64->ptr cur-lm) (lm-frame-size))))
+            (when (lor (< frame-size 16) (> (+ cur frame-size) limit))
+              (scheme-runtime-trap)
+              (return)))
+          (gc-scan-frame state cur cur-lm)
+          (if (= cur boundary)
+              (set! done #t)
+              (let (((b64 ret) (load b64 (b64->ptr cur) 0))
+                    ((b64 parent-off) (load b64 (b64->ptr cur) 8)))
+                (if (= parent-off 0)
+                    (begin (scheme-runtime-trap) (set! done #t))
+                    (let (((b64 parent) (+ stack parent-off)))
+                      (if (lor (< parent boundary) (>= parent cur))
+                          (begin (scheme-runtime-trap) (set! done #t))
+                          (let (((b64 next-lm)
+                                 (gc-lookup-live-map (b64->ptr code-map) ret)))
+                            (if (= next-lm 0)
+                                (begin (scheme-runtime-trap) (set! done #t))
+                                (begin
+                                  (set! cur parent)
+                                  (set! cur-lm next-lm))))))))))
+        (return))))
+
+  ;; Copy the active fixed stack block to the other stack semispace and update
+  ;; every external active-stack reference (ctx, boundary-state and mirrored
+  ;; boundary-state slot).  Frame parent links are segment-relative, so all
+  ;; frames move with the block without per-frame relocation.
+  (define (gc-move-fixed-stack ((ptr b8) ctx)
+                               (b64 bstate)
+                               (b64 top-lm)) b64
+    (let (((b64 stack-a) (load b64 ctx (wc-scheme-stack-a)))
+          ((b64 stack-b) (load b64 ctx (wc-scheme-stack-b)))
+          ((b64 stack-size) (load b64 ctx (wc-scheme-stack-size)))
+          ((b64 old-base) (load b64 ctx (wc-scheme-seg)))
+          ((b64 old-sfp) (load b64 bstate (bs-scheme-sfp))))
+      (when (lor (= top-lm 0) (= stack-a 0) (= stack-b 0)
+                 (< stack-size 80))
+        (scheme-runtime-trap)
+        (return 0))
+      (let (((b64 new-base)
+             (if (= old-base stack-a)
+                 stack-b
+                 (if (= old-base stack-b)
+                     stack-a
+                     (begin (scheme-runtime-trap) 0)))))
+        (when (= new-base 0)
+          (return 0))
+        (let (((b64 old-off) (- old-sfp old-base))
+              ((b64 frame-size)
+               (load b64 (b64->ptr top-lm) (lm-frame-size)))
+              ((b64 top-end) (+ old-off frame-size)))
+          (when (lor (< old-off 64) (< frame-size 16)
+                     (> top-end stack-size))
+            (scheme-runtime-trap)
+            (return 0))
+          (let (((b64 src) (+ old-base 64))
+                ((b64 dst) (+ new-base 64))
+                ((b64 end) (+ old-base top-end))
+                ((b64 w) 0))
+            (while (< src end)
+              (set! w (load b64 (b64->ptr src) 0))
+              (store b64 (b64->ptr dst) 0 w)
+              (set! src (+ src 8))
+              (set! dst (+ dst 8))))
+          ;; Fresh stack header for target block.
+          (store b64 new-base 0 0)
+          (store b64 new-base 8 0)
+          (store b64 new-base 16 stack-size)
+          (store b64 new-base 24 top-end)
+          (store b64 new-base 32 1)
+          (store b64 new-base 40 0)
+          (store b64 new-base 48 0)
+          (store b64 new-base 56 0)
+          (let (((b64 new-slim) (+ new-base stack-size))
+                ((b64 new-sfp) (+ new-base old-off))
+                ((b64 bstate-off) (- bstate old-base))
+                ((b64 new-bstate)
+                 (if (land (>= bstate-off 64) (< bstate-off stack-size))
+                     (+ new-base bstate-off)
+                     bstate)))
+            (store b64 ctx (wc-scheme-seg) new-base)
+            (store b64 ctx (wc-scheme-slim) new-slim)
+            (store b64 ctx (wc-scheme-sfp) new-sfp)
+            ;; Current rt call still holds the old boundary-state address as
+            ;; its hidden parameter; keep it valid and mirror the moved slot.
+            (store b64 bstate (bs-scheme-seg) new-base)
+            (store b64 bstate (bs-scheme-slim) new-slim)
+            (store b64 bstate (bs-scheme-sfp) new-sfp)
+            (store b64 new-bstate (bs-scheme-seg) new-base)
+            (store b64 new-bstate (bs-scheme-slim) new-slim)
+            (store b64 new-bstate (bs-scheme-sfp) new-sfp)
+            (return new-base))))))
+
   ;; Scan module global root table: count + relative offsets to value cells.
   (define (gc-scan-globals ((ptr b8) state) ((ptr b8) table)) void
     (let (((b64 base) (ptr->b64 table))
@@ -243,10 +453,12 @@
       (return)))
 
   ;; Cheney scan and semispace flip after all roots have been relocated.
-  (define (gc-finish ((ptr b8) ctx)
-                     ((ptr b8) state)
-                     (b64 code-map)
-                     (b64 underflow-entry)) void
+  (define (gc-finish* ((ptr b8) ctx)
+                      ((ptr b8) state)
+                      (b64 code-map)
+                      (b64 underflow-entry)
+                      (b64 old-stack)
+                      (b64 new-stack)) void
     (let (((b64 from) (load b64 state (state-heap-from)))
           ((b64 from-end) (load b64 state (state-heap-from-end)))
           ((b64 to) (load b64 state (state-heap-to)))
@@ -260,7 +472,8 @@
               (if (< raw-size 8)
                   (begin (scheme-runtime-trap) (set! scan (load b64 state (state-gc-alloc))))
                   (let (((b64 size) (band (+ raw-size 7) (bnot 7))))
-                    (gc-scan-object state scan code-map underflow-entry)
+                    (gc-scan-object* state scan code-map underflow-entry
+                                     old-stack new-stack)
                     (set! scan (+ scan size))))))))
       ;; flip semispaces
       (store b64 state (state-heap-from) to)
@@ -272,6 +485,13 @@
         (store b64 ctx (wc-scheme-heap-ap) new-ap)
         (store b64 ctx (wc-scheme-heap-lim) to-end))
       (return)))
+
+  (define (gc-finish ((ptr b8) ctx)
+                     ((ptr b8) state)
+                     (b64 code-map)
+                     (b64 underflow-entry)) void
+    (gc-finish* ctx state code-map underflow-entry 0 0)
+    (return))
 
   ;; Root-array collector (RB1 core test entry).
   (define (gc-collect ((ptr b8) ctx)
@@ -312,18 +532,42 @@
   (define (gc-collect-boundary (b64 bstate)) void
     (let (((b64 ctx) (load b64 bstate (bs-ctx)))
           ((b64 lm) (load b64 bstate (bs-live-map)))
-          ((b64 seg) (load b64 bstate (bs-scheme-seg)))
-          ((b64 sfp) (load b64 bstate (bs-scheme-sfp)))
+          ((b64 old-seg) (load b64 bstate (bs-scheme-seg)))
           ((b64 state) (load b64 ctx (wc-scheme-runtime-state)))
           ((b64 code-map) (load b64 ctx (wc-scheme-code-map)))
           ((b64 underflow) (load b64 ctx (wc-scheme-underflow-entry)))
-          ((b64 globals) (load b64 ctx (wc-scheme-global-roots))))
-      (gc-collect-stack (b64->ptr ctx) (b64->ptr state) seg sfp lm
-                        (b64->ptr code-map) underflow (b64->ptr globals))
-      ;; Publish the new semispace ap/lim back to the per-call state so the
-      ;; boundary return path restores scheme x25/x26 to the to-space.
-      (store b64 bstate (bs-scheme-heap-lim)
-             (load b64 ctx (wc-scheme-heap-lim)))
-      (store b64 bstate (bs-scheme-heap-ap)
-             (load b64 ctx (wc-scheme-heap-ap)))
-      (return))))
+          ((b64 globals) (load b64 ctx (wc-scheme-global-roots)))
+          ((b64 stack-size) (load b64 ctx (wc-scheme-stack-size))))
+      (when (lor (= ctx 0) (= state 0) (= lm 0))
+        (scheme-runtime-trap)
+        (return))
+      ;; Move the active fixed stack block (frames move with it) before root
+      ;; scanning; contexts and boundary-state stack fields are updated.
+      (let (((b64 new-seg)
+             (gc-move-fixed-stack (b64->ptr ctx) bstate lm)))
+        (when (= new-seg 0)
+          (return))
+        (let (((b64 new-slim) (+ new-seg stack-size))
+              ((b64 new-sfp) (load b64 bstate (bs-scheme-sfp)))
+              ((b64 to) (load b64 state (state-heap-to))))
+          (store b64 state (state-gc-alloc) to)
+          (gc-scan-fixed-stack (b64->ptr state)
+                               new-seg new-slim new-sfp lm code-map)
+          (gc-scan-globals (b64->ptr state) (b64->ptr globals))
+          (gc-finish* (b64->ptr ctx) (b64->ptr state)
+                      code-map underflow old-seg new-seg)
+          ;; Publish the new semispace ap/lim back to the per-call state and
+          ;; mirror it into the moved boundary-state slot.
+          (let (((b64 heap-lim) (load b64 ctx (wc-scheme-heap-lim)))
+                ((b64 heap-ap) (load b64 ctx (wc-scheme-heap-ap)))
+                ((b64 bstate-off) (- bstate old-seg))
+                ((b64 new-bstate)
+                 (if (land (>= bstate-off 64) (< bstate-off stack-size))
+                     (+ new-seg bstate-off)
+                     bstate)))
+            (store b64 bstate (bs-scheme-heap-lim) heap-lim)
+            (store b64 bstate (bs-scheme-heap-ap) heap-ap)
+            (store b64 new-bstate (bs-scheme-heap-lim) heap-lim)
+            (store b64 new-bstate (bs-scheme-heap-ap) heap-ap)
+            (return))))))
+)

@@ -25,6 +25,7 @@
  ;; provide specs
  provide-name? provide-name provide-name-space provide-name-id
  provide-all-defined? provide-all-defined
+ provide-struct-out? provide-struct-out provide-struct-out-id
  provide-all-from? provide-all-from provide-all-from-paths
  provide-rename? provide-rename provide-rename-pairs
  provide-prefix? provide-prefix provide-prefix-prefix provide-prefix-specs
@@ -340,6 +341,10 @@
 (define (provide-all-defined? x) (tagged-list? x 'provide-all-defined))
 (define (provide-all-defined) (list 'provide-all-defined))
 
+(define (provide-struct-out? x) (tagged-list? x 'provide-struct-out))
+(define (provide-struct-out id) (list 'provide-struct-out id))
+(define (provide-struct-out-id x) (list-ref x 1))
+
 (define (provide-all-from? x) (tagged-list? x 'provide-all-from))
 (define (provide-all-from paths) (list 'provide-all-from paths))
 (define (provide-all-from-paths x) (list-ref x 1))
@@ -368,7 +373,8 @@
 ;; specs : (listof provide-spec), exported at the named phase
 
 (define (provide-spec? x)
-  (or (provide-name? x) (provide-all-defined? x) (provide-all-from? x)
+  (or (provide-name? x) (provide-all-defined? x) (provide-struct-out? x)
+      (provide-all-from? x)
       (provide-rename? x) (provide-prefix? x) (provide-except? x)
       (provide-for-phase? x)))
 
@@ -396,6 +402,10 @@
           (module-spec-error 'module-spec "bad provide name spec: ~a" (stx->datum spec)))
         (provide-name (stx-e (car e)) (cadr e))]
        [(all-defined-out) (provide-all-defined)]
+       [(struct-out)
+        (unless (and (= 2 (length e)) (identifier? (cadr e)))
+          (module-spec-error 'module-spec "bad struct-out: ~a" (stx->datum spec)))
+        (provide-struct-out (cadr e))]
        [(all-from-out)
         (provide-all-from (map stx->datum (cdr e)))]
        [(rename-out)
@@ -441,6 +451,8 @@
          (list (provide-name-space spec) name)
          name)]
     [(provide-all-defined? spec) '(all-defined-out)]
+    [(provide-struct-out? spec)
+     (list 'struct-out (stx->datum (provide-struct-out-id spec)))]
     [(provide-all-from? spec) (cons 'all-from-out (provide-all-from-paths spec))]
     [(provide-rename? spec)
      (cons 'rename-out

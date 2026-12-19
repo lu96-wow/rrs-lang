@@ -10,13 +10,16 @@
  rt-declarations? make-rt-declarations
  rt-declarations-path rt-declarations-types rt-declarations-funs
  rt-declarations-globals rt-declarations-structs
- rt-declarations-exports rt-declarations-imports
+ rt-declarations-exports rt-declarations-imports rt-declarations-boundaries
+ boundary-decl? make-boundary-decl
+ boundary-decl-key boundary-decl-name boundary-decl-label
+ boundary-decl-params boundary-decl-ret boundary-decl-flags
  type-decl? make-type-decl type-decl-key type-decl-name type-decl-type
  export-decl? make-export-decl export-decl-name export-decl-space export-decl-key
  import-decl? make-import-decl import-decl-name import-decl-space import-decl-key
  rt-imports? make-rt-imports
  rt-imports-bindings rt-imports-funs rt-imports-globals
- rt-imports-types rt-imports-structs
+ rt-imports-types rt-imports-structs rt-imports-boundaries
  fun-decl? make-fun-decl
  fun-decl-key fun-decl-label fun-decl-ret fun-decl-param-types
  entry-function? make-entry-function
@@ -53,7 +56,8 @@
 (define (rt-declarations? x) (tagged-list? x 'rt-declarations))
 (define (make-rt-declarations path funs globals
                               [structs '()] [types '()]
-                              [exports '()] [imports '()])
+                              [exports '()] [imports '()]
+                              [boundaries '()])
   (list 'rt-declarations
         (list 'path path)
         (list 'types types)
@@ -61,7 +65,8 @@
         (list 'globals globals)
         (list 'structs structs)
         (list 'exports exports)
-        (list 'imports imports)))
+        (list 'imports imports)
+        (list 'boundaries boundaries)))
 (define (rt-declarations-path d) (tagged-field d 'path))
 (define (rt-declarations-types d) (tagged-field d 'types))
 (define (rt-declarations-funs d) (tagged-field d 'funs))
@@ -69,6 +74,21 @@
 (define (rt-declarations-structs d) (tagged-field d 'structs))
 (define (rt-declarations-exports d) (tagged-field d 'exports))
 (define (rt-declarations-imports d) (tagged-field d 'imports))
+(define (rt-declarations-boundaries d) (tagged-field d 'boundaries))
+
+;; Source-level `(boundary-export ...)` declarations projected from an rt
+;; module.  `key`/`label` identify the rt function, while params/ret/flags are
+;; the scheme-facing conversion manifest.  The hidden trailing boundary-state
+;; formal is always compiler-added and never appears in source formals.
+(define (boundary-decl? x) (tagged-list? x 'boundary-decl))
+(define (make-boundary-decl key name label params ret flags)
+  (list 'boundary-decl key name label params ret flags))
+(define (boundary-decl-key b) (list-ref b 1))
+(define (boundary-decl-name b) (list-ref b 2))
+(define (boundary-decl-label b) (list-ref b 3))
+(define (boundary-decl-params b) (list-ref b 4))
+(define (boundary-decl-ret b) (list-ref b 5))
+(define (boundary-decl-flags b) (list-ref b 6))
 
 (define (type-decl? x) (tagged-list? x 'type-decl))
 (define (make-type-decl key name type) (list 'type-decl key name type))
@@ -93,18 +113,21 @@
 ;; export-name)`; the declaration lists are the provider declarations needed by
 ;; parse/check/lower (and re-export).
 (define (rt-imports? x) (tagged-list? x 'rt-imports))
-(define (make-rt-imports bindings funs globals types structs)
+(define (make-rt-imports bindings funs globals types structs
+                         [boundaries '()])
   (list 'rt-imports
         (list 'bindings bindings)
         (list 'funs funs)
         (list 'globals globals)
         (list 'types types)
-        (list 'structs structs)))
+        (list 'structs structs)
+        (list 'boundaries boundaries)))
 (define (rt-imports-bindings i) (tagged-field i 'bindings))
 (define (rt-imports-funs i) (tagged-field i 'funs))
 (define (rt-imports-globals i) (tagged-field i 'globals))
 (define (rt-imports-types i) (tagged-field i 'types))
 (define (rt-imports-structs i) (tagged-field i 'structs))
+(define (rt-imports-boundaries i) (tagged-field i 'boundaries))
 
 (define (fun-decl? x) (tagged-list? x 'fun-decl))
 (define (make-fun-decl key label ret param-types)

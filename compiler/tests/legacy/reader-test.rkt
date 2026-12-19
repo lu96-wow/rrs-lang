@@ -14,7 +14,7 @@
 
 (define (core-datum-of stx) (core->datum (stx->datum stx)))
 
-(check-equal? (core-datum-of rt-quote-nil) 'nil)
+(check-equal? (core-datum-of rt-quote-nil) '())
 (check-equal? (core-datum-of rt-quote-x) '(#%quote x))
 (check-equal? (core-datum-of rt-quote-list) '(#%quote (1 2)))
 (check-equal? (core-datum-of rt-char-A) '(#%utf8 A))
@@ -26,18 +26,18 @@
 ;; ---------------------------------------------------------------------------
 ;; the same raw token, a different language table
 
-(check-equal? (core-datum-of scheme-quote-nil) 'nil)
+(check-equal? (core-datum-of scheme-quote-nil) '())
 (check-equal? (core-datum-of scheme-char-A) '(#%char A))
 (check-equal? (core-datum-of scheme-char-wow) '(#%char wow))
 (check-equal? (core-datum-of scheme-string-abc) '(#%string 97 98 99))
 
-;; the syntax spine is nil-terminated; stx->datum is only a host view
+;; the syntax spine is empty-list terminated; stx->datum is only a host view
 (define (stx-tail s n)
   (if (zero? n) s (stx-tail (cdr (stx-e s)) (sub1 n))))
 (check-true (syntax-nil? rt-quote-nil))
 (check-true (syntax-nil? (stx-tail rt-quote-list 2)))
 (check-true (syntax-nil? (stx-tail (cadr (stx->list rt-quote-list)) 2)))
-(check-equal? (stx->datum rt-quote-nil) 'nil)
+(check-equal? (stx->datum rt-quote-nil) '())
 
 ;; ---------------------------------------------------------------------------
 ;; core datum alphabet

@@ -9,7 +9,8 @@
  parse-type-in
  install-local-binding!
  resolve-value
- resolve-function)
+ resolve-function
+ lookup-boundary-decl)
 
 (require racket/string
          "../../../common/api.rkt"
@@ -23,7 +24,8 @@
 
 (struct pctx
   (world decls path module-scope
-   type-env fun-by-key global-by-key fun-decl-by-key)
+   type-env fun-by-key global-by-key fun-decl-by-key boundary-by-key
+   [bstate-key #:mutable])
   #:transparent)
 
 (define (build-pctx decls path module-scope [world (make-scope-world)])
@@ -39,8 +41,15 @@
   (define global-by-key (make-hash))
   (for ([gd (in-list (rt-declarations-globals decls))])
     (hash-set! global-by-key (global-decl-key gd) gd))
+  (define boundary-by-key (make-hash))
+  (for ([bd (in-list (rt-declarations-boundaries decls))])
+    (hash-set! boundary-by-key (boundary-decl-key bd) bd))
   (pctx world decls path module-scope
-        type-env fun-by-key global-by-key fun-decl-by-key))
+        type-env fun-by-key global-by-key fun-decl-by-key boundary-by-key
+        #f))
+
+(define (lookup-boundary-decl c key)
+  (hash-ref (pctx-boundary-by-key c) key #f))
 
 (define (src-of s [fallback #f]) (syntax-src s fallback))
 

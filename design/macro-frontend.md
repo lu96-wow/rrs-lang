@@ -582,7 +582,7 @@ require/provide、macro graph、host module 都使用 `macro-binding` /
 compiler/
   common/
     api.rkt              syntax + scope 基础门面
-    syntax.rkt           syntax object / srcloc / nil spine
+    syntax.rkt           syntax object / srcloc / empty-list spine
     scope.rkt            scope / hname / key / module-id
     phase.rkt            named phase symbols / phase-name? / phase=?
     diagnostic.rkt       diagnostic 数据

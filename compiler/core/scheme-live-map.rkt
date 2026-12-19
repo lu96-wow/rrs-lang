@@ -65,6 +65,9 @@
     [(asm)
      ;; Final asm contains raw native instructions only.
      (void)]
+    [(resume-point)
+     ;; (resume-point dst-slot): writes the resume value slot from machine rv.
+     (when (>= nargs 1) (record-slot! writes (car args)))]
     [(load)
      ;; (load type dst addr off): addr slot is read, dst slot written.
      (when (>= nargs 3) (record-slot! reads (list-ref args 2)))
@@ -170,14 +173,16 @@
   (values (ids->bits (bits-n mask) ids) ids))
 
 (define (point-instruction? instr)
-  (memq (core-instr-op instr) '(safepoint call call-ptr app boundary-call)))
+  (memq (core-instr-op instr)
+        '(safepoint call call-ptr app app-list boundary-call resume-point)))
 
-(define (point-kind+label instr)
+(define (point-kind+label instr block-label)
   (define op (core-instr-op instr))
   (define args (core-instr-args instr))
   (case op
     [(safepoint) (values 'safepoint (car args))]
-    [(call call-ptr app boundary-call) (values 'return-point (last args))]
+    [(call call-ptr app app-list boundary-call) (values 'return-point (last args))]
+    [(resume-point) (values 'return-point block-label)]
     [else (values #f #f)]))
 
 (define (layout-size-of layout)
@@ -222,7 +227,9 @@
                 (bits-union read-bits (bits-diff live-after write-bits)))
               (define found*
                 (if (point-instruction? instr)
-                    (let-values ([(kind label) (point-kind+label instr)])
+                    (let-values ([(kind label)
+                                  (point-kind+label
+                                   instr (core-block-label blk))])
                       (define raw-mask
                         (if (eq? kind 'safepoint)
                             live-after
@@ -248,6 +255,7 @@
   (define n-param
     (if meta (core-scheme-meta-n-param meta) (length (core-fun-params fun))))
   (define n-env (if meta (core-scheme-meta-n-env meta) 0))
+  (define arity (if meta (core-scheme-arity-info meta) (list 0 n-param)))
   (list 'code-desc
         (list 'entry (core-fun-label fun))
         (list 'name (core-fun-name fun))
@@ -255,6 +263,8 @@
         (list 'frame-layout-label (scheme-frame-layout-label (core-fun-label fun)))
         (list 'n-param n-param)
         (list 'n-env n-env)
+        (list 'arity-flags (car arity))
+        (list 'required-arity (cadr arity))
         (list 'live-maps
               (for/list ([entry (in-list live-maps)])
                 (define point-label (car entry))

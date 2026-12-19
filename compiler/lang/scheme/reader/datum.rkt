@@ -178,9 +178,7 @@
      (cond
        [(not n) (atom-stx (string->symbol tok) (r-loc st start))]
        [(not (exact-integer? n))
-        (reader-fail st start "only fixnum integer literals are supported: ~a" tok)]
-       [(not (fixnum? n))
-        (reader-fail st start "integer literal out of fixnum range: ~a" tok)]
+        (reader-fail st start "only exact integer literals are supported: ~a" tok)]
        [else (atom-stx n (r-loc st start))])]))
 
 (define (scan-token st)

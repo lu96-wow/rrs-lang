@@ -5,8 +5,11 @@
 (provide
  scheme-declarations? make-scheme-declarations
  scheme-declarations-path scheme-declarations-funs
- scheme-declarations-globals scheme-declarations-exports
- scheme-declarations-imports
+ scheme-declarations-globals scheme-declarations-types
+ scheme-declarations-exports scheme-declarations-imports
+ scheme-record-decl? make-scheme-record-decl
+ scheme-record-decl-key scheme-record-decl-name
+ scheme-record-decl-type-code scheme-record-decl-fields
  scheme-export-decl? make-scheme-export-decl
  scheme-export-decl-name scheme-export-decl-space scheme-export-decl-key
  scheme-import-decl? make-scheme-import-decl
@@ -30,15 +33,25 @@
  scheme-global-label scheme-global-name scheme-global-init
  scheme-global-src
  s-lit? make-s-lit s-lit-src s-lit-datum
+ s-const? make-s-const s-const-src s-const-id s-const-datum
  s-local? make-s-local s-local-src s-local-key
  s-global? make-s-global s-global-src s-global-label
+ s-fun-ref? make-s-fun-ref s-fun-ref-src s-fun-ref-label
  s-prim? make-s-prim s-prim-src s-prim-name s-prim-args
  s-boundary? make-s-boundary s-boundary-src s-boundary-entry s-boundary-args
- s-prim-ref? make-s-prim-ref s-prim-ref-src s-prim-ref-name
+ s-prim-ref? make-s-prim-ref s-prim-ref-src s-prim-ref-name s-prim-ref-label
  s-if? make-s-if s-if-src s-if-test s-if-then s-if-else
+ s-record-new? make-s-record-new s-record-new-src
+ s-record-new-type-code s-record-new-fields
+ s-record-pred? make-s-record-pred s-record-pred-src
+ s-record-pred-type-code s-record-pred-arg
+ s-record-ref? make-s-record-ref s-record-ref-src
+ s-record-ref-type-code s-record-ref-index s-record-ref-arg
  s-begin? make-s-begin s-begin-src s-begin-exprs
  s-app? make-s-app s-app-src s-app-rator s-app-args
- s-lambda? make-s-lambda s-lambda-src s-lambda-formals s-lambda-body
+ s-lambda? make-s-lambda s-lambda-src s-lambda-formals
+ s-lambda-rest-formal s-lambda-body
+ s-case-lambda? make-s-case-lambda s-case-lambda-src s-case-lambda-clauses
  s-set-local? make-s-set-local s-set-local-src s-set-local-key s-set-local-rhs
  s-set-global? make-s-set-global s-set-global-src s-set-global-label
  s-set-global-rhs
@@ -54,16 +67,19 @@
 ;; declarations
 
 (define (scheme-declarations? x) (tagged-list? x 'scheme-declarations))
-(define (make-scheme-declarations path funs globals exports imports)
+(define (make-scheme-declarations path funs globals exports imports
+                                   [types '()])
   (list 'scheme-declarations
         (list 'path path)
         (list 'funs funs)
         (list 'globals globals)
+        (list 'types types)
         (list 'exports exports)
         (list 'imports imports)))
 (define (scheme-declarations-path d) (tagged-field d 'path))
 (define (scheme-declarations-funs d) (tagged-field d 'funs))
 (define (scheme-declarations-globals d) (tagged-field d 'globals))
+(define (scheme-declarations-types d) (tagged-field d 'types))
 (define (scheme-declarations-exports d) (tagged-field d 'exports))
 (define (scheme-declarations-imports d) (tagged-field d 'imports))
 
@@ -99,6 +115,14 @@
 (define (scheme-fun-decl-name d) (list-ref d 2))
 (define (scheme-fun-decl-label d) (list-ref d 3))
 (define (scheme-fun-decl-arity d) (list-ref d 4))
+
+(define (scheme-record-decl? x) (tagged-list? x 'scheme-record-decl))
+(define (make-scheme-record-decl key name type-code fields)
+  (list 'scheme-record-decl key name type-code fields))
+(define (scheme-record-decl-key d) (list-ref d 1))
+(define (scheme-record-decl-name d) (list-ref d 2))
+(define (scheme-record-decl-type-code d) (list-ref d 3))
+(define (scheme-record-decl-fields d) (list-ref d 4))
 
 (define (scheme-global-decl? x) (tagged-list? x 'scheme-global-decl))
 (define (make-scheme-global-decl key name label)
@@ -148,6 +172,25 @@
 (define (s-lit-src x) (list-ref x 1))
 (define (s-lit-datum x) (list-ref x 2))
 
+;; Heap constant literal node.  `id` is a module-local parse id used by lowering
+;; to map the expression to a deterministic hidden constant global.
+;;
+;; `datum` is a printable scheme-constant descriptor:
+;;   (null)
+;;   (boolean b)
+;;   (integer n)
+;;   (char codepoint)
+;;   (symbol utf8-name)
+;;   (string utf8-string)
+;;   (bytes byte ...)
+;;   (vector descriptor ...)
+;;   (pair descriptor descriptor)
+(define (s-const? x) (tagged-list? x 's-const))
+(define (make-s-const src id datum) (list 's-const src id datum))
+(define (s-const-src x) (list-ref x 1))
+(define (s-const-id x) (list-ref x 2))
+(define (s-const-datum x) (list-ref x 3))
+
 (define (s-local? x) (tagged-list? x 's-local))
 (define (make-s-local src key) (list 's-local src key))
 (define (s-local-src x) (list-ref x 1))
@@ -158,10 +201,16 @@
 (define (s-global-src x) (list-ref x 1))
 (define (s-global-label x) (list-ref x 2))
 
+(define (s-fun-ref? x) (tagged-list? x 's-fun-ref))
+(define (make-s-fun-ref src label) (list 's-fun-ref src label))
+(define (s-fun-ref-src x) (list-ref x 1))
+(define (s-fun-ref-label x) (list-ref x 2))
+
 (define (s-prim-ref? x) (tagged-list? x 's-prim-ref))
-(define (make-s-prim-ref src name) (list 's-prim-ref src name))
+(define (make-s-prim-ref src name label) (list 's-prim-ref src name label))
 (define (s-prim-ref-src x) (list-ref x 1))
 (define (s-prim-ref-name x) (list-ref x 2))
+(define (s-prim-ref-label x) (list-ref x 3))
 
 (define (s-if? x) (tagged-list? x 's-if))
 (define (make-s-if src test then else) (list 's-if src test then else))
@@ -169,6 +218,28 @@
 (define (s-if-test x) (list-ref x 2))
 (define (s-if-then x) (list-ref x 3))
 (define (s-if-else x) (list-ref x 4))
+
+(define (s-record-new? x) (tagged-list? x 's-record-new))
+(define (make-s-record-new src type-code fields)
+  (list 's-record-new src type-code fields))
+(define (s-record-new-src x) (list-ref x 1))
+(define (s-record-new-type-code x) (list-ref x 2))
+(define (s-record-new-fields x) (list-ref x 3))
+
+(define (s-record-pred? x) (tagged-list? x 's-record-pred))
+(define (make-s-record-pred src type-code arg)
+  (list 's-record-pred src type-code arg))
+(define (s-record-pred-src x) (list-ref x 1))
+(define (s-record-pred-type-code x) (list-ref x 2))
+(define (s-record-pred-arg x) (list-ref x 3))
+
+(define (s-record-ref? x) (tagged-list? x 's-record-ref))
+(define (make-s-record-ref src type-code index arg)
+  (list 's-record-ref src type-code index arg))
+(define (s-record-ref-src x) (list-ref x 1))
+(define (s-record-ref-type-code x) (list-ref x 2))
+(define (s-record-ref-index x) (list-ref x 3))
+(define (s-record-ref-arg x) (list-ref x 4))
 
 (define (s-begin? x) (tagged-list? x 's-begin))
 (define (make-s-begin src exprs) (list 's-begin src exprs))
@@ -181,11 +252,21 @@
 (define (s-app-rator x) (list-ref x 2))
 (define (s-app-args x) (list-ref x 3))
 
+;; A parsed lambda: required formals, optional rest formal (#f for fixed arity),
+;; and body.  Case-lambda clauses reuse the same node shape.
 (define (s-lambda? x) (tagged-list? x 's-lambda))
-(define (make-s-lambda src formals body) (list 's-lambda src formals body))
+(define (make-s-lambda src formals rest body)
+  (list 's-lambda src formals rest body))
 (define (s-lambda-src x) (list-ref x 1))
 (define (s-lambda-formals x) (list-ref x 2))
-(define (s-lambda-body x) (list-ref x 3))
+(define (s-lambda-rest-formal x) (list-ref x 3))
+(define (s-lambda-body x) (list-ref x 4))
+
+(define (s-case-lambda? x) (tagged-list? x 's-case-lambda))
+(define (make-s-case-lambda src clauses)
+  (list 's-case-lambda src clauses))
+(define (s-case-lambda-src x) (list-ref x 1))
+(define (s-case-lambda-clauses x) (list-ref x 2))
 
 (define (s-set-local? x) (tagged-list? x 's-set-local))
 (define (make-s-set-local src key rhs) (list 's-set-local src key rhs))

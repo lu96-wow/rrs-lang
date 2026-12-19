@@ -81,8 +81,10 @@ core-fun -> reduced -> cfg -> live-info -> weights -> ra-problem
 | `emit/call.rkt` | call / tailcall / 栈检查 / overflow / return 发射（rt 3 字 / scheme 2 字分支） |
 | `boundary.rkt` | scheme↔rt boundary manifest、`boundary-state`/`world-context`/`init-desc` 偏移、`rt-abi-export` 生成/校验 |
 | `emit/boundary.rkt` | compiler-managed scheme→rt direct boundary 发射（含 alloc 慢路径复用） |
-| `emit/scheme.rkt` | scheme alloc（`boundary-call` 调 rt GC）/ 动态 closure `app` / trap helper |
-| `emit/scheme-data.rkt` | scheme frame-layout/live-map/code-desc/code-map/global-roots rodata |
+| `scheme-layout.rkt` | scheme code-desc/case-desc/app-args/closure 二进制偏移常量 |
+| `emit/scheme.rkt` | scheme alloc（`boundary-call` 调 rt GC）/ continuation machine ops / trap helper |
+| `emit/scheme-app.rkt` | scheme 动态 `app` 与 `app-list`（`apply`）调用发射 |
+| `emit/scheme-data.rkt` | scheme frame-layout/live-map/code-desc/case-desc/app-args/code-map/global-roots rodata |
 | `scheme-live-map.rkt` | scheme 槽级 liveness 与 per-safepoint/return-point 精确 live-map |
 | `scheme-boot.rkt` | 最小 boot（读 `init-desc` 跳 `__init`）+ boot-owned data sections |
 | `world.rkt` | printable section / world-artifact 数据形状、校验与文件读写 |

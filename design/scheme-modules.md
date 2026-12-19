@@ -291,7 +291,8 @@ decls-by-path[path] = analysis.declarations
   `frontend-program.scheme-core`，入口 label 放进 `entry.label`；
 - scheme module require rt module：reader/宏前端/模块图记录模块与 `boundary`
   依赖边，rt 模块进入 `analyze-rt-runtime-program` 的 rt world；scheme import
-  投影跳过该路径，scheme 源码只能通过 `%rt-call` + boundary manifest 调用 rt；
+  投影跳过该路径的 scheme value 声明，rt 侧由 rt-first 分析投影
+  `boundary-export` 声明给 scheme import（直接调用）；
 - rt require scheme 仍由 frontend 图直接拒绝；
 - 文件级多模块由前端 reader 选择器按 header 语言选择 rt/scheme 后端 reader 加载依赖，scheme 多模块文件
   编译走同一 `compile-scheme-file` 流程（根模块是 entry）。
@@ -327,9 +328,9 @@ decls-by-path[path] = analysis.declarations
    构造（当前只有 immediate literal）；
 2. **完整模块路径 alias 归一**：符号模块路径与文件路径模块身份统一（当前
    reader/file loader 已有绝对文件模块路径；跨文件符号路径别名待补）；
-3. **scheme record/type space**：随着 `define-struct`/record 实现，把 scheme
-   `type` 与构造器/访问器 value 导出接入同一套 selector/冲突/re-export 规则；
-   明确不与 rt struct 合并（见 §6.1）；
+3. ✔ **scheme record/type space**：`define-struct`/`struct` 与 record 类型码
+   32 起确定性分配、type/value 导出/导入（含 `(type x)`、`struct-out`）、
+   selector/冲突/re-export 规则与 rt struct 完全独立（见 §6.1）；
 4. **子模块/动态 require**：v1 不做 submodule/动态加载；
 5. **prelude 多模块化**：默认语法/prelude 目前由 reader 注入，后续可按普通
    scheme 模块走同一投影继续扩展。

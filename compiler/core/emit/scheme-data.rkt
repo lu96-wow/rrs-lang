@@ -13,6 +13,7 @@
          "../../common/sexp.rkt"
          "../ir.rkt"
          "../frame.rkt"
+         "../scheme-layout.rkt"
          "../bitset.rkt"
          "data.rkt")
 
@@ -77,7 +78,11 @@
    (for/list ([w (in-list mask-words)])
      (data-word w))))
 
-(define (code-desc-items fun-label layout n-param n-env live-maps)
+;; The emitted word order matches the offsets in ../scheme-layout.rkt:
+;; entry, frame-size, frame-layout, n-param, n-env, arity-flags,
+;; required-arity, n-live-maps, live-map entries.
+(define (code-desc-items fun-label layout n-param n-env
+                          arity-flags required live-maps)
   (define desc-label (scheme-code-desc-label fun-label))
   (append
    (list (list 'align 8)
@@ -87,6 +92,8 @@
          (data-rel-ref (scheme-frame-layout-label fun-label) desc-label)
          (data-word n-param)
          (data-word n-env)
+         (data-word arity-flags)
+         (data-word required)
          (data-word (length live-maps)))
    (append*
     (for/list ([entry (in-list live-maps)])
@@ -125,6 +132,7 @@
   (define layout (frame-map-layout frame-map label))
   (define live-maps (frame-map-live-maps frame-map label))
   (define meta (core-fun-scheme-meta f))
+  (define arity (core-scheme-arity-info meta))
   (append
    (frame-layout-items label layout)
    (append*
@@ -133,6 +141,8 @@
    (code-desc-items label layout
                     (core-scheme-meta-n-param meta)
                     (core-scheme-meta-n-env meta)
+                    (car arity)
+                    (cadr arity)
                     live-maps)))
 
 ;; Global roots table: count followed by one base-relative cell offset per
@@ -147,6 +157,96 @@
    (for/list ([g (in-list globals)])
      (data-rel-ref (core-global-label g) 'scheme-global-roots))))
 
+;; Case-lambda clause functions carry their owning case closure label and
+;; source order in scheme metadata flags.  Group them into one case-desc per
+;; owner.  Entry layout (see scheme-layout.rkt): min-arity, flags
+;; (0 = fixed / 1 = rest), clause code-desc relative offset.
+(define (case-clause-meta f)
+  (define meta (core-fun-scheme-meta f))
+  (define flags (and meta (core-scheme-meta-flags meta)))
+  (define e (and (list? flags) (assq 'case-lambda flags)))
+  (and e
+       ;; (case-lambda owner index min-arity rest-flag)
+       (list (cadr e) (caddr e) (cadddr e) (car (cddddr e))
+             (core-fun-label f))))
+
+(define (case-desc-items funs)
+  (define owners-rev '())
+  (define groups (make-hash))
+  (for ([f (in-list funs)])
+    (define ce (case-clause-meta f))
+    (when ce
+      (define owner (car ce))
+      (unless (hash-has-key? groups owner)
+        (set! owners-rev (cons owner owners-rev))
+        (hash-set! groups owner '()))
+      (hash-set! groups owner (cons ce (hash-ref groups owner)))))
+  (append*
+   (for/list ([owner (in-list (reverse owners-rev))])
+     (define entries
+       (sort (hash-ref groups owner) < #:key cadr))
+     (define desc-label (scheme-case-desc-label owner))
+     (append
+      (list (list 'align 8)
+            (data-label-def desc-label)
+            (data-word (length entries)))
+      (append*
+       (for/list ([e (in-list entries)])
+         (define arity (caddr e))
+         (define flags (cadddr e))
+         (define clause-label (car (cddddr e)))
+         (list (data-word arity)
+               (data-word (if (= flags 0)
+                              scheme-case-arity-fixed
+                              scheme-case-arity-rest))
+               (data-rel-ref (scheme-code-desc-label clause-label)
+                             desc-label))))))))
+
+(define (empty-case-desc-item)
+  (list (list 'align 8)
+        (data-label-def scheme-empty-case-desc-label)
+        (data-word 0)))
+
+;; Per-call-site table for dynamic app arguments (layout in scheme-layout.rkt):
+;; count word followed by caller-SFP-relative slot offsets in call order.
+;; The rest-clause path uses it to copy required args and gather extra args.
+(define (layout-slot-offset! layout id)
+  (or (frame-layout-slot-offset layout id)
+      (raise-arguments-error 'scheme-data
+                             "app argument slot missing from frame layout"
+                             "slot" id)))
+
+(define (app-arg-table-items funs frame-map)
+  (append*
+   (for/list ([f (in-list funs)]
+              #:when (core-fun-scheme? f))
+     (define layout (frame-map-layout frame-map (core-fun-label f)))
+     (define fun-label (core-fun-label f))
+     (append*
+      (for/list ([instr (in-list (core-fun-instrs f))]
+                 #:when (memq (core-instr-op instr) '(app tailcall-app)))
+        (define args (core-instr-args instr))
+        (define ret-label (last args))
+        (define rants
+          (if (eq? (core-instr-op instr) 'app)
+              (drop-right (cddr args) 1)
+              (drop-right (cdr args) 1)))
+        (define offsets
+          (for/list ([r (in-list rants)])
+            (unless (core-operand-slot? r)
+              (raise-arguments-error
+               'scheme-data
+               "scheme app argument must be a frame slot"
+               "operand" r))
+            (layout-slot-offset! layout (core-operand-slot-id r))))
+        (define label (scheme-app-args-label fun-label ret-label))
+        (append
+         (list (list 'align 8)
+               (data-label-def label)
+               (data-word (length offsets)))
+         (for/list ([off (in-list offsets)])
+           (data-word off))))))))
+
 (define (scheme-module-metadata-items module frame-map)
   (define funs (core-module-funs module))
   (append
@@ -154,5 +254,8 @@
     (for/list ([f (in-list funs)]
                #:when (core-fun-scheme? f))
       (fun-metadata-items f frame-map)))
+   (case-desc-items funs)
+   (empty-case-desc-item)
+   (app-arg-table-items funs frame-map)
    (code-map-items (code-map-entry-points funs frame-map))
    (global-root-items module)))

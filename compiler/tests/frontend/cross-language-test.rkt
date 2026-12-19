@@ -60,23 +60,75 @@
 
 (define src
   "(module rt-helper rt
-     (define (plus1 (b64 x) (b64 bstate)) b64 (return (+ x 1)))
+     (define (plus1 (s64 x)) s64 (return (+ x 1)))
+     (boundary-export plus1 (fixnum) fixnum (leaf))
      (provide plus1))
    (module app scheme
      (require rt-helper)
-     (define (main) (%rt-call rt-helper/plus1 41)))")
+     (define (main) (plus1 41)))")
 
 (define c
-  (compile-scheme-source
-   src 'app
-   #:boundaries
-   (list (make-boundary-entry 'rt-helper/plus1 '(fixnum) 'fixnum '(leaf)))
-   #:expected (scheme-tag-fixnum 42)))
+  (compile-scheme-source src 'app #:expected (scheme-tag-fixnum 42)))
 
 (define img (scheme-compilation-image c))
 (check-not-false (assoc '(rt-helper plus1) (image-symbols img)))
 (check-equal? (scheme-compilation-entry c) '(app main))
 (check-regexp-match #rx"AOK" (run-qemu img "source"))
+
+;; ---------------------------------------------------------------------------
+;; normalized source-level boundary: rt declares `boundary-export`, scheme
+;; requires the module and calls the imported function directly.  No `%rt-call`,
+;; no driver `#:boundaries`, and the rt function omits the hidden boundary-state
+;; formal in source; the compiler synthesizes it (and binds `bstate` in may-gc
+;; bodies).
+
+(define normalized-src
+  "(module rt-helper rt
+     (require scheme.abi)
+     (define (plus1 (s64 x)) s64 (return (+ x 1)))
+     (define (check-state (s64 x)) s64
+       (let (((b64 lm) (load b64 bstate (bs-live-map))))
+         (return x)))
+     (boundary-export plus1 (fixnum) fixnum (leaf))
+     (boundary-export check-state (fixnum) fixnum (may-gc?))
+     (provide plus1 check-state))
+   (module app scheme
+     (require rt-helper)
+     (define (main) (check-state (plus1 41))))")
+
+(define nc
+  (compile-scheme-source normalized-src 'app
+                         #:expected (scheme-tag-fixnum 42)))
+(define nimg (scheme-compilation-image nc))
+(check-not-false (assoc '(rt-helper plus1) (image-symbols nimg)))
+(check-not-false (assoc '(rt-helper check-state) (image-symbols nimg)))
+(check-regexp-match #rx"AOK" (run-qemu nimg "normalized"))
+
+;; bad boundary-export declarations are compile-time diagnostics.
+(check-exn
+ #rx"unknown boundary parameter kind"
+ (lambda ()
+   (compile-scheme-source
+    "(module rt-helper rt
+       (define (plus1 (s64 x)) s64 (return x))
+       (boundary-export plus1 (bogus) fixnum (leaf))
+       (provide plus1))
+     (module app scheme
+       (require rt-helper)
+       (define (main) (plus1 1)))"
+    'app)))
+(check-exn
+ #rx"boundary-export target is not a local function"
+ (lambda ()
+   (compile-scheme-source
+    "(module rt-helper rt
+       (define (plus1 (s64 x)) s64 (return x))
+       (boundary-export missing (fixnum) fixnum (leaf))
+       (provide plus1))
+     (module app scheme
+       (require rt-helper)
+       (define (main) (plus1 1)))"
+    'app)))
 
 ;; ---------------------------------------------------------------------------
 ;; file-level: language comes from the module header, not the file extension.
@@ -88,30 +140,21 @@
 ;; select the language policy (including default syntax injection).
 (define helper-path (build-path dir "helper.src"))
 (define app-path (build-path dir "app.src"))
-(define helper-mp (file-path->module-path
-                   (simplify-path (path->complete-path helper-path) #f)))
 
 (call-with-output-file helper-path #:exists 'replace
   (lambda (out)
     (display
-     "rt\n(define (plus1 (b64 x) (b64 bstate)) b64 (return (+ x 1)))\n(provide plus1)\n"
+     "rt\n(define (plus1 (s64 x)) s64 (return (+ x 1)))\n(boundary-export plus1 (fixnum) fixnum (leaf))\n(provide plus1)\n"
      out)))
 
-(define entry-name
-  (boundary-label->entry-name (append helper-mp (list 'plus1))))
 (call-with-output-file app-path #:exists 'replace
   (lambda (out)
     (display
-     (format "scheme\n(require \"helper.src\")\n(define (main) (%rt-call ~a 41))\n"
-             entry-name)
+     "scheme\n(require \"helper.src\")\n(define (main) (plus1 41))\n"
      out)))
 
 (define fc
-  (compile-scheme-file
-   app-path
-   #:boundaries
-   (list (make-boundary-entry entry-name '(fixnum) 'fixnum '(leaf)))
-   #:expected (scheme-tag-fixnum 42)))
+  (compile-scheme-file app-path #:expected (scheme-tag-fixnum 42)))
 (check-regexp-match #rx"AOK" (run-qemu (scheme-compilation-image fc) "file-short"))
 
 ;; (2) full module forms with absolute file-path module paths and non-standard
@@ -122,26 +165,20 @@
                     (simplify-path (path->complete-path helper2-path) #f)))
 (define app2-mp (file-path->module-path
                  (simplify-path (path->complete-path app2-path) #f)))
-(define entry-name2
-  (boundary-label->entry-name (append helper2-mp (list 'plus1))))
 (call-with-output-file helper2-path #:exists 'replace
   (lambda (out)
     (display
-     (format "(module ~a rt\n  (define (plus1 (b64 x) (b64 bstate)) b64 (return (+ x 1)))\n  (provide plus1))\n"
+     (format "(module ~a rt\n  (define (plus1 (s64 x)) s64 (return (+ x 1)))\n  (boundary-export plus1 (fixnum) fixnum (leaf))\n  (provide plus1))\n"
              helper2-mp)
      out)))
 (call-with-output-file app2-path #:exists 'replace
   (lambda (out)
     (display
-     (format "(module ~a scheme\n  (require \"helper2.src\")\n  (define (main) (%rt-call ~a 41)))\n"
-             app2-mp entry-name2)
+     (format "(module ~a scheme\n  (require \"helper2.src\")\n  (define (main) (plus1 41)))\n"
+             app2-mp)
      out)))
 (define fc2
-  (compile-scheme-file
-   app2-path
-   #:boundaries
-   (list (make-boundary-entry entry-name2 '(fixnum) 'fixnum '(leaf)))
-   #:expected (scheme-tag-fixnum 42)))
+  (compile-scheme-file app2-path #:expected (scheme-tag-fixnum 42)))
 (check-regexp-match #rx"AOK" (run-qemu (scheme-compilation-image fc2) "file-full"))
 
 (printf "tests/frontend/cross-language: ok\n")

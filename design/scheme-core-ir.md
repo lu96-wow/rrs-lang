@@ -137,6 +137,7 @@ asm
 safepoint        ; 无机器字节，只发代码侧标签与 live-map
 alloc            ; (alloc dst size type flags state)：ap/lim bump 分配；state 为函数级 raw alloc-boundary-state 槽，slow path 调 rt GC
 app              ; (app src dst rator arg... ret-label)：动态 closure 调用
+app-list         ; (app-list src dst rator args-list ret-label)：按 list 动态参数调用
 boundary-call    ; (boundary-call dst code sig flags state arg... ret-label)：compiler-managed scheme→rt raw 调用
 state-get        ; (state-get src kind dst)：读 seg/sfp-off/slim 到 raw vreg
 ```
@@ -184,29 +185,68 @@ state-get        ; (state-get src kind dst)：读 seg/sfp-off/slim 到 raw vreg
   入口帧的隐藏参数槽取回 state 指针，保存 rt arena 状态、从 state 恢复 scheme
   `x23..x27`，再把 x10 raw rv 写入 `dst`；不写全局 `world-context` 的 per-call
   字段；无 `boundary-args`/运行期 descriptor/trampoline；
-- 内部表面语法 `(%rt-call <module/fn> arg ...)` 通过 `boundary-entry` manifest
-  做 fixnum/boolean/raw/addr/void 转换；`rt-abi-exports` 生成可打印 rt ABI 元数据
+- scheme 直接调用从 rt `boundary-export` 投影来的边界函数，通过派生的
+  `boundary-entry` manifest 做 fixnum/boolean/raw/addr/void 转换；`rt-abi-exports` 生成可打印 rt ABI 元数据
   （附和 manifest flags）并在 driver 中校验 manifest（入口、参数个数、fixnum 8B
   槽宽等）；driver 先编译 rt runtime world 得到导出表并作为 `#:boundary-abi`
   传给 scheme 后端；leaf/may-gc 代码生成已按 flags 区分。
 
 `app`（动态 closure 调用）：
 - `rator` 是任意 tagged value 操作数；先检查低 3 位 tag `000`，再按对象头
-  type 字段确认 closure (`type = 7`)，再按 code-desc `n-param` 检查 arity；
-  任一失败跳 `scheme-trap`；
-- 从 closure `+8` 取 code-desc；从 code-desc 相对偏移取 entry、frame-size、
-  frame-layout、n-env；从 closure `+16..` 复制 free 字段到 callee 隐藏 env
-  frame 参数槽；
+  type 字段确认 closure：`type = 7` 普通 closure 或 `type = 18` case-lambda
+  closure；任一失败跳 `scheme-trap`；
+- `type = 7`：从 closure `+8` 取 code-desc；
+- `type = 18`：从 closure `+8` 取 rodata `case-desc`，按实参个数线性扫描
+  clause 表（源码顺序）：fixed entry `flags=0` 匹配 `nargs == min-arity`，
+  rest entry `flags=1` 匹配 `nargs >= min-arity`；第一个匹配生效，无匹配跳
+  `scheme-trap`；选中后将 `clause-code-desc` 作为后续 desc；
+- code-desc 给出 `arity-flags`（0 fixed / 1 rest）、`required-arity`、
+  frame-size、frame-layout、n-env；fixed 要求 `nargs == required`；
+- **rest 调用路径**：clause frame 布局为
+  `required formals + 1 个 rest 槽 + hidden env`（frame-size 静态，与 N 无关）。
+  `k = nargs - required`；k=0 时 rest=`'()`；k>0 时从 scheme heap 一次性
+  bump 分配 `24*k` 字节的连续 pair 块（每 pair 合法 header size=24/type=pair），
+  再从末尾向前写入 `car/cdr` 形成 list；分配不足时通过 caller 的
+  `alloc-boundary-state` raw 槽 + app 前 `safepoint` 的 live-map 调
+  `scheme.gc/gc-collect-boundary`，返回后回到 app 入口重新分派/重试。构造 list
+  期间无 GC；成功后把 required args 复制到 clause param 槽、rest head 写入
+  param[m]、hidden env 写入 param[m+1..]；
+- app 的 rator/实参必须是 caller frame slot（scheme lower 保证）；每个 app
+  call site 在 rodata 有 `(fun-label app-args (ret-label))` 参数槽偏移表，rest
+  路径据此按下标读取 caller 实参槽；
 - 帧构建/参数复制/溢出慢路径与直接 `call` 相同（16B 帧头、`SFP[0]/SFP[1]`）；
 - `app` 是 call barrier，返回点进入 live-map/code-map。
 
-closure 对象布局（type = 7，immutable flag = 1）：
+`app-list`（`apply` 用的动态 closure 调用）：
+- 形状 `(app-list dst rator args-list ret-label)`，rator/args-list 是 caller
+  frame slot；
+- 先遍历并校验 args-list 为 proper pair list（原生 pair type=1），得到 argc；
+- 复用 `app` 的 type 7/18 + code-desc/case-desc 分派逻辑；
+- fixed clause：`argc == required`，按 list 元素顺序复制到 callee param 槽；
+- rest clause：`argc >= required`，复制 required 个元素到 param[0..m-1] 后，
+  把 list 剩余 tail 指针直接写入 rest 槽（不重新分配列表），再复制 hidden env；
+- 非 proper list / 无匹配 / arity 不符进入 scheme-trap；continuation 作为
+  rator 的 apply 尚未接入；
+- 是 call barrier/return-point，进入 live-map/code-map。
+
+closure 对象布局：
 
 ```text
-+0   header (size = 16 + 8*n-env, type = 7)
-+8   code-desc 指针（raw，指向 rodata code-desc 标签）
-+16  free[0] ... free[n-env-1]（tagged value：普通值或 box 指针）
+普通 closure（type = 7，immutable flag = 1）:
+  +0   header (size = 16 + 8*n-env, type = 7)
+  +8   code-desc 指针（raw，指向 rodata code-desc 标签）
+  +16  free[0] ... free[n-env-1]（tagged value：普通值或 box 指针）
+
+case-lambda closure（type = 18，immutable flag = 1）:
+  +0   header (size = 16 + 8*n-env, type = 18)
+  +8   case-desc 指针（raw，指向 rodata case-desc 标签）
+  +16  free[0] ... free[n-env-1]（所有 clause 共享的 union free-key 顺序）
 ```
+
+每个 `case-lambda` clause 仍是一个普通 core function：hidden env 参数为统一的
+union free-key 顺序，`n-env` 相同；fixed clause `n-param = arity`，rest clause
+`n-param = required + 1`（含 rest 槽）；`arity-flags/required-arity` 描述调用
+模式。因此 `app` 的 GC 栈扫描无需 clause 特判。
 
 box 对象布局（type = 8，size = 16）：`+0 header`、`+8 value`。
 
@@ -219,12 +259,12 @@ prompt (type 10, size 80):
   +32 winders value, +40 marks value
   +48 seg raw, +56 sfp-off raw, +64 resume-addr raw, +72 flags raw
 
-continuation (type 9, size 88):
+continuation (type 9, size 96):
   +0 header
   +8 tag value, +16 prompt-boundary value, +24 winders value,
   +32 marks value, +40 mark-splice value
-  +48 kind raw, +56 stack raw, +64 top-off raw,
-  +72 resume-addr raw, +80 flags raw
+  +48 kind raw, +56 stack raw, +64 off raw, +72 top-off raw,
+  +80 resume-addr raw, +88 flags raw
 
 winder (type 13, size 40):
   +0 header, +8 pre value, +16 post value, +24 parent value, +32 depth raw
@@ -233,22 +273,45 @@ continuation-mark (type 14, size 32):
   +0 header, +8 key value, +16 val value, +24 parent value
 ```
 
-v1 控制表面原语（`call-with-continuation-prompt` 正常返回路径、
-`continuation-prompt-available?`、`with-continuation-mark`/marks 查找、
-`dynamic-wind` 正常路径、prompt tag 分配）在 lower 中用 `alloc`/`store`/
-`global-get`/`global-set`/`state-get`/`app` 组合表达，不新增专用控制 opcode；
-abort/capture/resume 及内部 control globals 的完整语义在后续阶段加入。
-
-v1 语言核心后续阶段会增加并在此文档增补的操作（当前未实现）：
+bignum / hash 对象布局（扩展内置类型；GC 见 `scheme-gc.md §6.4`）：
 
 ```text
-check trap
-box-new/box-get/box-set（v1 在 lower 中直接用 alloc + offset 8 的 load/store 表达）
-abort-to-prompt capture-to-prompt resume-continuation
-prompt-push/prompt-pop（当前用 lower 内联 alloc/store/global/app 表达正常路径）
-mark-push/mark-pop（当前同上）
-winder-push/winder-pop（当前同上）
+bignum (type 15):
+  +0 header, +8 raw sign (0 pos / 1 neg), +16 raw limb count,
+  +24.. limbs little-endian (32-bit unsigned in b64 words, raw)
+
+hash handle (type 16, size 24):
+  +0 header, +8 raw meta (bits0..1 equal?/eqv?/eq? mode,
+                          bit8 immutable), +16 storage pointer
+
+hash storage (type 17):
+  +0 header, +8 raw capacity (power of two), +16 raw live count,
+  +24.. capacity * (key value) tagged entry pairs
 ```
+
+bignum 值总是归一化：落入 fixnum 范围的结果直接返回 tagged fixnum；bignum
+算术通过 leaf size query + may-gc? `object-alloc` + leaf `*-into` 写入，hash
+扩容通过分配新 storage 并原位安装到 handle，保持 mutable hash 对象身份不变。
+
+v1 控制表面原语（`call-with-continuation-prompt` 含 abort handler/composable
+边界返回、`abort-current-continuation`、composable/non-composable/escape capture、
+`call/cc`/`call-ec`、`continuation-prompt-available?`、`with-continuation-mark`/
+marks 查找、`dynamic-wind` 正常路径与 post/pre 转移、prompt tag 分配）在 lower
+中用 `alloc`/`store`/`global-get`/`global-set`/`state-get`/`app` 与下列核心操作
+组合表达：
+
+```text
+trap
+snapshot-capture       ; 从 snapshot arena 分配并复制 [off, top-end) 有界帧切片
+resume-point           ; resume block 入口：把 rv 写入结果槽，也是 live-map 点
+resume-continuation    ; 复制 snapshot 回活动栈、恢复控制 globals、跳 resume-addr
+abort-to-prompt        ; 截断 sfp 到 prompt 边界并跳到 abort resume label
+```
+
+`snapshot-capture` 直接消费 `world-context` 中的 `scheme-runtime-state`
+snapshot-arena ap/lim；`resume-continuation`/`abort-to-prompt` 的跨函数跳转点
+由代码侧 `scheme-code-map` 精确映射 live-map。box 仍用 alloc + offset 8 的
+load/store 表达；prompt/mark/winder push/pop 仍由 lower 内联表达。
 
 ### 3.2 scheme 调用展开（v1 直接调用）
 
@@ -407,13 +470,44 @@ code-desc:
   +0   entry code offset relative to this code-desc label
   +8   frame-size
   +16  frame-layout offset relative to this code-desc label
-  +24  n-param (user arity)
+  +24  n-param (user param slots：fixed=arity，rest=required+1)
   +32  n-env (hidden closure free params)
-  +40  n-live-maps
-  +48  live-map table: n-live-maps 条，每条 2 words:
+  +40  arity-flags (raw：0=fixed，1=rest)
+  +48  required-arity (raw：fixed=arity，rest=required 个数)
+  +56  n-live-maps
+  +64  live-map table: n-live-maps 条，每条 2 words:
          point code offset relative to code-desc,
          live-map offset relative to code-desc
 ```
+
+### 5.3.1 case-desc 数据
+
+```text
+case-desc (label = case-label + '(case-desc)):
+  +0   n-clauses
+  +8   entries: n-clauses 条，每条 3 words（24B）:
+         +0 min-arity (raw；fixed=精确 arity，rest=required 个数)
+         +8 flags (raw；0=fixed，1=rest)
+         +16 clause code-desc relative offset（相对 case-desc 标签）
+```
+
+- entries 按 clause 源码顺序排列，保留“第一个匹配 clause 生效”语义；
+- fixed entry 匹配 `nargs == min-arity`；rest entry 匹配 `nargs >= min-arity`；
+- 无 clause 的 `(case-lambda)` 指向共享空 descriptor
+  `scheme-empty-case-desc`（`+0 = 0`），任何调用 trap；
+- `case-desc` 是纯 rodata，不包含堆指针；GC 不扫描它。
+
+### 5.3.2 app 参数槽偏移表
+
+```text
+app-args (label = fun-label + 'app-args + ret-label):
+  +0   nargs
+  +8   nargs 个 8B caller frame slot offset（相对 caller SFP，按调用实参顺序）
+```
+
+- 仅 scheme dynamic `app` call site 发射；lowering 保证 app 的 rator/实参都是
+  frame slot；
+- rest clause 路径用该表按运行时 `required-arity` 访问 caller 实参槽。
 
 ### 5.4 scheme-code-map
 
@@ -442,7 +536,8 @@ scheme-global-roots:
 ```
 
 - 每个 global cell 是 8B `value` 槽（包括模块 globals、隐藏复合常量 globals、
-  control globals）；GC 读取 cell、按 value 规则追踪并写回；
+  `(%scheme-runtime symbol-intern-table)`、control globals）；GC 读取 cell、
+  按 value 规则追踪并写回；
 - 全局 cell 本身在 data 段原地不动，表中只存标签差偏移，保证镜像位置无关。
 
 ### 5.5 帧内不变量
@@ -506,10 +601,17 @@ source (.scm)
 v1 垂直片语言子集（已实现 S2 + 部分 S3）：
 
 - 模块级 `define` 函数（`lambda` 固定 arity）与常量全局；
-- 表达式：字面量（fixnum/boolean/char/nil）、变量引用、`quote` 立即数、
+- 表达式：立即数字面量、变量引用、`quote`/字面量 `s-const` 复合常量隐藏
+  global 引用（symbol/string/bytes/vector/pair/嵌套 immediate）、
+  `string->symbol`、`memq`/`memv`/`member`、`%append2`、
   `if`、`begin`、`set!`（局部/全局）、`#%app` 直接/动态调用、`lambda`
   闭包、prelude 宏展开出的 `let`/`cond`/`when`/`unless`/`and`/`or`；
-- fixnum 基本原语 `+ - * quotient remainder = < > <= >= zero? eq? not` 与
+- 精确整数与 hash 原语：`+ - * quotient remainder modulo = < > <= >= zero?
+  positive? negative? even? odd? abs min max add1 sub1 number? integer?
+  exact-integer? fixnum? bignum?`、安全 `fx*`、`eqv?`/`equal?`，以及
+  `make-hash`/`hasheq`/`hasheqv`/`make-immutable-hash*`、`hash`/`hasheq`/
+  `hasheqv`、`hash-ref`/`hash-ref-key`/`hash-set!`/`hash-set`/`hash-remove!`/
+  `hash-clear!`/`hash-has-key?`/`hash-length`/`hash-empty?`；box 原语
   `box`/`unbox`/`set-box!`；
 - closure：flat free 值拷贝到隐藏 env 参数槽；被捕获且被 `set!` 的局部用
   box（type 8）；动态调用做 tag/type/arity 检查，失败走 `scheme-trap`；

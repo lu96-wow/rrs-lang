@@ -36,7 +36,12 @@
      #`(diag* msg form (quote #,(syntax->compiler-site stx)))]))
 
 (define (known-op? op)
-  (or (memq op '(call tailcall call-ptr tailcall-ptr app boundary-call)) (eq? op 'asm) (and (assq op op-schema) #t)))
+  (or (memq op '(call tailcall call-ptr tailcall-ptr tailcall-app tailcall-app-list
+                 app app-list boundary-call
+                 snapshot-capture resume-point resume-continuation
+                 abort-to-prompt trap))
+      (eq? op 'asm)
+      (and (assq op op-schema) #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; shape checks
@@ -214,9 +219,20 @@
        [(eq? op 'app)
         (when (< nargs 3)
           (add! (diag "app needs dst, rator, and ret label" instr)))]
+       [(eq? op 'app-list)
+        (when (< nargs 4)
+          (add! (diag "app-list needs dst, rator, args-list, and ret label"
+                      instr)))]
        [(eq? op 'tailcall)
         (when (< nargs 1)
           (add! (diag "tailcall needs a code operand" instr)))]
+       [(eq? op 'tailcall-app)
+        (when (< nargs 2)
+          (add! (diag "tailcall-app needs a rator operand and label" instr)))]
+       [(eq? op 'tailcall-app-list)
+        (when (< nargs 3)
+          (add! (diag "tailcall-app-list needs rator, args list, and label"
+                      instr)))]
        [(eq? op 'call-ptr)
         (when (< nargs 4)
           (add! (diag "call-ptr needs dst, target, sig, and ret label" instr)))
@@ -254,6 +270,22 @@
           (when (call-abi-sig? sig)
             (unless (= (length sig) (- nargs 2))
               (add! (diag "tailcall-ptr argument count does not match sig" instr)))))]
+       [(eq? op 'snapshot-capture)
+        (unless (= nargs 4)
+          (add! (diag "snapshot-capture needs dst, off, top-end, resume-code"
+                      instr)))]
+       [(eq? op 'resume-point)
+        (unless (= nargs 1)
+          (add! (diag "resume-point needs dst slot" instr)))]
+       [(eq? op 'resume-continuation)
+        (unless (= nargs 2)
+          (add! (diag "resume-continuation needs k and value" instr)))]
+       [(eq? op 'abort-to-prompt)
+        (unless (= nargs 2)
+          (add! (diag "abort-to-prompt needs prompt and value" instr)))]
+       [(eq? op 'trap)
+        (unless (= nargs 0)
+          (add! (diag "trap takes no operands" instr)))]
        [else
         (define entry (op-schema-ref op))
         (when entry

@@ -3,8 +3,11 @@
 > 状态：设计稿 + v1 垂直片部分实现。语言核心参考 `refs/racket`（Racket 的
 > expander / core-syntax / module 系统）；控制语义见 `scheme-control.md`，
 > 运行时见 `scheme-runtime.md`，ABI 见 `scheme-abi.md`。当前已实现共享 reader
-> 的 scheme policy、默认 prelude 宏模块（define/let/let*/cond/when/unless/and/
-> or）和 v1 core-form 子集；quasiquote/`define-struct`/repl 等后续补齐。
+> 的 scheme policy、默认 prelude 宏模块（define/let/let*/case/cond/when/
+> unless/and/or/append/list/vector）、`case-lambda`（fixed + dotted/bare rest clause）、
+`define-struct`/`struct`/record type
+> space、复合 `quote`/字面量常量图、`quasiquote`/`unquote`/`unquote-splicing`
+> 与 v1 core-form 子集；repl 等后续补齐。
 >
 > 与 rt 的区别：rt 是静态类型 raw 语言；scheme 是 Racket 风格的动态语言
 > consumer，核心只负责展开后的 13 个 core forms 与模块/绑定边界，语法糖全部
@@ -86,8 +89,14 @@ if  begin  lambda  set!
   `#%app`/`#%module-begin` 语言宏，按 Racket 的 `#%plain-*` 分层思路扩展；
 - `module` 只在顶层合法；`module` body 的展开遵守 Racket 风格的两遍流程：
   先建立模块全部定义/导入/导出的 letrec 名字环境，再展开 RHS/body；
-- `lambda`：v1 只接受 proper identifier list 形参，固定 arity（变参/`case-lambda`
-  以后再做）；
+- `lambda`：支持 proper identifier list、dotted `(a b . rest)` 与 bare `args`
+  三种 formals；dotted/bare 使用 rest 调用协议（required + rest slot）；
+- `case-lambda`：prelude 宏展开为内部 `#%case-lambda`；clause formals 同样支持
+  fixed/dotted/bare rest；rest clause 按源码顺序匹配 `nargs >= required`，在
+  app caller 侧构造 rest list；
+- `define`：`(define (f a . rest) ...)` 与 `(define (f . args) ...)` 展开为
+  模块 global + variadic closure（fixed 直接 `define` 仍是静态函数）；
+  模块 body 表达式按源码顺序在模块初始化期求值（隐藏 `%top-expr` global，结果丢弃）；
 - `if`：三支必需；真值规则为 Scheme/Racket 的“仅 `#f` 为假”；
 - `quote` / `#%datum` 生成常量；`quote-syntax` 只在 phase 1/宏展开期使用；
 - `set!` 只作用于 variable binding；被闭包捕获且被 `set!` 的变量由后续 pass
@@ -101,7 +110,7 @@ if  begin  lambda  set!
 
 ```text
 define define-syntax define-for-syntax
-let let* letrec let-values
+define let let* letrec letrec* let-values case-lambda begin0
 cond when unless and or
 list vector quasiquote
 define-struct
@@ -151,19 +160,30 @@ define-struct
 - 支持 `quote`/`quasiquote`/`unquote`/`unquote-splicing`；
 - 字面量：整数、boolean、char、string（immutable UTF-8）、bytes、vector、
   symbol、list/pair；
-- v1 **只支持 fixnum 整数**；非整数/浮点/复数在 reader 阶段报错（这是与
-  Racket 数值塔的明确偏离，见 §5）。
+- 精确整数支持任意精度 fixnum/bignum 字面量（运行时归一化：fixnum 范围内的
+  值保持 tagged immediate，范围外构造 bignum type 15）；非整数/浮点/有理数/
+  复数仍在 reader 阶段报错（这是与 Racket 完整数值塔的明确偏离，见 §5）。
 
 ### 4.2 值域与标准库范围
 
 v1 运行时值：
 
-- fixnum（算术溢出/除零 trap）、char、boolean、immediate（`#t/#f/'()/eof/
+- 精确整数 fixnum/bignum（`+ - * quotient remainder modulo`、`abs`、`min/max`、
+  `add1/sub1`、比较/谓词，以及安全 `fx*`；通用算术自动提升 bignum，除零与
+  `fx*` 溢出/非 fixnum trap）、char、boolean、immediate（`#t/#f/'()/eof/
   undefined/unspecified`）、pair/list、symbol、immutable string、vector、
-  bytevector、box、closure、record、continuation/prompt；
-- 无 flonum/bignum/ratio/complex、无多值返回（v1 单值）、无变参/`apply`/
-  `case-lambda`；
-- `equal?` 结构递归不处理环；`eqv?` v1 等价于 `eq?`；
+  bytevector、box、closure、record、hash（mutable/immutable，equal?/eqv?/eq?
+  key 模式）、continuation/prompt；
+- 无 flonum/ratio/complex、无多值返回（v1 单值）；`case-lambda` 与普通
+  `lambda`/`define` 均支持 fixed 与 dotted/bare rest clause；命名模块函数和
+  primitive 均可作为一等值（隐藏 global 缓存 closure；primitive wrapper 在
+  parse 期合成并按 arity 使用 fixed lambda/case-lambda/rest+helper）；`apply`
+  支持 closure/case-lambda/continuation；尾位置 direct call 使用 `tailcall`
+  （slot 重叠走 temp staging），动态 closure 尾调用使用 `tailcall-app`
+  （fixed/rest-arity 均复用 frame），尾位置 `apply` 使用 `tailcall-app-list`
+  （rest 复用 list tail）；
+- `equal?` 对 pair/vector/string/bytevector/record 结构递归（不处理环），数值
+  按精确整数值比较；`eqv?` 对 fixnum/bignum 按数值比较，其余按 eq?；
 - 标准库命名尽量对齐 Racket/Scheme（`pair?`、`cons`、`car`、`vector-ref`、
   `box`、`unbox`、`call-with-continuation-prompt` 等），但只实现 v1 子集。
 
@@ -173,13 +193,14 @@ v1 运行时值：
 
 | 维度 | Racket | 本项目 v1 |
 |---|---|---|
-| 数值塔 | fixnum/flonum/bignum/ratio/complex | 仅 fixnum；溢出/除零 trap |
+| 数值塔 | fixnum/flonum/bignum/ratio/complex | fixnum+bignum 精确整数；无 flonum/ratio/complex |
 | 参数/多值 | 变参、关键字、多值 | 固定 arity、单值；后续扩展 |
 | phase 表示 | 整数 phase | 命名 phase（`runtime`/`syntax`/…），语义隔离对齐 |
 | core forms | `#%kernel` 多套 plain forms | 保留 13 个 language-facing core forms，不暴露 plain 层 |
 | 模块语法 | `#lang` / `module` / 子模块 | `module` + 文件简写；v1 不做子模块/动态加载 |
 | 运行时 | Chez/CS 运行时、大量 Racket 原语 | 自研 Racket 风格语言核心 + Chez 风格 runtime；只实现 v1 原语 |
 | continuation | prompt/tags/composable/`call/cc`/marks/winders 完整语义 | 基础语义对齐 Racket，按实现阶段逐步补齐 marks/dynamic-wind |
+| hash 表 | immutable/mutable、weak/ephemeron、custom/custom equal、序列 API | mutable/immutable、strong、equal?/eqv?/eq? 基础 API |
 
 ---
 

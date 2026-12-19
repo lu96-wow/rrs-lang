@@ -42,6 +42,7 @@
          frontend-program-modules frontend-program-module-graph
          frontend-program-rt-present? frontend-program-rt-core
          frontend-program-rt-entry-label frontend-program-rt-entry-key
+         frontend-program-rt-boundaries
          frontend-program-scheme-present? frontend-program-scheme-core
          frontend-program-scheme-entry-label
          frontend-module?
@@ -56,14 +57,19 @@
          "../common/module-graph.rkt"
          "../macro/model.rkt"
          "../macro/accessors.rkt"
+         "../core/api.rkt"
          (only-in "../lang/rt/api.rkt"
                   runtime-module?
                   analyze-rt-program
-                  analyze-rt-runtime-program
+                  analyze-rt-runtime-program-analysis
                   rt-program-analysis?
+                  rt-program-analysis-modules
                   rt-program-analysis-core-module
                   rt-program-analysis-entry-function
-                  entry-function-label entry-function-key)
+                  entry-function-label entry-function-key
+                  rt-declarations-boundaries
+                  boundary-decl-label boundary-decl-params
+                  boundary-decl-ret boundary-decl-flags)
          (only-in "../lang/scheme/api.rkt"
                   scheme-runtime-module?
                   analyze-scheme-program
@@ -133,6 +139,8 @@
   (world-field p 'rt-entry-label))
 (define (frontend-program-rt-entry-key p)
   (world-field p 'rt-entry-key))
+(define (frontend-program-rt-boundaries p)
+  (world-field p 'rt-boundaries))
 (define (frontend-program-scheme-present? p)
   (world-field p 'scheme-present?))
 (define (frontend-program-scheme-core p)
@@ -201,8 +209,37 @@
   (for/list ([dep (in-list (module-graph-dependencies g path phase-runtime))])
     (make-frontend-dep dep from-lang (language-of-module program dep))))
 
+(define (rt-provider-decls-of rt-analysis)
+  (define table (make-hash))
+  (when (rt-program-analysis? rt-analysis)
+    (for ([mr (in-list (rt-program-analysis-modules rt-analysis))])
+      (define path (car mr))
+      (define analysis (cadr mr))
+      (define decls (tagged-field analysis 'declarations))
+      (when decls (hash-set! table path decls))))
+  table)
+
+(define (rt-boundaries-of rt-analysis)
+  (define seen (make-hash))
+  (define out-rev '())
+  (when (rt-program-analysis? rt-analysis)
+    (for ([mr (in-list (rt-program-analysis-modules rt-analysis))])
+      (define analysis (cadr mr))
+      (define decls (tagged-field analysis 'declarations))
+      (for ([bd (in-list (rt-declarations-boundaries decls))])
+        (define name
+          (boundary-label->entry-name (boundary-decl-label bd)))
+        (unless (hash-has-key? seen name)
+          (hash-set! seen name #t)
+          (set! out-rev
+                (cons (make-boundary-entry name
+                                           (boundary-decl-params bd)
+                                           (boundary-decl-ret bd)
+                                           (boundary-decl-flags bd))
+                      out-rev))))))
+  (reverse out-rev))
+
 (define (analyze-frontend-program program [entry-mod-info #f]
-                                  #:boundaries [boundaries '()]
                                   #:scope-world [scope-world (make-scope-world)]
                                   #:image-init? [image-init? #f])
   (define source-order (macro-program-source-order program))
@@ -246,38 +283,50 @@
                      (let ()
                        (define scheme-paths (runtime-paths-of program 'scheme))
                        (define rt-paths (runtime-paths-of program 'rt))
-                       (define-values (scheme-analysis scheme-diags)
-                         (if (null? scheme-paths)
+                       ;; Analyze the rt world first so scheme modules can
+                       ;; project rt `boundary-export` declarations into their
+                       ;; imports and lowering manifests.
+                       (define-values (rt-analysis rt-diags)
+                         (if (null? rt-paths)
                              (values #f '())
                              (call-with-diagnostics
                               (lambda ()
-                                (analyze-scheme-program
-                                 program
-                                 (and (eq? entry-lang 'scheme)
-                                      (or entry-mod-info
-                                          (entry-module entry-path)))
-                                 #:boundaries boundaries
-                                 #:scope-world scope-world)))))
-                       (if (pair? scheme-diags)
-                           (values #f scheme-diags)
-                           (let-values ([(rt-analysis rt-diags)
-                                         (if (null? rt-paths)
-                                             (values #f '())
-                                             (call-with-diagnostics
-                                              (lambda ()
-                                                (if (eq? entry-lang 'rt)
-                                                    (analyze-rt-program
-                                                     program
-                                                     (or entry-mod-info
-                                                         (entry-module entry-path))
-                                                     #:image-init? image-init?
-                                                     #:scope-world scope-world)
-                                                    (analyze-rt-runtime-program
-                                                     program
-                                                     #:image-init? image-init?
-                                                     #:scope-world scope-world)))))])
-                             (if (pair? rt-diags)
-                                 (values #f rt-diags)
+                                (if (eq? entry-lang 'rt)
+                                    (analyze-rt-program
+                                     program
+                                     (or entry-mod-info
+                                         (entry-module entry-path))
+                                     #:image-init? image-init?
+                                     #:scope-world scope-world)
+                                    (analyze-rt-runtime-program-analysis
+                                     program
+                                     #:image-init? image-init?
+                                     #:scope-world scope-world))))))
+                       (if (pair? rt-diags)
+                           (values #f rt-diags)
+                           (let ()
+                             (define rt-providers
+                               (and rt-analysis
+                                    (rt-provider-decls-of rt-analysis)))
+                             (define rt-boundaries
+                               (if rt-analysis
+                                   (rt-boundaries-of rt-analysis)
+                                   '()))
+                             (define-values (scheme-analysis scheme-diags)
+                               (if (null? scheme-paths)
+                                   (values #f '())
+                                   (call-with-diagnostics
+                                    (lambda ()
+                                      (analyze-scheme-program
+                                       program
+                                       (and (eq? entry-lang 'scheme)
+                                            (or entry-mod-info
+                                                (entry-module entry-path)))
+                                       #:rt-providers
+                                       (or rt-providers (hash))
+                                       #:scope-world scope-world)))))
+                             (if (pair? scheme-diags)
+                                 (values #f scheme-diags)
                                  (let ()
                                    (define scheme-core
                                      (and scheme-analysis
@@ -294,13 +343,10 @@
                                            scheme-analysis)))
                                    (define rt-core
                                      (and rt-analysis
-                                          (if (rt-program-analysis? rt-analysis)
-                                              (rt-program-analysis-core-module
-                                               rt-analysis)
-                                              rt-analysis)))
+                                          (rt-program-analysis-core-module
+                                           rt-analysis)))
                                    (define rt-entry-function
                                      (and rt-analysis
-                                          (rt-program-analysis? rt-analysis)
                                           (rt-program-analysis-entry-function
                                            rt-analysis)))
                                    (define rt-entry-label
@@ -355,6 +401,7 @@
                                                  (list 'rt-core (or rt-core '()))
                                                  (list 'rt-entry-label rt-entry-label)
                                                  (list 'rt-entry-key rt-entry-key)
+                                                 (list 'rt-boundaries rt-boundaries)
                                                  (list 'scheme-present?
                                                        (and (pair? scheme-paths) #t))
                                                  (list 'scheme-core

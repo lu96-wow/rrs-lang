@@ -25,7 +25,11 @@
          "../../scheme-driver.rkt"
          "../../lang/scheme/api.rkt"
          (only-in "../../lang/rt/api.rkt" compile-rt-module)
-         (only-in "../../lang/rt/program.rkt" analyze-rt-runtime-program)
+         (prefix-in frontend-reader: "../../frontend/reader.rkt")
+         (only-in "../../lang/rt/program.rkt"
+                  analyze-rt-runtime-program-analysis
+                  rt-program-analysis-modules
+                  rt-program-analysis-core-module)
          (prefix-in rt-reader: "../../lang/rt/reader.rkt"))
 
 (define-runtime-path repo-root "../../..")
@@ -42,14 +46,17 @@
              (repo-file "runtime/scheme/meta.rt")
              (repo-file "runtime/scheme/trap.rt")
              (repo-file "runtime/scheme/gc.rt")
+             (repo-file "runtime/scheme/objects.rt")
+             (repo-file "runtime/scheme/numbers.rt")
+             (repo-file "runtime/scheme/hash.rt")
              (repo-file "runtime/scheme/world_init.rt"))))
 
 (define rt-demo
   "(module rt.demo rt
-     (require scheme.abi scheme.gc)
+     (require scheme.abi scheme.gc scheme.trap)
      (provide inc id diff1 flip collect)
-     (define (inc (b64 x) (b64 bstate)) b64 (return (+ x 1)))
-     (define (id (b64 x) (b64 bstate)) b64
+     (define (inc (b64 x)) b64 (return (+ x 1)))
+     (define (id (b64 x)) b64
        (let (((b64 lm) (load b64 bstate (bs-live-map)))
              ((b64 ctx) (load b64 bstate (bs-ctx)))
              ((b64 seg) (load b64 bstate (bs-scheme-seg)))
@@ -66,55 +73,47 @@
                                                  (!= hap 0)))))))
              (return x)
              (return 0))))
-     (define (diff1 (b64 x) (b64 y) (b64 bstate)) b64 (return (- x y)))
-     (define (flip (b64 x) (b64 bstate)) b64
+     (define (diff1 (b64 x) (b64 y)) b64 (return (- x y)))
+     (define (flip (b64 x)) b64
        (let (((b64 r) 0))
          (if (= x 0) (set! r 1) (set! r 0))
          (return r)))
-     (define (collect (b64 bstate)) void
-       (let (((b64 ctx) (load b64 bstate (bs-ctx)))
-             ((b64 lm) (load b64 bstate (bs-live-map)))
-             ((b64 seg) (load b64 bstate (bs-scheme-seg)))
-             ((b64 sfp) (load b64 bstate (bs-scheme-sfp)))
-             ((b64 state) (load b64 ctx (wc-scheme-runtime-state)))
-             ((b64 code-map) (load b64 ctx (wc-scheme-code-map)))
-             ((b64 underflow) (load b64 ctx (wc-scheme-underflow-entry)))
-             ((b64 globals) (load b64 ctx (wc-scheme-global-roots))))
-         (gc-collect-stack (b64->ptr ctx) (b64->ptr state) seg sfp lm
-                           (b64->ptr code-map) underflow (b64->ptr globals))
-         (store b64 bstate (bs-scheme-heap-lim)
-                (load b64 ctx (wc-scheme-heap-lim)))
-         (store b64 bstate (bs-scheme-heap-ap)
-                (load b64 ctx (wc-scheme-heap-ap)))
-         (return))))")
-
-(define boundaries
-  (list (make-boundary-entry 'rt.demo/inc '(fixnum) 'fixnum '(leaf))
-        (make-boundary-entry 'rt.demo/id '(fixnum) 'fixnum '(may-gc?))
-        (make-boundary-entry 'rt.demo/diff1 '(fixnum fixnum) 'fixnum '(leaf))
-        (make-boundary-entry 'rt.demo/flip '(boolean) 'boolean '(leaf))
-        (make-boundary-entry 'rt.demo/collect '() 'void '(may-gc?))))
+     (define (collect) void
+       ;; Use the full boundary collector so this also exercises moving the
+       ;; active fixed stack block and updating boundary-state stack fields.
+       (let (((b64 old-seg) (load b64 bstate (bs-scheme-seg))))
+         (gc-collect-boundary bstate)
+         (let (((b64 new-seg) (load b64 bstate (bs-scheme-seg))))
+           (when (= old-seg new-seg)
+             (scheme-runtime-trap))
+           (return))))
+     (boundary-export inc (fixnum) fixnum (leaf))
+     (boundary-export id (fixnum) fixnum (may-gc?))
+     (boundary-export diff1 (fixnum fixnum) fixnum (leaf))
+     (boundary-export flip (boolean) boolean (leaf))
+     (boundary-export collect () void (may-gc?)))")
 
 (define scheme-program
   "(module m scheme
+     (require rt.demo)
      (define (make-adder n) (lambda (x) (+ x n)))
      (define (sum n)
        (if (zero? n)
            0
-           (+ 1 (%rt-call rt.demo/id (sum (- n 1))))))
+           (+ 1 (id (sum (- n 1))))))
      (define (main)
        (let ((f (make-adder 1))
              (b (box 40))
              (g (lambda (x) (+ x 2))))
          (begin
            ;; Two explicit rt GC flips while f/b/g are live across the call.
-           (%rt-call rt.demo/collect)
-           (%rt-call rt.demo/collect)
-           (let ((a (%rt-call rt.demo/inc (f (unbox b))))
-                 (c (%rt-call rt.demo/id 41))
-                 (d (%rt-call rt.demo/diff1 41 40))
+           (collect)
+           (collect)
+           (let ((a (inc (f (unbox b))))
+                 (c (id 41))
+                 (d (diff1 41 40))
                  (s (sum 20))
-                 (bl (%rt-call rt.demo/flip #f)))
+                 (bl (flip #f)))
              (if (= a 42)
                  (if (= c 41)
                      (if (= d 1)
@@ -129,7 +128,6 @@
 
 (define c (compile-scheme-source scheme-program 'm
                                  #:runtime-sources (cons rt-demo runtime-support-sources)
-                                 #:boundaries boundaries
                                  #:expected (scheme-tag-fixnum 42)))
 
 (define core (scheme-compilation-core-module c))
@@ -196,7 +194,7 @@
 (check-equal? (length (regexp-match* #rx"sd x[0-9]+ x31 40" asm-str)) 0)
 ;; Only the may-gc? call sites (main and sum) reference a return-point live-map
 ;; label; leaf calls skip the live-map field.
-(check-equal? (length (regexp-match* #rx"live-map ret" asm-str)) 4)
+(check-equal? (length (regexp-match* #rx"live-map ret" asm-str)) 8)
 (define (boundary-state-slot-count fun)
   (for/sum ([sl (in-list (core-fun-slots fun))])
     (if (and (equal? (core-slot-name sl) "boundary-state")
@@ -216,32 +214,46 @@
    'rt-demo))
 (define ext-rt-world (make-scope-world))
 (define ext-rt-prog (expand-program ext-rt-modules #:scope-world ext-rt-world))
-(define-values (ext-rt-core ext-rt-diags)
-  (analyze-rt-runtime-program ext-rt-prog
-                              #:image-init? #f
-                              #:scope-world ext-rt-world))
+(define-values (ext-rt-analysis ext-rt-diags)
+  (analyze-rt-runtime-program-analysis ext-rt-prog
+                                       #:image-init? #f
+                                       #:scope-world ext-rt-world))
 (check-equal? (map diagnostic->datum ext-rt-diags) '())
+(define ext-rt-core (rt-program-analysis-core-module ext-rt-analysis))
 (define-values (ext-rt-backend ext-rtb-diags)
   (run-backend-module-flow ext-rt-core))
 (check-equal? (map diagnostic->datum ext-rtb-diags) '())
 (define ext-rt-abi
   (rt-abi-exports (flow-result-ref ext-rt-backend 'final-module)
-                  (flow-result-ref ext-rt-backend 'frame-map)
-                  #:boundaries boundaries))
+                  (flow-result-ref ext-rt-backend 'frame-map)))
+(define ext-rt-providers
+  (for/hash ([mr (in-list (rt-program-analysis-modules ext-rt-analysis))])
+    (define path (car mr))
+    (define analysis (cadr mr))
+    (values path (tagged-field analysis 'declarations))))
 (define ext-scm-forms
-  (read-program-string
-   "(module m scheme (define (main) (%rt-call rt.demo/inc 41)))"
+  ;; Expansion only needs the cross-world dependency edge; the actual rt
+  ;; declarations come from ext-rt-providers above.
+  (frontend-reader:read-program-string
+   (string-append
+    "(module rt.demo rt
+       (define (inc (b64 x)) b64 (return (+ x 1)))
+       (boundary-export inc (fixnum) fixnum (leaf))
+       (provide inc))\n"
+    "(module m scheme (require rt.demo) (define (main) (inc 41)))")
    'm))
 (define ext-scm-world (make-scope-world))
 (define ext-scm-prog (expand-program ext-scm-forms #:scope-world ext-scm-world))
 (define-values (ext-scm-analysis ext-scm-diags)
-  (analyze-scheme-module (program-module ext-scm-prog 'm)
-                         #:boundaries boundaries
-                         #:scope-world ext-scm-world))
+  (analyze-scheme-program ext-scm-prog
+                          (entry-module 'm)
+                          #:rt-providers ext-rt-providers
+                          #:scope-world ext-scm-world))
 (check-equal? (map diagnostic->datum ext-scm-diags) '())
 (define-values (ext-scm-backend ext-scmb-diags)
-  (run-backend-module-flow (s-analysis-core ext-scm-analysis)
-                           #:boundary-abi ext-rt-abi))
+  (run-backend-module-flow
+   (scheme-program-analysis-core-module ext-scm-analysis)
+   #:boundary-abi ext-rt-abi))
 (check-equal? (map diagnostic->datum ext-scmb-diags) '())
 (define ext-scm-asm-str
   (format "~a" (asm->datum (flow-result-ref ext-scm-backend 'asm))))
@@ -296,23 +308,32 @@
 (check-exn exn:fail?
  (lambda ()
    (compile-scheme-source
-    "(module m scheme (define (main) (%rt-call rt.demo/inc 1)))"
+    "(module m scheme (require rt.demo) (define (main) (missing 1)))"
     'm #:runtime-sources (cons rt-demo runtime-support-sources))))
 
-;; Manifest entries are validated against rt-abi-export (arity mismatch).
-(check-exn exn:fail?
+;; boundary-export arity is validated in the rt frontend.
+(check-exn #rx"boundary-export inc declares 0 params but function inc has 1 formals"
  (lambda ()
    (compile-scheme-source
-    "(module m scheme (define (main) 42))"
-    'm #:runtime-sources (cons rt-demo runtime-support-sources)
-    #:boundaries (list (make-boundary-entry 'rt.demo/inc '() 'fixnum)))))
+    "(module rt.bad rt
+       (define (inc (s64 x)) s64 (return x))
+       (boundary-export inc () fixnum (leaf))
+       (provide inc))
+     (module m scheme
+       (require rt.bad)
+       (define (main) 42))"
+    'm)))
 
-;; Unknown rt entry in manifest is also rejected.
+;; Unknown rt entry is rejected by scheme name resolution.
 (check-exn exn:fail?
  (lambda ()
    (compile-scheme-source
-    "(module m scheme (define (main) 42))"
-    'm #:runtime-sources (cons rt-demo runtime-support-sources)
-    #:boundaries (list (make-boundary-entry 'rt.demo/missing '() 'void)))))
+    "(module rt.bad rt
+       (define (inc (s64 x)) s64 (return x))
+       (provide inc))
+     (module m scheme
+       (require rt.bad)
+       (define (main) (inc 1)))"
+    'm)))
 
 (printf "tests/scheme/boundary-qemu: ok\n")

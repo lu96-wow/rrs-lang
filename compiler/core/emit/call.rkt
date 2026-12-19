@@ -145,6 +145,8 @@
   (define self-size (frame-layout-size layout))
   (define callee-size (frame-layout-size callee-layout))
   (define ret-address (qualify fun ret-label))
+  (define header-size (frame-layout-header callee-layout))
+  (define scheme-fixed? (= header-size 16))
   (define slow-label (list (core-fun-label fun) 'overflow ret-label))
 
   (define fast-base (address+ 'x30 abi-sfp self-size))
@@ -152,8 +154,8 @@
     (append fast-base
             (list (asm-insn 'li 'x31 callee-size)
                   (asm-insn 'add 'x31 'x30 'x31)
-                  (asm-insn 'bltu abi-slim 'x31 (asm-sym slow-label)))))
-  (define header-size (frame-layout-header callee-layout))
+                  (asm-insn 'bltu abi-slim 'x31
+                            (asm-sym (if scheme-fixed? 'stack-fault slow-label))))))
   (define fast-header
     (if (= header-size 16)
         ;; Scheme 2-word header: SFP[0]=return address, SFP[1]=parent offset.
@@ -195,15 +197,24 @@
        (emit-store* layout t (core-s id) (core-i 0) (core-p abi-rv))]
       [else (errorf 'emit "bad call dst: ~a" dst)]))
 
-  (append stack-check
-          fast-header
-          arg-insns
-          (list (asm-insn 'addi abi-sfp 'x30 0)
-                (asm-insn 'j (asm-sym code-label))
-                (asm-label slow-label))
-          slow-seq
-          (list (asm-label ret-address))
-          ret-insns))
+  (if scheme-fixed?
+      ;; Fixed single Scheme stack: no segment allocation or underflow path.
+      (append stack-check
+              fast-header
+              arg-insns
+              (list (asm-insn 'addi abi-sfp 'x30 0)
+                    (asm-insn 'j (asm-sym code-label))
+                    (asm-label ret-address))
+              ret-insns)
+      (append stack-check
+              fast-header
+              arg-insns
+              (list (asm-insn 'addi abi-sfp 'x30 0)
+                    (asm-insn 'j (asm-sym code-label))
+                    (asm-label slow-label))
+              slow-seq
+              (list (asm-label ret-address))
+              ret-insns)))
 
 ;; ---------------------------------------------------------------------------
 ;; tailcall
@@ -266,12 +277,14 @@
     [(and (not aggregate-param?)
           (tailcall-overlap-safe? fun layout callee callee-layout rands))
      (define callee-size (frame-layout-size callee-layout))
+     (define caller-header (frame-layout-header layout))
+     (define callee-header (frame-layout-header callee-layout))
+     (define scheme-fixed? (and (= caller-header 16) (= callee-header 16)))
      (define stack-check
        (list (asm-insn 'li 'x31 callee-size)
              (asm-insn 'add 'x31 abi-sfp 'x31)
-             (asm-insn 'bltu abi-slim 'x31 (asm-sym slow-label))))
-     (define caller-header (frame-layout-header layout))
-     (define callee-header (frame-layout-header callee-layout))
+             (asm-insn 'bltu abi-slim 'x31
+                       (asm-sym (if scheme-fixed? 'stack-fault slow-label)))))
      (define fast
        (append
         (if (= caller-header 16)
@@ -293,8 +306,55 @@
                (emit-arg-copies layout callee callee-layout rands 'x30 code-label)
                (emit-overflow-finish code-label segment-size)))
      (values
-     (append stack-check fast (list (asm-label slow-label)) slow)
-     (add1 tid))]
+      (if scheme-fixed?
+          (append stack-check fast)
+          (append stack-check fast (list (asm-label slow-label)) slow))
+      (add1 tid))]
+    [(and (not aggregate-param?)
+          (= (frame-layout-header layout) 16)
+          (= (frame-layout-header callee-layout) 16))
+     ;; Scheme static tailcall with overlapping source/destination slots:
+     ;; stage arguments above both frames, then copy into callee param slots
+     ;; and jump with SFP/header unchanged.
+     (define self-size (frame-layout-size layout))
+     (define callee-size (frame-layout-size callee-layout))
+     (define temp-off (max self-size callee-size))
+     (define temp-end (+ temp-off (* 8 (length rands))))
+     (define (store-x29-at off)
+       (append (address+ 'x31 abi-sfp off)
+               (list (asm-insn 'sd 'x29 'x31 0))))
+     (define (load-x29-at off)
+       (append (address+ 'x31 abi-sfp off)
+               (list (asm-insn 'ld 'x29 'x31 0))))
+     (define (load-rand-to-x29 rand)
+       (define-values (pre r) (operand->reg layout 'val rand 'x29))
+       (if (eq? r 'x29)
+           pre
+           (append pre (list (asm-insn 'addi 'x29 r 0)))))
+     (define params (core-fun-params callee))
+     (define stage
+       (append*
+        (for/list ([rand (in-list rands)] [i (in-naturals)])
+          (append (load-rand-to-x29 rand)
+                  (store-x29-at (+ temp-off (* 8 i)))))))
+     (define copy
+       (append*
+        (for/list ([p (in-list params)] [i (in-naturals)])
+          (define off
+            (or (frame-layout-param-offset callee-layout i)
+                (errorf 'emit "tailcall callee ~a has no param offset ~a"
+                        (core-fun-label callee) i)))
+          (append (load-x29-at (+ temp-off (* 8 i)))
+                  (store-x29-at off)))))
+     (values
+      (append
+       (list (asm-insn 'li 'x31 temp-end)
+             (asm-insn 'add 'x31 abi-sfp 'x31)
+             (asm-insn 'bltu abi-slim 'x31 (asm-sym 'stack-fault)))
+       stage
+       copy
+       (list (asm-insn 'j (asm-sym code-label))))
+      (add1 tid))]
     [else
      ;; Overlapping argument slots: use a normal call + return.
      (define ret-label (list 'tailret tid))

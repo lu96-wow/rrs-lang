@@ -32,7 +32,7 @@
        (define head (syntax-head-symbol f))
        (define src (src-of f))
        (cond
-         [(memq head '(struct layout-struct require provide replace layout-bind bind-rt-entry))
+         [(memq head '(struct layout-struct require provide replace layout-bind bind-rt-entry boundary-export))
           (void)]
          [(form-function-header f)
           => (lambda (h)
@@ -68,21 +68,46 @@
   (define sc (new-scope (pctx-world c) 'local))
   ;; Pair each formal with its declared signature entry by position.
   (define decl-formal-types (fun-decl-param-types fd))
+  (define hidden-formals
+    ;; Boundary-exported functions omit the hidden trailing raw boundary-state
+    ;; formal in source; synthesize it and bind `bstate` so may-gc boundary
+    ;; bodies can refer to it.  Internal calls to other boundary-exported
+    ;; functions can forward the caller's bstate.
+    (for/list ([type (in-list (drop decl-formal-types (length formals)))]
+               [i (in-naturals)])
+      (define sym (if (zero? i) 'bstate
+                      (string->symbol (format "bstate~a" i))))
+      (define id0 (datum->syntax form sym))
+      (define id (add-scope-to-syntax id0 sc))
+      (define key* (install-local-binding! c id type (src-of form)))
+      (make-typed-formal key* type sym)))
   (define typed-formals
-    (for/list ([fm (in-list formals)] [i (in-naturals)])
-      (match (syntax-list-elements fm)
-        [(list t v)
-         (define fm* (add-scope-to-syntax fm sc))
-         (define v* (cadr (syntax-list-elements fm*)))
-         (define type (if (< i (length decl-formal-types))
-                          (list-ref decl-formal-types i)
-                          (parse-type-in c t)))
-         (define key* (install-local-binding! c v* type (src-of fm)))
-         (make-typed-formal key* type (stx-e v*))]
-        [_ (rt-fail 'rt-parse "bad formal" (stx->datum fm) (src-of fm))])))
+    (append
+     (for/list ([fm (in-list formals)] [i (in-naturals)])
+       (match (syntax-list-elements fm)
+         [(list t v)
+          (define fm* (add-scope-to-syntax fm sc))
+          (define v* (cadr (syntax-list-elements fm*)))
+          (define type (if (< i (length decl-formal-types))
+                           (list-ref decl-formal-types i)
+                           (parse-type-in c t)))
+          (define key* (install-local-binding! c v* type (src-of fm)))
+          (make-typed-formal key* type (stx-e v*))]
+         [_ (rt-fail 'rt-parse "bad formal" (stx->datum fm) (src-of fm))]))
+     hidden-formals))
   (define body*
     (for/list ([b (in-list body-syn)])
       (add-scope-to-syntax b sc)))
-  (define body-ast (parse-block c body* (lambda () (src-of form)) (src-of form)))
+  (define old-bstate-key (pctx-bstate-key c))
+  (define hidden-bstate-key
+    (and (pair? hidden-formals)
+         (typed-formal-key (car hidden-formals))))
+  (set-pctx-bstate-key! c hidden-bstate-key)
+  (define body-ast
+    (dynamic-wind
+      void
+      (lambda ()
+        (parse-block c body* (lambda () (src-of form)) (src-of form)))
+      (lambda () (set-pctx-bstate-key! c old-bstate-key))))
   (make-typed-fun label (stx-e name-id) typed-formals (fun-decl-ret fd)
                   body-ast (src-of form)))

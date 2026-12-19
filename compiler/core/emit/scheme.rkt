@@ -1,13 +1,19 @@
 #lang racket/base
 
 ;; Emitters for scheme-specific core operations:
-;;   alloc : bump allocate `size` bytes from scheme ap/lim (x26/x25)
-;;   app   : dynamic closure call (tag/type/arity checks, closure free capture
-;;           copy, 2-word frame build, fast + overflow slow path)
+;;   alloc                  : bump allocate from scheme ap/lim + GC slow path
+;;   state-get              : read fixed scheme machine-state registers
+;;   snapshot/continuation  : bounded snapshot capture/resume/abort
+;;
+;; Dynamic closure calls (`app` / `app-list`) live in `emit/scheme-app.rkt`.
 
 (provide emit-alloc
-         emit-app
          emit-state-get
+         emit-snapshot-capture
+         emit-resume-point
+         emit-resume-continuation
+         emit-abort-to-prompt
+         emit-trap
          scheme-runtime-helpers)
 
 (require racket/list
@@ -17,41 +23,32 @@
          "../frame.rkt"
          "../registers.rkt"
          "../types.rkt"
-         "boundary.rkt")
+         "boundary.rkt"
+         (only-in "../boundary.rkt" world-context-offset))
 
 ;; Emitted only when a module contains scheme functions.  Dynamic call checks
 ;; and allocation failures jump here; "TRAP" is visible on the QEMU UART.
+(define (emit-fatal-text label text)
+  (append
+   (list (asm-label label)
+         (asm-insn 'li 'x31 #x10000000))
+   (append*
+    (for/list ([ch (in-list (string->list text))])
+      (list (asm-insn 'li 'x30 (char->integer ch))
+            (asm-insn 'sb 'x30 'x31 0))))
+   (list (asm-insn 'li 'x17 93)
+         (asm-insn 'li 'x10 0)
+         (asm-insn 'ecall)
+         (asm-label (list label 'spin))
+         (asm-insn 'j (asm-sym (list label 'spin))))))
+
 (define (scheme-runtime-helpers)
-  (list
-   (asm-label 'scheme-trap)
-   (asm-insn 'li 'x31 #x10000000)
-   (asm-insn 'li 'x30 84) (asm-insn 'sb 'x30 'x31 0) ; T
-   (asm-insn 'li 'x30 82) (asm-insn 'sb 'x30 'x31 0) ; R
-   (asm-insn 'li 'x30 65) (asm-insn 'sb 'x30 'x31 0) ; A
-   (asm-insn 'li 'x30 80) (asm-insn 'sb 'x30 'x31 0) ; P
-   (asm-insn 'li 'x30 10) (asm-insn 'sb 'x30 'x31 0) ; newline
-   (asm-insn 'li 'x17 93)
-   (asm-insn 'li 'x10 0)
-   (asm-insn 'ecall)
-   (asm-label 'scheme-trap-spin)
-   (asm-insn 'j (asm-sym 'scheme-trap-spin))))
+  (append
+   (emit-fatal-text 'scheme-trap "TRAP\n")
+   (emit-fatal-text 'scheme-snapshot-fault "SNAPSHOT OVERFLOW\n")))
 
 (define (align-up n a)
   (if (zero? a) n (* a (quotient (+ n (sub1 a)) a))))
-
-(define (load-word dst base off)
-  (if (fits12? off)
-      (list (asm-insn 'ld dst base off))
-      (list (asm-insn 'li dst off)
-            (asm-insn 'add dst base dst)
-            (asm-insn 'ld dst dst 0))))
-
-(define (add-imm dst src n)
-  (cond
-    [(zero? n) (list (asm-insn 'addi dst src 0))]
-    [(fits12? n) (list (asm-insn 'addi dst src n))]
-    [else (list (asm-insn 'li dst n)
-                (asm-insn 'add dst src dst))]))
 
 (define (emit-alloc fun layout globals code-info boundary-abi instr point-label)
   ;; type/flags operands are carried for metadata/diagnostics; lower stores the
@@ -111,172 +108,172 @@
 
 ;; Read a fixed scheme machine-state register into a destination register.
 ;; Used by control-object lowering for prompt boundary fields.
-(define (emit-state-get kind dst)
+(define (emit-state-get kind dst layout)
   (define d (preg! dst 'state-get))
   (case kind
     [(seg) (list (asm-insn 'addi d abi-seg 0))]
     [(sfp-off) (list (asm-insn 'sub d abi-sfp abi-seg))]
     [(slim) (list (asm-insn 'addi d abi-slim 0))]
+    [(top-end)
+     (list (asm-insn 'sub d abi-sfp abi-seg)
+           (asm-insn 'li 'x31 (frame-layout-size layout))
+           (asm-insn 'add d d 'x31))]
     [else (errorf 'emit "bad state-get kind: ~a" kind)]))
 
 ;; ---------------------------------------------------------------------------
-;; dynamic closure call
+;; continuation machine operations
 
-(define (move-operand-to-reg layout x scratch)
-  (define-values (pre r) (operand->reg layout 'val x scratch))
-  (if (eq? r scratch)
-      pre
-      (append pre (list (asm-insn 'addi scratch r 0)))))
+(define (load-operand-to layout x target temp)
+  (define-values (pre r) (operand->reg layout 'val x temp))
+  (append pre
+          (if (eq? r target)
+              '()
+              (list (asm-insn 'addi target r 0)))))
 
-(define (app-copy-and-finish layout desc-reg rants ret-address tag finish-insns)
-  ;; On entry: x1 = closure ptr, x2 = code-desc ptr, x30 = new frame base.
-  ;; x4 is loaded with the frame-layout ptr, x3 is the env copy loop counter.
-  (define loop-label (list 'app-env-loop ret-address tag))
-  (define done-label (list 'app-env-done ret-address tag))
-  (define arg-insns
-    (append*
-     (for/list ([arg (in-list rants)] [i (in-naturals)])
-       (define param-entry-offset (+ 40 (* 32 i)))
-       (append
-        (move-operand-to-reg layout arg 'x29)
-        ;; x29 = arg value; x31 = param offset loaded from frame-layout
-        (load-word 'x31 'x4 param-entry-offset)
-        (list (asm-insn 'add 'x31 'x30 'x31)
-              (asm-insn 'sd 'x29 'x31 0))))))
-  (append
-   ;; x4 = desc + frame-layout offset (position independent)
-   (list (asm-insn 'ld 'x4 desc-reg 16)
-         (asm-insn 'add 'x4 desc-reg 'x4))
-   arg-insns
-   ;; Prepare free-field copy: x29 = closure+16, x1 = entry code address,
-   ;; x3 = n-env, x4 = first hidden env param entry.
-   (list (asm-insn 'addi 'x29 'x1 16)
-         (asm-insn 'ld 'x1 desc-reg 0)
-         (asm-insn 'add 'x1 desc-reg 'x1)
-         (asm-insn 'ld 'x3 desc-reg 32))
-   (add-imm 'x4 'x4 (+ 40 (* 32 (length rants))))
-   (list (asm-insn 'beq 'x3 'x0 (asm-sym done-label))
-         (asm-label loop-label)
-         (asm-insn 'ld 'x31 'x4 0)      ; param slot offset
-         (asm-insn 'add 'x31 'x30 'x31)
-         (asm-insn 'ld 'x2 'x29 0)      ; closure free value
-         (asm-insn 'sd 'x2 'x31 0)
-         (asm-insn 'addi 'x29 'x29 8)
-         (asm-insn 'addi 'x4 'x4 32)
-         (asm-insn 'addi 'x3 'x3 -1)
-         (asm-insn 'bne 'x3 'x0 (asm-sym loop-label))
-         (asm-label done-label))
-   finish-insns))
+(define (store-to-operand! fun layout dst reg)
+  (cond
+    [(core-operand-preg? dst)
+     (define d (core-operand-preg-name dst))
+     (if (eq? d reg) '() (list (asm-insn 'addi d reg 0)))]
+    [(core-operand-slot? dst)
+     (define t (slot-type! fun (core-operand-slot-id dst)))
+     (emit-store* layout t dst (core-i 0) (core-p reg))]
+    [else (errorf 'emit "bad result operand: ~a" dst)]))
 
-(define (emit-app fun layout instr)
+;; (snapshot-capture dst off top-end resume-code)
+;; Allocate a bounded snapshot stack-block from runtime-state.snapshot-arena
+;; (ap at +32, lim at +40), fill its 64B header, and copy the active stack
+;; slice [seg+off, seg+top-end) into the snapshot at the same offsets.
+(define (emit-snapshot-capture fun layout instr tid)
   (define args (core-instr-args instr))
   (define dst (car args))
-  (define rator (cadr args))
-  (define ret-label (last args))
-  (define rants (drop-right (cddr args) 1))
-  (define nargs (length rants))
-  (define self-size (frame-layout-size layout))
-  (define ret-address (qualify fun ret-label))
-  (define slow-label (list 'app-slow ret-address))
-  (define size-ok-label (list 'app-segmax-ok ret-address))
+  (define off (cadr args))
+  (define top-end (caddr args))
+  (define resume (cadddr args))
+  (define loop-label (list 'snap-copy-loop (core-fun-label fun) tid))
+  (define done-label (list 'snap-copy-done (core-fun-label fun) tid))
+  (append
+   ;; x1 = off, x2 = top-end, x3 = resume code address
+   (load-operand-to layout off 'x1 'x30)
+   (load-operand-to layout top-end 'x2 'x30)
+   (load-operand-to layout resume 'x3 'x30)
+   ;; x5 = ((world-context + scheme-runtime-state) -> state)
+   (list (asm-insn 'li 'x30 (world-context-offset 'scheme-runtime-state))
+         (asm-insn 'add 'x5 abi-ctx 'x30)
+         (asm-insn 'ld 'x5 'x5 0)
+         ;; 64B runtime-state: +32 snapshot-arena-ap, +40 lim
+         (asm-insn 'ld 'x6 'x5 32)
+         (asm-insn 'ld 'x7 'x5 40)
+         ;; size = align16(top-end)
+         (asm-insn 'addi 'x29 'x2 15)
+         (asm-insn 'andi 'x29 'x29 -16)
+         (asm-insn 'add 'x30 'x6 'x29)
+         (asm-insn 'bltu 'x7 'x30 (asm-sym 'scheme-snapshot-fault))
+         (asm-insn 'sd 'x30 'x5 32)
+         (asm-insn 'addi 'x4 'x6 0)
+         ;; snapshot header: link/owner=0, limit=size, used=top-end,
+         ;; flags=bottom|frozen=3, ur fields=0
+         (asm-insn 'sd 'x0 'x4 0)
+         (asm-insn 'sd 'x0 'x4 8)
+         (asm-insn 'sd 'x29 'x4 16)
+         (asm-insn 'sd 'x2 'x4 24)
+         (asm-insn 'li 'x31 3)
+         (asm-insn 'sd 'x31 'x4 32)
+         (asm-insn 'sd 'x0 'x4 40)
+         (asm-insn 'sd 'x0 'x4 48)
+         (asm-insn 'sd 'x0 'x4 56)
+         ;; copy loop: x29 = src, x30 = dst, x31 = end
+         (asm-insn 'add 'x29 abi-seg 'x1)
+         (asm-insn 'add 'x30 'x4 'x1)
+         (asm-insn 'add 'x31 'x4 'x2)
+         (asm-label loop-label)
+         (asm-insn 'beq 'x30 'x31 (asm-sym done-label))
+         (asm-insn 'ld 'x7 'x29 0)
+         (asm-insn 'sd 'x7 'x30 0)
+         (asm-insn 'addi 'x29 'x29 8)
+         (asm-insn 'addi 'x30 'x30 8)
+         (asm-insn 'j (asm-sym loop-label))
+         (asm-label done-label))
+   (store-to-operand! fun layout dst 'x4)))
 
-  ;; --- checks: value tag 000, closure type 7, arity, then read frame size ---
-  (define check-insns
-    (append
-     (move-operand-to-reg layout rator 'x1)
-     ;; low 3-bit pointer tag must be 000
-     (list (asm-insn 'andi 'x2 'x1 7)
-           (asm-insn 'bne 'x2 'x0 (asm-sym 'scheme-trap))
-           ;; header type field must be 7 (closure)
-           (asm-insn 'ld 'x2 'x1 0)
-           (asm-insn 'srli 'x2 'x2 16)
-           (asm-insn 'li 'x3 #xffffff)
-           (asm-insn 'and 'x2 'x2 'x3)
-           (asm-insn 'li 'x3 7)
-           (asm-insn 'bne 'x2 'x3 (asm-sym 'scheme-trap))
-           ;; desc = closure[1]
-           (asm-insn 'ld 'x2 'x1 8)
-           ;; arity = desc.n-param at +24
-           (asm-insn 'ld 'x3 'x2 24)
-           (asm-insn 'li 'x4 nargs)
-           (asm-insn 'bne 'x3 'x4 (asm-sym 'scheme-trap))
-           ;; callee frame-size at desc+8
-           (asm-insn 'ld 'x3 'x2 8))))
+;; (resume-point dst-slot): store machine rv into the resume result slot.
+(define (emit-resume-point fun layout instr)
+  (define dst (car (core-instr-args instr)))
+  (unless (core-operand-slot? dst)
+    (errorf 'emit "resume-point dst must be a frame slot: ~a" dst))
+  (store-to-operand! fun layout dst abi-rv))
 
-  ;; --- fast path: fit in current segment, write 2-word header, copy args ---
-  (define fast-stack-check
-    (append
-     (address+ 'x30 abi-sfp self-size)
-     (list (asm-insn 'add 'x4 'x30 'x3)
-           (asm-insn 'bltu abi-slim 'x4 (asm-sym slow-label)))))
+;; (resume-continuation k value): restore bounded snapshot slice, control
+;; globals from k fields, sfp=seg+top-off, rv=value, jump resume-addr.
+(define (emit-resume-continuation fun layout instr tid)
+  (define args (core-instr-args instr))
+  (define k-op (car args))
+  (define value-op (cadr args))
+  (define loop-label (list 'resume-copy-loop (core-fun-label fun) tid))
+  (define done-label (list 'resume-copy-done (core-fun-label fun) tid))
+  (append
+   ;; x1 = k pointer; x10 = delivered value
+   (load-operand-to layout k-op 'x1 'x30)
+   (load-operand-to layout value-op abi-rv 'x30)
+   ;; continuation layout: +16 prompt-chain, +24 winders, +32 marks,
+   ;; +48 kind, +56 stack, +64 off, +72 top-off, +80 resume.
+   (list (asm-insn 'ld 'x2 'x1 56)   ; snapshot base
+         (asm-insn 'ld 'x3 'x1 64)   ; off
+         (asm-insn 'ld 'x4 'x1 72)   ; top-off
+         (asm-insn 'ld 'x5 'x1 80)   ; resume-addr
+         (asm-insn 'ld 'x6 'x2 24)   ; used = top-end offset
+         ;; copy [snapshot+off, snapshot+used) -> [seg+off, seg+used)
+         (asm-insn 'add 'x29 'x2 'x3)
+         (asm-insn 'add 'x30 abi-seg 'x3)
+         (asm-insn 'add 'x31 abi-seg 'x6)
+         (asm-label loop-label)
+         (asm-insn 'beq 'x30 'x31 (asm-sym done-label))
+         (asm-insn 'ld 'x7 'x29 0)
+         (asm-insn 'sd 'x7 'x30 0)
+         (asm-insn 'addi 'x29 'x29 8)
+         (asm-insn 'addi 'x30 'x30 8)
+         (asm-insn 'j (asm-sym loop-label))
+         (asm-label done-label)
+         ;; sfp = seg + top-off
+         (asm-insn 'add abi-sfp abi-seg 'x4)
+         ;; restore prompt-chain / winders / marks from continuation fields
+         (asm-insn 'la 'x30 (asm-sym '(%scheme-control prompt-chain)))
+         (asm-insn 'ld 'x31 'x1 16)
+         (asm-insn 'sd 'x31 'x30 0)
+         (asm-insn 'la 'x30 (asm-sym '(%scheme-control winders)))
+         (asm-insn 'ld 'x31 'x1 24)
+         (asm-insn 'sd 'x31 'x30 0)
+         (asm-insn 'la 'x30 (asm-sym '(%scheme-control marks)))
+         (asm-insn 'ld 'x31 'x1 32)
+         (asm-insn 'sd 'x31 'x30 0)
+         (asm-insn 'jalr 'x0 'x5 0))))
 
-  (define fast-header
-    (list (asm-insn 'la 'x31 (asm-sym ret-address))
-          (asm-insn 'sd 'x31 'x30 0)
-          (asm-insn 'sub 'x31 abi-sfp abi-seg)
-          (asm-insn 'sd 'x31 'x30 8)))
+;; (abort-to-prompt prompt value): truncate sfp to prompt.sfp-off, restore
+;; prompt.parent / boundary winders+marks, deliver value in rv, jump
+;; prompt.resume-addr.
+(define (emit-abort-to-prompt fun layout instr)
+  (define args (core-instr-args instr))
+  (define prompt-op (car args))
+  (define value-op (cadr args))
+  (append
+   (load-operand-to layout prompt-op 'x1 'x30)
+   (load-operand-to layout value-op abi-rv 'x30)
+   (list (asm-insn 'ld 'x2 'x1 56)         ; sfp-off boundary
+         (asm-insn 'ld 'x5 'x1 64)         ; abort resume code label
+         (asm-insn 'add abi-sfp abi-seg 'x2)
+         ;; prompt-chain = prompt.parent
+         (asm-insn 'la 'x30 (asm-sym '(%scheme-control prompt-chain)))
+         (asm-insn 'ld 'x31 'x1 24)
+         (asm-insn 'sd 'x31 'x30 0)
+         ;; winders = prompt.winders
+         (asm-insn 'la 'x30 (asm-sym '(%scheme-control winders)))
+         (asm-insn 'ld 'x31 'x1 32)
+         (asm-insn 'sd 'x31 'x30 0)
+         ;; marks = prompt.marks
+         (asm-insn 'la 'x30 (asm-sym '(%scheme-control marks)))
+         (asm-insn 'ld 'x31 'x1 40)
+         (asm-insn 'sd 'x31 'x30 0)
+         (asm-insn 'jalr 'x0 'x5 0))))
 
-  (define fast-copy
-    (app-copy-and-finish layout 'x2 rants ret-address 'fast
-                         (list (asm-insn 'addi abi-sfp 'x30 0)
-                               (asm-insn 'jalr 'x0 'x1 0))))
-
-  ;; --- slow path: allocate a fresh scheme segment, underflow record + frame ---
-  (define slow-insns
-    (append
-     (list
-      ;; segment size = align16(max(4096, 64 + callee-size))
-      (asm-insn 'addi 'x4 'x3 64)
-      (asm-insn 'addi 'x4 'x4 15)
-      (asm-insn 'andi 'x4 'x4 -16)
-      (asm-insn 'li 'x31 4096)
-      (asm-insn 'bgeu 'x4 'x31 (asm-sym size-ok-label))
-      (asm-insn 'addi 'x4 'x31 0)
-      (asm-label size-ok-label)
-      ;; scheme stack segments come from the immobile segment arena, not the
-      ;; GC semispace (x26/x25 are the heap ap/lim).
-      (asm-insn 'la 'x29 (asm-sym 'scheme-seg-ap))
-      (asm-insn 'ld 'x30 'x29 0)
-      (asm-insn 'add 'x31 'x30 'x4)
-      (asm-insn 'la 'x29 (asm-sym 'scheme-seg-lim))
-      (asm-insn 'ld 'x29 'x29 0)
-      (asm-insn 'bltu 'x29 'x31 (asm-sym 'stack-fault))
-      (asm-insn 'la 'x29 (asm-sym 'scheme-seg-ap))
-      (asm-insn 'sd 'x31 'x29 0)
-      (asm-insn 'addi 'x30 'x30 64)
-      (asm-insn 'sd abi-seg 'x30 -64)
-      (asm-insn 'sd 'x4 'x30 -48)
-      (asm-insn 'sd 'x0 'x30 -32)
-      (asm-insn 'la 'x31 (asm-sym ret-address))
-      (asm-insn 'sd 'x31 'x30 -24)
-      (asm-insn 'sub 'x31 abi-sfp abi-seg)
-      (asm-insn 'sd 'x31 'x30 -16)
-      (asm-insn 'la 'x31 (asm-sym 'underflow_entry))
-      (asm-insn 'sd 'x31 'x30 0)
-      (asm-insn 'sd 'x0 'x30 8))
-     (app-copy-and-finish layout 'x2 rants ret-address 'slow
-                          (list (asm-insn 'addi abi-seg 'x30 -64)
-                                (asm-insn 'ld 'x31 abi-seg 16)
-                                (asm-insn 'add abi-slim abi-seg 'x31)
-                                (asm-insn 'addi abi-sfp 'x30 0)
-                                (asm-insn 'jalr 'x0 'x1 0)))))
-
-  ;; --- return point: store rv into caller dst slot / reg ---
-  (define ret-insns
-    (cond
-      [(not dst) '()]
-      [(core-operand-preg? dst)
-       (define d (core-operand-preg-name dst))
-       (if (eq? d abi-rv) '() (list (asm-insn 'addi d abi-rv 0)))]
-      [(core-operand-slot? dst)
-       (emit-store* layout 'val dst (core-i 0) (core-p abi-rv))]
-      [else (errorf 'emit "bad app dst: ~a" dst)]))
-
-  (append check-insns
-          fast-stack-check
-          fast-header
-          fast-copy
-          (list (asm-label slow-label))
-          slow-insns
-          (list (asm-label ret-address))
-          ret-insns))
+(define (emit-trap)
+  (list (asm-insn 'j (asm-sym 'scheme-trap))))

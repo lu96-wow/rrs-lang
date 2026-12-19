@@ -280,8 +280,24 @@
        [(and (identifier? (car e))
              (resolve-function-head? (car e) c))
         (define-values (key _label fd) (resolve-function (car e) c))
-        (ast-call src (fun-decl-ret fd) key
-                  (for/list ([a (in-list (cdr e))]) (parse-expr c a src)))]
+        (define rands
+          (for/list ([a (in-list (cdr e))]) (parse-expr c a src)))
+        (define bd (lookup-boundary-decl c key))
+        ;; Calls inside the rt world to a boundary-exported function omit its
+        ;; compiler-synthesized hidden boundary-state argument.  Forward the
+        ;; caller's implicit `bstate` when present, otherwise pass 0 (leaf
+        ;; callees ignore it).
+        (define rands*
+          (if (and bd
+                   (= (length rands)
+                      (sub1 (length (fun-decl-param-types fd)))))
+              (append rands
+                      (list
+                       (if (pctx-bstate-key c)
+                           (ast-var src #f (pctx-bstate-key c))
+                           (ast-literal src #f 0))))
+              rands))
+        (ast-call src (fun-decl-ret fd) key rands*)]
        [(prim-name? head)
         (define ar (prim-arity head))
         (when ar

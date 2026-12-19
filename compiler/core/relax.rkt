@@ -241,12 +241,20 @@
        (loop (cdr its) (add1 index) sites* forms* (+ offset size)
              labels* offsets*)])))
 
+(define (labels->table labels)
+  ;; Internal lookup table only; output order remains driven by source-order
+  ;; labels/sites lists so results stay deterministic.
+  (define t (make-hash))
+  (for ([cell (in-list labels)])
+    (hash-set! t (car cell) (cdr cell)))
+  t)
+
 (define (upgrade-forms sites forms site-offsets labels xlen)
+  (define label-table (labels->table labels))
   (for/list ([site (in-list sites)]
              [form (in-list forms)]
              [offset (in-list site-offsets)])
-    (define target-cell (assoc (site-target-chain site) labels))
-    (define target-off (and target-cell (cdr target-cell)))
+    (define target-off (hash-ref label-table (site-target-chain site) #f))
     (if (not target-off)
         form
         (let* ([d (- target-off offset)]
@@ -277,11 +285,11 @@
           (loop (cdr its) (add1 index) sites forms (cons it acc))])])))
 
 (define (site-report sites forms site-offsets labels)
+  (define label-table (labels->table labels))
   (for/list ([site (in-list sites)]
              [form (in-list forms)]
              [offset (in-list site-offsets)])
-    (define target-cell (assoc (site-target-chain site) labels))
-    (define target-off (and target-cell (cdr target-cell)))
+    (define target-off (hash-ref label-table (site-target-chain site) #f))
     (list 'site
           (list 'index (site-index site))
           (list 'kind (site-kind site))

@@ -1,13 +1,14 @@
 #lang racket/base
 
-;; Lowering for compiler-managed scheme -> rt boundary calls (`%rt-call`).
+;; Lowering for compiler-managed scheme -> rt boundary calls.
 ;;
-;; The scheme-facing `boundary-entry` manifest supplies argument/result value
-;; conversions.  Raw rt frame offsets, widths, and the trailing hidden
-;; boundary-state parameter are resolved by the core boundary emitter from
-;; `rt-abi-export` / frame-layout metadata.
+;; Direct scheme calls to imported rt `boundary-export` functions lower through
+;; `lower-boundary!` using the manifest projected from rt declarations.
+;; Built-in primitive helpers call `emit-runtime-call!` directly with their
+;; already-known raw argument/result shapes and flags.
 
-(provide lower-boundary!)
+(provide lower-boundary!
+         emit-runtime-call!)
 
 (require racket/list
          "../../../core/api.rkt"
@@ -47,6 +48,84 @@
                  "boundary entry cannot be both leaf and may-gc?"
                  (boundary-entry-name be) src))
   (if (pair? flags) flags (list 'may-gc?)))
+
+
+;; ---------------------------------------------------------------------------
+;; Generic compiler-managed runtime boundary call used by built-in object
+;; primitives.  `arg-ops` are core operands already representing Scheme values
+;; (or raw words for `raw`/`addr` manifest parameters).  Result is a scheme
+;; value operand stored in a frame slot (or the unspecified immediate for
+;; `void`), so subsequent runtime calls can pass it safely.
+
+(define (raw-fixnum-operand! st op)
+  (define v (ensure-vreg! st op val-type 'value "rt-fixnum"))
+  (define raw (new-vreg! st raw-type 'raw "rt-fixnum-raw"))
+  (emit! st 'binop #f 'sar (core-v raw) v (core-i 3))
+  (core-v raw))
+
+(define (raw-boolean-operand! st op)
+  (define v (ensure-vreg! st op val-type 'value "rt-bool"))
+  (define raw (new-vreg! st raw-type 'raw "rt-bool-raw"))
+  (emit! st 'cmp #f 'ne (core-v raw) v (core-i scheme-imm-false))
+  (core-v raw))
+
+(define (convert-runtime-arg! st op ty entry-name)
+  (case ty
+    [(raw addr) op]
+    [(fixnum) (raw-fixnum-operand! st op)]
+    [(boolean) (raw-boolean-operand! st op)]
+    [else
+     (scheme-fail 'scheme-lower
+                  (format "unsupported runtime boundary parameter type: ~a"
+                          ty)
+                  entry-name #f)]))
+
+(define (emit-runtime-call! st entry-name arg-ops param-types ret-ty
+                            [dst-slot #f]
+                            [flags '(leaf)])
+  (when (memq 'may-gc? flags)
+    (emit-safepoint! st))
+  (define converted
+    (for/list ([op (in-list arg-ops)] [ty (in-list param-types)])
+      (convert-runtime-arg! st op ty entry-name)))
+  ;; Built-in runtime object calls are sequential and never nested, so they
+  ;; share the function's existing raw allocation/boundary state slot instead
+  ;; of reserving one 64B slot per call site.
+  (define state-slot (ensure-alloc-boundary-state-slot! st))
+  (define ret-label (fresh-ret! st))
+  (define sig (for/list ([_ (in-list converted)]) '(raw 8)))
+  (define entry-label (boundary-entry-label entry-name))
+  (define (call! dst)
+    (apply emit! st 'boundary-call #f dst
+           (core-c entry-label) sig flags (core-s state-slot)
+           (append converted (list ret-label))))
+  (case ret-ty
+    [(void)
+     (call! #f)
+     (core-i scheme-imm-unspecified)]
+    [(raw addr)
+     (define result-slot (or dst-slot (new-temp-slot! st 'rt-result)))
+     (call! (core-s result-slot))
+     (core-s result-slot)]
+    [(fixnum)
+     (define raw-id (new-vreg! st raw-type 'raw "rt-ret-fixnum"))
+     (call! (core-v raw-id))
+     (define tagged (tag-fixnum! st (core-v raw-id)))
+     (define result-slot (or dst-slot (new-temp-slot! st 'rt-result)))
+     (store-slot! st result-slot tagged)
+     (core-s result-slot)]
+    [(boolean)
+     (define raw-id (new-vreg! st raw-type 'raw "rt-ret-bool"))
+     (call! (core-v raw-id))
+     (define tagged (tag-bool! st (core-v raw-id)))
+     (define result-slot (or dst-slot (new-temp-slot! st 'rt-result)))
+     (store-slot! st result-slot tagged)
+     (core-s result-slot)]
+    [else
+     (scheme-fail 'scheme-lower
+                  (format "unsupported runtime boundary result type: ~a"
+                          ret-ty)
+                  entry-name #f)]))
 
 (define (lower-boundary! ctx env st e arg-slots)
   ;; Compiler-managed scheme -> rt call.  The scheme-facing boundary manifest

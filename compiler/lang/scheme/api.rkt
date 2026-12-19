@@ -27,6 +27,7 @@
          "provides.rkt"
          "declare.rkt"
          "parse.rkt"
+         "prim-wrappers.rkt"
          "closure.rkt"
          "lower.rkt"
          "frontend.rkt"

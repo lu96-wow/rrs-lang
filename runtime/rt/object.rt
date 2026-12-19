@@ -3,9 +3,10 @@
   ;; 只做 raw 视图，不构造 Scheme 对象。
 
   (provide type-pair type-string type-string-zero type-symbol
-           type-vector type-bytevector type-closure type-box
+           type-vector type-bytevector type-closure type-case-closure type-box
            type-continuation type-prompt type-segment type-record
            type-winder type-mark
+           type-bignum type-hash type-hash-storage
            object-header object-size object-type object-gc object-flags object-tag)
 
   (define (type-pair) b64 (return 1))
@@ -15,6 +16,7 @@
   (define (type-vector) b64 (return 5))
   (define (type-bytevector) b64 (return 6))
   (define (type-closure) b64 (return 7))
+  (define (type-case-closure) b64 (return 18))
   (define (type-box) b64 (return 8))
   (define (type-continuation) b64 (return 9))
   (define (type-prompt) b64 (return 10))
@@ -22,6 +24,9 @@
   (define (type-record) b64 (return 12))
   (define (type-winder) b64 (return 13))
   (define (type-mark) b64 (return 14))
+  (define (type-bignum) b64 (return 15))
+  (define (type-hash) b64 (return 16))
+  (define (type-hash-storage) b64 (return 17))
 
   ;; header layout:
   ;;   [63:40] size  [39:16] type  [15:8] gc  [7:3] flags  [2:0] 000
