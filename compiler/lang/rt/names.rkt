@@ -7,6 +7,7 @@
 ;; printable data:
 ;;
 ;;   (rt-binding value     key type)
+;;   (rt-binding const     key type)
 ;;   (rt-binding procedure key #f)
 ;;   (rt-binding type      key type)
 ;;   (rt-binding type-ref  key #f)
@@ -28,7 +29,8 @@
 
  make-rt-binding
  rt-binding? rt-binding-kind rt-binding-key rt-binding-type
- rt-value-binding? rt-procedure-binding? rt-type-binding? rt-type-ref-binding?
+ rt-value-binding? rt-const-binding? rt-procedure-binding?
+ rt-type-binding? rt-type-ref-binding?
  binding-value
 
  module-hname-datum
@@ -98,6 +100,7 @@
 (define (rt-binding-key x) (list-ref x 2))
 (define (rt-binding-type x) (list-ref x 3))
 (define (rt-value-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'value)))
+(define (rt-const-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'const)))
 (define (rt-procedure-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'procedure)))
 (define (rt-type-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'type)))
 (define (rt-type-ref-binding? x) (and (rt-binding? x) (eq? (rt-binding-kind x) 'type-ref)))

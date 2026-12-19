@@ -57,13 +57,13 @@
      (provide inc id diff1 flip collect)
      (define (inc (b64 x)) b64 (return (+ x 1)))
      (define (id (b64 x)) b64
-       (let (((b64 lm) (load b64 bstate (bs-live-map)))
-             ((b64 ctx) (load b64 bstate (bs-ctx)))
-             ((b64 seg) (load b64 bstate (bs-scheme-seg)))
-             ((b64 slim) (load b64 bstate (bs-scheme-slim)))
-             ((b64 sfp) (load b64 bstate (bs-scheme-sfp)))
-             ((b64 hlim) (load b64 bstate (bs-scheme-heap-lim)))
-             ((b64 hap) (load b64 bstate (bs-scheme-heap-ap))))
+       (let (((b64 lm) (load b64 bstate bs-live-map))
+             ((b64 ctx) (load b64 bstate bs-ctx))
+             ((b64 seg) (load b64 bstate bs-scheme-seg))
+             ((b64 slim) (load b64 bstate bs-scheme-slim))
+             ((b64 sfp) (load b64 bstate bs-scheme-sfp))
+             ((b64 hlim) (load b64 bstate bs-scheme-heap-lim))
+             ((b64 hap) (load b64 bstate bs-scheme-heap-ap)))
          (if (land (!= lm 0)
                    (land (!= ctx 0)
                          (land (!= seg 0)
@@ -81,9 +81,9 @@
      (define (collect) void
        ;; Use the full boundary collector so this also exercises moving the
        ;; active fixed stack block and updating boundary-state stack fields.
-       (let (((b64 old-seg) (load b64 bstate (bs-scheme-seg))))
+       (let (((b64 old-seg) (load b64 bstate bs-scheme-seg)))
          (gc-collect-boundary bstate)
-         (let (((b64 new-seg) (load b64 bstate (bs-scheme-seg))))
+         (let (((b64 new-seg) (load b64 bstate bs-scheme-seg)))
            (when (= old-seg new-seg)
              (scheme-runtime-trap))
            (return))))

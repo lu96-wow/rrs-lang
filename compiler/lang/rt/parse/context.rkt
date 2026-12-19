@@ -116,7 +116,8 @@
     [else
      (define p (binding-payload b))
      (cond
-       [(and (rt-binding? p) (rt-value-binding? p))
+       [(and (rt-binding? p)
+             (or (rt-value-binding? p) (rt-const-binding? p)))
         (values (rt-binding-key p) (rt-binding-type p))]
        [(and (rt-binding? p) (rt-procedure-binding? p))
         (rt-fail 'rt-parse

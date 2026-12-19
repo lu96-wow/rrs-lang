@@ -7,6 +7,7 @@
  effective-module-forms
  form-function-header
  form-variable-decl
+ form-const-decl
  boundary-export-form?
  type-form?
  protocol-form?
@@ -86,9 +87,14 @@
          [h (and (identifier? (cadr h))
                  (cons 'value (stx-e (cadr h))))]
          [else
-          (define v (form-variable-decl f))
-          (and v (identifier? (cadr v))
-               (cons 'value (stx-e (cadr v))))])]))
+          (define c (form-const-decl f))
+          (cond
+            [c (and (identifier? (cadr c))
+                    (cons 'value (stx-e (cadr c))))]
+            [else
+             (define v (form-variable-decl f))
+             (and v (identifier? (cadr v))
+                  (cons 'value (stx-e (cadr v))))])])]))
   (define (walk f replace?)
     (define e (syntax-list-elements f))
     (cond
@@ -193,6 +199,19 @@
             (list 'var (cadr e)
                   (datum->syntax f (list 'lambda-ptr target))
                   (datum->syntax f (list 'lambda-ptr target)))))]
+    [else #f]))
+
+;; Returns (const name-id type-syntax init-syntax) or #f.
+(define (form-const-decl f)
+  (case (syntax-head-symbol f)
+    [(define-const)
+     (match (syntax-list-elements f)
+       [(list _ bform init)
+        (match (syntax-list-elements bform)
+          [(list t name) (and (identifier? name)
+                              (list 'const name t init))]
+          [_ #f])]
+       [_ #f])]
     [else #f]))
 
 (define (boundary-export-form? f)

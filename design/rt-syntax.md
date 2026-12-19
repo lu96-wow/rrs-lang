@@ -155,8 +155,8 @@ rt **没有** quote / quasiquote / unquote：
   `(entry-function <key> <label>)`，后续 lower/后端只使用这个入口函数信息。
 - 运行期 module 同一 profile 才能互相 `require`。
 - rt 模块顶层允许：`struct`、`layout-struct`、`define`（变量/函数）、
-  `lambda-ptr` 声明糖、模块协议形式；`define-var` / `define-fun` 是内部归一
-  形式，外部源码不得直接使用。
+  `define-const`（编译期常量）、`lambda-ptr` 声明糖、模块协议形式；
+  `define-var` / `define-fun` 是内部归一形式，外部源码不得直接使用。
 - 模块顶层不允许普通表达式。
 - `(module <path> asm ...)` 与 `(module <path> layout ...)` 是独立 profile，
   不属于 rt 语法。
@@ -363,6 +363,34 @@ rt **没有** quote / quasiquote / unquote：
 entry/frame-size/param offsets 后按 rt ABI 建帧并间接跳转。rt 仍不做 closure/
 arity 运行期检查；空/坏指针是 UB。尾位置的 `lambda-ptr-call` v1 退化为间接
 普通调用 + 返回（语义仍为尾调用，不保证 O(1) 栈）。
+
+---
+
+### 5.4 `define-const`（编译期常量）
+
+```scheme
+(define-const (τ x) init)
+```
+
+- 只允许模块顶层；常量名进入 value 命名空间，可用 `provide`/`require`
+  跨模块导入（与变量/函数同样的 value export/import 规则）。
+- 引用是普通值标识符 `x`，不是调用 `(x)`；常量不能作为 `set!`/`get-addr`
+  的目标，不能作为 asm bind，不能出现在调用头。
+- v1 常量类型只允许立即数标量：`b8..b64` / `s8..s64` / `bool` / `char`。
+  `string`/`bytes`/`addr`/指针/`lambda-ptr`/聚合/`val`/`void`/`never` 暂不支持。
+- `init` 必须是可在编译期归约为目标类型字面量的表达式：字面量、其他常量
+  引用、纯原语（含算术/位运算/比较/布尔/标量转换/`sizeof`/`alignof`/
+  `offsetof`/`array-bytes`）。函数调用、`load/store`、place、asm、控制流
+  （当前包括 `if`）不是常量初值。
+- 模块内允许前向引用；循环依赖报诊断。最终值必须能收口为声明类型的
+  scalar literal。
+- 常量没有运行时 global/存储/code label：`optimize` 解析常量值并把所有
+  引用内联成 literal；global initializer 中只做常量替换，不改变其他
+  initializer 走 `#%image-init` 的边界。
+- 跨模块常量值由 program 分析按 provider-first 顺序收集，类似 `const-funs`
+  传递；别名/重导出沿用 provider key。
+- `char`/数值/布尔常量折叠遵循现有 rt 常量折叠与 literal range 规则，
+  不做隐式转换。
 
 ---
 
@@ -724,11 +752,12 @@ object-as-layout layout-as-object
 - `declare`：类型/struct/layout-struct/函数签名/全局、provide 解析、模块 letrec scope；
 - `parse`：本地 binder、顺序 `let`、block 变量 `define`（内部 `define-var`）、place、asm、literal 求值；
 - `check`：类型收口、literal 范围、顺序 let、place、转换、asm 类型；
-- `optimize`：纯常量原语折叠与不可变 let 常量传播；
+- `optimize`：纯常量原语折叠、不可变 let 常量传播、模块级 `define-const`
+  解析/内联与跨模块常量值收集；
 - `storage`：vreg/slot 分类、address-taken、param/sret、确定性 id；
 - `lower`：标量/控制/调用/global/place/asm、顺序 let、block 变量 `define`（内部 `define-var`）、
   tailcall、char/string/bytes 投影与常量 global；
-- 测试：`compiler/tests/rt/frontend-test.rkt`。
+- 测试：`compiler/tests/rt/frontend-test.rkt`、`compiler/tests/rt/const-test.rkt`。
 
 尚未完成/待接入：
 

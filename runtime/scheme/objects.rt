@@ -51,33 +51,33 @@
     (if (< size 8)
         (begin (scheme-runtime-trap) (return 0))
         (let (((b64 raw) (band (+ size 7) (bnot 7)))
-              ((b64 ctx) (load b64 bstate (bs-ctx))))
+              ((b64 ctx) (load b64 bstate bs-ctx)))
           (when (= ctx 0)
             (scheme-runtime-trap)
             (return 0))
           ;; The scheme fast allocator only updates x26/x25; the boundary
           ;; state carries those live registers.  Sync from bstate so scheme
           ;; and rt-side allocations share one bump pointer.
-          (let (((b64 ap) (load b64 bstate (bs-scheme-heap-ap)))
-                ((b64 lim) (load b64 bstate (bs-scheme-heap-lim)))
+          (let (((b64 ap) (load b64 bstate bs-scheme-heap-ap))
+                ((b64 lim) (load b64 bstate bs-scheme-heap-lim))
                 ((b64 end) (+ ap raw)))
             (if (> end lim)
                 (begin
                   (gc-collect-boundary bstate)
-                  (let (((b64 ap2) (load b64 ctx (wc-scheme-heap-ap)))
-                        ((b64 lim2) (load b64 ctx (wc-scheme-heap-lim)))
+                  (let (((b64 ap2) (load b64 ctx wc-scheme-heap-ap))
+                        ((b64 lim2) (load b64 ctx wc-scheme-heap-lim))
                         ((b64 end2) (+ ap2 raw)))
                     (if (> end2 lim2)
                         (begin (scheme-runtime-trap) (return 0))
                         (begin
-                          (store b64 ctx (wc-scheme-heap-ap) end2)
-                          (store b64 bstate (bs-scheme-heap-ap) end2)
-                          (store b64 bstate (bs-scheme-heap-lim) lim2)
+                          (store b64 ctx wc-scheme-heap-ap end2)
+                          (store b64 bstate bs-scheme-heap-ap end2)
+                          (store b64 bstate bs-scheme-heap-lim lim2)
                           (return ap2)))))
                 (begin
-                  (store b64 ctx (wc-scheme-heap-ap) end)
-                  (store b64 bstate (bs-scheme-heap-ap) end)
-                  (store b64 bstate (bs-scheme-heap-lim) lim)
+                  (store b64 ctx wc-scheme-heap-ap end)
+                  (store b64 bstate bs-scheme-heap-ap end)
+                  (store b64 bstate bs-scheme-heap-lim lim)
                   (return ap)))))))
 
   ;; -------------------------------------------------------------------------
@@ -107,37 +107,37 @@
       (return)))
 
   (define (expect-symbol (b64 v)) void
-    (expect-type v (type-symbol) )
+    (expect-type v type-symbol )
     (return))
 
   ;; -------------------------------------------------------------------------
   ;; pairs / lists
 
   (define (pair-init (b64 obj) (b64 carv) (b64 cdrv)) void
-    (store b64 obj 0 (object-header 24 (type-pair) 0 0))
+    (store b64 obj 0 (object-header 24 type-pair 0 0))
     (store b64 obj 8 carv)
     (store b64 obj 16 cdrv)
     (return))
 
   (define (pair-p (b64 v)) b64
-    (let (((b64 r) (is-type v (type-pair))))
+    (let (((b64 r) (is-type v type-pair)))
       (return r)))
 
   (define (pair-car (b64 v)) b64
-    (expect-type v (type-pair) )
+    (expect-type v type-pair )
     (return (load b64 v 8)))
 
   (define (pair-cdr (b64 v)) b64
-    (expect-type v (type-pair) )
+    (expect-type v type-pair )
     (return (load b64 v 16)))
 
   (define (pair-set-car (b64 v) (b64 x)) void
-    (expect-type v (type-pair) )
+    (expect-type v type-pair )
     (store b64 v 8 x)
     (return))
 
   (define (pair-set-cdr (b64 v) (b64 x)) void
-    (expect-type v (type-pair) )
+    (expect-type v type-pair )
     (store b64 v 16 x)
     (return))
 
@@ -148,7 +148,7 @@
       (while (lnot done)
         (if (= cur (imm-null))
             (set! done #t)
-            (if (!= (is-type cur (type-pair)) 0)
+            (if (!= (is-type cur type-pair) 0)
                 (set! cur (load b64 cur 16))
                 (begin (set! ok 0) (set! done #t)))))
       (return ok)))
@@ -157,7 +157,7 @@
     (let (((b64 cur) v)
           ((b64 n) 0))
       (while (!= cur (imm-null))
-        (if (!= (is-type cur (type-pair)) 0)
+        (if (!= (is-type cur type-pair) 0)
             (begin
               (set! n (+ n 1))
               (set! cur (load b64 cur 16)))
@@ -168,21 +168,21 @@
     (let (((b64 cur) v)
           ((b64 i) k))
       (while (> i 0)
-        (if (!= (is-type cur (type-pair)) 0)
+        (if (!= (is-type cur type-pair) 0)
             (begin
               (set! cur (load b64 cur 16))
               (set! i (- i 1)))
             (begin (scheme-runtime-trap) (return 0))))
-      (if (!= (is-type cur (type-pair)) 0)
+      (if (!= (is-type cur type-pair) 0)
           (return (load b64 cur 8))
           (begin (scheme-runtime-trap) (return 0)))))
 
   (define (list-copy-to-vector (b64 obj) (b64 lst) (b64 n)) void
-    (store b64 obj 0 (object-header (+ 8 (* n 8)) (type-vector) 0 0))
+    (store b64 obj 0 (object-header (+ 8 (* n 8)) type-vector 0 0))
     (let (((b64 cur) lst)
           ((b64 i) 0))
       (while (!= cur (imm-null))
-        (if (!= (is-type cur (type-pair)) 0)
+        (if (!= (is-type cur type-pair) 0)
             (begin
               (when (>= i n)
                 (scheme-runtime-trap)
@@ -197,7 +197,7 @@
   (define (list-find (b64 lst) (b64 key) (b64 mode)) b64
     (let (((b64 cur) lst))
       (while (!= cur (imm-null))
-        (if (= (is-type cur (type-pair)) 0)
+        (if (= (is-type cur type-pair) 0)
             (begin (scheme-runtime-trap) (return (imm-false)))
             (let (((b64 carv) (load b64 cur 8)))
               (if (if (= mode 0)
@@ -228,16 +228,16 @@
   ;; vectors
 
   (define (vector-p (b64 v)) b64
-    (let (((b64 r) (is-type v (type-vector)))) (return r)))
+    (let (((b64 r) (is-type v type-vector))) (return r)))
 
   (define (vector-length (b64 v)) b64
-    (expect-type v (type-vector) )
+    (expect-type v type-vector )
     (let (((b64 h) (load b64 v 0)))
       (return (shr (- (object-size h) 8) 3))))
 
   (define (vector-init (b64 obj) (b64 n) (b64 fill)) void
     (let (((b64 size) (+ 8 (* n 8))))
-      (store b64 obj 0 (object-header size (type-vector) 0 0))
+      (store b64 obj 0 (object-header size type-vector 0 0))
       (let (((b64 i) 0))
         (while (< i n)
           (store b64 obj (+ 8 (* i 8)) fill)
@@ -245,7 +245,7 @@
       (return)))
 
   (define (vector-ref (b64 v) (b64 i)) b64
-    (expect-type v (type-vector) )
+    (expect-type v type-vector )
     (let (((b64 h) (load b64 v 0))
           ((b64 n) (shr (- (object-size h) 8) 3)))
       (if (lor (< i 0) (>= i n))
@@ -253,7 +253,7 @@
           (return (load b64 v (+ 8 (* i 8)))))))
 
   (define (vector-set (b64 v) (b64 i) (b64 x)) void
-    (expect-type v (type-vector) )
+    (expect-type v type-vector )
     (let (((b64 h) (load b64 v 0))
           ((b64 n) (shr (- (object-size h) 8) 3)))
       (if (lor (< i 0) (>= i n))
@@ -271,9 +271,9 @@
           (if (< (object-size h) 8)
               (return 0)
               (let (((b64 t) (object-type h)))
-                (if (= t (type-string))
+                (if (= t type-string)
                     (return 1)
-                    (if (= t (type-string-zero))
+                    (if (= t type-string-zero)
                         (return 1)
                         (return 0))))))))
 
@@ -286,7 +286,7 @@
       (return 0))
     (let (((b64 h) (load b64 v 0))
           ((b64 t) (object-type h)))
-      (if (= t (type-string))
+      (if (= t type-string)
           (return 12)
           (return 8))))
 
@@ -296,7 +296,7 @@
       (return 0))
     (let (((b64 h) (load b64 v 0))
           ((b64 t) (object-type h)))
-      (if (= t (type-string))
+      (if (= t type-string)
           (let (((b32 n) (load b32 v 8)))
             (return (zext b64 n)))
           (let (((b64 i) 0))
@@ -416,7 +416,7 @@
       (store b32 obj 8 (truncate b32 off))
       (store b64 obj 0
              (object-header (band (+ (+ 12 off) 7) (bnot 7))
-                            (type-string) 0 0))
+                            type-string 0 0))
       (return)))
 
   (define (string-append-init (b64 obj) (b64 a) (b64 b)) void
@@ -436,21 +436,21 @@
         (set! i (+ i 1)))
       (store b64 obj 0
              (object-header (band (+ (+ 12 total) 7) (bnot 7))
-                            (type-string) 0 0))
+                            type-string 0 0))
       (return)))
 
   ;; -------------------------------------------------------------------------
   ;; bytevectors
 
   (define (bytes-p (b64 v)) b64
-    (let (((b64 r) (is-type v (type-bytevector)))) (return r)))
+    (let (((b64 r) (is-type v type-bytevector))) (return r)))
 
   (define (bytes-length (b64 v)) b64
-    (expect-type v (type-bytevector) )
+    (expect-type v type-bytevector )
     (return (- (object-size (load b64 v 0)) 8)))
 
   (define (bytes-init (b64 obj) (b64 n) (b64 fill)) void
-    (store b64 obj 0 (object-header (+ 8 n) (type-bytevector) 0 0))
+    (store b64 obj 0 (object-header (+ 8 n) type-bytevector 0 0))
     (let (((b64 i) 0))
       (while (< i n)
         (store b8 obj (+ 8 i) (truncate b8 fill))
@@ -458,14 +458,14 @@
     (return))
 
   (define (bytes-ref (b64 v) (b64 i)) b64
-    (expect-type v (type-bytevector) )
+    (expect-type v type-bytevector )
     (let (((b64 n) (- (object-size (load b64 v 0)) 8)))
       (if (lor (< i 0) (>= i n))
           (begin (scheme-runtime-trap) (return 0))
           (return (zext b64 (load b8 v (+ 8 i)))))))
 
   (define (bytes-set (b64 v) (b64 i) (b64 x)) void
-    (expect-type v (type-bytevector) )
+    (expect-type v type-bytevector )
     (let (((b64 n) (- (object-size (load b64 v 0)) 8)))
       (if (lor (lor (< i 0) (>= i n)) (lor (< x 0) (> x 255)))
           (begin (scheme-runtime-trap) (return))
@@ -477,7 +477,7 @@
   ;; and byte payload with leaf calls (no GC while partially initialized).
   (define (string-const-init (b64 obj) (b64 len)) void
     (let (((b64 size) (band (+ (+ 12 len) 7) (bnot 7))))
-      (store b64 obj 0 (object-header size (type-string) 0 0))
+      (store b64 obj 0 (object-header size type-string 0 0))
       (store b32 obj 8 (truncate b32 len))
       (return)))
 
@@ -494,7 +494,7 @@
   ;; protocol as constant strings, but payload starts at +8 and header size is
   ;; the unaligned logical size `8 + len` to keep bytes-length exact).
   (define (bytes-const-init (b64 obj) (b64 len)) void
-    (store b64 obj 0 (object-header (+ 8 len) (type-bytevector) 0 0))
+    (store b64 obj 0 (object-header (+ 8 len) type-bytevector 0 0))
     (return))
 
   (define (bytes-const-set-word (b64 obj) (b64 off) (b64 word)
@@ -535,14 +535,14 @@
 
   (define (symbol-init (b64 obj) (b64 name)) void
     (let (((b64 hash) (symbol-hash-name name )))
-      (store b64 obj 0 (object-header 24 (type-symbol) 0 0))
+      (store b64 obj 0 (object-header 24 type-symbol 0 0))
       (store b64 obj 8 name)
       (store b64 obj 16 hash)
       (return)))
 
   ;; Return the canonical symbol for `name`, or 0 when absent.
   (define (symbol-intern-find (b64 table) (b64 name)) b64
-    (when (= (is-type table (type-vector)) 0)
+    (when (= (is-type table type-vector) 0)
       (scheme-runtime-trap)
       (return 0))
     (let (((b64 hash) (symbol-hash-name name )))
@@ -554,11 +554,11 @@
         (let (((b64 idx) (band hash (- n 1)))
               ((b64 cur) (load b64 table (+ 8 (* idx 8)))))
           (while (!= cur (imm-false))
-            (when (= (is-type cur (type-pair)) 0)
+            (when (= (is-type cur type-pair) 0)
               (scheme-runtime-trap)
               (return 0))
             (let (((b64 sym) (load b64 cur 8)))
-              (when (= (is-type sym (type-symbol)) 0)
+              (when (= (is-type sym type-symbol) 0)
                 (scheme-runtime-trap)
                 (return 0))
               (if (!= (string-eq (load b64 sym 8) name) 0)
@@ -571,7 +571,7 @@
   ;; garbage until this call, and roots them across allocation safepoints.
   (define (symbol-intern-commit (b64 table) (b64 name) (b64 sym)
                                 (b64 cell)) b64
-    (when (= (is-type table (type-vector)) 0)
+    (when (= (is-type table type-vector) 0)
       (scheme-runtime-trap)
       (return 0))
     (let (((b64 hash) (symbol-hash-name name )))
@@ -582,17 +582,17 @@
           (return 0))
         (let (((b64 idx) (band hash (- n 1)))
               ((b64 old) (load b64 table (+ 8 (* idx 8)))))
-          (store b64 sym 0 (object-header 24 (type-symbol) 0 0))
+          (store b64 sym 0 (object-header 24 type-symbol 0 0))
           (store b64 sym 8 name)
           (store b64 sym 16 hash)
-          (store b64 cell 0 (object-header 24 (type-pair) 0 0))
+          (store b64 cell 0 (object-header 24 type-pair 0 0))
           (store b64 cell 8 sym)
           (store b64 cell 16 old)
           (store b64 table (+ 8 (* idx 8)) cell)
           (return sym)))))
 
   (define (symbol-p (b64 v)) b64
-    (let (((b64 r) (is-type v (type-symbol)))) (return r)))
+    (let (((b64 r) (is-type v type-symbol))) (return r)))
 
   (define (symbol-to-string (b64 v)) b64
     (expect-symbol v )
@@ -606,7 +606,7 @@
         (return 0)
         (let (((b64 h) (load b64 v 0))
               ((b64 t) (object-type h)))
-          (if (= t (type-record))
+          (if (= t type-record)
               (return 1)
               (if (>= t 32)
                   (return 1)
@@ -670,7 +670,7 @@
   ;; box predicate (box construction remains in scheme lowering for now)
 
   (define (box-p (b64 v)) b64
-    (let (((b64 r) (is-type v (type-box)))) (return r)))
+    (let (((b64 r) (is-type v type-box))) (return r)))
   ;; compiler-normalized scheme -> rt boundary exports
   (boundary-export object-alloc (raw) raw (may-gc?))
   (boundary-export pair-init (raw raw raw) void (leaf))

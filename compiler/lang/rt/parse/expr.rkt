@@ -55,6 +55,10 @@
        (ast-define-var (src-of f) key type init)]
       [(or (eq? head 'define-fun) (eq? head 'define-var))
        (reject-user-internal-define! f 'rt-parse)]
+      [(eq? head 'define-const)
+       (rt-fail 'rt-parse
+                "define-const is only allowed at module top level"
+                (stx->datum f) (src-of f))]
       [(eq? head 'define)
        (rt-fail 'rt-parse "bad block define" (stx->datum f) (src-of f))]
       [else (parse-expr c f (src-of f))])))
@@ -298,6 +302,10 @@
                            (ast-literal src #f 0))))
               rands))
         (ast-call src (fun-decl-ret fd) key rands*)]
+       [(and (identifier? (car e)) (bound-nonfunction? (car e) c))
+        (rt-fail 'rt-parse
+                 (format "not a function: ~a" (stx->datum (car e)))
+                 (stx->datum s) src)]
        [(prim-name? head)
         (define ar (prim-arity head))
         (when ar
@@ -307,6 +315,14 @@
         (ast-prim src #f head
                   (for/list ([a (in-list (cdr e))]) (parse-expr c a src)))]
        [else (bad (format "unknown function or primitive: ~a" head))])]))
+
+(define (bound-nonfunction? id c)
+  (define b (resolve (pctx-world c) id phase-runtime 'value
+                     (lambda (_p _s _n) #f)))
+  (and (binding? b)
+       (let ([p (binding-payload b)])
+         (and (rt-binding? p)
+              (not (rt-procedure-binding? p))))))
 
 (define (resolve-function-head? id c)
   (define b (resolve (pctx-world c) id phase-runtime 'value

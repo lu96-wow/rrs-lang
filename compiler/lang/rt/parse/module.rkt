@@ -28,6 +28,7 @@
      (define c (build-pctx decls path module-scope scope-world))
      (define funs-rev '())
      (define globals-rev '())
+     (define consts-rev '())
      (for ([f (in-list forms)])
        (define head (syntax-head-symbol f))
        (define src (src-of f))
@@ -41,6 +42,14 @@
           => (lambda (v)
                (set! globals-rev
                      (cons (parse-module-variable c f v) globals-rev)))]
+         [(form-const-decl f)
+          => (lambda (cd)
+               (set! consts-rev
+                     (cons (parse-const-decl c f cd) consts-rev)))]
+         [(eq? head 'define-const)
+          (rt-fail 'rt-parse
+                   "define-const expects (define-const ((type) name) init)"
+                   (stx->datum f) src)]
          [else
           (rt-fail 'rt-parse
                    (format "unsupported module-level form: ~a" (stx->datum f))
@@ -48,8 +57,15 @@
      (values
       (make-rt-module path
                       (reverse globals-rev)
-                      (reverse funs-rev))
+                      (reverse funs-rev)
+                      (reverse consts-rev))
       '()))))
+
+(define (parse-const-decl c form cd)
+  (match-define (list 'const name-id _type-syn init-syn) cd)
+  (define-values (key type) (resolve-value name-id c))
+  (define init (parse-expr c init-syn (src-of form)))
+  (make-rt-const key (stx-e name-id) type init))
 
 (define (parse-module-variable c form v)
   (match-define (list 'var name-id type-syn init-syn) v)

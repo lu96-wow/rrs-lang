@@ -16,7 +16,7 @@
 ;; provide resolution
 
 (define (resolve-provides provide-forms fun-by-key global-decls type-entries
-                          import-bindings)
+                          import-bindings const-decls)
   ;; Deterministic local declaration list for all-defined-out: functions sorted
   ;; by label, then globals, then types.
   (define fun-defs
@@ -26,13 +26,16 @@
                #:when (list? rec)
                #:when (>= (length rec) 9))
       (list (caddr rec) 'value (car rec))))
+  (define const-defs
+    (for/list ([c (in-list const-decls)])
+      (list (const-decl-name c) 'value (const-decl-key c))))
   (define global-defs
     (for/list ([g (in-list global-decls)])
       (list (key-name-of-global g) 'value (global-decl-key g))))
   (define type-defs
     (for/list ([e (in-list type-entries)])
       (list (cadr e) 'type (caddr e))))
-  (define defs (append fun-defs global-defs type-defs))
+  (define defs (append fun-defs const-defs global-defs type-defs))
 
   ;; Imported bindings may be re-exported by name or all-from-out.
   ;; entry shape: (local-name space key payload [source-path export-name]).

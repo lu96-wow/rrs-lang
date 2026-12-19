@@ -4,12 +4,15 @@
 
 (provide
  rt-module? make-rt-module
- rt-module-path rt-module-globals rt-module-funs
+ rt-module-path rt-module-globals rt-module-funs rt-module-consts
  rt-global? make-rt-global
  rt-global-key rt-global-label rt-global-type rt-global-init
+ rt-const? make-rt-const
+ rt-const-key rt-const-name rt-const-type rt-const-init
+ const-decl? make-const-decl const-decl-key const-decl-name const-decl-type
  rt-declarations? make-rt-declarations
  rt-declarations-path rt-declarations-types rt-declarations-funs
- rt-declarations-globals rt-declarations-structs
+ rt-declarations-globals rt-declarations-consts rt-declarations-structs
  rt-declarations-exports rt-declarations-imports rt-declarations-boundaries
  boundary-decl? make-boundary-decl
  boundary-decl-key boundary-decl-name boundary-decl-label
@@ -18,7 +21,7 @@
  export-decl? make-export-decl export-decl-name export-decl-space export-decl-key
  import-decl? make-import-decl import-decl-name import-decl-space import-decl-key
  rt-imports? make-rt-imports
- rt-imports-bindings rt-imports-funs rt-imports-globals
+ rt-imports-bindings rt-imports-funs rt-imports-globals rt-imports-consts
  rt-imports-types rt-imports-structs rt-imports-boundaries
  fun-decl? make-fun-decl
  fun-decl-key fun-decl-label fun-decl-ret fun-decl-param-types
@@ -36,14 +39,16 @@
 ;; declarations
 
 (define (rt-module? x) (tagged-list? x 'rt-module))
-(define (make-rt-module path globals funs)
+(define (make-rt-module path globals funs [consts '()])
   (list 'rt-module
         (list 'path path)
         (list 'globals globals)
+        (list 'consts consts)
         (list 'funs funs)))
 (define (rt-module-path m) (tagged-field m 'path))
 (define (rt-module-globals m) (tagged-field m 'globals))
 (define (rt-module-funs m) (tagged-field m 'funs))
+(define (rt-module-consts m) (tagged-field m 'consts))
 
 (define (rt-global? x) (tagged-list? x 'rt-global))
 (define (make-rt-global key label type init)
@@ -53,16 +58,35 @@
 (define (rt-global-type g) (list-ref g 3))
 (define (rt-global-init g) (list-ref g 4))
 
+;; Module-level compile-time constant declaration/entry.
+;; Raw/typed modules carry `(rt-const key name type init)`; declarations carry
+;; only the signature `(const-decl key name type)` for imports/type lookup.
+(define (rt-const? x) (tagged-list? x 'rt-const))
+(define (make-rt-const key name type init)
+  (list 'rt-const key name type init))
+(define (rt-const-key c) (list-ref c 1))
+(define (rt-const-name c) (list-ref c 2))
+(define (rt-const-type c) (list-ref c 3))
+(define (rt-const-init c) (list-ref c 4))
+
+(define (const-decl? x) (tagged-list? x 'const-decl))
+(define (make-const-decl key name type)
+  (list 'const-decl key name type))
+(define (const-decl-key c) (list-ref c 1))
+(define (const-decl-name c) (list-ref c 2))
+(define (const-decl-type c) (list-ref c 3))
+
 (define (rt-declarations? x) (tagged-list? x 'rt-declarations))
 (define (make-rt-declarations path funs globals
                               [structs '()] [types '()]
                               [exports '()] [imports '()]
-                              [boundaries '()])
+                              [boundaries '()] [consts '()])
   (list 'rt-declarations
         (list 'path path)
         (list 'types types)
         (list 'funs funs)
         (list 'globals globals)
+        (list 'consts consts)
         (list 'structs structs)
         (list 'exports exports)
         (list 'imports imports)
@@ -71,6 +95,7 @@
 (define (rt-declarations-types d) (tagged-field d 'types))
 (define (rt-declarations-funs d) (tagged-field d 'funs))
 (define (rt-declarations-globals d) (tagged-field d 'globals))
+(define (rt-declarations-consts d) (tagged-field d 'consts))
 (define (rt-declarations-structs d) (tagged-field d 'structs))
 (define (rt-declarations-exports d) (tagged-field d 'exports))
 (define (rt-declarations-imports d) (tagged-field d 'imports))
@@ -114,17 +139,19 @@
 ;; parse/check/lower (and re-export).
 (define (rt-imports? x) (tagged-list? x 'rt-imports))
 (define (make-rt-imports bindings funs globals types structs
-                         [boundaries '()])
+                         [boundaries '()] [consts '()])
   (list 'rt-imports
         (list 'bindings bindings)
         (list 'funs funs)
         (list 'globals globals)
+        (list 'consts consts)
         (list 'types types)
         (list 'structs structs)
         (list 'boundaries boundaries)))
 (define (rt-imports-bindings i) (tagged-field i 'bindings))
 (define (rt-imports-funs i) (tagged-field i 'funs))
 (define (rt-imports-globals i) (tagged-field i 'globals))
+(define (rt-imports-consts i) (tagged-field i 'consts))
 (define (rt-imports-types i) (tagged-field i 'types))
 (define (rt-imports-structs i) (tagged-field i 'structs))
 (define (rt-imports-boundaries i) (tagged-field i 'boundaries))

@@ -68,6 +68,9 @@
 (define (find-global decls key)
   (find-by-key (rt-declarations-globals decls) key global-decl-key))
 
+(define (find-const decls key)
+  (find-by-key (rt-declarations-consts decls) key const-decl-key))
+
 (define (find-type decls key)
   (find-by-key (rt-declarations-types decls) key type-decl-key))
 
@@ -87,6 +90,7 @@
   (define fun-table (make-hash))
   (define boundary-table (make-hash))
   (define global-table (make-hash))
+  (define const-table (make-hash))
   (define type-table (make-hash))
   (define struct-table (make-hash))
 
@@ -118,6 +122,7 @@
   (define fun-order-box (box '()))
   (define boundary-order-box (box '()))
   (define global-order-box (box '()))
+  (define const-order-box (box '()))
   (define type-order-box (box '()))
   (define struct-order-box (box '()))
 
@@ -143,20 +148,29 @@
             (record-decl! boundary-table boundary-order-box key bd))
           (merge-structs! provider)]
          [else
-          (define gd (find-global provider key))
+          (define cd (find-const provider key))
           (cond
-            [gd
+            [cd
              (record-binding! local 'value key
-                              (make-rt-binding 'value key
-                                               (global-decl-type gd))
+                              (make-rt-binding 'const key
+                                               (const-decl-type cd))
                               replace? source-path export-name)
-             (record-decl! global-table global-order-box key gd)
-             (merge-structs! provider)]
+             (record-decl! const-table const-order-box key cd)]
             [else
-             (add-diag! 'rt-require
-                        (format "provider ~a has no declaration for export ~a"
-                                (rt-declarations-path provider) local)
-                        (list 'export local space key))])])]
+             (define gd (find-global provider key))
+             (cond
+               [gd
+                (record-binding! local 'value key
+                                 (make-rt-binding 'value key
+                                                  (global-decl-type gd))
+                                 replace? source-path export-name)
+                (record-decl! global-table global-order-box key gd)
+                (merge-structs! provider)]
+               [else
+                (add-diag! 'rt-require
+                           (format "provider ~a has no declaration for export ~a"
+                                   (rt-declarations-path provider) local)
+                           (list 'export local space key))])])])]
       [(type)
        (define td (find-type provider key))
        (cond
@@ -213,11 +227,13 @@
   (define funs (ordered-decls fun-table fun-order-box))
   (define boundaries (ordered-decls boundary-table boundary-order-box))
   (define globals (ordered-decls global-table global-order-box))
+  (define consts (ordered-decls const-table const-order-box))
   (define types (ordered-decls type-table type-order-box))
   (define structs (ordered-decls struct-table struct-order-box))
   (define bindings
     (for/list ([k (in-list (reverse binding-order-rev))])
       (hash-ref binding-table k)))
 
-  (values (make-rt-imports bindings funs globals types structs boundaries)
+  (values (make-rt-imports bindings funs globals types structs
+                           boundaries consts)
           (reverse diags-rev)))

@@ -6,12 +6,12 @@
 
   (define (segment-alloc ((ptr b8) state) (b64 bytes)) (ptr b8)
     (let (((b64 size) (band (+ bytes 15) (bnot 15)))
-          ((b64 ap) (load b64 state (state-seg-arena-ap)))
-          ((b64 lim) (load b64 state (state-seg-arena-lim)))
+          ((b64 ap) (load b64 state state-seg-arena-ap))
+          ((b64 lim) (load b64 state state-seg-arena-lim))
           ((b64 end) (+ ap size)))
       (if (<= end lim)
           (begin
-            (store b64 state (state-seg-arena-ap) end)
+            (store b64 state state-seg-arena-ap end)
             (return (b64->ptr ap)))
           (return (b64->ptr 0)))))
 

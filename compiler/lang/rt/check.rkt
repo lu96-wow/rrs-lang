@@ -42,6 +42,18 @@
   (with-rt-diagnostics
    (lambda ()
      (define path (rt-module-path raw-module))
+     (define new-consts
+       (for/list ([cd (in-list (rt-module-consts raw-module))])
+         (define st (make-tc))
+         (define c (build-cctx decls st))
+         (define init (rt-const-init cd))
+         (define checked-init (check-expr c init))
+         (unify! (rt-const-type cd) (expr-type checked-init) st
+                 'rt-check init (expr-src checked-init))
+         (define init* (finalize-expr checked-init st))
+         (check-literal-ranges! init* st)
+         (make-rt-const (rt-const-key cd) (rt-const-name cd)
+                        (rt-const-type cd) init*)))
      (define new-globals
        (for/list ([gd (in-list (rt-module-globals raw-module))])
          (define st (make-tc))
@@ -73,4 +85,4 @@
          (make-typed-fun (typed-fun-label tf) (typed-fun-name tf)
                          (typed-fun-formals tf) (typed-fun-ret tf)
                          body* (typed-fun-src tf))))
-     (values (make-rt-module path new-globals new-funs) '()))))
+     (values (make-rt-module path new-globals new-funs new-consts) '()))))

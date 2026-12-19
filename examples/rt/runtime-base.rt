@@ -13,7 +13,7 @@
   (define (main) void
     (let (((addr a) (alloc-zero 16))
           ((addr b) (alloc-zero 16))
-          ((b64 h) (object-header 16 (type-pair) 0 0)))
+          ((b64 h) (object-header 16 type-pair 0 0)))
       (store b64 a 0 h)
       (store b64 a 8 65)
       (store b64 a 16 66)

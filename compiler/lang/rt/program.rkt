@@ -31,7 +31,8 @@
          "datum.rkt"
          "frontend.rkt"
          "imports.rkt"
-         "optimize/const-fun.rkt")
+         "optimize/const-fun.rkt"
+         "optimize/const-value.rkt")
 
 ;; A macro-only module (for example the default syntax module) has no runtime
 ;; forms and is not part of the runtime module set.
@@ -137,7 +138,7 @@
 
 (define (analyze-runtime-in-order program order image-init? scope-world)
   (let loop ([paths order] [decls (make-hash)] [const-funs (make-hash)]
-             [results-rev '()])
+             [const-values (make-hash)] [results-rev '()])
     (cond
       [(null? paths)
        (define results (reverse results-rev))
@@ -174,6 +175,7 @@
                                #:entry-module #f
                                #:image-init? image-init?
                                #:const-funs const-funs
+                               #:const-values const-values
                                #:scope-world scope-world))
           (cond
             [(pair? analysis-diags) (values #f analysis-diags)]
@@ -183,7 +185,11 @@
               const-funs
               (collect-constant-funs
                (tagged-field analysis 'typed-module)))
-             (loop (cdr paths) decls const-funs
+             (merge-constant-values!
+              const-values
+              (collect-constant-values
+               (tagged-field analysis 'typed-module)))
+             (loop (cdr paths) decls const-funs const-values
                    (cons (make-module-result path analysis)
                          results-rev))])])])))
 
@@ -231,6 +237,7 @@
   (let loop ([paths order]
              [decls (make-hash)]
              [const-funs (make-hash)]
+             [const-values (make-hash)]
              [results-rev '()])
     (cond
       [(null? paths)
@@ -257,6 +264,7 @@
              (and (equal? path entry-path) (entry-module path))
              #:image-init? image-init?
              #:const-funs const-funs
+             #:const-values const-values
              #:scope-world scope-world))
           (cond
             [(pair? analysis-diags)
@@ -267,7 +275,11 @@
               const-funs
               (collect-constant-funs
                (tagged-field analysis 'typed-module)))
-             (loop (cdr paths) decls const-funs
+             (merge-constant-values!
+              const-values
+              (collect-constant-values
+               (tagged-field analysis 'typed-module)))
+             (loop (cdr paths) decls const-funs const-values
                    (cons (make-module-result path analysis) results-rev))])])])))
 
 (define (finish-program order entry-path results)
