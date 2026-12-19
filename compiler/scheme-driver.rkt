@@ -30,7 +30,8 @@
          "frontend/program.rkt"
          (prefix-in mixed: "frontend/reader.rkt")
          "flow/api.rkt"
-         "core/api.rkt")
+         "core/api.rkt"
+         "rt-world.rkt")
 
 (define (scheme-compilation? x) (tagged-list? x 'scheme-compilation))
 (define (make-scheme-compilation source entry core final asm image rt-abi)
@@ -67,23 +68,14 @@
         "runtime/scheme/meta.rt"
         "runtime/scheme/trap.rt"
         "runtime/scheme/gc.rt"
+        "runtime/scheme/objects.rt"
+        "runtime/scheme/numbers.rt"
+        "runtime/scheme/hash.rt"
         "runtime/scheme/world_init.rt"))
 
 (define (default-runtime-sources)
   (for/list ([rel (in-list runtime-world-files)])
     (file->string (build-path runtime-root rel))))
-
-(define (strip-shared-base-helpers items)
-  ;; rt-only emission ends with the shared base helpers
-  ;; (underflow_entry / stack-fault).  The scheme module emission emits the same
-  ;; helpers plus scheme-trap, so keep only one copy when combining asm items.
-  (let loop ([xs items] [acc '()])
-    (cond
-      [(null? xs) (reverse acc)]
-      [(and (asm-label? (car xs))
-            (eq? (asm-label-name (car xs)) 'underflow_entry))
-       (reverse acc)]
-      [else (loop (cdr xs) (cons (car xs) acc))])))
 
 (define (non-empty-section? s)
   (pair? (section-items s)))
@@ -127,30 +119,7 @@
      (if runtime-sources runtime-sources (default-runtime-sources))))
   (merge-module-stxs (list user-modules runtime-modules)))
 
-(define (compile-rt-core-to-world rt-core)
-  ;; Compile the combined rt world core (runtime modules + any user rt modules
-  ;; reached through scheme->rt boundary requires) into final/frame-map/sections.
-  (if (not rt-core)
-      (values #f #f #f '() '())
-      (let* ([rt-backend
-              (let-values ([(flow diags)
-                            (run-backend-module-flow rt-core)])
-                (raise-if-diags! diags)
-                flow)]
-             [rt-final (flow-result-ref rt-backend 'final-module)]
-             [rt-fm (flow-result-ref rt-backend 'frame-map)]
-             [rt-asm (flow-result-ref rt-backend 'asm)]
-             [rt-code (strip-shared-base-helpers (asm-items rt-asm))]
-             [rt-sections
-              (filter
-               non-empty-section?
-               (list
-                (make-section 'rt-text 'code 4 rt-code)
-                (make-section 'rt-data 'data 8
-                              (emit-module-globals rt-final))
-                (make-section 'rt-rodata 'data 8
-                              (emit-module-metadata rt-final rt-fm))))])
-        (values rt-final rt-fm rt-sections rt-code))))
+;; rt world backend/sections are built by the shared `rt-world.rkt` helper.
 
 (define (combine-core-modules scheme-core rt-cores)
   (if (null? rt-cores)
@@ -189,7 +158,7 @@
     (and (frontend-program-rt-present? frontend)
          (frontend-program-rt-core frontend)))
   ;; The unified frontend analyzed runtime sources + user rt modules together.
-  (define-values (rt-final rt-fm rt-sections rt-code-items)
+  (define-values (rt-final rt-fm _rt-asm rt-sections rt-code-items)
     (compile-rt-core-to-world rt-core))
   (define rt-abi
     (if (not rt-final)

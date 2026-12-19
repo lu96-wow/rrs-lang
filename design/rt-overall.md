@@ -85,11 +85,13 @@ QEMU / 硬件
 - 每个 pass 都是 `input -> (values output diagnostics)`；跨阶段数据全部是
   s-exp；算法内部状态另放 accumulator，不进入契约。
 - 顶层 driver 入口：`compiler/driver.rkt` 组合
-  reader -> expand -> `analyze-rt-program`（多模块排序、value/type import
-  投影、逐模块 analyze 并合并 core module）-> `run-backend-module-flow` ->
-  `boot/emit-module-data` -> `make-image`；CLI 入口是
-  `compiler/main.rkt`（`racket compiler/main.rkt FILE.rt -o OUT.bin`，依赖文件由
-  require 自动加载）。
+  reader -> expand -> 统一 `analyze-frontend-program`（rt 入口选择、多模块
+  排序、value/type import 投影、逐模块 analyze 并合并 core module）->
+  `run-backend-module-flow` -> 独立 rt `world-artifact`（`rt-text`/`rt-data`/
+  `rt-rodata` + `boot`/`init-desc`/固定 rt 栈与 arena section）-> section
+  linker 输出 flat image；`#%image-init` 仍由 `init-desc` entry-dispatch
+  进入；CLI 入口是 `compiler/main.rkt`（`racket compiler/main.rkt FILE.rt -o
+  OUT.bin`，依赖文件由 require 自动加载）。
 - `racket compiler FILE.rt` 不能直接运行目录；必须显式指向 `main.rkt`（或包一层
   shell 脚本）。顶层 driver 目前仍按函数顺序组合，没有把 reader/macro 阶段并入
   同一个 `flow` 对象。

@@ -12,7 +12,8 @@
 
 (provide scheme-boot-items
          scheme-boot-data-sections
-         scheme-boot-data-items)
+         scheme-boot-data-items
+         rt-boot-data-sections)
 
 (require racket/list
          "asm.rkt"
@@ -27,7 +28,8 @@
   (list (asm-insn 'li 'x30 ch)
         (asm-insn 'sb 'x30 'x31 0)))
 
-(define segment-arena-size 131072)
+(define segment-arena-size 262144)
+(define snapshot-arena-size 262144)
 (define semispace-size 16384)
 
 (define (expected-items expected)
@@ -62,12 +64,13 @@
 
 (define (scheme-boot-items [entry-label 'main]
                            [halt-label 'scheme-halt]
-                           #:expected [expected #f])
+                           #:expected [expected #f]
+                           #:boot-label [boot-label 'scheme-boot])
   ;; entry-label is carried by init-desc; accepted here so callers can keep
   ;; passing the same boot descriptor.
   (append
    (list
-    (asm-label 'scheme-boot)
+    (asm-label boot-label)
     ;; Minimal boot: read context + rt fixed stack/arena pointers from init-desc
     ;; and enter compiler-generated rt __init.
     (i 'la 'x31 (asm-sym 'init-desc))
@@ -89,12 +92,33 @@
 
 ;; Boot-owned fixed memory is split into independent sections; the linker
 ;; places each section deterministically and resolves all label references.
+(define (world-context-section)
+  (make-section 'world-context 'data 16
+                (list (asm-label boundary-context-label)
+                      (list 'reserve boundary-context-size))))
+
+(define (rt-stack-section)
+  (make-section 'rt-stack 'data 16
+                (list (asm-label boundary-rt-stack-label)
+                      (list 'reserve boundary-rt-stack-size)
+                      (asm-label boundary-rt-stack-end-label))))
+
+(define (rt-arena-section)
+  (make-section 'rt-arena 'data 16
+                (list (asm-label boundary-rt-arena-label)
+                      (list 'reserve boundary-rt-arena-size)
+                      (asm-label boundary-rt-arena-end-label))))
+
 (define (scheme-boot-data-sections)
   (list
    (make-section 'scheme-stack-arena 'data 16
                  (list (asm-label 'scheme-seg-arena)
                        (list 'reserve segment-arena-size)
                        (asm-label 'scheme-seg-arena-end)))
+   (make-section 'scheme-snapshot-arena 'data 16
+                 (list (asm-label 'scheme-snapshot-arena)
+                       (list 'reserve snapshot-arena-size)
+                       (asm-label 'scheme-snapshot-arena-end)))
    (make-section 'scheme-heap-a 'data 16
                  (list (asm-label 'scheme-heap-a)
                        (list 'reserve semispace-size)
@@ -110,17 +134,15 @@
                        (list 'reserve 8)
                        (asm-label 'scheme-runtime-state)
                        (list 'reserve 64)))
-   (make-section 'world-context 'data 16
-                 (list (asm-label boundary-context-label)
-                       (list 'reserve boundary-context-size)))
-   (make-section 'rt-stack 'data 16
-                 (list (asm-label boundary-rt-stack-label)
-                       (list 'reserve boundary-rt-stack-size)
-                       (asm-label boundary-rt-stack-end-label)))
-   (make-section 'rt-arena 'data 16
-                 (list (asm-label boundary-rt-arena-label)
-                       (list 'reserve boundary-rt-arena-size)
-                       (asm-label boundary-rt-arena-end-label)))))
+   (world-context-section)
+   (rt-stack-section)
+   (rt-arena-section)))
+
+;; rt-only images need only the per-process context and rt stack/arena.
+(define (rt-boot-data-sections)
+  (list (world-context-section)
+        (rt-stack-section)
+        (rt-arena-section)))
 
 (define (scheme-boot-data-items)
   (append* (map section-items (scheme-boot-data-sections))))

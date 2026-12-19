@@ -1,14 +1,17 @@
 # 统一前端：reader → 语言 reader → 程序图 → 入口选择 → 统一后端
 
-> 状态：跨语言 boundary dependency 首片已实现。reader 架构为两个独立后端
+> 状态：统一前端图 + 双入口 driver 已实现。reader 架构为两个独立后端
 > reader（`lang/rt/reader/`、`lang/scheme/reader/`，各自完整实现，不共享核心、
 > 不用策略参数）＋一个前端 reader 选择器 `frontend/reader.rkt`（按 module
 > header / 缩写标签选择后端 reader 并委托整模块/文件读取）；统一前端图在
 > `compiler/frontend/program.rkt`，支持混合模块语言节点、boundary 边分类、
 > rt→scheme require 拒绝、按语言前端分析、以及 scheme/rt 两种入口语言选择。
-> scheme driver 已把 runtime sources 与用户 rt 模块合并进同一统一图分析。
+> scheme driver 已把 runtime sources 与用户 rt 模块合并进同一统一图分析；
+> rt driver 也已接到同一统一图，并与其他 world 一样产出独立 world-artifact，
+> 再由 section linker 组合成 flat image（rt 入口使用 `init-desc.entry-world = rt`
+> 的 `__init` 分发路径）。
 > scheme 多 runtime module 的 value require/provide 投影、拓扑分析与 core 合并
-> 已实现（见 `scheme-modules.md`）；当前限制：rt 入口镜像 driver 接线后续补齐。
+> 已实现（见 `scheme-modules.md`）。
 
 ## 1. 构造流水线
 
@@ -129,6 +132,18 @@ source text / files
   - 文件级 scheme `.scm` require rt `.rt` 文件（混合 reader 按语言注入默认语法/
     编译 rt world），QEMU 运行确认。
 
+已接入的 rt 入口：
+
+- `compiler/driver.rkt` 现在走 `analyze-frontend-program -> rt core -> 独立 rt
+  world-artifact -> linker`；不再使用旧的 `analyze-rt-program + boot-items +
+  make-image` 旁路；
+- rt-only 镜像的 `__init` 在生成代码里直接初始化 rt 固定栈/假帧/context，
+  不依赖 scheme runtime world；`init-desc` 保持固定 176B 布局，未使用的
+  scheme world 字段填 0，入口分发走 `entry-world = rt` 分支；
+- rt 入口镜像的 section 表为 `boot / rt-text / rt-data / rt-rodata /
+  boundary-rodata / world-context / rt-stack / rt-arena`（无 globals/rodata
+  时对应空 section 被省略），可独立写成 world-artifact 后离线链接。
+
 后续：
 
 1. 多语言文件依赖的逐模块 reader policy 已按 module header 语言精确判断
@@ -136,7 +151,4 @@ source text / files
    路径与文件路径的 alias 归一；
 2. scheme 多 runtime module value require/provide 投影已实现（见
    `scheme-modules.md`）；后续扩展 type/label/record space 与模块初始化 wrapper；
-3. 统一 driver 支持 rt 入口镜像（`init-desc.entry-world = rt` 与 rt 入口 halt
-   路径已经在 `world_init.rt` / `world-init.rkt` 预留，需要 driver 按 graph
-   entry 组装 rt/scheme worlds）；
-4. 常量图/module 初始化 wrapper `__scheme-start`。
+3. 常量图/module 初始化 wrapper `__scheme-start`。

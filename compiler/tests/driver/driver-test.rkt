@@ -25,9 +25,46 @@
 (check-true (asm? (compilation-asm c)))
 (check-true (image? (compilation-image c)))
 (check-true (> (bytes-length (image->bytes (compilation-image c))) 0))
-(check-not-false (assoc '(boot) (image-symbols (compilation-image c))))
-(check-not-false (assoc '(#%image-init) (image-symbols (compilation-image c))))
-(check-not-false (assoc '(m main) (image-symbols (compilation-image c))))
+(define image (compilation-image c))
+(define symbols (image-symbols image))
+(check-not-false (assoc '(boot) symbols))
+(check-not-false (assoc '(#%image-init) symbols))
+(check-not-false (assoc '(m main) symbols))
+(check-not-false (assoc '(__init) symbols))
+(check-not-false (assoc '(init-desc) symbols))
+
+;; rt-entry images use the same named-section world-artifact/linker path.
+(define section-names (map car (image-segments image)))
+(for ([name (in-list '(boot rt-text rt-data rt-rodata boundary-rodata
+                       world-context rt-stack rt-arena))])
+  (check-true (and (memq name section-names) #t)
+              (format "missing rt image section ~a" name)))
+(check-equal? (image-entry image) (cadr (assoc '(boot) symbols)))
+
+;; The rt world artifact carries init-desc with entry-world = rt (1), and can
+;; be serialized and linked independently.
+(define rt-world (compile-rt-source-world src 'driver-test.rt))
+(check-true (world-artifact? rt-world))
+(check-equal? (world-artifact-world rt-world) 'rt)
+(define boot-section
+  (findf (lambda (sec) (eq? (section-name sec) 'boot))
+         (world-artifact-sections rt-world)))
+(check-not-false boot-section)
+(check-equal? (asm-label-name (car (section-items boot-section))) 'boot)
+(define boundary-section
+  (findf (lambda (sec) (eq? (section-name sec) 'boundary-rodata))
+         (world-artifact-sections rt-world)))
+(check-not-false boundary-section)
+(define boundary-items (section-items boundary-section))
+(check-equal? (asm-label-name (car boundary-items)) 'init-desc)
+(check-equal? (cadr boundary-items) (list 'value 8 1))
+(define rt-world-path
+  (build-path (find-system-path 'temp-dir) "compiler-driver-test.world"))
+(write-world-artifact-file rt-world rt-world-path)
+(check-equal? (read-world-artifact-file rt-world-path) rt-world)
+(delete-file rt-world-path)
+(define linked (link-world-artifacts (list rt-world) #:entry-label 'boot))
+(check-equal? (image->bytes linked) (image->bytes image))
 
 ;; file entry + image writing
 (define temp-src

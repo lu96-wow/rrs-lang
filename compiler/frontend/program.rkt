@@ -41,7 +41,7 @@
          frontend-program-entry-language frontend-program-entry-label
          frontend-program-modules frontend-program-module-graph
          frontend-program-rt-present? frontend-program-rt-core
-         frontend-program-rt-entry-label
+         frontend-program-rt-entry-label frontend-program-rt-entry-key
          frontend-program-scheme-present? frontend-program-scheme-core
          frontend-program-scheme-entry-label
          frontend-module?
@@ -63,7 +63,7 @@
                   rt-program-analysis?
                   rt-program-analysis-core-module
                   rt-program-analysis-entry-function
-                  entry-function-label)
+                  entry-function-label entry-function-key)
          (only-in "../lang/scheme/api.rkt"
                   scheme-runtime-module?
                   analyze-scheme-program
@@ -131,6 +131,8 @@
   (world-field p 'rt-core))
 (define (frontend-program-rt-entry-label p)
   (world-field p 'rt-entry-label))
+(define (frontend-program-rt-entry-key p)
+  (world-field p 'rt-entry-key))
 (define (frontend-program-scheme-present? p)
   (world-field p 'scheme-present?))
 (define (frontend-program-scheme-core p)
@@ -296,12 +298,17 @@
                                               (rt-program-analysis-core-module
                                                rt-analysis)
                                               rt-analysis)))
-                                   (define rt-entry-label
+                                   (define rt-entry-function
                                      (and rt-analysis
                                           (rt-program-analysis? rt-analysis)
-                                          (let ([e (rt-program-analysis-entry-function
-                                                    rt-analysis)])
-                                            (and e (entry-function-label e)))))
+                                          (rt-program-analysis-entry-function
+                                           rt-analysis)))
+                                   (define rt-entry-label
+                                     (and rt-entry-function
+                                          (entry-function-label rt-entry-function)))
+                                   (define rt-entry-key
+                                     (and rt-entry-function
+                                          (entry-function-key rt-entry-function)))
                                    (define entry-label
                                      (case entry-lang
                                        [(scheme) scheme-user-entry-label]
@@ -347,6 +354,7 @@
                                                        (and (pair? rt-paths) #t))
                                                  (list 'rt-core (or rt-core '()))
                                                  (list 'rt-entry-label rt-entry-label)
+                                                 (list 'rt-entry-key rt-entry-key)
                                                  (list 'scheme-present?
                                                        (and (pair? scheme-paths) #t))
                                                  (list 'scheme-core

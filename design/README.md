@@ -14,7 +14,7 @@
 |---|---|---|
 | `rt-syntax.md` | v1 已实现 | **rt 表面语法唯一真源**：reader/literal、类型、模块协议、声明、表达式、place、顺序 `let`、asm、`cond`、类型检查/语义摘要 |
 | `rt-reader.md` | 已实现（两个独立后端 reader + 前端选择器） | **reader 设计整理稿**：独立 rt/scheme reader 实现（各自词法/datum/模块/loader，无共享核心/策略参数）、前端 reader 选择器、模块路径、默认语法模块注入、依赖加载 |
-| `frontend-program.md` | 跨语言边界依赖首片已实现 | **统一前端构造**：前端 reader 选择器选择独立 rt/scheme reader → 程序图（boundary 边）→ entry(scheme/rt) → 统一后端；scheme require rt 文件、rt world 合并、入口选择与后续 |
+| `frontend-program.md` | 统一前端图 + scheme/rt 双入口已实现 | **统一前端构造**：前端 reader 选择器选择独立 rt/scheme reader → 程序图（boundary 边）→ entry(scheme/rt) → world-artifact/linker → 统一后端；scheme require rt 文件、rt world 合并、rt/scheme 入口镜像接线 |
 | `rt-frontend.md` | v1 已实现 | rt 前端每步数据契约与算法：`declare` / `parse` / `check` / `storage` / `lower` + 多模块 value/type 投影与 core 合并 |
 | `rt-lower.md` | v1 已实现（聚合待补） | typed AST + storage-plan → core IR 的边界、状态、控制流、place、call、asm 与当前切面 |
 | `rt-overall.md` | 总入口（与实现同步） | 宏前端 → rt 前端 → core IR → 后端的总流水线、数据契约和设计原则 |
@@ -76,7 +76,9 @@
   `compiler/frontend/program.rkt` 产出可打印 frontend-program 图（模块语言/
   角色、依赖边 `same-world`/`boundary`、按语言前端 core、entry
   language=scheme|rt 与 entry label）；支持 scheme require rt 文件/模块并把
-  rt 模块并入 rt world，rt→scheme require 拒绝；scheme driver 已接入图分析。
+  rt 模块并入 rt world，rt→scheme require 拒绝；scheme driver 与 rt driver
+  均已接入统一图、独立 world-artifact 与 section linker（rt 入口走
+  `init-desc.entry-world = rt` 分发）。
 - scheme 垂直片：`compiler/lang/scheme/`（reader policy + 默认宏模块 +
   forms/imports/provides/declare/parse/closure/lower；lower 拆为
   state/boundary/prim/control、对象布局常量集中在 objects.rkt）；多 runtime

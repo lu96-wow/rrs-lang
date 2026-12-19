@@ -99,6 +99,7 @@
 (check-equal? (frontend-program-entry-path rt-graph) 'rt-main)
 (check-equal? (frontend-program-entry-language rt-graph) 'rt)
 (check-equal? (frontend-program-entry-label rt-graph) '(rt-main main))
+(check-not-false (frontend-program-rt-entry-key rt-graph))
 (check-true (frontend-program-rt-present? rt-graph))
 (check-false (frontend-program-scheme-present? rt-graph))
 (check-not-false (member '(rt-main main)
