@@ -31,7 +31,6 @@
          scheme-top-expr-label
          scheme-start-label
          scheme-symbol-intern-table-label
-         scheme-boundary-state-cell-label
          scheme-symbol-intern-table-capacity
          scheme-symbol-intern-table-size
          scheme-imm-false scheme-imm-true scheme-imm-null
@@ -120,9 +119,6 @@
 ;; Compiler-generated scheme entry wrapper label; calls module initializers in
 ;; provider-first order then tailcalls the user entry function.
 (define scheme-start-label '__scheme-start)
-
-;; `scheme-boundary-state-cell-label` lives in state/compiler/layout.rkt and
-;; is re-exported through this module's provide list.
 
 ;; v1 fixnum/immediate tags live in state/compiler/layout.rkt and are
 ;; re-exported through this module's provide list.

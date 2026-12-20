@@ -56,6 +56,7 @@
              (+ (bitcast b64 heap-a) semispace-size))
       (store b64 ctx (wc-scheme-heap-ap) (bitcast b64 heap-a))
       (store b64 ctx (wc-scheme-live-map) 0)
+      (store b64 ctx (wc-boundary-state) 0)
       ;; context.rt fields are filled by save-rt-context at boot/boundary.
       (store b64 ctx (wc-rt-seg) 0)
       (store b64 ctx (wc-rt-slim) 0)
@@ -140,6 +141,7 @@
         (store b64 ctx (wc-scheme-heap-lim) heap-a-end)
         (store b64 ctx (wc-scheme-heap-ap) heap-a)
         (store b64 ctx (wc-scheme-live-map) 0)
+        (store b64 ctx (wc-boundary-state) 0)
         (store b64 ctx (wc-scheme-stack-a) seg-arena)
         (store b64 ctx (wc-scheme-stack-b) stack-b)
         (store b64 ctx (wc-scheme-stack-size) stack-size)

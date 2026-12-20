@@ -6,7 +6,9 @@ scheme 一般 runtime 库（rt 源文件 `.rt`，从 `history/runtime/scheme/` �
 已迁入：
 
 - `objects.rt` — pair/list/vector/string/bytes/symbol/record/box raw helper；
-  `object-alloc` 使用显式 `(b64 bstate)` 尾部 state 参数（manifest state-param 1）；
+  `object-alloc` 使用显式 per-process `(b64 ctx)` state 参数（manifest state-param 1）；
+  boundary-state 槽在 scheme caller frame 中随栈搬移，rt 通过 `ctx.wc-boundary-state`
+  读取当前地址并在 GC 后重载；
 - `numbers.rt` — fixnum/bignum 归一化、精确整数运算、安全 fx* helper（已修复旧
   runtime internal 调用中多余的 trailing 参数）；
 - `hash.rt` — equal?/eqv?/eq?、hash handle/storage、增长/复制/删除/清空

@@ -20,8 +20,9 @@ scheme 状态管理的编译器侧实现（Racket 模块；无 `scheme/compiler`
   machine op emitter；
 - `gc-meta.rkt` — 已实现：profile-aware slot liveness、live-map/code-desc、
   value/ptr 槽过滤；
-- `boundary-state.rkt` — 已实现：per-call boundary-state call emitter（L2 显式
-  state-param + scheme-owned 恢复单元）；
+- `boundary-state.rkt` — 已实现：per-call boundary-state call emitter（槽位于 scheme
+  caller frame；L2 显式 state-param 传 per-process ctx；当前地址存
+  `world-context.wc-boundary-state` 并由 GC 搬栈更新）；
 - `world-init.rkt` — 已实现：scheme world boot stub、dual-world `__init` asm、
   init-desc、world-context 与 boot-owned memory sections；
 - `api.rkt` — 已实现：对 scheme/compiler 的公开门面；

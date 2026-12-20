@@ -21,11 +21,11 @@
 (define rt-arena-label 'rt-arena)
 (define rt-arena-end-label 'rt-arena-end)
 
-(define rt-context-size 192)
+(define rt-context-size 208)
 (define rt-stack-size 16384)
 (define rt-arena-size 16384)
 
-;; rt-owned slots inside the frozen 192B context block.
+;; rt-owned slots inside the frozen 208B context block.
 (define rt-context-offsets
   '((rt-seg . 48)
     (rt-slim . 56)

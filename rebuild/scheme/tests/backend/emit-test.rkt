@@ -212,17 +212,11 @@
                       (asm-sym? (car ops))
                       (equal? (asm-sym-label (car ops)) '(rt.demo inc))))))
         (asm-items basm)))
-;; boundary emitter uses the explicit L2 state-param and the scheme-owned
-;; recovery cell rather than rt-stack internals.
-(check-true
- (ormap (lambda (it)
-          (and (asm-insn? it)
-               (ormap (lambda (op)
-                        (and (asm-sym? op)
-                             (equal? (asm-sym-label op)
-                                     '(%scheme-runtime boundary-state-ptr))))
-                      (asm-insn-operands it))))
-        (asm-items basm)))
+;; boundary emitter uses explicit L2 state-param (ctx handle) and the
+;; per-process world-context boundary-state field rather than image-global
+;; recovery cells or rt-stack internals.
+(check-false
+ (datum-mentions? (asm-items basm) '(%scheme-runtime boundary-state-ptr)))
 (check-false (datum-mentions? (asm-items basm) 'rt-stack))
 ;; GC slow-path ABI is explicit scheme state ABI (state index 0).
 (check-equal? gc-boundary-state-param 0)

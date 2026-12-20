@@ -77,7 +77,7 @@ rebuild/
     boundary-call/snapshot/resume/abort/trap emit handlers、scheme-runtime-helpers
     与 scheme-data rodata 元数据生成；共享 engine 无 scheme 分支；
     `call-ptr`/`tailcall-ptr` 仅属于 rt，scheme profile 不包含；
-    rt/scheme helper label、boundary-state 恢复单元与共享 context 契约见
+    rt/scheme helper label、per-process boundary-state 恢复（ctx.wc-boundary-state）与共享 context 契约见
     `design/separation-model.md`；
   - shared spill slot 保留 vreg kind（raw/value/ptr），scheme frame/GC live-map
     可直接消费；
@@ -89,7 +89,7 @@ rebuild/
   - built-in runtime helper ABI 已收口到 `compiler/boundary/helpers.rkt`
     （116 项、与 L2 manifest 同形状），`emit-runtime-helper-call!` 只消费该表；
   - scheme 状态布局契约：`state/compiler/layout.rkt` 与
-    `state/runtime/state-abi.rt`（126 个 runtime 宏，含 type code，全部 literal 布局常量进入
+    `state/runtime/state-abi.rt`（127 个 runtime 宏，含 type code 与 `wc-boundary-state`，全部 literal 布局常量进入
     `state-layout-constants`）；golden 测试同时锁定两侧一致与常量登记完整性；
     control/emit 的 continuation/prompt/winder/mark/segment/snapshot/runtime-state
     偏移已全部改用 layout 常量；
@@ -100,7 +100,8 @@ rebuild/
     `state/compiler` 无 `scheme/compiler` 反向依赖（由 architecture layer 测试锁定）；
   - scheme runtime/state `.rt` 首轮迁入：`scheme/runtime/{objects,numbers,hash,trap}.rt`
     与 `state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`；
-    旧 `boundary-export` 已删除，`object-alloc` 显式 `(b64 bstate)`；通过 rt pipeline
+    旧 `boundary-export` 已删除，`object-alloc` 显式 per-process `(b64 ctx)`（从
+`ctx.wc-boundary-state` 取当前 boundary-state，GC 搬栈时更新）；通过 rt pipeline
     编译 + QEMU runtime/GC/stress 测试，并与 helper manifest 校验实际 exports；
   - scheme driver / 多 world L3 已打通：`scheme/compiler/{program,driver,api}.rkt`
     多模块分析 + 双 world-artifact（scheme/rt）+ `state/compiler/world-init.rkt`

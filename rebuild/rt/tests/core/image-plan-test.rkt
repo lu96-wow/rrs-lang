@@ -34,7 +34,7 @@
     (make-section 'boundary-rodata 'data 8 init-desc-items)
     (make-section 'world-context 'data 16
                   (list (asm-label 'world-context)
-                        (list 'reserve 192)))
+                        (list 'reserve 208)))
     (make-section 'arena 'data 16
                   (list (list 'align 16)
                         (list 'reserve 32))))
@@ -42,7 +42,7 @@
     (make-code-export 'boot boot-abi)
     (make-code-export '(rt main) raw-abi)
     (make-data-export 'init-desc 176 8)
-    (make-data-export 'world-context 192 16)
+    (make-data-export 'world-context 208 16)
     (make-anchor-export 'arena-start 'arena 'start))
    '()))
 
@@ -181,12 +181,12 @@
                         (list 'value 8 0)))
     (make-section 'world-context 'data 16
                   (list (asm-label 'world-context)
-                        (list 'reserve 192))))
+                        (list 'reserve 208))))
    (list
     (make-code-export 'boot boot-abi)
     (make-code-export '(rt main) raw-abi)
     (make-data-export 'init-desc 8 8)
-    (make-data-export 'world-context 192 16))
+    (make-data-export 'world-context 208 16))
    '()))
 (define small-plan
   (make-image-plan

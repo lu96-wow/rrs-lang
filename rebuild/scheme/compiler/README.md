@@ -41,7 +41,8 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
 - `backend/emit/`：已迁入 `call.rkt`（仅 scheme 直接 call/tailcall/ret；
   **无 call-ptr/tailcall-ptr**，raw 函数指针调用是 rt 专属语义）、
   `boundary.rkt`（facade；实现位于 `../state/compiler/boundary-state.rkt`，
-  使用 L2 显式 state-param + scheme 自有 boundary-state 单元恢复路径，
+  使用 L2 显式 state-param（per-process ctx 句柄）+ per-process
+  `world-context.wc-boundary-state` 恢复路径，
   不引用 rt-stack 局部符号）、
   `scheme.rkt`（仅 alloc/trap/runtime-helpers；state-get 与 snapshot/resume/abort
   发射位于 `../state/compiler/snapshot-lower.rkt`）、

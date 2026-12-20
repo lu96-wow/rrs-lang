@@ -6,10 +6,16 @@
 ;;   (boundary-call dst (c <rt-entry>) sig flags state-param state arg ... ret)
 ;;
 ;; `state-param` is `(i #f)` or `(i <rt-param-index>)` from the L2 manifest.
-;; The per-call boundary-state pointer is saved in a scheme-owned raw data cell
-;; (`scheme-boundary-state-cell-label`) so the return label can restore scheme
-;; state even for leaf calls with no rt state parameter.  When state-param is
-;; an integer the pointer is also written into that explicit rt parameter slot.
+;; The per-call boundary-state slot lives in the scheme caller frame and moves
+;; with the active stack block.  Its current address is recorded in the
+;; per-process world-context field `wc-boundary-state` (reachable through the
+;; fixed ctx register), so scheme return recovery and rt may-gc? helpers both
+;; observe the GC-relocated address.
+;;
+;; When state-param is an integer, the explicit rt parameter slot receives the
+;; stable per-process `ctx` pointer, not the moving boundary-state address.
+;; rt helpers read/reload `ctx.wc-boundary-state`; GC updates that field when it
+;; flips the scheme stack.
 ;;
 ;; Separation contract (see design/separation-model.md):
 ;;   - the rt callee root frame base comes from world-context `wc-rt-sfp`
@@ -18,9 +24,8 @@
 ;;     loaded from world-context and restored to it after return;
 ;;   - scheme caller roles are saved/restored through the per-call raw
 ;;     boundary-state slot;
-;;   - boundary calls are non-reentrant per scheme world.  A future reentrant
-;;     protocol must replace the scheme cell with an explicit stack/mailbox
-;;     convention instead of reaching into rt stack internals.
+;;   - boundary calls are non-reentrant per scheme world; state is per-process
+;;     rather than image-global, so multiple processes can each own a context.
 
 (provide emit-boundary-call
          emit-boundary-call-sequence)
@@ -175,13 +180,13 @@
       (asm-insn 'sd abi-seg-lim 'x29 (boundary-state-offset 'bs-scheme-heap-lim))
       (asm-insn 'sd abi-seg-ap 'x29 (boundary-state-offset 'bs-scheme-heap-ap))
       (asm-insn 'sd 'x0 'x29 (boundary-state-offset 'bs-reserved))
-      ;; Scheme-owned raw cell remembers the active boundary-state slot for
-      ;; the return side (non-reentrant per scheme world).
-      (asm-insn 'la 'x31 (asm-sym scheme-boundary-state-cell-label))
-      (asm-insn 'sd 'x29 'x31 0))
+      ;; Publish the active boundary-state slot in the per-process context.
+      ;; GC relocates this field when it moves the active scheme stack block.
+      (asm-insn 'sd 'x29 abi-ctx (world-context-offset 'wc-boundary-state)))
      (if (not index)
          '()
-         (store-at 'x30 (car (list-ref params index)) 'x29 8))))
+         ;; Explicit state-param passes the stable per-process ctx handle.
+         (store-at 'x30 (car (list-ref params index)) abi-ctx 8))))
   (define world-switch
     (append
      (list
@@ -197,8 +202,7 @@
       (asm-insn 'bltu abi-slim 'x29 (asm-sym scheme-stack-fault-label))
       (asm-insn 'j (asm-sym target-label)))))
   (define recover-state
-    (list (asm-insn 'la 'x29 (asm-sym scheme-boundary-state-cell-label))
-          (asm-insn 'ld 'x29 'x29 0)))
+    (list (asm-insn 'ld 'x29 abi-ctx (world-context-offset 'wc-boundary-state))))
   (define restore-world
     (append
      recover-state

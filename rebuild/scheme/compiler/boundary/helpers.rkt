@@ -53,7 +53,8 @@
 (define object-helper-entries
   (list
    ;; allocation: the only may-gc? built-in helper; explicit state-param slot
-   ;; is the trailing rt parameter (index 1), declared here and nowhere else.
+   ;; is the trailing rt parameter (index 1) and receives the per-process ctx
+   ;; handle (rt reloads ctx.wc-boundary-state across GC).
    (helper 'scheme.objects/object-alloc '(raw) 'raw 1 '(may-gc?))
 
    ;; pairs / lists

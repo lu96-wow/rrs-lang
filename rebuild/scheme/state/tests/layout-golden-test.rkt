@@ -25,8 +25,8 @@
   (for/list ([m (in-list (regexp-match* macro-pattern abi-text #:match-select values))])
     (cons (string->symbol (cadr m)) (string->number (caddr m)))))
 
-(check-equal? (length runtime-macros) 126)
-(check-equal? (length state-abi-constants) 126)
+(check-equal? (length runtime-macros) 127)
+(check-equal? (length state-abi-constants) 127)
 
 ;; Every runtime macro has a compiler layout constant with the same value.
 (define compiler-table
@@ -79,8 +79,9 @@
 (check-equal? boundary-state-size 64)
 (check-equal? (boundary-state-offset 'bs-live-map) 0)
 (check-equal? (boundary-state-offset 'bs-ctx) 8)
-(check-equal? world-context-size 192)
+(check-equal? world-context-size 208)
 (check-equal? (world-context-offset 'wc-scheme-runtime-state) 160)
+(check-equal? (world-context-offset 'wc-boundary-state) 192)
 (check-equal? (world-context-offset 'wc-scheme-stack-size) 184)
 (check-equal? init-desc-size 176)
 (check-equal? (init-desc-offset 'idesc-scheme-snapshot-arena-end) 168)

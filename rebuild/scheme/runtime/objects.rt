@@ -15,8 +15,9 @@
   ;;   record    12/32+ : fields +8 ... (all tagged value words)
   ;;
   ;; All functions are rt ABI functions.  `object-alloc` takes an explicit
-  ;; trailing raw boundary-state pointer (manifest state-param index 1) and
-  ;; calls the rt GC boundary entry on the slow path; leaf helpers ignore it.
+  ;; trailing raw context pointer (manifest state-param index 1); the current
+  ;; per-call boundary-state lives at ctx.wc-boundary-state and is reloaded
+  ;; after a GC stack move.  Leaf helpers ignore the state parameter.
   ;; The scheme compiler
   ;; splits constructors into (1) a size-only may-gc? allocation, then (2) a
   ;; leaf field/byte initialization call, so no scheme value argument is ever
@@ -51,38 +52,47 @@
   ;; -------------------------------------------------------------------------
   ;; allocation
 
-  (define (object-alloc (b64 size) (b64 bstate)) b64
+  (define (object-alloc (b64 size) (b64 ctx)) b64
     (if (< size 8)
         (begin (scheme-runtime-trap) (return 0))
-        (let (((b64 raw) (band (+ size 7) (bnot 7)))
-              ((b64 ctx) (load b64 bstate (bs-ctx))))
+        (let (((b64 raw) (band (+ size 7) (bnot 7))))
           (when (= ctx 0)
             (scheme-runtime-trap)
             (return 0))
-          ;; The scheme fast allocator only updates x26/x25; the boundary
-          ;; state carries those live registers.  Sync from bstate so scheme
-          ;; and rt-side allocations share one bump pointer.
-          (let (((b64 ap) (load b64 bstate (bs-scheme-heap-ap)))
-                ((b64 lim) (load b64 bstate (bs-scheme-heap-lim)))
-                ((b64 end) (+ ap raw)))
-            (if (> end lim)
-                (begin
-                  (gc-collect-boundary bstate)
-                  (let (((b64 ap2) (load b64 ctx (wc-scheme-heap-ap)))
-                        ((b64 lim2) (load b64 ctx (wc-scheme-heap-lim)))
-                        ((b64 end2) (+ ap2 raw)))
-                    (if (> end2 lim2)
-                        (begin (scheme-runtime-trap) (return 0))
-                        (begin
-                          (store b64 ctx (wc-scheme-heap-ap) end2)
-                          (store b64 bstate (bs-scheme-heap-ap) end2)
-                          (store b64 bstate (bs-scheme-heap-lim) lim2)
-                          (return ap2)))))
-                (begin
-                  (store b64 ctx (wc-scheme-heap-ap) end)
-                  (store b64 bstate (bs-scheme-heap-ap) end)
-                  (store b64 bstate (bs-scheme-heap-lim) lim)
-                  (return ap)))))))
+          (let (((b64 bstate) (load b64 ctx (wc-boundary-state))))
+            (when (= bstate 0)
+              (scheme-runtime-trap)
+              (return 0))
+            ;; The scheme fast allocator only updates x26/x25; the boundary
+            ;; state carries those live registers.  Sync from bstate so scheme
+            ;; and rt-side allocations share one bump pointer.
+            (let (((b64 ap) (load b64 bstate (bs-scheme-heap-ap)))
+                  ((b64 lim) (load b64 bstate (bs-scheme-heap-lim)))
+                  ((b64 end) (+ ap raw)))
+              (if (> end lim)
+                  (begin
+                    (gc-collect-boundary ctx)
+                    ;; GC relocated the scheme stack, so reload the current
+                    ;; boundary-state through the stable ctx handle.
+                    (let (((b64 bstate2) (load b64 ctx (wc-boundary-state)))
+                          ((b64 ap2) (load b64 ctx (wc-scheme-heap-ap)))
+                          ((b64 lim2) (load b64 ctx (wc-scheme-heap-lim)))
+                          ((b64 end2) (+ ap2 raw)))
+                      (when (= bstate2 0)
+                        (scheme-runtime-trap)
+                        (return 0))
+                      (if (> end2 lim2)
+                          (begin (scheme-runtime-trap) (return 0))
+                          (begin
+                            (store b64 ctx (wc-scheme-heap-ap) end2)
+                            (store b64 bstate2 (bs-scheme-heap-ap) end2)
+                            (store b64 bstate2 (bs-scheme-heap-lim) lim2)
+                            (return ap2)))))
+                  (begin
+                    (store b64 ctx (wc-scheme-heap-ap) end)
+                    (store b64 bstate (bs-scheme-heap-ap) end)
+                    (store b64 bstate (bs-scheme-heap-lim) lim)
+                    (return ap))))))))
 
   ;; -------------------------------------------------------------------------
   ;; object type helpers

@@ -12,12 +12,12 @@
   (provide main)
 
   (define (main) s64
-    (let (((addr a-ctx) (bump-alloc 128))
+    (let (((addr a-ctx) (bump-alloc 208))
           ((addr a-state) (bump-alloc 64))
           ((addr a-arena) (bump-alloc 5120))
           ((addr a-heap-a) (bump-alloc 4608))
           ((addr a-heap-b) (bump-alloc 4608))
-          ((addr a-meta) (bump-alloc 1856))
+          ((addr a-meta) (bump-alloc 1776))
           ((b64 ctxb) (addr->b64 a-ctx))
           ((b64 stb) (addr->b64 a-state))
           ((b64 arenab) (addr->b64 a-arena))

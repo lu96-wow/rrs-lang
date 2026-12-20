@@ -87,7 +87,7 @@ rebuild/scheme/state/
     api.rkt                 # 已实现：state/compiler 公开门面（无 compiler 反向依赖）
     roots-lower.rkt         # 已实现：控制全局 cells、symbol intern table 常量、global-roots 元数据
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
-    state-abi.rt            # 已实现：状态/type/字段偏移/flag（126 零参宏）
+    state-abi.rt            # 已实现：状态/type/字段偏移/flag（127 零参宏，含 wc-boundary-state）
     context.rt              # 已实现：固定寄存器现场 save-rt-context（raw helper）
     init.rt                 # 已实现：scheme-init-from-desc（真实 boot）+ 低层 scheme-init
     alloc.rt                # 已实现：scheme-alloc/bump-alloc raw 分配辅助
@@ -128,7 +128,9 @@ rebuild/scheme/state/
 - winder（type 13, 40B）：pre/post/parent/depth；
 - mark（type 14, 32B）：key/val/parent；
 - snapshot header（64B）：link/owner/limit/used/flags/free-next；
-- boundary-state（64B raw）：live-map/ctx/seg/slim/sfp/heap-lim/ap/reserved。
+- boundary-state（64B raw）：live-map/ctx/seg/slim/sfp/heap-lim/ap/reserved；
+  槽位于 scheme caller frame（随活动栈搬移），当前槽地址在 per-process
+  `world-context.wc-boundary-state`（192，context 208B/16B 对齐）中由 GC 搬栈更新。
 
 （下一阶段若采用 Chez stack reify，continuation/snapshot 字段可扩展，但上层应用语义
 保持不变；见 §8。）
@@ -199,10 +201,15 @@ boot -> __init -> rt-world-init + scheme-world-init
 ### 4.4 boundary 状态切换
 
 - 每次 boundary-call 在 scheme caller frame 的 per-call raw `boundary-state` 槽中
-  保存 live-map/ctx/seg/slim/sfp/heap-ap/heap-lim；
-- 隐藏尾参数传给 rt；rt 返回后恢复 scheme 现场；may-gc? 由 rt GC 更新 heap ap/lim
-  并写回；
-- `x22 ctx` 固定角色保存 per-process context；boundary 代码不依赖静态 world-context lamp。
+  保存 live-map/ctx/seg/slim/sfp/heap-ap/heap-lim，并把槽地址写入 per-process
+  `ctx.wc-boundary-state`；
+- L2 manifest 的显式 `state-param` 槽接收稳定的 per-process `ctx` 句柄；rt helper
+  从 `ctx.wc-boundary-state` 读取当前槽，may-gc? 返回后必须重新加载；
+- GC 搬移活动栈 A/B 时，一边复制边界槽到新栈帧，一边更新
+  `ctx.wc-boundary-state` 与新槽的 seg/slim/sfp/heap 字段；旧槽不再作为镜像依赖；
+- rt 返回后从 `ctx.wc-boundary-state` 取回槽地址并恢复 scheme 现场；
+- `x22 ctx` 固定角色保存 per-process context；state/返回路径不依赖 image-global cell
+  或静态 world-context lamp，多进程各自持有独立 ctx/栈/heap。
 
 ## 5. 不变量（state）
 
@@ -212,7 +219,7 @@ boot -> __init -> rt-world-init + scheme-world-init
 | SS2 | prompt/winder/mark/continuation/snapshot 的 value 字段与 GC 扫描窗口一致；raw 字段不进 GC 根 |
 | SS3 | continuation 应用前必须校验目标 prompt/extent/one-shot；非法状态 trap，不静默覆盖栈 |
 | SS4 | snapshot 只能由唯一 continuation owner 持有；GC mark/sweep 后 free-list 块不残留可达引用 |
-| SS5 | 活动栈搬移更新所有外部状态引用（ctx/boundary-state/prompt.seg）；snapshot arena immobile 不搬移 |
+| SS5 | 活动栈搬移更新所有外部状态引用（ctx.wc-boundary-state / 新边界槽字段 / prompt.seg / world-context）；snapshot arena immobile 不搬移 |
 | SS6 | 所有状态转移点必须是 safepoint/return-point 或 leaf 操作；活值在 home 槽，寄存器不是根 |
 | SS7 | runtime 状态逻辑用 rt 源模块实现；compiler lowering 不承载复杂状态机 asm |
 | SS8 | 模块 init/global roots/控制全局全部进入可打印确定性顺序并登记 root |

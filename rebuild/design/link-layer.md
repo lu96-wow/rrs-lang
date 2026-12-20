@@ -127,7 +127,7 @@ code ABI 只有 raw 帧布局信息，没有参数转换、GC 标志或 live-map
 ### 2.7 rt 侧 GC 无关约定
 
 - rt 语言不再有 `boundary-export` 等 scheme-facing 声明；
-- rt 函数需要调用上下文时使用显式 raw 参数（如 `(b64 bstate)`）；
+- rt 函数需要调用上下文时使用显式 raw 参数（如 `(b64 ctx)`；may-gc? helper 从 `ctx.wc-boundary-state` 取得当前 boundary-state）；
 - rt 编译器只根据 frame-layout 生成 raw code ABI：
   `frame-size / header / raw params / raw|void ret`；
 - rt world 的 exports 来自 module `provide` 的函数/全局（按模块与声明顺序确定性生成）；
@@ -182,11 +182,13 @@ code ABI 只有 raw 帧布局信息，没有参数转换、GC 标志或 live-map
 `state-param` 是 `#f` 或 rt 函数 `params` 中的 0-based 下标：
 
 - `#f`：没有 state 参数，`args` 与 rt params 一一对应；
-- 整数 `i`：scheme 编译器在 rt 第 `i` 个参数位置写入当前 per-call
-  boundary-state 的 raw 8B 指针；`args`（长度 = rt params - 1）按顺序映射到其余
+- 整数 `i`：scheme 编译器在 rt 第 `i` 个参数位置写入当前 per-process `ctx`
+  句柄（raw 8B）；rt helper 通过 `ctx.wc-boundary-state` 取得当前 per-call
+  boundary-state（槽本身留在可搬移的 scheme caller frame 中，由 GC 搬栈时通过
+  `ctx.wc-boundary-state` 更新）；`args`（长度 = rt params - 1）按顺序映射到其余
   rt 参数。
 
-这样 rt helper 的上下文参数是显式 raw 形参（例如 `(b64 bstate)`），位置由 L2
+这样 rt helper 的上下文参数是显式 raw 形参（例如 `(b64 ctx)`），位置由 L2
 声明，不依赖隐藏尾参数的硬编码假设；L1 只看到普通 raw param。
 
 ### 3.4 flags
@@ -263,7 +265,7 @@ dispatch 与 QEMU 运行已打通。
 - `entry`：被启动的 world entry code export（rt-only 时为 `(rt main)` 或
   `#%image-init` 绑定的导出）；
 - `init-desc` / `context`：L1 data export，分别指向冻结的 176B `init-desc` 与
-  192B `world-context` 块；
+  208B `world-context` 块（尾部 8B padding，16B 对齐）；
 - `section-order`：对每个 artifact section 的完整、无重复排序，用
   `(world section-name)` 引用。
 
@@ -276,7 +278,7 @@ dispatch 与 QEMU 运行已打通。
 3. `boot`、`entry` 解析到 kind `code` 的 L1 export；`init-desc`、`context`
    解析到 kind `data` 的 L1 export；
 4. `init-desc` export 的 `size/align` 匹配冻结布局（176B/8B），`context`
-   匹配 192B/16B；字段偏移仍由 `rt/compiler/core/rt-abi.rkt` 单点拥有；
+   匹配 208B/16B；字段偏移仍由 `rt/compiler/core/rt-abi.rkt` 单点拥有；
 5. `section-order` 必须恰好覆盖所有 artifact sections 各一次；boot section
    排在最前，所有 code section 在 data/hole section 之前；
 6. boot export 必须在 boot section 中定义；该 section 的首个 label 可作为镜像

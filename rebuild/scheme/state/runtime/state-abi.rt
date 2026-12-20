@@ -18,7 +18,7 @@
            wc-rt-entry wc-rt-rv wc-argc wc-flags
            wc-rt-desc wc-scheme-code-map wc-scheme-underflow-entry wc-scheme-global-roots
            wc-scheme-runtime-state wc-scheme-stack-a wc-scheme-stack-b wc-scheme-stack-size
-           wc-size bs-live-map bs-ctx bs-scheme-seg
+           wc-boundary-state wc-size bs-live-map bs-ctx bs-scheme-seg
            bs-scheme-slim bs-scheme-sfp bs-scheme-heap-lim bs-scheme-heap-ap
            bs-reserved bs-size state-heap-from state-heap-from-end
            state-heap-to state-heap-to-end state-seg-arena-ap state-seg-arena-lim
@@ -176,8 +176,10 @@
     (syntax-rules () [(_) 176]))
   (define-syntax wc-scheme-stack-size
     (syntax-rules () [(_) 184]))
-  (define-syntax wc-size
+  (define-syntax wc-boundary-state
     (syntax-rules () [(_) 192]))
+  (define-syntax wc-size
+    (syntax-rules () [(_) 208]))
   (define-syntax bs-live-map
     (syntax-rules () [(_) 0]))
   (define-syntax bs-ctx

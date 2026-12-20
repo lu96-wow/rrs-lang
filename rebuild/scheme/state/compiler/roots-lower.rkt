@@ -39,19 +39,16 @@
         (make-core-global control-next-tag-label val-type
                           (core-i (scheme-tag-fixnum 2)))
         (make-core-global control-compose-targets-label val-type
-                          (core-i scheme-imm-false))
-        ;; Raw (non-GC-root) cell holding the active per-call boundary-state
-        ;; pointer for scheme -> rt boundary return recovery.
-        (make-core-global scheme-boundary-state-cell-label raw-type
-                          (core-i 0))))
+                          (core-i scheme-imm-false))))
 
 ;; Global roots table: count followed by one base-relative cell offset per
 ;; module global.  GC scans each cell as a Scheme `value` slot and writes the
 ;; relocated pointer back in place.
 (define (scheme-global-root-items module)
-  ;; Only Scheme value globals are GC roots.  Raw globals (for example the
-  ;; scheme boundary-state pointer cell) live in the same data section but are
-  ;; explicitly outside the value root table.
+  ;; Only Scheme value globals are GC roots.  Raw globals (for example any
+  ;; boundary-state pointer storage) live outside the value root table;
+  ;; boundary-state itself lives in the scheme stack frame and its current
+  ;; address is tracked in per-process world-context.wc-boundary-state.
   (define globals
     (filter (lambda (g) (eq? (core-global-type g) val-type))
             (core-module-globals module)))

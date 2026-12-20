@@ -5,12 +5,13 @@ scheme 状态管理的 runtime 侧实现（rt 源文件 `.rt`，由 rt 前端/�
 
 已实现（从 history/runtime/scheme 迁入并适配新 rt 分层）：
 
-- `state-abi.rt` — 状态/对象类型常量、字段偏移/size/flags（126 个零参宏），与
+- `state-abi.rt` — 状态/对象类型常量、字段偏移/size/flags（127 个零参宏，含 `wc-boundary-state`），与
   `../compiler/layout.rkt` 由 layout golden 锁定；
 - `context.rt` — `save-rt-context` 固定角色寄存器 → world-context（raw helper）；
 - `init.rt` — scheme 初始化：`scheme-init-from-desc` 为真实 boot 权威实现
   （A/B 双 stack block + semispace + snapshot arena + context/runtime-state），
   `scheme-init` 为 standalone runtime 测试使用的显式指针单 stack 入口；
+  both zero `world-context.wc-boundary-state`；
 - `alloc.rt` — `scheme-alloc` / `bump-alloc` raw 分配辅助；
 - `segment.rt` — `segment-alloc` / `segment-init` / `segment-copy-prefix`；
 - `gc.rt` — semispace GC、对象/栈/全局根/冻结 segment/有界 snapshot 扫描与边界回收；

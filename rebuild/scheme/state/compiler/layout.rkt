@@ -7,8 +7,6 @@
 ;; and flag constants; it does not implement control/GC/snapshot policy.
 
 (provide
- ;; state/runtime labels
- scheme-boundary-state-cell-label
  ;; value immediates / tagging
  scheme-imm-false scheme-imm-true scheme-imm-null
  scheme-imm-eof scheme-imm-undefined scheme-imm-unspecified
@@ -46,7 +44,7 @@
  boundary-state-size boundary-state-type boundary-state-offsets boundary-state-offset
  bs-live-map bs-ctx bs-scheme-seg bs-scheme-slim bs-scheme-sfp
  bs-scheme-heap-lim bs-scheme-heap-ap bs-reserved
- ;; world-context (192B)
+ ;; world-context (208B; trailing 8B pad keeps 16B alignment)
  world-context-size world-context-offsets world-context-offset
  wc-scheme-seg wc-scheme-slim wc-scheme-sfp wc-scheme-heap-lim
  wc-scheme-heap-ap wc-scheme-live-map wc-rt-seg wc-rt-slim wc-rt-sfp
@@ -54,6 +52,7 @@
  wc-rt-entry wc-rt-rv wc-argc wc-flags wc-rt-desc wc-scheme-code-map
  wc-scheme-underflow-entry wc-scheme-global-roots wc-scheme-runtime-state
  wc-scheme-stack-a wc-scheme-stack-b wc-scheme-stack-size
+ wc-boundary-state
  ;; init-desc (176B)
  init-desc-size init-desc-offsets init-desc-offset
  idesc-entry-world idesc-entry idesc-context idesc-scheme-runtime-state
@@ -90,10 +89,6 @@
  state-abi-constants)
 
 (require racket/list)
-
-;; Scheme-owned raw cell holding the active per-call boundary-state pointer.
-(define scheme-boundary-state-cell-label
-  '(%scheme-runtime boundary-state-ptr))
 
 ;; ---------------------------------------------------------------------------
 ;; value immediates / tagging (v1 fixed immediate codes)
@@ -253,7 +248,7 @@
 (define bs-scheme-heap-ap 48)
 (define bs-reserved 56)
 
-(define world-context-size 192)
+(define world-context-size 208)
 (define wc-size world-context-size)
 (define world-context-offsets
   '((wc-scheme-seg . 0)
@@ -280,7 +275,8 @@
     (wc-scheme-runtime-state . 160)
     (wc-scheme-stack-a . 168)
     (wc-scheme-stack-b . 176)
-    (wc-scheme-stack-size . 184)))
+    (wc-scheme-stack-size . 184)
+    (wc-boundary-state . 192)))
 (define (world-context-offset key)
   (let ([p (assq key world-context-offsets)])
     (unless p (raise-arguments-error 'state-layout "unknown world-context field"
@@ -311,6 +307,7 @@
 (define wc-scheme-stack-a 168)
 (define wc-scheme-stack-b 176)
 (define wc-scheme-stack-size 184)
+(define wc-boundary-state 192)
 
 (define init-desc-size 176)
 (define idesc-size init-desc-size)
@@ -638,6 +635,7 @@
     (cons 'wc-flags wc-flags) (cons 'wc-rt-desc wc-rt-desc) (cons 'wc-scheme-code-map wc-scheme-code-map)
     (cons 'wc-scheme-underflow-entry wc-scheme-underflow-entry) (cons 'wc-scheme-global-roots wc-scheme-global-roots) (cons 'wc-scheme-runtime-state wc-scheme-runtime-state)
     (cons 'wc-scheme-stack-a wc-scheme-stack-a) (cons 'wc-scheme-stack-b wc-scheme-stack-b) (cons 'wc-scheme-stack-size wc-scheme-stack-size)
+    (cons 'wc-boundary-state wc-boundary-state)
     (cons 'wc-size wc-size) (cons 'bs-live-map bs-live-map) (cons 'bs-ctx bs-ctx)
     (cons 'bs-scheme-seg bs-scheme-seg) (cons 'bs-scheme-slim bs-scheme-slim) (cons 'bs-scheme-sfp bs-scheme-sfp)
     (cons 'bs-scheme-heap-lim bs-scheme-heap-lim) (cons 'bs-scheme-heap-ap bs-scheme-heap-ap) (cons 'bs-reserved bs-reserved)

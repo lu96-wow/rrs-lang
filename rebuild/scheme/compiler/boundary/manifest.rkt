@@ -20,9 +20,9 @@
 ;;        ...)))
 ;;
 ;; `args` describes only the scheme-visible arguments, in order.  When
-;; `state-param` is an index, the compiler inserts the raw 8-byte state pointer
-;; at that RT parameter position; otherwise the RT parameter list corresponds
-;; one-to-one with `args`.
+;; `state-param` is an index, the compiler inserts the raw 8-byte per-process
+;; context/state handle at that RT parameter position; otherwise the RT
+;; parameter list corresponds one-to-one with `args`.
 ;;
 ;; Flags are lowering metadata: `leaf` skips publishing the boundary-state
 ;; live-map; `may-gc?` publishes the return-point live-map and therefore

@@ -5,7 +5,7 @@
   (provide main)
 
   (define (main) s64
-    (let (((addr a-ctx) (bump-alloc 128))
+    (let (((addr a-ctx) (bump-alloc 208))
           ((addr a-state) (bump-alloc 64))
           ((addr a-arena) (bump-alloc 8192))
           ((addr a-heap-a) (bump-alloc 2048))

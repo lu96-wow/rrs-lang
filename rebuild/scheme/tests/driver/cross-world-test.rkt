@@ -21,7 +21,7 @@
   "(module rt.demo rt
      (provide inc id)
      (define (inc (b64 x)) b64 (return (+ x 1)))
-     (define (id (b64 x) (b64 bstate)) b64 (return x)))
+     (define (id (b64 x) (b64 ctx)) b64 (return x)))
    (module m scheme
      (require rt.demo)
      (define (main)
