@@ -117,17 +117,24 @@ emit 可测试。
 
 ## 3. 尚未迁移 / 仍需收敛的耦合（明确标注）
 
-1. **scheme runtime/state `.rt` 首轮迁入已完成，控制/边界 helper 拆分待续**：
+1. **scheme runtime/state `.rt` 首轮迁入 + scheme driver/L3 多 world 已闭环**：
    - `scheme/runtime/{objects,numbers,hash,trap}.rt` 与
      `scheme/state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`
      已迁入 rebuild 路径，删除全部旧 `boundary-export`，`object-alloc` 使用显式
      `(b64 bstate)` tail 参数；
    - 通过 rt pipeline 编译并新增 QEMU runtime/GC/stress 测试；helper manifest
      在 `state/tests/runtime-abi-manifest-test.rkt` 与实际 rt exports 校验通过；
-   - 仍待拆分：`state/runtime/{control,snapshot,roots,boundary}.rt`（当前控制/快照/
-     boundary 策略仍在 `state/compiler/{control-lower,snapshot-lower,boundary-state}.rkt`
-     的 lowering/leaf asm 中）；scheme driver/L3 多 world 未接入，因此尚无完整
-     scheme→rt 链接/QEMU 闭环。
+   - 新增 `scheme/compiler/program.rkt`（多模块分析/合并/`__scheme-start`）、
+     `driver.rkt` 与 `api.rkt`：scheme world 与 rt runtime world 分别生成
+     `world-artifact`，scheme world 显式 import rt exports，经 L1 校验与 L3
+     `image-plan` / `compose-image` 组合并运行 QEMU；`state/compiler/world-init.rkt`
+     负责 scheme boot stub、dual-world `__init`、init-desc 与 boot-owned memory
+     sections；
+   - 已迁移并通过：backend/constant/object/record/symbol/number-hash/continuation/
+     tco/function-value/module-init/multi-module QEMU 测试与 driver/world 序列化测试；
+   - 仍待拆分/补齐：`state/runtime/{control,snapshot,roots,boundary}.rt`（策略仍在
+     `state/compiler/`）、混合语言 reader/用户 rt 模块的外部 L2 manifest 传递、以及
+     `compiler/roots-lower.rkt`。
 2. **built-in primitive helper ABI 已收口（过渡调用签名待清理）**：新增
    `scheme/compiler/boundary/helpers.rkt`，以同一 `scheme-boundary-manifest` /
    `boundary-entry` 形状登记 116 个 objects/numbers/hash/symbol helper 的
@@ -161,8 +168,8 @@ emit 可测试。
    一般对象字段（pair/vector/hash 存储等）的硬编码偏移仍待 `scheme/runtime`
    对象布局模块落地后接管。
 5. **L1/L3 深层校验仍缺**：data export 声明的 size/align 尚未对照实际 section 数据
-   验证；image-plan 的 `entry` 仍只验证存在性，未强制与 `init-desc.entry` 一致；
-   scheme 多模块 driver（type-code 分配、core 合并、global/init 去重）尚未实现。
+   验证；image-plan 的 `entry` 仍只验证存在性，未强制与 `init-desc.entry` 一致。
+   scheme 多模块 driver（type-code 分配、core 合并、global/init 去重）已实现。
 6. **状态布局/元数据说明文档**：`design/scheme-state.md` 中 “planned/尚无实现”
    已不准确，按“已实现 slice + 过渡位置 + 目标位置”理解；后续迁移完成后再收紧。
 

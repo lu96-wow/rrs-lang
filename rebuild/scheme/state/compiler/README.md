@@ -22,6 +22,8 @@ scheme 状态管理的编译器侧实现（Racket 模块；无 `scheme/compiler`
   value/ptr 槽过滤；
 - `boundary-state.rkt` — 已实现：per-call boundary-state call emitter（L2 显式
   state-param + scheme-owned 恢复单元）；
+- `world-init.rkt` — 已实现：scheme world boot stub、dual-world `__init` asm、
+  init-desc、world-context 与 boot-owned memory sections；
 - `api.rkt` — 已实现：对 scheme/compiler 的公开门面；
 - `roots-lower.rkt` — planned：control globals/global roots/module init/`__scheme-start`
   状态（runtime 侧 control/snapshot/boundary 拆分见 `../runtime/README.md`）。

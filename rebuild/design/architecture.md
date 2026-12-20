@@ -80,8 +80,7 @@ scheme runtime/state 源文件
 ## 4. 模块与数据契约
 
 - 跨世界连接按 `design/link-layer.md` 分为 L1（raw 符号/ABI）、L2（scheme
-  boundary manifest，位于 `scheme/compiler/boundary/`）、L3（planned
-  boot/image composition，位于 `rt/compiler/core/`）；三层字段不得混入彼此；
+  boundary manifest，位于 `scheme/compiler/boundary/`）、L3（boot/image composition，位于 `rt/compiler/core/`）；三层字段不得混入彼此；
 - 所有阶段之间交换**可打印 s-exp**，pass 是纯函数；
 - 诊断是数据 `(diagnostic ...)`，仅在 driver/CLI 边界抛异常；
 - core IR 与 backend 是共享的，但 scheme 扩展点（状态指令/元数据/boundary-call）

@@ -102,15 +102,20 @@ rebuild/
     与 `state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`；
     旧 `boundary-export` 已删除，`object-alloc` 显式 `(b64 bstate)`；通过 rt pipeline
     编译 + QEMU runtime/GC/stress 测试，并与 helper manifest 校验实际 exports；
-- 测试基线：rt 29、scheme 8、scheme/state 4 个测试通过。
+  - scheme driver / 多 world L3 已打通：`scheme/compiler/{program,driver,api}.rkt`
+    多模块分析 + 双 world-artifact（scheme/rt）+ `state/compiler/world-init.rkt`
+    boot/init-desc/context + `image-plan`/`compose-image` 组合；scheme world 显式
+    import rt exports，helper manifest 在 driver 中对照 rt exports 校验；
+  - QEMU/端到端测试已迁入 `scheme/tests/qemu/`（backend/constant/object/record/
+    symbol/number-hash/continuation/tco/function-value/module-init/multi-module）
+    与 `scheme/tests/driver/`；
+- 测试基线：rt 29、scheme 20、scheme/state 4 个测试通过。
 
 尚未开始：
 
 - `state/runtime/{control,snapshot,roots,boundary}.rt` 与 `compiler/roots-lower.rkt`
-  的进一步拆分（首轮 runtime `.rt` 已迁入并测试）；
-- scheme driver + 多 world 组合；
-- scheme driver + L3 多 world（scheme + rt）boot/dispatch 与 scheme boot 元数据；
-- 跨世界完整 scheme→rt 链接/运行与 scheme 状态专项测试；
+  的进一步拆分；混合语言 reader/用户 rt 模块的外部 L2 manifest 传递；
+- 跨世界 user rt 模块边界测试迁移（boundary/syntax-qemu）；
 - Chez 风格 continuation/stack 下一阶段设计。
 
 ## 硬约束

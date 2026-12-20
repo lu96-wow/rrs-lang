@@ -5,10 +5,14 @@
 > - L2 scheme boundary manifest 契约：已实现纯 s-exp 形状与 ABI 校验
 >   （`scheme/compiler/boundary/manifest.rkt`）；scheme import 投影与 lowering 已接入。
 > - rt/scheme 分离模型与边界状态契约见 `separation-model.md`。
-> - L3 boot/image composition：首片已实现（`rt/compiler/core/image-plan.rkt`）：
->   `image-plan` 形状/校验、`init-desc`/`world-context` 冻结尺寸检查、显式 section
->   排序、anchor materialization 与 `compose-image`；rt driver 已改为由 image-plan
->   驱动。跨 world 的 scheme boot/dispatch 仍需 scheme 层迁入后接入。
+> - L3 boot/image composition：已实现 rt-only 与 scheme+rt 双 world
+>   （`rt/compiler/core/image-plan.rkt`）：`image-plan` 形状/校验、
+>   `init-desc`/`world-context` 冻结尺寸检查、显式 section 排序、anchor
+>   materialization 与 `compose-image`；rt driver 与 scheme driver 均由 image-plan
+>   驱动。scheme world 的 boot/`__init`/`init-desc`/world-context 与 boot-owned
+>   memory sections 由 `scheme/state/compiler/world-init.rkt` 生成并导出为 L1
+>   code/data export，rt world 提供 runtime 函数 exports；scheme world 显式
+>   import 这些 rt symbols。
 >
 > 目标：独立编译的世界只通过“带 raw ABI 描述的符号 + 消费方 manifest +
 > 显式 image/boot plan”组合，连接层不承载任何语言值/GC/控制状态语义。
@@ -227,8 +231,9 @@ helper 也已统一到同形状的 scheme 侧 manifest：`scheme/compiler/bounda
 模块：`rebuild/rt/compiler/core/image-plan.rkt`
 测试：`rebuild/rt/tests/core/image-plan-test.rkt`
 
-当前 rt driver 已通过 `compose-image` + `image-plan` 生成镜像；单 world（rt）
-组合流程已落地，多 world（scheme + rt）boot/dispatch 待 scheme 层迁入后接入。
+rt driver 与 scheme driver（`scheme/compiler/driver.rkt`）都已通过
+`compose-image` + `image-plan` 生成镜像；双 world（scheme + rt）boot/init-desc/
+dispatch 与 QEMU 运行已打通。
 
 ### 4.1 可打印形状
 
@@ -293,11 +298,15 @@ artifacts + image-plan
 
 ### 4.3 所有权划分
 
-- **L3 / rt/compiler**：选择 entry/boot、验证 init-desc/context 块尺寸与
-  section 放置、驱动 L1 linker、检查最终 image 包含 boot/entry/init-desc/context
-  符号（已实现单 world rt）；
-- **scheme/state/compiler**：决定 `init-desc` 中 scheme 专属槽的内容、
-  `entry-world` 数值/world 映射以及 scheme world-context 字段；
+- **L3 / rt/compiler**：验证 init-desc/context 块尺寸与 section 放置、驱动
+  L1 linker、检查最终 image 包含 boot/entry/init-desc/context 符号（rt-only 与
+  scheme+rt 双 world 均已实现）；同时提供 rt-only boot/init-desc 实现；
+- **scheme/state/compiler**：`world-init.rkt` 生成 scheme world 的 boot stub、
+  dual-world `__init` asm（调用 `scheme.world-init/{rt,scheme}-world-init`）、
+  `init-desc` scheme 专属槽（`entry-world=0`、runtime-state/code-map/
+  underflow-entry/global-roots/arenas/heaps/rt memory）、entry dispatch 与
+  boot-owned memory sections；scheme driver 负责选取 world composition 并调用
+  通用 L3 `compose-image`；
 - **L1**：只负责 section/export/import/link-abi，不生成也不读取
   `init-desc`/`world-context` 字段语义；
 - **L2**：不进入 image plan；manifest 由 scheme compiler 单独针对 L1 code exports

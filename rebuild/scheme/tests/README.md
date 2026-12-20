@@ -19,6 +19,9 @@ scheme 非状态专项测试（已建立 runner；L2 manifest、reader、前端 
 - scheme backend profile：op schema/校验、16B frame layout、slot liveness/
   live-map/code-desc、完整 scheme emit/backend flow（closure/app/alloc/boundary/
   continuation/prompt/abort/wind/mark control）与 scheme rodata 元数据（`backend/`）；
+- scheme driver / 多模块 / QEMU 端到端：`driver/driver-test.rkt` 与 `qemu/`
+  下 backend/constant/object/record/symbol/number-hash/continuation/tco/
+  function-value/module-init/multi-module 测试（双 world image-plan 组合 + QEMU）；
 
 待迁入：
 

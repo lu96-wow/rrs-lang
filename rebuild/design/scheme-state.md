@@ -1,11 +1,13 @@
 # scheme 复杂语言状态管理（独立设计）
 
 > 状态：编译器侧已落地 `compiler/{layout,meta,gc-meta,gc-abi,lowering-state,
-> control-lower,snapshot-lower,boundary-state,api}.rkt`；runtime 侧已迁入
+> control-lower,snapshot-lower,boundary-state,world-init,api}.rkt`；runtime 侧已迁入
 > `runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`，并通过 rt
-> 编译 + QEMU runtime/GC/stress + helper ABI manifest 校验。
-> 仍待完成：`compiler/roots-lower.rkt`、`runtime/{control,snapshot,roots,boundary}.rt`
-> 拆分与 scheme driver/L3 多 world 接入；当前过渡位置见 `separation-model.md`。
+> 编译 + QEMU runtime/GC/stress + helper ABI manifest 校验。scheme driver/L3
+> 多 world 组合与 scheme QEMU 闭环已打通（boot/init-desc/context 由
+> `compiler/world-init.rkt` 生成）。仍待完成：`compiler/roots-lower.rkt` 与
+> `runtime/{control,snapshot,roots,boundary}.rt` 拆分；当前过渡位置见
+> `separation-model.md`。
 > 入口目录：`rebuild/scheme/state/`；测试：`rebuild/scheme/state/tests/`。
 > 目标：把 scheme 的复杂语言状态从表达式 lowering、通用对象 runtime、inline asm 中
 > 彻底隔离出来，使当前 bounded-snapshot 实现与下一阶段 Chez 风格 stack reify/整栈
@@ -78,6 +80,7 @@ rebuild/scheme/state/
     gc-meta.rkt             # 已实现：live-map/code-map/frame-layout/code-desc 元数据
     gc-abi.rkt              # 已实现：内部 GC slow-path boundary ABI 常量
     boundary-state.rkt      # 已实现：per-call boundary-state call emitter
+    world-init.rkt          # 已实现：scheme boot/dual-world __init/init-desc/boot data sections
     api.rkt                 # 已实现：state/compiler 公开门面（无 compiler 反向依赖）
     roots-lower.rkt         # planned：控制全局/global roots/module init/__scheme-start 状态
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
