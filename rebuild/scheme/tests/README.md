@@ -3,7 +3,7 @@
 scheme 非状态专项测试（已建立 runner；L2 manifest、reader、前端 prepare 段
 首片已测；其余从 `history/compiler/tests/scheme/` 中非状态部分迁入）。
 
-运行：`cd rebuild/scheme && racket tests/run.rkt`。
+运行：`cd rebuild && racket tests/run.rkt scheme-frontend`（或 `language-core` / `backend` / `qemu-basic`；完整矩阵见 `../../design/testing.md`）。旧的目录级 runner：`cd rebuild/scheme && racket tests/run.rkt`。
 
 已覆盖：
 

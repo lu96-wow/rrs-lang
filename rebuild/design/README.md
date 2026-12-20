@@ -10,6 +10,7 @@
 | `scheme-layer.md` | scheme 层职责：语言前端/lowering、rt 源实现的 runtime、边界 |
 | `scheme-state.md` | **scheme 复杂语言状态管理独立设计**：状态清单、所有权、文件布局、实现/测试计划、迁移映射 |
 | `separation-model.md` | rt/scheme 语言差异、已修复的耦合点、边界状态/共享上下文契约与剩余过渡项 |
+| `testing.md` | 测试分类（rt/scheme 前端/语言核心/后端/qemu 功能组）与修改区域局部验证矩阵 |
 
 ## 与 history 的关系
 

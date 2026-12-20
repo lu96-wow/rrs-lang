@@ -117,7 +117,10 @@ rebuild/
   - QEMU/端到端测试已迁入 `scheme/tests/qemu/`（backend/constant/object/record/
     symbol/number-hash/continuation/tco/function-value/module-init/multi-module）
     与 `scheme/tests/driver/`；
-- 测试基线：rt 29、scheme 21、scheme/state 4 个测试通过。
+- 测试基线：rt 29、scheme 22、scheme/state 5 个测试通过；日常使用
+  `racket tests/run.rkt --list` / `--for <path>` 只跑与修改区域对应的局部组
+  （QEMU 分为 `qemu-basic` / `qemu-continuation` / `qemu-runtime` 显式运行），
+  分类与范围见 `design/testing.md`。
 
 尚未开始：
 

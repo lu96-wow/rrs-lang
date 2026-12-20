@@ -3,7 +3,7 @@
 scheme 状态专项测试（已建立 runner 与 `layout-golden-test.rkt` 首片；其余从
 `history/compiler/tests/scheme/` 中状态相关测试拆分）。
 
-运行：`cd rebuild/scheme && racket state/tests/run.rkt`。
+运行：`cd rebuild && racket tests/run.rkt --for scheme/state/compiler/layout.rkt`（或 `language-core` / `qemu-runtime`；见 `../../../design/testing.md`）。旧的目录级 runner：`cd rebuild/scheme && racket state/tests/run.rkt`。
 
 已实现：
 
