@@ -1,21 +1,20 @@
 # 跨世界连接层（L1 / L2 / L3）
 
-> 状态：
-> - L1 符号连接层：已实现（`rt/compiler/core/{link-contract,world,linker}.rkt`）。
-> - L2 scheme boundary manifest 契约：已实现纯 s-exp 形状与 ABI 校验
->   （`scheme/compiler/boundary/manifest.rkt`）；scheme import 投影与 lowering 已接入。
-> - rt/scheme 分离模型与边界状态契约见 `separation-model.md`。
-> - L3 boot/image composition：已实现 rt-only 与 scheme+rt 双 world
->   （`rt/compiler/core/image-plan.rkt`）：`image-plan` 形状/校验、
->   `init-desc`/`world-context` 冻结尺寸检查、显式 section 排序、anchor
->   materialization 与 `compose-image`；rt driver 与 scheme driver 均由 image-plan
->   驱动。scheme world 的 boot/`__init`/`init-desc`/world-context 与 boot-owned
->   memory sections 由 `scheme/state/compiler/world-init.rkt` 生成并导出为 L1
->   code/data export，rt world 提供 runtime 函数 exports；scheme world 显式
->   import 这些 rt symbols。
->
-> 目标：独立编译的世界只通过“带 raw ABI 描述的符号 + 消费方 manifest +
-> 显式 image/boot plan”组合，连接层不承载任何语言值/GC/控制状态语义。
+跨世界连接由三个正交契约组成：
+
+- L1 符号连接：`rt/compiler/core/{link-contract,world,linker}.rkt` 定义
+  world-artifact、section、raw ABI export/import 与链接校验；
+- L2 scheme boundary manifest：`scheme/compiler/boundary/manifest.rkt` 定义
+  scheme 调用 rt 时的转换类型、`state-param` 与 `leaf`/`may-gc?` 语义；
+- L3 boot/image composition：`rt/compiler/core/image-plan.rkt` 定义多 world
+  组合时的 boot/entry/init-desc/context、section 顺序与镜像生成。
+
+独立编译的世界只通过“带 raw ABI 描述的符号 + 消费方 manifest + 显式
+image/boot plan”组合；连接层不承载语言值/GC/控制状态语义。scheme world 的
+boot/`__init`/`init-desc`/world-context 与 boot-owned memory sections 由
+`scheme/state/compiler/world-init.rkt` 生成并导出为 L1 code/data export，
+rt world 提供 runtime 函数 exports，scheme world 显式 import 这些 rt symbols。
+rt/scheme 分离模型与边界状态契约见 `separation-model.md`。
 
 ## 1. 三层边界
 
@@ -34,7 +33,7 @@ scheme compiler lowering -> L2 -> L1
 L1 不知道 L2/L3；L2 不知道 section 物理布局；L3 不解释 L2 的转换/flags
 ```
 
-## 2. L1（已实现）
+## 2. L1 符号连接层
 
 ### 2.1 world-artifact
 
@@ -126,7 +125,7 @@ code ABI 只有 raw 帧布局信息，没有参数转换、GC 标志或 live-map
 
 ### 2.7 rt 侧 GC 无关约定
 
-- rt 语言不再有 `boundary-export` 等 scheme-facing 声明；
+- rt 语言不提供 `boundary-export` 等 scheme-facing 声明；
 - rt 函数需要调用上下文时使用显式 raw 参数（如 `(b64 ctx)`；may-gc? helper 从 `ctx.wc-boundary-state` 取得当前 boundary-state）；
 - rt 编译器只根据 frame-layout 生成 raw code ABI：
   `frame-size / header / raw params / raw|void ret`；
@@ -134,7 +133,7 @@ code ABI 只有 raw 帧布局信息，没有参数转换、GC 标志或 live-map
 - rt artifact 的 imports 正常为空；
 - rt exports 不携带 leaf/may-gc? 等标志。
 
-## 3. L2 scheme boundary manifest（契约已实现）
+## 3. L2 scheme boundary manifest
 
 模块：`rebuild/scheme/compiler/boundary/manifest.rkt`
 测试：`rebuild/scheme/tests/boundary/boundary-manifest-test.rkt`
@@ -220,15 +219,14 @@ flags 集合以及 `may-gc? -> state-param` 约束。
    `(kind raw) (width 8)`；
 7. 结构性错误和 ABI 错误都作为诊断数据返回，异常只在 driver 边界抛出。
 
-当前模块已接入 scheme imports 投影与 lowering：显式 boundary-call 使用 manifest
-的 `symbol/args/ret/state-param/flags`；scheme 内部 GC slow path 使用
+scheme imports 投影与 lowering 直接消费 manifest：显式 boundary-call 使用
+`symbol/args/ret/state-param/flags`；scheme 内部 GC slow path 使用
 `scheme/state/compiler/gc-abi.rkt` 的显式 state-param 常量。built-in primitive
-helper 也已统一到同形状的 scheme 侧 manifest：`scheme/compiler/boundary/helpers.rkt`
+helper 使用相同形状的 scheme 侧 manifest：`scheme/compiler/boundary/helpers.rkt`
 登记 116 个 objects/numbers/hash/symbol helper，`lower/boundary.rkt` 的
-`emit-runtime-helper-call!` 以该表为唯一 ABI 真源；lowering 调用点只传实参，
-不再重复声明 ret/param/flags。
+`emit-runtime-helper-call!` 以该表为唯一 ABI 真源；lowering 调用点只传实参。
 
-## 4. L3 boot/image composition（首片已实现）
+## 4. L3 boot/image composition
 
 模块：`rebuild/rt/compiler/core/image-plan.rkt`
 测试：`rebuild/rt/tests/core/image-plan-test.rkt`
@@ -271,7 +269,7 @@ dispatch 与 QEMU 运行已打通。
 
 ### 4.2 校验与组合规则
 
-`validate-image-plan` / `validate-image-plan-against-artifacts`（已实现）检查：
+`validate-image-plan` / `validate-image-plan-against-artifacts` 检查：
 
 1. `link-abi` 正确，字段形状/顺序固定；
 2. `worlds` 与实际传入的 artifacts 一一对应，world 标签唯一；
@@ -286,7 +284,7 @@ dispatch 与 QEMU 运行已打通。
 7. 所有引用先经过 L1 `validate-world-links`/import 校验，L3 不重新解释跨
    artifact symbol 解析规则。
 
-`compose-image`（已实现）流程：
+`compose-image` 流程：
 
 ```text
 artifacts + image-plan
@@ -302,7 +300,7 @@ artifacts + image-plan
 
 - **L3 / rt/compiler**：验证 init-desc/context 块尺寸与 section 放置、驱动
   L1 linker、检查最终 image 包含 boot/entry/init-desc/context 符号（rt-only 与
-  scheme+rt 双 world 均已实现）；同时提供 rt-only boot/init-desc 实现；
+  rt-only 与 scheme+rt 双 world）；同时提供 rt-only boot/init-desc 实现；
 - **scheme/state/compiler**：`world-init.rkt` 生成 scheme world 的 boot stub、
   dual-world `__init` asm（调用 `scheme.world-init/{rt,scheme}-world-init`）、
   `init-desc` scheme 专属槽（`entry-world=0`、runtime-state/code-map/
@@ -314,7 +312,7 @@ artifacts + image-plan
 - **L2**：不进入 image plan；manifest 由 scheme compiler 单独针对 L1 code exports
   校验。
 
-## 5. L1 linker 校验（已实现）
+## 5. L1 linker 校验
 
 `validate-world-links` / `link-world-artifacts` 做：
 

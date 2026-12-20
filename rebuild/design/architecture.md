@@ -34,7 +34,7 @@
      由 rt 前端/后端编译进 scheme 镜像的 rt world；
    - scheme 不能把复杂状态逻辑退化为编译器内联 asm 或宿主 Racket 运行时。
 3. **scheme 复杂语言状态隔离**：
-   - 状态布局/状态转移/GC 根与快照/边界状态统一在 `scheme/state/`；当前迁移切片与过渡位置见 `separation-model.md`；
+   - 状态布局/状态转移/GC 根与快照/边界状态统一在 `scheme/state/`；状态边界与所有权见 `scheme-state.md` 与 `separation-model.md`；
    - 实现、测试、设计都有独立入口（`scheme/state/{compiler,runtime,tests}` 与
      `design/scheme-state.md`）。
 4. **单向依赖**：
@@ -137,4 +137,4 @@ scheme state objects (prompt/... )  │  rt 版本不识别这些语义，只按
 | RA3 | scheme runtime/state helper 以 rt 源文件实现，并随 rt 前端/后端编译 |
 | RA4 | scheme 复杂语言状态只在 `scheme/state/` 实现与测试，设计以 `design/scheme-state.md` 为准 |
 | RA5 | 阶段间数据可打印、确定顺序；诊断只在 driver 边界转异常 |
-| RA6 | Chez 整栈/stack reify 属下一阶段；当前接口必须允许替换 snapshot backend 而不改上层调用约定 |
+| RA6 | 当前 bounded-snapshot 后端被隔离在 `scheme/state/runtime/snapshot.rt` 与 `state/compiler/snapshot-lower.rkt` 后方，可替换为其它栈/快照后端而不改上层控制语义 |

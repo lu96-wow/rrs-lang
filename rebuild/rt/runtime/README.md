@@ -1,16 +1,17 @@
 # rebuild/rt/runtime
 
-rt 低层 runtime 源文件（`.rt`，已包含 rt/mem/object/boot 基础模块）。
+rt 低层 runtime 源文件（`.rt`），由 rt 前端/后端编译。
 
-计划内容：
+## 内容
 
-- raw mem：memcpy/memmove/memset/memcmp；
-- raw object header/type code/untyped scan helpers；
-- raw trap/exit/boot/world init 辅助；
-- rt 固定栈/raw arena/raw bump 分配原语。
+- `mem.rt`：raw memcpy/memmove/memset/memcmp；
+- `object.rt`：raw object header/type code/untyped scan helpers；
+- `rt.rt`：raw trap/exit/IO/boot 辅助；
+- `boot.asm`：boot stub/初始化入口辅助。
 
-不包含：
+## 边界
 
-- scheme 对象/GC 根/控制状态；
-- continuation/prompt/winder/mark/snapshot 语义；
-- scheme 专属 type code/布局。
+- 只实现 raw 内存、对象头、扫描、trap/allocator/boot 等机制；
+- 不包含 scheme 对象/GC 根/控制状态；
+- 不包含 continuation/prompt/winder/mark/snapshot 语义；
+- 不硬编码 scheme 专属 type code/布局。

@@ -12,7 +12,7 @@ fast 测试，QEMU 端到端用例按功能域显式执行。测试入口是 `te
 |---|---|---|
 | `rt` | `rt-common` | rt common/diagnostic/sexp 纯数据工具 |
 | `rt` | `rt-frontend` | rt macro/projection、模块图、reader/frontend、lower/optimizer、聚合/变参/fnptr |
-| `syntax`（语法一致性） | `rt-syntax` | rt 全语法正例全管线编译 + 旧负例 + 按语法章节负例矩阵（`rt/tests/syntax/`） |
+| `syntax`（语法一致性） | `rt-syntax` | rt 全语法正例全管线编译 + 负例实例 + 按语法章节负例矩阵（`rt/tests/syntax/`） |
 | `rt` | `rt-backend` | shared flow/core IR/CFG/liveness/spill/frame/emit/relax/asm/profile/linker/image-plan、rt driver |
 | `scheme-frontend` | `scheme-frontend` | scheme reader、datum、宏展开、declare/parse/prepare |
 | `syntax`（语法一致性） | `scheme-syntax` | scheme reader/宏展开/分组编译烟测 + 按语法章节负例矩阵（`scheme/tests/syntax/`） |
@@ -100,5 +100,6 @@ racket tests/run.rkt qemu-runtime
 racket tests/run.rkt --all
 ```
 
-旧的 `rt/tests/run.rkt`、`scheme/tests/run.rkt`、`scheme/state/tests/run.rkt`
-仍保留为目录级原始 runner；日常局部验证统一使用 `tests/run.rkt`。
+目录级 runner `rt/tests/run.rkt`、`scheme/tests/run.rkt`、
+`scheme/state/tests/run.rkt` 作为原始目录入口保留；日常局部验证统一使用
+`tests/run.rkt`。

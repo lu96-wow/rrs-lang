@@ -1,18 +1,36 @@
-# lang — phase layout
+# lang
 
-当前仓库按阶段目录管理：
+RISC-V 上的 rt / Scheme 编译器与运行时实现。
 
-- `history/` — 上一阶段（当前 scheme v1 + 运行/文档/P1 修复后的状态）的冻结归档。
-  入口见 `history/README.md`。保留原始目录相对结构，代码/测试/设计均可在其中查看。
-- `rebuild/` — 当前阶段：编译器与运行时重构。目标是把职责明确拆为
-  - `rt` 底层支持与编译器实现基础；
-  - `scheme` 构建在 `rt` 之上，并以 `rt` 作为 runtime 实现语言；
-  - scheme 复杂语言状态管理单独成文件（实现 / 测试 / 设计）。
-  入口见 `rebuild/README.md`。
-- `refs/` — 本机参考资料（不入库；Chez / Racket / chibi 等）。两个阶段共享。
+## 架构
 
-阶段约定：
+- `rebuild/` — 当前实现：
+  - **rt 层**：低层 rt 语言与 raw runtime、共享编译器实现基础
+    （reader/macro/flow/core IR/backend/linker/boot/image plan）、rt 语言前端；
+  - **scheme 层**：独立 scheme reader/前端/lowering/backend profile，以及基于 rt
+    源文件实现的一般 runtime（对象/数字/hash/符号/GC 基础）；
+  - **scheme/state**：复杂语言状态管理（layout/元数据/控制与快照 lowering +
+    rt 源实现的状态 helper），独立于表达式 lowering 与一般对象库；
+  - **跨世界连接**：L1 raw 符号/ABI、L2 scheme boundary manifest、L3
+    boot/init-desc/context 与 image composition。
+- `history/` — 冻结的历史归档，仅作资料保留。
+- `refs/` — 本机参考资料（不入库；Chez / Racket / chibi 等）。
 
-1. `history/` 只作归档和对照，不再作为新实现直接修改目标；
-2. `rebuild/` 从架构与目录骨架开始，后续按 `rebuild/design/` 的分层与不变量迁入/重构；
-3. Chez 风格整栈/continuation 设计属于下一阶段，不阻塞当前 rebuild 的职责拆分。
+## 入口
+
+- 架构与设计入口：`rebuild/README.md`、`rebuild/design/README.md`
+- 测试入口：`rebuild/tests/run.rkt`（分类见 `rebuild/design/testing.md`）
+- 默认语法模块：`rebuild/lang-lib/`
+
+```sh
+cd rebuild
+racket tests/run.rkt --list
+racket tests/run.rkt --for <changed-path>
+racket tests/run.rkt syntax
+racket tests/run.rkt language-core
+racket tests/run.rkt backend
+racket tests/run.rkt qemu-syntax
+```
+
+外部依赖：`../racket-s-compiler/riscv/riscv-compiler`（RISC-V asm/instruction
+effects 工具）。

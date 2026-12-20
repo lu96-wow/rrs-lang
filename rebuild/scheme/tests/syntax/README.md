@@ -1,12 +1,8 @@
 # Scheme 语法一致性套件
 
-按当前 scheme 表面语法/展开边界（`history/design/scheme-syntax.md` 与
-`rebuild/design/scheme-layer.md`）重新设计的语法正确性测试。旧
-`history/compiler/tests/scheme/{syntax-frontend-test,syntax-qemu-test,boundary-qemu-test}`
-只作为素材来源：本目录去掉旧实现内部的 frame/declaration 固定值 golden，
-把断言落在**每个语法项/语法组**的 reader 归一化、宏展开边界、整体编译、
-负例诊断和 QEMU 运行语义上；boundary 用例按新 L2 manifest + mixed-reader
-协议重写（旧 `boundary-export` 已删除）。
+按 scheme 表面语法与展开边界组织的语法正确性测试。断言集中在每个语法项/语法组的
+reader 归一化、宏展开边界、整体编译、负例诊断和 QEMU 运行语义上；boundary 用例
+使用 mixed-reader + 显式 L2 manifest 协议。
 
 ## 文件与运行
 
@@ -50,5 +46,5 @@ racket tests/run.rkt qemu-syntax     # QEMU 语法组（含 boundary）
 - record/module：字段重复/非法、缺 export、import 冲突/本地冲突、依赖环、
   undefined/冲突 provide。
 
-所有正例和负例都不依赖 `history/`；`qemu-syntax` 组同时覆盖 rt 与 scheme
+所有正例和负例只使用 `rebuild/` 内路径；`qemu-syntax` 组同时覆盖 rt 与 scheme
 两套语法实例。
