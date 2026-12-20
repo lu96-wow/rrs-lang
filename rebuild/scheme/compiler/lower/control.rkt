@@ -33,24 +33,22 @@
          "../names.rkt"
          "../objects.rkt"
          "../errors.rkt"
+         "../../state/compiler/layout.rkt"
          "state.rkt"
          "../meta.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; 1. control-object field offsets and small IR helper builders
 
-;; Continuation object value-field offsets (frozen in scheme-control.md §4.2).
-(define cont-tag-off 8)
-(define cont-prompt-chain-off 16)
-(define cont-winders-off 24)
-(define cont-marks-off 32)
-(define cont-mark-splice-off 40)
+;; Continuation/control object field offsets and flags come from
+;; state/compiler/layout.rkt (single source).
 
-;; Continuation flags (+88).
-;;   bit 0: capture used the implicit root boundary (no matching prompt).
-;;   bit 1: one-shot/used marker (escape continuations).
-(define cont-flag-root-boundary 1)
-(define cont-flag-used 2)
+;; Compose-target entries are 32B vectors: +8 target prompt, +16 caller C,
+;; +24 previous entry.
+(define compose-entry-size 32)
+(define compose-entry-target-off 8)
+(define compose-entry-cont-off 16)
+(define compose-entry-prev-off 24)
 
 (define (store-raw-slot! st slot op)
   (emit! st 'store #f raw-type (core-s slot) (core-i 0) op))
@@ -81,7 +79,7 @@
   (start-block! st node-label)
   (define node-v (load-slot! st chain-slot val-type 'value "depth-node"))
   (define d (new-vreg! st raw-type 'raw "depth-value"))
-  (emit! st 'load #f raw-type (core-v d) node-v (core-i 32))
+  (emit! st 'load #f raw-type (core-v d) node-v (core-i winder-depth-off))
   (store-raw-slot! st depth-slot (core-v d))
   (emit-term! st 'jump #f done-label)
   (start-block! st done-label))
@@ -179,12 +177,12 @@
   (start-block! st post-step-label)
   (define n1 (load-slot! st cur-slot val-type 'value "wind-node"))
   (define post1 (new-vreg! st val-type 'value "wind-post"))
-  (emit! st 'load #f val-type (core-v post1) n1 (core-i 16))
+  (emit! st 'load #f val-type (core-v post1) n1 (core-i winder-post-off))
   (store-slot! st post-slot (core-v post1))
   (emit-app-slots! st post-slot '() "winder-out")
   (define n1b (load-slot! st cur-slot val-type 'value "wind-node"))
   (define p1 (new-vreg! st val-type 'value "wind-parent"))
-  (emit! st 'load #f val-type (core-v p1) n1b (core-i 24))
+  (emit! st 'load #f val-type (core-v p1) n1b (core-i winder-parent-off))
   (store-slot! st cur-slot (core-v p1))
   (define dc3 (new-vreg! st raw-type 'raw "dc3"))
   (emit! st 'load #f raw-type (core-v dc3) (core-s dcur-slot) (core-i 0))
@@ -198,7 +196,7 @@
   (start-block! st align-label)
   (define t1 (load-slot! st tgt-cmp-slot val-type 'value "wind-tgt"))
   (define t1p (new-vreg! st val-type 'value "wind-tgt-parent"))
-  (emit! st 'load #f val-type (core-v t1p) t1 (core-i 24))
+  (emit! st 'load #f val-type (core-v t1p) t1 (core-i winder-parent-off))
   (store-slot! st tgt-cmp-slot (core-v t1p))
   (define dt3 (new-vreg! st raw-type 'raw "dt3"))
   (emit! st 'load #f raw-type (core-v dt3) (core-s dtgt-slot) (core-i 0))
@@ -211,16 +209,16 @@
   (start-block! st post-pair-label)
   (define n2 (load-slot! st cur-slot val-type 'value "wind-node"))
   (define post2 (new-vreg! st val-type 'value "wind-post"))
-  (emit! st 'load #f val-type (core-v post2) n2 (core-i 16))
+  (emit! st 'load #f val-type (core-v post2) n2 (core-i winder-post-off))
   (store-slot! st post-slot (core-v post2))
   (emit-app-slots! st post-slot '() "winder-out")
   (define n2b (load-slot! st cur-slot val-type 'value "wind-node"))
   (define p2 (new-vreg! st val-type 'value "wind-parent"))
-  (emit! st 'load #f val-type (core-v p2) n2b (core-i 24))
+  (emit! st 'load #f val-type (core-v p2) n2b (core-i winder-parent-off))
   (store-slot! st cur-slot (core-v p2))
   (define t2 (load-slot! st tgt-cmp-slot val-type 'value "wind-tgt"))
   (define t2p (new-vreg! st val-type 'value "wind-tgt-parent"))
-  (emit! st 'load #f val-type (core-v t2p) t2 (core-i 24))
+  (emit! st 'load #f val-type (core-v t2p) t2 (core-i winder-parent-off))
   (store-slot! st tgt-cmp-slot (core-v t2p))
   (define dc4 (new-vreg! st raw-type 'raw "dc4"))
   (emit! st 'load #f raw-type (core-v dc4) (core-s dcur-slot) (core-i 0))
@@ -283,7 +281,7 @@
   (start-block! st walk-body-label)
   (define nv (load-slot! st node-slot val-type 'value "walk-node"))
   (define np (new-vreg! st val-type 'value "walk-parent"))
-  (emit! st 'load #f val-type (core-v np) nv (core-i 24))
+  (emit! st 'load #f val-type (core-v np) nv (core-i winder-parent-off))
   (store-slot! st node-slot (core-v np))
   (define stv2 (new-vreg! st raw-type 'raw "wind-steps2"))
   (emit! st 'load #f raw-type (core-v stv2) (core-s steps-slot) (core-i 0))
@@ -295,7 +293,7 @@
   (start-block! st walk-done-label)
   (define pnode (load-slot! st node-slot val-type 'value "wind-node"))
   (define pre1 (new-vreg! st val-type 'value "wind-pre"))
-  (emit! st 'load #f val-type (core-v pre1) pnode (core-i 8))
+  (emit! st 'load #f val-type (core-v pre1) pnode (core-i winder-pre-off))
   (store-slot! st pre-slot (core-v pre1))
   (emit-app-slots! st pre-slot '() "winder-in")
   ;; Enter the winder only after its pre thunk returns.
@@ -494,7 +492,7 @@
   (emit-term! st 'brnz #f (core-v default-flag) root-label trap-label)
 
   (start-block! st root-label)
-  (store-raw-slot! st off-slot (core-i 64))
+  (store-raw-slot! st off-slot (core-i segment-header-size))
   (store-raw-slot! st root-slot (core-i 1))
   (emit-term! st 'jump #f ready-label)
 
@@ -515,17 +513,17 @@
   (define cont-slot (new-temp-slot! st 'continuation))
   (store-slot! st cont-slot ptr)
 
-  (emit-store-field! st val-type ptr cont-tag-off (core-s tag-slot))
+  (emit-store-field! st val-type ptr continuation-tag-off (core-s tag-slot))
   (define chain-v (emit-control-global-get! st control-prompt-chain-label
                                             "cont-prompt-chain"))
-  (emit-store-field! st val-type ptr cont-prompt-chain-off chain-v)
+  (emit-store-field! st val-type ptr continuation-prompt-chain-off chain-v)
   (define winders-v (emit-control-global-get! st control-winders-label
                                               "cont-winders"))
-  (emit-store-field! st val-type ptr cont-winders-off winders-v)
+  (emit-store-field! st val-type ptr continuation-winders-off winders-v)
   (define marks-v (emit-control-global-get! st control-marks-label
                                             "cont-marks"))
-  (emit-store-field! st val-type ptr cont-marks-off marks-v)
-  (emit-store-field! st val-type ptr cont-mark-splice-off marks-v)
+  (emit-store-field! st val-type ptr continuation-marks-off marks-v)
+  (emit-store-field! st val-type ptr continuation-mark-splice-off marks-v)
   (emit-store-field! st raw-type ptr continuation-kind-off (core-i kind))
   (emit-store-field! st raw-type ptr continuation-off-off off-op)
   (define top-off-v (emit-state-vreg! st 'sfp-off "cont-top-off"))
@@ -542,7 +540,7 @@
   (emit! st 'snapshot-capture #f (core-v snap-v) off-op top-end-v
          resume-code)
   ;; snapshot.owner = continuation pointer (GC field at snapshot+8).
-  (emit! st 'store #f val-type (core-v snap-v) (core-i 8)
+  (emit! st 'store #f val-type (core-v snap-v) (core-i snapshot-owner-off)
          (core-s cont-slot))
   ;; Reload continuation pointer (it may have been spilled across the
   ;; snapshot-capture barrier) and store the snapshot pointer raw field.
@@ -589,17 +587,17 @@
   (define ptr (emit-alloc-object! st continuation-size type-continuation 0))
   (define cont-slot (new-temp-slot! st 'escape-cont))
   (store-slot! st cont-slot ptr)
-  (emit-store-field! st val-type ptr cont-tag-off (core-s tag-slot))
+  (emit-store-field! st val-type ptr continuation-tag-off (core-s tag-slot))
   (define chain-v (emit-control-global-get! st control-prompt-chain-label
                                             "escape-prompt-chain"))
-  (emit-store-field! st val-type ptr cont-prompt-chain-off chain-v)
+  (emit-store-field! st val-type ptr continuation-prompt-chain-off chain-v)
   (define winders-v (emit-control-global-get! st control-winders-label
                                               "escape-winders"))
-  (emit-store-field! st val-type ptr cont-winders-off winders-v)
+  (emit-store-field! st val-type ptr continuation-winders-off winders-v)
   (define marks-v (emit-control-global-get! st control-marks-label
                                             "escape-marks"))
-  (emit-store-field! st val-type ptr cont-marks-off marks-v)
-  (emit-store-field! st val-type ptr cont-mark-splice-off marks-v)
+  (emit-store-field! st val-type ptr continuation-marks-off marks-v)
+  (emit-store-field! st val-type ptr continuation-mark-splice-off marks-v)
   (emit-store-field! st raw-type ptr continuation-kind-off (core-i 2))
   (emit-store-field! st raw-type ptr continuation-stack-off (core-i 0))
   (define p-b (load-slot! st prompt-slot val-type 'value "escape-prompt"))
@@ -693,7 +691,7 @@
             (core-i cont-flag-used))
      (define esc-tag-v (new-vreg! st val-type 'value "escape-target-tag"))
      (emit! st 'load #f val-type (core-v esc-tag-v) esc-k2
-            (core-i cont-tag-off))
+            (core-i continuation-tag-off))
      (define esc-off-v (new-vreg! st raw-type 'raw "escape-target-off"))
      (emit! st 'load #f raw-type (core-v esc-off-v) esc-k2
             (core-i continuation-off-off))
@@ -715,7 +713,7 @@
      (define nc-k (load-slot! st rator-slot val-type 'value "cont-k"))
      (define nc-tag-v (new-vreg! st val-type 'value "cont-target-tag"))
      (emit! st 'load #f val-type (core-v nc-tag-v) nc-k
-            (core-i cont-tag-off))
+            (core-i continuation-tag-off))
      (define nc-off-v (new-vreg! st raw-type 'raw "cont-target-off"))
      (emit! st 'load #f raw-type (core-v nc-off-v) nc-k
             (core-i continuation-off-off))
@@ -730,7 +728,7 @@
                                   c-slot target-winders-slot "callcc")
      (define nc-w (new-vreg! st val-type 'value "cont-winders"))
      (emit! st 'load #f val-type (core-v nc-w) nc-k
-            (core-i cont-winders-off))
+            (core-i continuation-winders-off))
      (store-slot! st target-winders-slot (core-v nc-w))
      (store-raw-slot! st mode-slot (core-i 0))
      (emit-term! st 'jump #f travel-entry-label)
@@ -740,12 +738,12 @@
      (define k-b (load-slot! st rator-slot val-type 'value "cont-k"))
      (define k-tag-slot (new-temp-slot! st 'cont-tag))
      (define k-tag-v (new-vreg! st val-type 'value "cont-tag"))
-     (emit! st 'load #f val-type (core-v k-tag-v) k-b (core-i cont-tag-off))
+     (emit! st 'load #f val-type (core-v k-tag-v) k-b (core-i continuation-tag-off))
      (store-slot! st k-tag-slot (core-v k-tag-v))
      (define k-chain-slot (new-temp-slot! st 'cont-chain))
      (define k-chain-v (new-vreg! st val-type 'value "cont-chain"))
      (emit! st 'load #f val-type (core-v k-chain-v) k-b
-            (core-i cont-prompt-chain-off))
+            (core-i continuation-prompt-chain-off))
      (store-slot! st k-chain-slot (core-v k-chain-v))
      (set! target-slot
            (emit-find-prompt-in-chain! st k-tag-slot k-chain-slot))
@@ -760,20 +758,20 @@
      (start-block! st no-target-label)
      (define nt-k (load-slot! st rator-slot val-type 'value "cont-k"))
      (define nt-w (new-vreg! st val-type 'value "cont-winders"))
-     (emit! st 'load #f val-type (core-v nt-w) nt-k (core-i cont-winders-off))
+     (emit! st 'load #f val-type (core-v nt-w) nt-k (core-i continuation-winders-off))
      (store-slot! st target-winders-slot (core-v nt-w))
      (store-raw-slot! st mode-slot (core-i 0))
      (emit-term! st 'jump #f travel-entry-label)
 
      ;; Target found: capture caller C before transitioning winders.
      (start-block! st have-target-label)
-     (define c-slot* (emit-make-continuation! st 1 k-tag-slot (core-i 64)
+     (define c-slot* (emit-make-continuation! st 1 k-tag-slot (core-i segment-header-size)
                                               cont-resume-block))
      ;; emit-make-continuation! returns a fresh slot; keep its id for the
      ;; post-travel compose entry.
      (define tr-k (load-slot! st rator-slot val-type 'value "cont-k"))
      (define tr-w (new-vreg! st val-type 'value "cont-winders"))
-     (emit! st 'load #f val-type (core-v tr-w) tr-k (core-i cont-winders-off))
+     (emit! st 'load #f val-type (core-v tr-w) tr-k (core-i continuation-winders-off))
      (store-slot! st target-winders-slot (core-v tr-w))
      (store-raw-slot! st mode-slot (core-i 1))
      (emit-term! st 'jump #f travel-entry-label)
@@ -804,14 +802,16 @@
 
      (start-block! st comp-run-label)
      ;; Allocate compose entry #(target-prompt C old-list) (size 32, vector).
-     (define entry-ptr (emit-alloc-object! st 32 type-vector 0))
+     (define entry-ptr (emit-alloc-object! st compose-entry-size type-vector 0))
      (define entry-slot (new-temp-slot! st 'compose-entry))
      (store-slot! st entry-slot entry-ptr)
      (define old-head (emit-control-global-get!
                        st control-compose-targets-label "compose-old"))
-     (emit-store-field! st val-type entry-ptr 8 (core-s target-slot))
-     (emit-store-field! st val-type entry-ptr 16 (core-s c-slot*))
-     (emit-store-field! st val-type entry-ptr 24 old-head)
+     (emit-store-field! st val-type entry-ptr compose-entry-target-off
+                        (core-s target-slot))
+     (emit-store-field! st val-type entry-ptr compose-entry-cont-off
+                        (core-s c-slot*))
+     (emit-store-field! st val-type entry-ptr compose-entry-prev-off old-head)
      (emit-control-global-set! st control-compose-targets-label
                                (core-s entry-slot))
      (emit! st 'resume-continuation #f (core-s rator-slot) (core-s arg-slot))
@@ -899,7 +899,7 @@
   (start-block! st check-compose-label)
   (define pair-b (load-slot! st head-slot val-type 'value "compose-pair"))
   (define pair-target (new-vreg! st val-type 'value "compose-pair-target"))
-  (emit! st 'load #f val-type (core-v pair-target) pair-b (core-i 8))
+  (emit! st 'load #f val-type (core-v pair-target) pair-b (core-i compose-entry-target-off))
   (define this-prompt (load-slot! st prompt-slot val-type 'value "prompt-obj"))
   (define target-match (emit-value-eq? st (core-v pair-target)
                                        this-prompt "compose-match"))
@@ -919,17 +919,17 @@
   (start-block! st compose-label)
   (define pair-b2 (load-slot! st head-slot val-type 'value "compose-entry"))
   (define c-v (new-vreg! st val-type 'value "compose-c"))
-  (emit! st 'load #f val-type (core-v c-v) pair-b2 (core-i 16))
+  (emit! st 'load #f val-type (core-v c-v) pair-b2 (core-i compose-entry-cont-off))
   (store-slot! st compose-c-slot (core-v c-v))
   (define prev-v (new-vreg! st val-type 'value "compose-prev"))
-  (emit! st 'load #f val-type (core-v prev-v) pair-b2 (core-i 24))
+  (emit! st 'load #f val-type (core-v prev-v) pair-b2 (core-i compose-entry-prev-off))
   (define prev-slot (new-temp-slot! st 'compose-prev))
   (store-slot! st prev-slot (core-v prev-v))
   (emit-control-global-set! st control-compose-targets-label
                             (core-s prev-slot))
   (define c-ptr (load-slot! st compose-c-slot val-type 'value "compose-c"))
   (define cw-v (new-vreg! st val-type 'value "compose-c-winders"))
-  (emit! st 'load #f val-type (core-v cw-v) c-ptr (core-i cont-winders-off))
+  (emit! st 'load #f val-type (core-v cw-v) c-ptr (core-i continuation-winders-off))
   (store-slot! st travel-target-slot (core-v cw-v))
   (store-raw-slot! st mode-slot (core-i 1))
   (emit-term! st 'jump #f travel-entry-label)

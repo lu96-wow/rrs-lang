@@ -31,10 +31,11 @@
  ;; segment / snapshot headers
  segment-header-size segment-link-off segment-owner-off segment-limit-off
  segment-used-off segment-flags-off segment-ur-ret-off segment-ur-parent-off
- segment-first-frame-off segment-flag-bottom
+ segment-first-frame-off segment-flag-bottom segment-flag-frozen
  snapshot-header-size snapshot-link-off snapshot-owner-off
  snapshot-limit-off snapshot-used-off snapshot-flags-off
- snapshot-free-next snapshot-live-flag
+ snapshot-free-next snapshot-live-flag snapshot-default-flags
+ snapshot-reserved0-off snapshot-reserved1-off
  ;; per-call boundary-state (64B)
  boundary-state-size boundary-state-type boundary-state-offsets boundary-state-offset
  bs-live-map bs-ctx bs-scheme-seg bs-scheme-slim bs-scheme-sfp
@@ -173,6 +174,7 @@
 (define segment-ur-parent-off 48)
 (define segment-first-frame-off 64)
 (define segment-flag-bottom 1)
+(define segment-flag-frozen 2)
 
 (define snapshot-header-size 64)
 (define snapshot-link-off 0)
@@ -182,6 +184,11 @@
 (define snapshot-flags-off 32)
 (define snapshot-free-next 40)
 (define snapshot-live-flag 4)
+(define snapshot-default-flags
+  (bitwise-ior segment-flag-bottom segment-flag-frozen))
+;; Reserved header words after free-next; kept zero by snapshot capture.
+(define snapshot-reserved0-off 48)
+(define snapshot-reserved1-off 56)
 
 ;; Runtime-facing aliases for the segment header names used by state-abi.rt.
 (define seg-link segment-link-off)
@@ -492,7 +499,16 @@
     (cons 'segment-ur-ret-off segment-ur-ret-off)
     (cons 'segment-ur-parent-off segment-ur-parent-off)
     (cons 'segment-first-frame-off segment-first-frame-off)
+    (cons 'seg-link seg-link)
+    (cons 'seg-owner seg-owner)
+    (cons 'seg-limit seg-limit)
+    (cons 'seg-used seg-used)
+    (cons 'seg-flags seg-flags)
+    (cons 'seg-ur-ret seg-ur-ret)
+    (cons 'seg-ur-parent seg-ur-parent)
+    (cons 'seg-first-frame seg-first-frame)
     (cons 'segment-flag-bottom segment-flag-bottom)
+    (cons 'segment-flag-frozen segment-flag-frozen)
     (cons 'snapshot-header-size snapshot-header-size)
     (cons 'snapshot-link-off snapshot-link-off)
     (cons 'snapshot-owner-off snapshot-owner-off)
@@ -501,10 +517,17 @@
     (cons 'snapshot-flags-off snapshot-flags-off)
     (cons 'snapshot-free-next snapshot-free-next)
     (cons 'snapshot-live-flag snapshot-live-flag)
+    (cons 'snapshot-default-flags snapshot-default-flags)
+    (cons 'snapshot-reserved0-off snapshot-reserved0-off)
+    (cons 'snapshot-reserved1-off snapshot-reserved1-off)
     (cons 'boundary-state-size boundary-state-size)
+    (cons 'bs-size bs-size)
     (cons 'world-context-size world-context-size)
+    (cons 'wc-size wc-size)
     (cons 'init-desc-size init-desc-size)
+    (cons 'idesc-size idesc-size)
     (cons 'runtime-state-size runtime-state-size)
+    (cons 'state-size state-size)
     (cons 'lm-frame-layout-off lm-frame-layout-off)
     (cons 'lm-frame-size lm-frame-size)
     (cons 'lm-nslots lm-nslots)
@@ -539,9 +562,16 @@
     (cons 'cd-n-live-maps-off cd-n-live-maps-off)
     (cons 'cd-live-maps-off cd-live-maps-off)
     (cons 'cd-live-map-entry-size cd-live-map-entry-size)
+    (cons 'case-desc-count-off case-desc-count-off)
+    (cons 'case-desc-entries-off case-desc-entries-off)
+    (cons 'case-desc-entry-min-arity-off case-desc-entry-min-arity-off)
+    (cons 'case-desc-entry-flags-off case-desc-entry-flags-off)
+    (cons 'case-desc-entry-desc-off case-desc-entry-desc-off)
     (cons 'case-desc-entry-size case-desc-entry-size)
     (cons 'case-arity-fixed case-arity-fixed)
     (cons 'case-arity-rest case-arity-rest)
+    (cons 'app-args-count-off app-args-count-off)
+    (cons 'app-args-entries-off app-args-entries-off)
     (cons 'app-args-entry-size app-args-entry-size)
     (cons 'null-immediate null-immediate)
     (cons 'pair-header-word pair-header-word))
@@ -586,5 +616,6 @@
     (cons 'seg-limit seg-limit) (cons 'seg-used seg-used) (cons 'seg-flags seg-flags)
     (cons 'seg-ur-ret seg-ur-ret) (cons 'seg-ur-parent seg-ur-parent) (cons 'seg-first-frame seg-first-frame)
     (cons 'snapshot-free-next snapshot-free-next) (cons 'snapshot-live-flag snapshot-live-flag) (cons 'segment-flag-bottom segment-flag-bottom)
-    (cons 'snapshot-header-size snapshot-header-size) (cons 'segment-header-size segment-header-size) (cons 'cont-flag-root-boundary cont-flag-root-boundary)
-    (cons 'cont-flag-used cont-flag-used)))
+    (cons 'snapshot-header-size snapshot-header-size) (cons 'segment-header-size segment-header-size)
+    (cons 'segment-flag-frozen segment-flag-frozen) (cons 'snapshot-default-flags snapshot-default-flags)
+    (cons 'cont-flag-root-boundary cont-flag-root-boundary) (cons 'cont-flag-used cont-flag-used)))

@@ -6,6 +6,10 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
 
 - `boundary/manifest.rkt`：L2 `scheme-boundary-manifest` 可打印契约、转换类型、
   `state-param`/flags 校验，以及对 L1 rt code exports 的 ABI 兼容诊断；
+- `boundary/helpers.rkt`：scheme 侧 built-in runtime helper ABI manifest
+  （objects/numbers/hash/symbol 共 116 项，与 L2 manifest 同形状）；lowering 通过
+  `emit-runtime-helper-call!` 消费，`object-alloc` 的 `may-gc?`/`state-param=1`
+  只在此声明；
 - `reader.rkt` + `reader/*`：独立 scheme reader/loader（quote/quasiquote、
   `scheme-default-syntax.scm` 默认语法模块、文件依赖加载）；
 - 前端 prepare 段：`datum.rkt`、`forms.rkt`、`names.rkt`、`errors.rkt`、
@@ -40,7 +44,6 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
 - scheme driver、runtime sources 组合与 L3 image-plan 接入；
 - `program.rkt` 多模块分析与统一 frontend 图接入；
 - `api.rkt` 完整语言门面；
-- built-in primitive boundary ABI 统一到 scheme 侧 manifest/helper 表；
 - control/snapshot 状态实现从当前过渡位置迁往 `../state/compiler/` 的拆分。
 
 依赖：`rt/compiler/**`、`scheme/state/compiler/**`。

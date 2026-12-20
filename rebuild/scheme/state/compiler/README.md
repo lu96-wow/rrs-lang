@@ -5,7 +5,9 @@ scheme 状态管理的编译器侧实现（Racket 模块；当前已实现 `layo
 文件：
 
 - `layout.rkt` — 已实现：对象/状态对象/快照/边界状态/世界上下文/init-desc/
-  runtime-state/GC 元数据布局常量与 flags；
+  runtime-state/GC 元数据布局常量与 flags；全部 literal 数值常量进入
+  `state-layout-constants`，由 `state/tests/layout-golden-test.rkt` 锁定登记完整性
+  与 runtime `state-abi.rt` 一致性；
 - `gc-abi.rkt` — 已实现：scheme 内部 GC slow path `(scheme.gc gc-collect-boundary)`
   的显式 state-param/raw frame ABI 常量；
 - `control-lower.rkt` — prompt/abort/dynamic-wind/with-continuation-mark/continuation

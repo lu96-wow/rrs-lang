@@ -45,8 +45,8 @@
   (core-v r))
 
 (define (alloc-object! st size-op)
-  (emit-runtime-call! st 'scheme.objects/object-alloc
-                      (list size-op) '(raw) 'raw #f '(may-gc?)))
+  (emit-runtime-helper-call! st 'scheme.objects/object-alloc
+                             (list size-op)))
 
 (define (rt-call! st entry ret arg-ops param-types [dst #f])
   (emit-runtime-call! st entry arg-ops param-types ret dst))

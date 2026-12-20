@@ -8,6 +8,8 @@ scheme 非状态专项测试（已建立 runner；L2 manifest、reader、前端 
 已覆盖：
 
 - L2 manifest 形状/round-trip/ABI 诊断（`boundary/`）；
+- built-in runtime helper manifest：116 项结构校验/round-trip、lowering 引用与
+  manifest 双向一致（`boundary/helper-manifest-test.rkt`）；
 - scheme reader：默认语法注入、datum 归一化、shorthand、文件依赖（`reader/`）；
 - frontend prepare：reader + 宏展开 -> declare -> parse（`frontend/`）；
 - lowering：literal/if/let/lambda/closure/static-call/built-in boundary-call，

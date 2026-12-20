@@ -8,7 +8,8 @@ scheme 状态专项测试（已建立 runner 与 `layout-golden-test.rkt` 首片
 已实现：
 
 - `layout-golden-test.rkt` — compiler layout 常量、runtime `state-abi.rt` 零参宏
-  数值对照，以及 rt 编译器宏展开常量检查。
+  数值对照（108 项）、`state-layout-constants` 完整性/唯一性（每个 literal 数值
+  define 都必须登记），以及 rt 编译器宏展开常量检查。
 
 计划分组：
 

@@ -4,10 +4,11 @@
 ;;
 ;; Direct scheme calls to imported rt functions use the L2 boundary manifest
 ;; (`boundary-entry` symbol/args/ret/state-param/flags).  Built-in runtime
-;; helper calls synthesize the same raw boundary-call core shape from their
-;; known convention.
+;; helper calls use the same shape from `boundary/helpers.rkt` and emit the
+;; same raw boundary-call core instruction.
 
 (provide lower-boundary!
+         emit-runtime-helper-call!
          emit-runtime-call!)
 
 (require racket/list
@@ -18,6 +19,7 @@
          "../errors.rkt"
          "../objects.rkt"
          "../boundary/manifest.rkt"
+         "../boundary/helpers.rkt"
          "state.rkt")
 
 (define (convert-boundary-arg! st slot ty src name)
@@ -41,24 +43,6 @@
     (scheme-fail 'scheme-lower "boundary flags must be (leaf) or (may-gc?)"
                  (boundary-entry-symbol be) src))
   flags)
-
-;; Convert the historical `module.name/function` runtime helper spelling to a
-;; link-label chain `(module.name function)`.
-(define (entry-name->label entry-name)
-  (cond
-    [(list? entry-name) entry-name]
-    [(symbol? entry-name)
-     (define s (symbol->string entry-name))
-     (define slash
-       (for/fold ([idx #f]) ([i (in-naturals)] [ch (in-string s)])
-         (if (char=? ch #\/) i idx)))
-     (if slash
-         (list (string->symbol (substring s 0 slash))
-               (string->symbol (substring s (add1 slash))))
-         (list entry-name))]
-    [else
-     (raise-arguments-error 'scheme-lower "bad runtime entry name"
-                            "entry" entry-name)]))
 
 ;; ---------------------------------------------------------------------------
 ;; generic compiler-managed runtime boundary call used by built-in object,
@@ -87,10 +71,22 @@
                           ty)
                   entry-name #f)]))
 
-(define (emit-runtime-call! st entry-name arg-ops param-types ret-ty
-                            [dst-slot #f]
-                            [flags '(leaf)])
-  (when (memq 'may-gc? flags)
+;; Emit a boundary call whose ABI (conversions, state-param index and flags)
+;; comes exclusively from the Scheme-owned runtime helper manifest.
+(define (emit-runtime-helper-call! st entry-name arg-ops [dst-slot #f])
+  (define be (runtime-helper-find entry-name))
+  (unless (boundary-entry? be)
+    (scheme-fail 'scheme-lower
+                 (format "unknown runtime helper: ~a" entry-name)
+                 entry-name #f))
+  (define flags (boundary-validated-flags be entry-name))
+  (define param-types (boundary-entry-args be))
+  (unless (= (length arg-ops) (length param-types))
+    (scheme-fail 'scheme-lower
+                 (format "runtime helper ~a expects ~a arguments, got ~a"
+                         entry-name (length param-types) (length arg-ops))
+                 entry-name #f))
+  (when (equal? flags '(may-gc?))
     (emit-safepoint! st))
   (define converted
     (for/list ([op (in-list arg-ops)] [ty (in-list param-types)])
@@ -98,15 +94,9 @@
   (define state-slot (ensure-alloc-boundary-state-slot! st))
   (define ret-label (fresh-ret! st))
   (define sig (for/list ([_ (in-list converted)]) '(raw 8)))
-  (define entry-label (entry-name->label entry-name))
-  ;; Transitional built-in helper convention: compiler-known primitive helpers
-  ;; currently synthesize the same raw boundary-call shape as L2 manifests,
-  ;; with the explicit state pointer at the trailing parameter for may-gc?
-  ;; helpers.  When runtime .rt modules migrate, these entries must be backed
-  ;; by a scheme-owned helper ABI/manifest table so validation is uniform;
-  ;; this is not an rt-language semantic difference.
-  (define state-param
-    (and (memq 'may-gc? flags) (length converted)))
+  (define entry-label (boundary-entry-symbol be))
+  (define state-param (boundary-entry-state-param be))
+  (define ret-ty (boundary-entry-ret be))
   (define (call! dst)
     (apply emit! st 'boundary-call #f dst
            (core-c entry-label) sig flags (core-i state-param)
@@ -139,6 +129,34 @@
                   (format "unsupported runtime boundary result type: ~a"
                           ret-ty)
                   entry-name #f)]))
+
+;; Transitional wrapper kept while lowering call sites still spell out the
+;; expected ret/param/flags.  Those declarations are only assertions: the
+;; manifest entry above is authoritative and emitted IR always uses it.
+(define (emit-runtime-call! st entry-name arg-ops param-types ret-ty
+                            [dst-slot #f]
+                            [flags '(leaf)])
+  (define be (runtime-helper-find entry-name))
+  (unless (boundary-entry? be)
+    (scheme-fail 'scheme-lower
+                 (format "unknown runtime helper: ~a" entry-name)
+                 entry-name #f))
+  (unless (equal? (boundary-entry-args be) param-types)
+    (scheme-fail 'scheme-lower
+                 (format "runtime helper ~a arg ABI ~a disagrees with manifest ~a"
+                         entry-name param-types (boundary-entry-args be))
+                 entry-name #f))
+  (unless (eq? (boundary-entry-ret be) ret-ty)
+    (scheme-fail 'scheme-lower
+                 (format "runtime helper ~a ret ABI ~a disagrees with manifest ~a"
+                         entry-name ret-ty (boundary-entry-ret be))
+                 entry-name #f))
+  (unless (equal? (boundary-entry-flags be) flags)
+    (scheme-fail 'scheme-lower
+                 (format "runtime helper ~a flags ~a disagree with manifest ~a"
+                         entry-name flags (boundary-entry-flags be))
+                 entry-name #f))
+  (emit-runtime-helper-call! st entry-name arg-ops dst-slot))
 
 (define (lower-boundary! ctx env st e arg-slots)
   ;; Compiler-managed scheme -> rt call.  The L2 boundary manifest supplies

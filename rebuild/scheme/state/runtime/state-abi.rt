@@ -27,7 +27,8 @@
            gr-count gr-entries gr-entry-size seg-link
            seg-owner seg-limit seg-used seg-flags
            seg-ur-ret seg-ur-parent seg-first-frame snapshot-free-next
-           snapshot-live-flag segment-flag-bottom snapshot-header-size segment-header-size
+           snapshot-live-flag segment-flag-bottom segment-flag-frozen
+           snapshot-default-flags snapshot-header-size segment-header-size
            cont-flag-root-boundary cont-flag-used
   )
 
@@ -241,6 +242,10 @@
     (syntax-rules () [(_) 4]))
   (define-syntax segment-flag-bottom
     (syntax-rules () [(_) 1]))
+  (define-syntax segment-flag-frozen
+    (syntax-rules () [(_) 2]))
+  (define-syntax snapshot-default-flags
+    (syntax-rules () [(_) 3]))
   (define-syntax snapshot-header-size
     (syntax-rules () [(_) 64]))
   (define-syntax segment-header-size

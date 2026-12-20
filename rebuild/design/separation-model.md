@@ -121,19 +121,27 @@ emit 可测试。
    numbers/hash/symbol/GC/control/snapshot/init/boundary runtime 尚未进入
    `rebuild/scheme/runtime` 与 `rebuild/scheme/state/runtime`，因此 scheme 还不能
    完整 link/QEMU。
-2. **built-in primitive boundary call 仍是第二套 ABI 真源**：`lower/object.rkt`、
-   `number.rkt`、`hash.rkt`、`symbol.rkt` 通过 `emit-runtime-call!` 硬编码参数/返回
-   转换与 trailing state-param 约定，尚未改为消费 scheme 侧 helper manifest 表。
-   迁移 runtime 时必须统一到 L2 manifest/helper ABI 表，否则错误不会被 manifest
-   校验捕获。
+2. **built-in primitive helper ABI 已收口（过渡调用签名待清理）**：新增
+   `scheme/compiler/boundary/helpers.rkt`，以同一 `scheme-boundary-manifest` /
+   `boundary-entry` 形状登记 116 个 objects/numbers/hash/symbol helper 的
+   `args/ret/state-param/flags`；`emit-runtime-helper-call!` 只消费该表，
+   `may-gc?` 的显式 state-param（`object-alloc` = 1）不再由 lowering 推导。
+   `lower/{object,number,hash,symbol}.rkt` 现有 `rt-call!` 调用参数暂时保留为
+   断言，用于交叉校验 manifest（不一致会在 lowering 失败）；迁移 runtime /
+   拆 state 时再移除这层声明参数。
 3. **状态语义文件位置仍是过渡态**：`control.rkt`（prompt/winder/mark/continuation
    状态机）仍在 `scheme/compiler/lower/`，snapshot/resume/abort 机器操作仍在
    `scheme/compiler/backend/emit/scheme.rkt`；`scheme/state/compiler` 目前只有
    `layout.rkt`、`gc-meta.rkt`、`gc-abi.rkt`。目标仍是把状态 lowering/emit 拆到
    `scheme/state/`，但需要同时拆出 lower state 依赖，不能在本次清理里制造反向依赖。
-4. **布局单源尚未完全锁定**：`layout.rkt` 的常量多于 `state-abi.rt` 的 106 个宏；
-   emitter/lowering 仍有 hardcoded continuation/snapshot offset。后续需扩大 golden
-   对照并去掉硬编码。
+4. **状态布局单源已锁定，一般对象字段布局待收敛**：`layout.rkt` 的
+   `state-layout-constants` 现覆盖全部 literal 数值 define 与
+   `state-abi-constants`（108 个，含新增 `segment-flag-frozen` /
+   `snapshot-default-flags`），golden 测试会拒绝任何未登记常量或两侧不一致；
+   `lower/control.rkt` 与 `backend/emit/scheme.rkt` 的 continuation/prompt/
+   winder/mark/segment/snapshot/runtime-state 偏移已全部改为 `layout.rkt` 常量。
+   一般对象字段（pair/vector/hash 存储等）的硬编码偏移仍待 `scheme/runtime`
+   对象布局模块落地后接管。
 5. **L1/L3 深层校验仍缺**：data export 声明的 size/align 尚未对照实际 section 数据
    验证；image-plan 的 `entry` 仍只验证存在性，未强制与 `init-desc.entry` 一致；
    scheme 多模块 driver（type-code 分配、core 合并、global/init 去重）尚未实现。

@@ -86,9 +86,14 @@ rebuild/
   - L2 manifest 已接入 scheme import 投影与 lowering：boundary-call 使用
     manifest 的 symbol/args/ret/state-param/flags，显式 `state-param` 进入 core
     instruction；built-in runtime calls 生成同一 raw boundary-call 形状；
-  - scheme 状态布局契约首片：`state/compiler/layout.rkt` 与
-    `state/runtime/state-abi.rt`，由 golden 测试锁定；
-- 测试基线：rt 29、scheme 6、scheme/state 1 个测试通过。
+  - built-in runtime helper ABI 已收口到 `compiler/boundary/helpers.rkt`
+    （116 项、与 L2 manifest 同形状），`emit-runtime-helper-call!` 只消费该表；
+  - scheme 状态布局契约：`state/compiler/layout.rkt` 与
+    `state/runtime/state-abi.rt`（108 个 runtime 宏，全部 literal 布局常量进入
+    `state-layout-constants`）；golden 测试同时锁定两侧一致与常量登记完整性；
+    control/emit 的 continuation/prompt/winder/mark/segment/snapshot/runtime-state
+    偏移已全部改用 layout 常量；
+- 测试基线：rt 29、scheme 7、scheme/state 1 个测试通过。
 
 尚未开始：
 

@@ -146,10 +146,11 @@
 
 ;; (snapshot-capture dst off top-end resume-code)
 ;; Allocate a snapshot stack-block from runtime-state: prefer the GC-built
-;; free list (+56), otherwise bump snapshot-arena-ap (+32) up to lim (+40).
-;; Fill its 64B header and copy the active stack slice [seg+off, seg+top-end)
-;; into the snapshot at the same offsets.  Reused blocks keep their original
-;; capacity in limit (+16) so GC sweep can still walk the arena by block size.
+;; free list (state-snapshot-free-list), otherwise bump snapshot-arena ap up
+;; to lim (state-seg-arena-ap/lim).  Fill its 64B header and copy the active
+;; stack slice [seg+off, seg+top-end) into the snapshot at the same offsets.
+;; Reused blocks keep their original capacity in limit so GC sweep can still
+;; walk the arena by block size.
 (define (emit-snapshot-capture fun layout instr tid)
   (define args (core-instr-args instr))
   (define dst (car args))
@@ -162,6 +163,10 @@
   (define init-label (list 'snap-init (core-fun-label fun) tid))
   (define loop-label (list 'snap-copy-loop (core-fun-label fun) tid))
   (define done-label (list 'snap-copy-done (core-fun-label fun) tid))
+  (define free-list-off
+    (runtime-state-offset 'state-snapshot-free-list))
+  (define arena-ap-off (runtime-state-offset 'state-seg-arena-ap))
+  (define arena-lim-off (runtime-state-offset 'state-seg-arena-lim))
   (append
    ;; x1 = off, x2 = top-end, x3 = resume code address
    (load-operand-to layout off 'x1 'x30)
@@ -174,57 +179,57 @@
          ;; x29 = align16(top-end) = required block size
          (asm-insn 'addi 'x29 'x2 15)
          (asm-insn 'andi 'x29 'x29 -16)
-         ;; Try the free list first (head at state+56).
-         (asm-insn 'ld 'x6 'x5 56)
+         ;; Try the free list first (head at runtime-state free-list slot).
+         (asm-insn 'ld 'x6 'x5 free-list-off)
          (asm-label search-label)
          (asm-insn 'beq 'x6 'x0 (asm-sym use-bump-label))
-         (asm-insn 'ld 'x7 'x6 16)          ; capacity / limit
+         (asm-insn 'ld 'x7 'x6 snapshot-limit-off) ; capacity / limit
          (asm-insn 'bltu 'x7 'x29 (asm-sym next-free-label))
          ;; Found: pop x6, keep capacity in x7.
          (asm-insn 'addi 'x4 'x6 0)
-         (asm-insn 'ld 'x6 'x4 40)          ; free-list next
-         (asm-insn 'sd 'x6 'x5 56)
-         ;; Split a large free block when the remainder can hold a 64B header.
+         (asm-insn 'ld 'x6 'x4 snapshot-free-next) ; free-list next
+         (asm-insn 'sd 'x6 'x5 free-list-off)
+         ;; Split a large free block when the remainder can hold a header.
          (asm-insn 'sub 'x30 'x7 'x29)      ; residual capacity
-         (asm-insn 'li 'x31 64)
+         (asm-insn 'li 'x31 snapshot-header-size)
          (asm-insn 'bltu 'x30 'x31 (asm-sym init-label))
          (asm-insn 'add 'x31 'x4 'x29)      ; residual block base
-         (asm-insn 'sd 'x0 'x31 0)
-         (asm-insn 'sd 'x0 'x31 8)
-         (asm-insn 'sd 'x30 'x31 16)        ; residual limit
-         (asm-insn 'sd 'x0 'x31 24)
-         (asm-insn 'li 'x30 3)
-         (asm-insn 'sd 'x30 'x31 32)        ; flags = bottom|frozen
+         (asm-insn 'sd 'x0 'x31 snapshot-link-off)
+         (asm-insn 'sd 'x0 'x31 snapshot-owner-off)
+         (asm-insn 'sd 'x30 'x31 snapshot-limit-off) ; residual limit
+         (asm-insn 'sd 'x0 'x31 snapshot-used-off)
+         (asm-insn 'li 'x30 snapshot-default-flags)
+         (asm-insn 'sd 'x30 'x31 snapshot-flags-off)
          (asm-insn 'addi 'x7 'x31 0)        ; x7 = residual block base
-         (asm-insn 'sd 'x6 'x7 40)          ; residual free-next = old head
-         (asm-insn 'sd 'x0 'x7 48)
-         (asm-insn 'sd 'x0 'x7 56)
-         (asm-insn 'sd 'x7 'x5 56)          ; free head = residual block
+         (asm-insn 'sd 'x6 'x7 snapshot-free-next) ; residual free-next
+         (asm-insn 'sd 'x0 'x7 snapshot-reserved0-off)
+         (asm-insn 'sd 'x0 'x7 snapshot-reserved1-off)
+         (asm-insn 'sd 'x7 'x5 free-list-off) ; free head = residual block
          (asm-insn 'addi 'x7 'x29 0)        ; consumed block limit = needed size
          (asm-insn 'j (asm-sym init-label))
          (asm-label next-free-label)
-         (asm-insn 'ld 'x6 'x6 40)
+         (asm-insn 'ld 'x6 'x6 snapshot-free-next)
          (asm-insn 'j (asm-sym search-label))
-         ;; Free list empty: bump allocate from snapshot-arena ap/lim.
+         ;; Free list empty: bump allocate from snapshot arena ap/lim.
          (asm-label use-bump-label)
-         (asm-insn 'ld 'x6 'x5 32)          ; snapshot arena ap
-         (asm-insn 'ld 'x7 'x5 40)          ; snapshot arena lim
+         (asm-insn 'ld 'x6 'x5 arena-ap-off)  ; snapshot arena ap
+         (asm-insn 'ld 'x7 'x5 arena-lim-off) ; snapshot arena lim
          (asm-insn 'add 'x30 'x6 'x29)
          (asm-insn 'bltu 'x7 'x30 (asm-sym scheme-snapshot-fault-label))
-         (asm-insn 'sd 'x30 'x5 32)
+         (asm-insn 'sd 'x30 'x5 arena-ap-off)
          (asm-insn 'addi 'x4 'x6 0)         ; x4 = block base
          (asm-insn 'addi 'x7 'x29 0)        ; capacity = aligned size
          ;; Initialize the snapshot header.
          (asm-label init-label)
-         (asm-insn 'sd 'x0 'x4 0)           ; link = 0
-         (asm-insn 'sd 'x0 'x4 8)           ; owner = 0 (set by lowering)
-         (asm-insn 'sd 'x7 'x4 16)          ; limit/capacity
-         (asm-insn 'sd 'x2 'x4 24)          ; used = top-end offset
-         (asm-insn 'li 'x31 3)              ; flags = bottom|frozen
-         (asm-insn 'sd 'x31 'x4 32)
-         (asm-insn 'sd 'x0 'x4 40)          ; free-next / ur.ret
-         (asm-insn 'sd 'x0 'x4 48)
-         (asm-insn 'sd 'x0 'x4 56)
+         (asm-insn 'sd 'x0 'x4 snapshot-link-off)
+         (asm-insn 'sd 'x0 'x4 snapshot-owner-off) ; owner set by lowering
+         (asm-insn 'sd 'x7 'x4 snapshot-limit-off) ; limit/capacity
+         (asm-insn 'sd 'x2 'x4 snapshot-used-off)  ; used = top-end offset
+         (asm-insn 'li 'x31 snapshot-default-flags)
+         (asm-insn 'sd 'x31 'x4 snapshot-flags-off)
+         (asm-insn 'sd 'x0 'x4 snapshot-free-next)
+         (asm-insn 'sd 'x0 'x4 snapshot-reserved0-off)
+         (asm-insn 'sd 'x0 'x4 snapshot-reserved1-off)
          ;; copy loop: x29 = src, x30 = dst, x31 = end
          (asm-insn 'add 'x29 abi-seg 'x1)
          (asm-insn 'add 'x30 'x4 'x1)
@@ -258,13 +263,12 @@
    ;; x1 = k pointer; x10 = delivered value
    (load-operand-to layout k-op 'x1 'x30)
    (load-operand-to layout value-op abi-rv 'x30)
-   ;; continuation layout: +16 prompt-chain, +24 winders, +32 marks,
-   ;; +48 kind, +56 stack, +64 off, +72 top-off, +80 resume.
-   (list (asm-insn 'ld 'x2 'x1 56)   ; snapshot base
-         (asm-insn 'ld 'x3 'x1 64)   ; off
-         (asm-insn 'ld 'x4 'x1 72)   ; top-off
-         (asm-insn 'ld 'x5 'x1 80)   ; resume-addr
-         (asm-insn 'ld 'x6 'x2 24)   ; used = top-end offset
+   ;; Continuation value/raw fields from the single layout source.
+   (list (asm-insn 'ld 'x2 'x1 continuation-stack-off) ; snapshot base
+         (asm-insn 'ld 'x3 'x1 continuation-off-off)   ; off
+         (asm-insn 'ld 'x4 'x1 continuation-top-off)   ; top-off
+         (asm-insn 'ld 'x5 'x1 continuation-resume-off) ; resume-addr
+         (asm-insn 'ld 'x6 'x2 snapshot-used-off) ; used = top-end offset
          ;; copy [snapshot+off, snapshot+used) -> [seg+off, seg+used)
          (asm-insn 'add 'x29 'x2 'x3)
          (asm-insn 'add 'x30 abi-seg 'x3)
@@ -281,13 +285,13 @@
          (asm-insn 'add abi-sfp abi-seg 'x4)
          ;; restore prompt-chain / winders / marks from continuation fields
          (asm-insn 'la 'x30 (asm-sym '(%scheme-control prompt-chain)))
-         (asm-insn 'ld 'x31 'x1 16)
+         (asm-insn 'ld 'x31 'x1 continuation-prompt-chain-off)
          (asm-insn 'sd 'x31 'x30 0)
          (asm-insn 'la 'x30 (asm-sym '(%scheme-control winders)))
-         (asm-insn 'ld 'x31 'x1 24)
+         (asm-insn 'ld 'x31 'x1 continuation-winders-off)
          (asm-insn 'sd 'x31 'x30 0)
          (asm-insn 'la 'x30 (asm-sym '(%scheme-control marks)))
-         (asm-insn 'ld 'x31 'x1 32)
+         (asm-insn 'ld 'x31 'x1 continuation-marks-off)
          (asm-insn 'sd 'x31 'x30 0)
          (asm-insn 'jalr 'x0 'x5 0))))
 
@@ -301,20 +305,20 @@
   (append
    (load-operand-to layout prompt-op 'x1 'x30)
    (load-operand-to layout value-op abi-rv 'x30)
-   (list (asm-insn 'ld 'x2 'x1 56)         ; sfp-off boundary
-         (asm-insn 'ld 'x5 'x1 64)         ; abort resume code label
+   (list (asm-insn 'ld 'x2 'x1 prompt-sfp-off)    ; sfp-off boundary
+         (asm-insn 'ld 'x5 'x1 prompt-resume-off) ; abort resume code label
          (asm-insn 'add abi-sfp abi-seg 'x2)
          ;; prompt-chain = prompt.parent
          (asm-insn 'la 'x30 (asm-sym '(%scheme-control prompt-chain)))
-         (asm-insn 'ld 'x31 'x1 24)
+         (asm-insn 'ld 'x31 'x1 prompt-parent-off)
          (asm-insn 'sd 'x31 'x30 0)
          ;; winders = prompt.winders
          (asm-insn 'la 'x30 (asm-sym '(%scheme-control winders)))
-         (asm-insn 'ld 'x31 'x1 32)
+         (asm-insn 'ld 'x31 'x1 prompt-winders-off)
          (asm-insn 'sd 'x31 'x30 0)
          ;; marks = prompt.marks
          (asm-insn 'la 'x30 (asm-sym '(%scheme-control marks)))
-         (asm-insn 'ld 'x31 'x1 40)
+         (asm-insn 'ld 'x31 'x1 prompt-marks-off)
          (asm-insn 'sd 'x31 'x30 0)
          (asm-insn 'jalr 'x0 'x5 0))))
 
