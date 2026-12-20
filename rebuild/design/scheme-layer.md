@@ -37,11 +37,11 @@ rebuild/scheme/
   compiler/      reader/loader + forms/imports/provides/declare/parse/closure/
                  lower（表达式/函数/常量/边界 stub；状态调用走 state/compiler）
   runtime/       一般 scheme runtime 库（rt 源文件 .rt）：
-                 objects / numbers / hash / symbol / string / bytes / vector 等
+                 value-abi（生成） / objects / numbers / hash / trap 等
   state/         **复杂语言状态管理（独立入口）**
     README.md
-    compiler/    布局常量/状态元数据/控制与快照 lowering/根与元数据
-    runtime/     control / snapshot / gc / init / roots / state-abi（rt 源）
+    compiler/    布局表/生成器/状态元数据/控制与快照 lowering/根与元数据
+    runtime/     control / snapshot / gc / init / roots / state-abi（生成，rt 源）
     tests/       状态专项测试（golden/qemu/stress/negative）
   tests/         scheme 非状态专项测试（reader/宏/前端/lowering/对象/数字/hash）
 ```

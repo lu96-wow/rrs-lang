@@ -7,7 +7,7 @@
   ;;     frozen continuation segment scanning, segment.owner updates
   ;;   - 50 full heap-fill GC cycles forcing repeated semispace flips
   (require rt rt.object
-           scheme.state.abi scheme.context scheme.init scheme.alloc
+           scheme.value.abi scheme.state.abi scheme.context scheme.init scheme.alloc
            scheme.segment scheme.gc)
   (provide main)
 

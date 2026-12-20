@@ -5,9 +5,14 @@ scheme 状态管理的编译器侧实现（Racket 模块；无 `scheme/compiler`
 文件：
 
 - `layout.rkt` — 已实现：对象/状态对象/快照/边界状态/世界上下文/init-desc/
-  runtime-state/GC 元数据布局常量与 flags；全部 literal 数值常量进入
-  `state-layout-constants`，由 `state/tests/layout-golden-test.rkt` 锁定登记完整性
-  与 runtime `state-abi.rt` 一致性；
+  runtime-state/GC 元数据布局常量的 Racket 侧单一来源；用声明的 scalar/block
+  表同时派生 define、offset alist/lookup 与 `state-layout-constants`，共享
+  world-context/init-desc 槽从 `rt/compiler/core/rt-abi.rkt` 派生；
+- `layout-table.rkt` — 已实现：`define-layout-scalars` / `define-layout-block`
+  声明表宏（生成 define/alist/lookup/registry）；
+- `layout-runtime.rkt` — 已实现：从布局表确定性生成
+  rt 侧 `scheme/runtime/value-abi.rt` 与 `state/runtime/state-abi.rt`；golden
+  测试逐字校验生成文件未漂移；
 - `meta.rkt` — 已实现：scheme core metadata 形状与 code-desc/live-map/point/label
   派生（`scheme/compiler/meta.rkt` 为 facade）；
 - `lowering-state.rkt` — 已实现：lstate/slot/vreg/block/emit/control-global 标签与
@@ -34,5 +39,6 @@ scheme 状态管理的编译器侧实现（Racket 模块；无 `scheme/compiler`
 规则：
 
 - 只生成可打印描述/元数据/core IR/rt 调用，不生成复杂状态机 inline asm；
-- 布局常量必须与 `../runtime/state-abi.rt` 通过 golden 测试一致；
+- 布局常量是唯一来源；`value-abi.rt` / `state-abi.rt` 由 `layout-runtime.rkt`
+  生成并通过 golden 测试与 rt 宏展开一致性校验；
 - 状态与应用语义以 `../../../design/scheme-state.md` 为准。

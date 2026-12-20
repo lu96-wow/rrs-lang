@@ -5,7 +5,10 @@ scheme 一般 runtime 库（rt 源文件 `.rt`，从 `history/runtime/scheme/` �
 
 已迁入：
 
+- `value-abi.rt` — 由 `state/compiler/layout.rkt` 生成的 rt ABI 模块
+  （`scheme.value.abi`）：immediates/tag、type code、对象字段偏移/size（67 个零参宏）；
 - `objects.rt` — pair/list/vector/string/bytes/symbol/record/box raw helper；
+  对象字段偏移/immediate 全部使用生成的 `scheme.value.abi` 宏；
   `object-alloc` 使用显式 per-process `(b64 ctx)` state 参数（manifest state-param 1）；
   boundary-state 槽在 scheme caller frame 中随栈搬移，rt 通过 `ctx.wc-boundary-state`
   读取当前地址并在 GC 后重载；

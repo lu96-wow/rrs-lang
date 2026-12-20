@@ -192,14 +192,17 @@ emit 可测试。
    - 仍待完成：`roots-lower.rkt`（module init/`__scheme-start`/global roots
      状态）与 `state/runtime/{control,snapshot,roots,boundary}.rt`；`snapshot-lower.rkt`
      中 leaf machine asm 将随 runtime 迁移替换为 rt helper。
-4. **状态布局单源已锁定，一般对象字段布局待收敛**：`layout.rkt` 的
-   `state-layout-constants` 现覆盖全部 literal 数值 define 与
-   `state-abi-constants`（127 个，含 type code、`wc-boundary-state` 与 `segment-flag-frozen` /
-   `snapshot-default-flags`），golden 测试会拒绝任何未登记常量或两侧不一致；
-   `lower/control.rkt` 与 `backend/emit/scheme.rkt` 的 continuation/prompt/
-   winder/mark/segment/snapshot/runtime-state 偏移已全部改为 `layout.rkt` 常量。
-   一般对象字段（pair/vector/hash 存储等）的硬编码偏移仍待 `scheme/runtime`
-   对象布局模块落地后接管。
+4. **布局单源已落地（rt-abi → layout 表 → 生成 ABI 宏）**：
+   - `rt/compiler/core/rt-abi.rkt` 是冻结 raw 块（208B world-context、176B
+     init-desc 槽表、rt stack/arena）的唯一 owner；
+   - `scheme/state/compiler/layout.rkt` 用声明表派生全部 binding/alist/lookup/
+     `state-layout-constants`，共享槽从 `rt-abi` 派生；golden 测试校验对齐/范围/
+     不重叠/全槽覆盖；
+   - `layout-runtime.rkt` 从布局表生成 `scheme/runtime/value-abi.rt`（67 宏）与
+     `state/runtime/state-abi.rt`（144 宏），golden 测试逐字比对 checked-in 文件；
+   - runtime `.rt`（objects/numbers/hash/gc 等）与 lowering 的对象字段/偏移/
+     immediate/tag 已改用生成宏或 layout 常量；snapshot-lower 的 control 标签也
+     改引用 `lowering-state.rkt` 常量。
 5. **L1/L3 深层校验仍缺**：data export 声明的 size/align 尚未对照实际 section 数据
    验证；image-plan 的 `entry` 仍只验证存在性，未强制与 `init-desc.entry` 一致。
    scheme 多模块 driver（type-code 分配、core 合并、global/init 去重）已实现。

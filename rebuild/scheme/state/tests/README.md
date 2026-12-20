@@ -7,9 +7,10 @@ scheme 状态专项测试（已建立 runner 与 `layout-golden-test.rkt` 首片
 
 已实现：
 
-- `layout-golden-test.rkt` — compiler layout 常量、runtime `state-abi.rt` 零参宏
-  数值对照（127 项，含 type code 与 wc-boundary-state）、`state-layout-constants` 完整性/唯一性（每个
-  literal 数值 define 都必须登记），以及 rt 编译器宏展开常量检查；
+- `layout-golden-test.rkt` — 声明式 layout 表的完整性/唯一性/对齐/范围检查，
+  `rt-abi.rkt` 共享 world-context/init-desc 槽派生与不重叠检查，生成文件
+  `value-abi.rt`（67 宏）/ `state-abi.rt`（144 宏）与生成器逐字一致检查，
+  `state-layout-constants` 登记完整性，以及 rt 编译器宏展开常量检查；
 - `runtime-abi-manifest-test.rkt` — 编译迁移后的 runtime `.rt` 模块为 rt
   world-artifact，并用 scheme runtime helper manifest 校验实际 L1 code exports；
 - `runtime-rt-qemu-test.rkt` / `runtime-rt-stress-qemu-test.rkt` — 独立 runtime

@@ -222,21 +222,21 @@
   (define val-v (load-slot! st slot val-type 'value name))
   (define raw-id (new-vreg! st raw-type 'raw
                             (string->symbol (format "~a-raw" name))))
-  (emit! st 'binop #f 'sar (core-v raw-id) val-v (core-i 3))
+  (emit! st 'binop #f 'sar (core-v raw-id) val-v (core-i scheme-tag-bits))
   (core-v raw-id))
 
 (define (tag-fixnum! st raw-op)
   (define sh-id (new-vreg! st val-type 'value "fix-sh"))
-  (emit! st 'binop #f 'shl (core-v sh-id) raw-op (core-i 3))
+  (emit! st 'binop #f 'shl (core-v sh-id) raw-op (core-i scheme-tag-bits))
   (define res-id (new-vreg! st val-type 'value "fix-tag"))
-  (emit! st 'binop #f 'or (core-v res-id) (core-v sh-id) (core-i 1))
+  (emit! st 'binop #f 'or (core-v res-id) (core-v sh-id) (core-i scheme-fixnum-tag))
   (core-v res-id))
 
 (define (tag-bool! st raw-op)
   (define sh-id (new-vreg! st val-type 'value "bool-sh"))
-  (emit! st 'binop #f 'shl (core-v sh-id) raw-op (core-i 3))
+  (emit! st 'binop #f 'shl (core-v sh-id) raw-op (core-i scheme-tag-bits))
   (define res-id (new-vreg! st val-type 'value "bool-tag"))
-  (emit! st 'binop #f 'or (core-v res-id) (core-v sh-id) (core-i 3))
+  (emit! st 'binop #f 'or (core-v res-id) (core-v sh-id) (core-i scheme-immediate-tag))
   (core-v res-id))
 
 (define (bool-eq! st a b)

@@ -21,6 +21,7 @@
          "../../../rt/compiler/core/api.rkt"
          "../datum.rkt"
          "../names.rkt"
+         "../objects.rkt"
          "../errors.rkt"
          "state.rkt"
          "object.rkt"
@@ -198,7 +199,7 @@
        (for/list ([e (in-list elems)])
          (lower-constant-value! st e src)))
      (define n (length elem-ops))
-     (define obj (alloc-object! st (core-i (+ 8 (* 8 n)))))
+     (define obj (alloc-object! st (core-i (+ vector-data-off (* 8 n)))))
      (rt-call! st 'scheme.objects/vector-init 'void
                (list obj
                      (core-i (scheme-tag-fixnum n))
@@ -216,7 +217,7 @@
        (constant-fail "invalid pair constant" desc src))
      (define car-op (lower-constant-value! st (cadr desc) src))
      (define cdr-op (lower-constant-value! st (caddr desc) src))
-     (define obj (alloc-object! st (core-i 24)))
+     (define obj (alloc-object! st (core-i pair-size)))
      (rt-call! st 'scheme.objects/pair-init 'void
                (list obj car-op cdr-op)
                '(raw raw raw))

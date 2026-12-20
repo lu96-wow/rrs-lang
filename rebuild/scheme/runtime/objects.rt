@@ -23,7 +23,7 @@
   ;; leaf field/byte initialization call, so no scheme value argument is ever
   ;; held only in an unscanned rt frame across a GC.
 
-  (require scheme.state.abi scheme.gc scheme.hash scheme.trap rt.object)
+  (require scheme.value.abi scheme.state.abi scheme.gc scheme.hash scheme.trap rt.object)
 
   (provide object-alloc
            pair-init pair-p pair-car pair-cdr pair-set-car pair-set-cdr
@@ -41,19 +41,11 @@
            record-type-p record-type-ref
            box-p)
 
-  ;; Scheme tagged immediates mirrored from compiler/lang/scheme/names.rkt.
-  (define-syntax imm-null
-    (syntax-rules () [(_) 19]))      ; (2 << 3) | 3
-  (define-syntax imm-false
-    (syntax-rules () [(_) 3]))      ; (0 << 3) | 3
-  (define-syntax char-tag
-    (syntax-rules () [(_) 2]))       ; char low tag 010
-
   ;; -------------------------------------------------------------------------
   ;; allocation
 
   (define (object-alloc (b64 size) (b64 ctx)) b64
-    (if (< size 8)
+    (if (< size (object-header-size))
         (begin (scheme-runtime-trap) (return 0))
         (let (((b64 raw) (band (+ size 7) (bnot 7))))
           (when (= ctx 0)
@@ -98,21 +90,21 @@
   ;; object type helpers
 
   (define (is-type (b64 v) (b64 ty)) b64
-    (if (!= (band v 7) 0)
+    (if (!= (band v (tag-mask)) 0)
         (return 0)
         (let (((b64 h) (load b64 v 0)))
-          (if (< (object-size h) 8)
+          (if (< (object-size h) (object-header-size))
               (return 0)
               (if (= (object-type h) ty)
                   (return 1)
                   (return 0))))))
 
   (define (expect-type (b64 v) (b64 ty)) void
-    (when (!= (band v 7) 0)
+    (when (!= (band v (tag-mask)) 0)
       (scheme-runtime-trap)
       (return))
     (let (((b64 h) (load b64 v 0)))
-      (when (< (object-size h) 8)
+      (when (< (object-size h) (object-header-size))
         (scheme-runtime-trap)
         (return))
       (when (!= (object-type h) ty)
@@ -128,9 +120,9 @@
   ;; pairs / lists
 
   (define (pair-init (b64 obj) (b64 carv) (b64 cdrv)) void
-    (store b64 obj 0 (object-header 24 (type-pair) 0 0))
-    (store b64 obj 8 carv)
-    (store b64 obj 16 cdrv)
+    (store b64 obj 0 (object-header (pair-size) (type-pair) 0 0))
+    (store b64 obj (pair-car-off) carv)
+    (store b64 obj (pair-cdr-off) cdrv)
     (return))
 
   (define (pair-p (b64 v)) b64
@@ -139,20 +131,20 @@
 
   (define (pair-car (b64 v)) b64
     (expect-type v (type-pair) )
-    (return (load b64 v 8)))
+    (return (load b64 v (pair-car-off))))
 
   (define (pair-cdr (b64 v)) b64
     (expect-type v (type-pair) )
-    (return (load b64 v 16)))
+    (return (load b64 v (pair-cdr-off))))
 
   (define (pair-set-car (b64 v) (b64 x)) void
     (expect-type v (type-pair) )
-    (store b64 v 8 x)
+    (store b64 v (pair-car-off) x)
     (return))
 
   (define (pair-set-cdr (b64 v) (b64 x)) void
     (expect-type v (type-pair) )
-    (store b64 v 16 x)
+    (store b64 v (pair-cdr-off) x)
     (return))
 
   (define (list-p (b64 v)) b64
@@ -163,7 +155,7 @@
         (if (= cur (imm-null))
             (set! done #t)
             (if (!= (is-type cur (type-pair)) 0)
-                (set! cur (load b64 cur 16))
+                (set! cur (load b64 cur (pair-cdr-off)))
                 (begin (set! ok 0) (set! done #t)))))
       (return ok)))
 
@@ -174,7 +166,7 @@
         (if (!= (is-type cur (type-pair)) 0)
             (begin
               (set! n (+ n 1))
-              (set! cur (load b64 cur 16)))
+              (set! cur (load b64 cur (pair-cdr-off))))
             (begin (scheme-runtime-trap) (return 0))))
       (return n)))
 
@@ -184,15 +176,15 @@
       (while (> i 0)
         (if (!= (is-type cur (type-pair)) 0)
             (begin
-              (set! cur (load b64 cur 16))
+              (set! cur (load b64 cur (pair-cdr-off)))
               (set! i (- i 1)))
             (begin (scheme-runtime-trap) (return 0))))
       (if (!= (is-type cur (type-pair)) 0)
-          (return (load b64 cur 8))
+          (return (load b64 cur (pair-car-off)))
           (begin (scheme-runtime-trap) (return 0)))))
 
   (define (list-copy-to-vector (b64 obj) (b64 lst) (b64 n)) void
-    (store b64 obj 0 (object-header (+ 8 (* n 8)) (type-vector) 0 0))
+    (store b64 obj 0 (object-header (+ (vector-data-off) (* n 8)) (type-vector) 0 0))
     (let (((b64 cur) lst)
           ((b64 i) 0))
       (while (!= cur (imm-null))
@@ -201,9 +193,9 @@
               (when (>= i n)
                 (scheme-runtime-trap)
                 (return))
-              (store b64 obj (+ 8 (* i 8)) (load b64 cur 8))
+              (store b64 obj (+ (vector-data-off) (* i 8)) (load b64 cur (pair-car-off)))
               (set! i (+ i 1))
-              (set! cur (load b64 cur 16)))
+              (set! cur (load b64 cur (pair-cdr-off))))
             (begin (scheme-runtime-trap) (return))))
       (return)))
 
@@ -213,14 +205,14 @@
       (while (!= cur (imm-null))
         (if (= (is-type cur (type-pair)) 0)
             (begin (scheme-runtime-trap) (return (imm-false)))
-            (let (((b64 carv) (load b64 cur 8)))
+            (let (((b64 carv) (load b64 cur (pair-car-off))))
               (if (if (= mode 0)
                       (= carv key)
                       (if (= mode 1)
                           (!= (value-eqv carv key) 0)
                           (!= (value-equal carv key) 0)))
                   (return cur)
-                  (set! cur (load b64 cur 16))))))
+                  (set! cur (load b64 cur (pair-cdr-off)))))))
       (return (imm-false))))
 
   ;; Keep the trailing hidden boundary-state parameter in this wrapper's frame
@@ -247,42 +239,42 @@
   (define (vector-length (b64 v)) b64
     (expect-type v (type-vector) )
     (let (((b64 h) (load b64 v 0)))
-      (return (shr (- (object-size h) 8) 3))))
+      (return (shr (- (object-size h) (vector-data-off)) 3))))
 
   (define (vector-init (b64 obj) (b64 n) (b64 fill)) void
-    (let (((b64 size) (+ 8 (* n 8))))
+    (let (((b64 size) (+ (vector-data-off) (* n 8))))
       (store b64 obj 0 (object-header size (type-vector) 0 0))
       (let (((b64 i) 0))
         (while (< i n)
-          (store b64 obj (+ 8 (* i 8)) fill)
+          (store b64 obj (+ (vector-data-off) (* i 8)) fill)
           (set! i (+ i 1))))
       (return)))
 
   (define (vector-ref (b64 v) (b64 i)) b64
     (expect-type v (type-vector) )
     (let (((b64 h) (load b64 v 0))
-          ((b64 n) (shr (- (object-size h) 8) 3)))
+          ((b64 n) (shr (- (object-size h) (vector-data-off)) 3)))
       (if (lor (< i 0) (>= i n))
           (begin (scheme-runtime-trap) (return 0))
-          (return (load b64 v (+ 8 (* i 8)))))))
+          (return (load b64 v (+ (vector-data-off) (* i 8)))))))
 
   (define (vector-set (b64 v) (b64 i) (b64 x)) void
     (expect-type v (type-vector) )
     (let (((b64 h) (load b64 v 0))
-          ((b64 n) (shr (- (object-size h) 8) 3)))
+          ((b64 n) (shr (- (object-size h) (vector-data-off)) 3)))
       (if (lor (< i 0) (>= i n))
           (begin (scheme-runtime-trap) (return))
-          (store b64 v (+ 8 (* i 8)) x))
+          (store b64 v (+ (vector-data-off) (* i 8)) x))
       (return)))
 
   ;; -------------------------------------------------------------------------
   ;; strings (immutable UTF-8)
 
   (define (string-obj-p (b64 v)) b64
-    (if (!= (band v 7) 0)
+    (if (!= (band v (tag-mask)) 0)
         (return 0)
         (let (((b64 h) (load b64 v 0)))
-          (if (< (object-size h) 8)
+          (if (< (object-size h) (object-header-size))
               (return 0)
               (let (((b64 t) (object-type h)))
                 (if (= t (type-string))
@@ -301,8 +293,8 @@
     (let (((b64 h) (load b64 v 0))
           ((b64 t) (object-type h)))
       (if (= t (type-string))
-          (return 12)
-          (return 8))))
+          (return (string-bytes-off))
+          (return (string-zero-bytes-off)))))
 
   (define (string-byte-length (b64 v)) b64
     (when (= (string-obj-p v) 0)
@@ -311,10 +303,10 @@
     (let (((b64 h) (load b64 v 0))
           ((b64 t) (object-type h)))
       (if (= t (type-string))
-          (let (((b32 n) (load b32 v 8)))
+          (let (((b32 n) (load b32 v (string-length-off))))
             (return (zext b64 n)))
           (let (((b64 i) 0))
-            (while (!= (zext b64 (load b8 v (+ 8 i))) 0)
+            (while (!= (zext b64 (load b8 v (+ (string-zero-bytes-off) i))) 0)
               (set! i (+ i 1)))
             (return i)))))
 
@@ -377,7 +369,7 @@
                   (set! ci (+ ci 1))))))
         (if (lnot done)
             (begin (scheme-runtime-trap) (return 0))
-            (return (bor (shl cp 3) (char-tag)))))))
+            (return (bor (shl cp (tag-bits)) (char-tag)))))))
 
   (define (string-eq (b64 a) (b64 b)) b64
     (let (((b64 la) (string-byte-length a ))
@@ -425,11 +417,11 @@
           ((b64 off) 0)
           ((b64 i) 0))
       (while (< i n)
-        (set! off (+ off (store-utf8 obj (+ 12 off) cp)))
+        (set! off (+ off (store-utf8 obj (+ (string-bytes-off) off) cp)))
         (set! i (+ i 1)))
-      (store b32 obj 8 (truncate b32 off))
+      (store b32 obj (string-length-off) (truncate b32 off))
       (store b64 obj 0
-             (object-header (band (+ (+ 12 off) 7) (bnot 7))
+             (object-header (band (+ (+ (string-bytes-off) off) 7) (bnot 7))
                             (type-string) 0 0))
       (return)))
 
@@ -440,16 +432,16 @@
           ((b64 ob) (string-bytes-offset b ))
           ((b64 total) (+ la lb))
           ((b64 i) 0))
-      (store b32 obj 8 (truncate b32 total))
+      (store b32 obj (string-length-off) (truncate b32 total))
       (while (< i la)
-        (store b8 obj (+ 12 i) (load b8 a (+ oa i)))
+        (store b8 obj (+ (string-bytes-off) i) (load b8 a (+ oa i)))
         (set! i (+ i 1)))
       (set! i 0)
       (while (< i lb)
-        (store b8 obj (+ 12 la i) (load b8 b (+ ob i)))
+        (store b8 obj (+ (string-bytes-off) la i) (load b8 b (+ ob i)))
         (set! i (+ i 1)))
       (store b64 obj 0
-             (object-header (band (+ (+ 12 total) 7) (bnot 7))
+             (object-header (band (+ (+ (string-bytes-off) total) 7) (bnot 7))
                             (type-string) 0 0))
       (return)))
 
@@ -461,45 +453,45 @@
 
   (define (bytes-length (b64 v)) b64
     (expect-type v (type-bytevector) )
-    (return (- (object-size (load b64 v 0)) 8)))
+    (return (- (object-size (load b64 v 0)) (bytevector-data-off))))
 
   (define (bytes-init (b64 obj) (b64 n) (b64 fill)) void
-    (store b64 obj 0 (object-header (+ 8 n) (type-bytevector) 0 0))
+    (store b64 obj 0 (object-header (+ (bytevector-data-off) n) (type-bytevector) 0 0))
     (let (((b64 i) 0))
       (while (< i n)
-        (store b8 obj (+ 8 i) (truncate b8 fill))
+        (store b8 obj (+ (bytevector-data-off) i) (truncate b8 fill))
         (set! i (+ i 1))))
     (return))
 
   (define (bytes-ref (b64 v) (b64 i)) b64
     (expect-type v (type-bytevector) )
-    (let (((b64 n) (- (object-size (load b64 v 0)) 8)))
+    (let (((b64 n) (- (object-size (load b64 v 0)) (bytevector-data-off))))
       (if (lor (< i 0) (>= i n))
           (begin (scheme-runtime-trap) (return 0))
-          (return (zext b64 (load b8 v (+ 8 i)))))))
+          (return (zext b64 (load b8 v (+ (bytevector-data-off) i)))))))
 
   (define (bytes-set (b64 v) (b64 i) (b64 x)) void
     (expect-type v (type-bytevector) )
-    (let (((b64 n) (- (object-size (load b64 v 0)) 8)))
+    (let (((b64 n) (- (object-size (load b64 v 0)) (bytevector-data-off))))
       (if (lor (lor (< i 0) (>= i n)) (lor (< x 0) (> x 255)))
           (begin (scheme-runtime-trap) (return))
-          (store b8 v (+ 8 i) (truncate b8 x))))
+          (store b8 v (+ (bytevector-data-off) i) (truncate b8 x))))
     (return))
 
   ;; Constant string construction from raw UTF-8 bytes carried in immediate
   ;; chunks.  The compiler allocates the object and writes the complete header
   ;; and byte payload with leaf calls (no GC while partially initialized).
   (define (string-const-init (b64 obj) (b64 len)) void
-    (let (((b64 size) (band (+ (+ 12 len) 7) (bnot 7))))
+    (let (((b64 size) (band (+ (+ (string-bytes-off) len) 7) (bnot 7))))
       (store b64 obj 0 (object-header size (type-string) 0 0))
-      (store b32 obj 8 (truncate b32 len))
+      (store b32 obj (string-length-off) (truncate b32 len))
       (return)))
 
   (define (string-const-set-word (b64 obj) (b64 off) (b64 word)
                                  (b64 count)) void
     (let (((b64 i) 0))
       (while (< i count)
-        (store b8 obj (+ 12 off i)
+        (store b8 obj (+ (string-bytes-off) off i)
                (truncate b8 (shr word (* i 8))))
         (set! i (+ i 1))))
     (return))
@@ -508,14 +500,14 @@
   ;; protocol as constant strings, but payload starts at +8 and header size is
   ;; the unaligned logical size `8 + len` to keep bytes-length exact).
   (define (bytes-const-init (b64 obj) (b64 len)) void
-    (store b64 obj 0 (object-header (+ 8 len) (type-bytevector) 0 0))
+    (store b64 obj 0 (object-header (+ (bytevector-data-off) len) (type-bytevector) 0 0))
     (return))
 
   (define (bytes-const-set-word (b64 obj) (b64 off) (b64 word)
                                 (b64 count)) void
     (let (((b64 i) 0))
       (while (< i count)
-        (store b8 obj (+ 8 off i)
+        (store b8 obj (+ (bytevector-data-off) off i)
                (truncate b8 (shr word (* i 8))))
         (set! i (+ i 1))))
     (return))
@@ -549,9 +541,9 @@
 
   (define (symbol-init (b64 obj) (b64 name)) void
     (let (((b64 hash) (symbol-hash-name name )))
-      (store b64 obj 0 (object-header 24 (type-symbol) 0 0))
-      (store b64 obj 8 name)
-      (store b64 obj 16 hash)
+      (store b64 obj 0 (object-header (symbol-size) (type-symbol) 0 0))
+      (store b64 obj (symbol-name-off) name)
+      (store b64 obj (symbol-hash-off) hash)
       (return)))
 
   ;; Return the canonical symbol for `name`, or 0 when absent.
@@ -561,23 +553,23 @@
       (return 0))
     (let (((b64 hash) (symbol-hash-name name )))
       (let (((b64 h) (load b64 table 0))
-            ((b64 n) (shr (- (object-size h) 8) 3)))
+            ((b64 n) (shr (- (object-size h) (vector-data-off)) 3)))
         (when (= n 0)
           (scheme-runtime-trap)
           (return 0))
         (let (((b64 idx) (band hash (- n 1)))
-              ((b64 cur) (load b64 table (+ 8 (* idx 8)))))
+              ((b64 cur) (load b64 table (+ (vector-data-off) (* idx 8)))))
           (while (!= cur (imm-false))
             (when (= (is-type cur (type-pair)) 0)
               (scheme-runtime-trap)
               (return 0))
-            (let (((b64 sym) (load b64 cur 8)))
+            (let (((b64 sym) (load b64 cur (pair-car-off))))
               (when (= (is-type sym (type-symbol)) 0)
                 (scheme-runtime-trap)
                 (return 0))
-              (if (!= (string-eq (load b64 sym 8) name) 0)
+              (if (!= (string-eq (load b64 sym (symbol-name-off)) name) 0)
                   (return sym)
-                  (set! cur (load b64 cur 16)))))
+                  (set! cur (load b64 cur (pair-cdr-off))))))
           (return 0)))))
 
   ;; Install a freshly allocated candidate symbol and chain cell into the
@@ -590,19 +582,19 @@
       (return 0))
     (let (((b64 hash) (symbol-hash-name name )))
       (let (((b64 h) (load b64 table 0))
-            ((b64 n) (shr (- (object-size h) 8) 3)))
+            ((b64 n) (shr (- (object-size h) (vector-data-off)) 3)))
         (when (= n 0)
           (scheme-runtime-trap)
           (return 0))
         (let (((b64 idx) (band hash (- n 1)))
-              ((b64 old) (load b64 table (+ 8 (* idx 8)))))
-          (store b64 sym 0 (object-header 24 (type-symbol) 0 0))
-          (store b64 sym 8 name)
-          (store b64 sym 16 hash)
-          (store b64 cell 0 (object-header 24 (type-pair) 0 0))
-          (store b64 cell 8 sym)
-          (store b64 cell 16 old)
-          (store b64 table (+ 8 (* idx 8)) cell)
+              ((b64 old) (load b64 table (+ (vector-data-off) (* idx 8)))))
+          (store b64 sym 0 (object-header (symbol-size) (type-symbol) 0 0))
+          (store b64 sym (symbol-name-off) name)
+          (store b64 sym (symbol-hash-off) hash)
+          (store b64 cell 0 (object-header (pair-size) (type-pair) 0 0))
+          (store b64 cell (pair-car-off) sym)
+          (store b64 cell (pair-cdr-off) old)
+          (store b64 table (+ (vector-data-off) (* idx 8)) cell)
           (return sym)))))
 
   (define (symbol-p (b64 v)) b64
@@ -610,13 +602,13 @@
 
   (define (symbol-to-string (b64 v)) b64
     (expect-symbol v )
-    (return (load b64 v 8)))
+    (return (load b64 v (symbol-name-off))))
 
   ;; -------------------------------------------------------------------------
   ;; records (canonical 12 and user >= 32)
 
   (define (record-p (b64 v)) b64
-    (if (!= (band v 7) 0)
+    (if (!= (band v (tag-mask)) 0)
         (return 0)
         (let (((b64 h) (load b64 v 0))
               ((b64 t) (object-type h)))
@@ -630,54 +622,54 @@
     (when (< ty 32)
       (scheme-runtime-trap)
       (return))
-    (store b64 obj 0 (object-header (+ 8 (* n 8)) ty 0 0))
+    (store b64 obj 0 (object-header (+ (record-fields-off) (* n 8)) ty 0 0))
     (return))
 
   (define (record-length (b64 v)) b64
     (when (= (record-p v ) 0)
       (scheme-runtime-trap)
       (return 0))
-    (return (shr (- (object-size (load b64 v 0)) 8) 3)))
+    (return (shr (- (object-size (load b64 v 0)) (record-fields-off)) 3)))
 
   (define (record-ref (b64 v) (b64 i)) b64
     (let (((b64 n) (record-length v )))
       (if (lor (< i 0) (>= i n))
           (begin (scheme-runtime-trap) (return 0))
-          (return (load b64 v (+ 8 (* i 8)))))))
+          (return (load b64 v (+ (record-fields-off) (* i 8)))))))
 
   ;; Exact-type record predicate/accessor for user define-struct values.
   (define (record-type-p (b64 v) (b64 ty)) b64
-    (if (!= (band v 7) 0)
+    (if (!= (band v (tag-mask)) 0)
         (return 0)
         (let (((b64 h) (load b64 v 0)))
-          (if (< (object-size h) 8)
+          (if (< (object-size h) (object-header-size))
               (return 0)
               (if (= (object-type h) ty)
                   (return 1)
                   (return 0))))))
 
   (define (record-type-ref (b64 v) (b64 ty) (b64 i)) b64
-    (when (!= (band v 7) 0)
+    (when (!= (band v (tag-mask)) 0)
       (scheme-runtime-trap)
       (return 0))
     (let (((b64 h) (load b64 v 0))
           ((b64 sz) (object-size h)))
-      (when (< sz 8)
+      (when (< sz (object-header-size))
         (scheme-runtime-trap)
         (return 0))
       (when (!= (object-type h) ty)
         (scheme-runtime-trap)
         (return 0))
-      (let (((b64 n) (shr (- sz 8) 3)))
+      (let (((b64 n) (shr (- sz (record-fields-off)) 3)))
         (if (lor (< i 0) (>= i n))
             (begin (scheme-runtime-trap) (return 0))
-            (return (load b64 v (+ 8 (* i 8))))))))
+            (return (load b64 v (+ (record-fields-off) (* i 8))))))))
 
   (define (record-set (b64 v) (b64 i) (b64 x)) void
     (let (((b64 n) (record-length v )))
       (if (lor (< i 0) (>= i n))
           (begin (scheme-runtime-trap) (return))
-          (store b64 v (+ 8 (* i 8)) x)))
+          (store b64 v (+ (record-fields-off) (* i 8)) x)))
     (return))
 
   ;; -------------------------------------------------------------------------

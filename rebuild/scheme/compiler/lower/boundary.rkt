@@ -51,7 +51,7 @@
 (define (raw-fixnum-operand! st op)
   (define v (ensure-vreg! st op val-type 'value "rt-fixnum"))
   (define raw (new-vreg! st raw-type 'raw "rt-fixnum-raw"))
-  (emit! st 'binop #f 'sar (core-v raw) v (core-i 3))
+  (emit! st 'binop #f 'sar (core-v raw) v (core-i scheme-tag-bits))
   (core-v raw))
 
 (define (raw-boolean-operand! st op)

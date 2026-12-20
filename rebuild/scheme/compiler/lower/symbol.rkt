@@ -55,7 +55,7 @@
   ;; Give the candidate a complete symbol header before the next allocation.
   (rt-call! st 'scheme.objects/symbol-init 'void
             (list cand name-op*) '(raw raw))
-  (define cell (alloc-object! st (core-i 24)))
+  (define cell (alloc-object! st (core-i pair-size)))
   (define table2 (emit-global-load! st scheme-symbol-intern-table-label
                                     "intern-table"))
   (rt-call! st 'scheme.objects/symbol-intern-commit 'raw

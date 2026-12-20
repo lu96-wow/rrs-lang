@@ -88,11 +88,13 @@ rebuild/
     instruction；built-in runtime calls 生成同一 raw boundary-call 形状；
   - built-in runtime helper ABI 已收口到 `compiler/boundary/helpers.rkt`
     （116 项、与 L2 manifest 同形状），`emit-runtime-helper-call!` 只消费该表；
-  - scheme 状态布局契约：`state/compiler/layout.rkt` 与
-    `state/runtime/state-abi.rt`（127 个 runtime 宏，含 type code 与 `wc-boundary-state`，全部 literal 布局常量进入
-    `state-layout-constants`）；golden 测试同时锁定两侧一致与常量登记完整性；
-    control/emit 的 continuation/prompt/winder/mark/segment/snapshot/runtime-state
-    偏移已全部改用 layout 常量；
+  - scheme 布局契约单源化：`state/compiler/layout.rkt` 用声明表派生全部
+    define/alist/lookup/registry（`state-layout-constants`），共享 world-context /
+    init-desc 槽从 `rt/compiler/core/rt-abi.rkt` 派生；由 `layout-runtime.rkt`
+    生成 `scheme/runtime/value-abi.rt`（67 宏）与
+    `state/runtime/state-abi.rt`（144 宏）；golden 测试锁定生成文件、rt-abi 边界、
+    对齐/范围与登记完整性；runtime `.rt` 与 lowering 的对象字段/偏移/immediate
+    已改用 ABI 宏或 layout 常量；
   - 控制/快照状态 lowering 已迁入 `state/compiler/`：
     `control-lower.rkt`、`snapshot-lower.rkt`、`boundary-state.rkt`、
     `lowering-state.rkt`、`meta.rkt`、`api.rkt`；`scheme/compiler/lower/control.rkt`

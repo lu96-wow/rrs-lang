@@ -5,7 +5,7 @@
   ;; segment chains, segment header fields, global-root tables, bignum raw
   ;; objects, and hash handle/storage objects.
 
-  (require scheme.state.abi scheme.trap rt.object)
+  (require scheme.value.abi scheme.state.abi scheme.trap rt.object)
   (provide gc-relocate
            gc-scan-object
            gc-lookup-live-map
@@ -18,7 +18,7 @@
            gc-collect-boundary)
 
   (define (gc-relocate ((ptr b8) state) (b64 v)) b64
-    (if (!= (band v 7) 0)
+    (if (!= (band v (tag-mask)) 0)
         (return v)
         (let (((b64 from) (load b64 state (state-heap-from)))
               ((b64 from-end) (load b64 state (state-heap-from-end))))
@@ -28,7 +28,7 @@
                   (return v)
                   (let ((((ptr b8) old) (b64->ptr v)))
                     (let (((b64 header) (load b64 old 0)))
-                      (if (!= (band header 7) 0)
+                      (if (!= (band header (tag-mask)) 0)
                           (return (band header (bnot 7)))
                           (let (((b64 raw-size) (object-size header)))
                             (if (< raw-size 8)
@@ -61,7 +61,7 @@
       (let (((b64 off) start))
         (while (< off end)
           (let (((b64 v) (load b64 p off)))
-            (when (= (band v 7) 0)
+            (when (= (band v (tag-mask)) 0)
               (store b64 p off (gc-relocate state v))))
           (set! off (+ off 8)))
         (return))))
@@ -79,23 +79,23 @@
       (let (((b64 header) (load b64 p 0))
             ((b64 size) (object-size header))
             ((b64 type) (object-type header)))
-        (if (lor (= type 7) (= type 18))
-            (gc-scan-fields state obj 16 size)
-            (if (= type 8)
-                (gc-scan-fields state obj 8 size)
-                (if (= type 9)
+        (if (lor (= type (type-closure)) (= type (type-case-closure)))
+            (gc-scan-fields state obj (closure-free-off) size)
+            (if (= type (type-box))
+                (gc-scan-fields state obj (box-value-off) size)
+                (if (= type (type-continuation))
                     (begin
                       ;; continuation: +8..+40 value fields; both layout
                       ;; generations share this value window.
-                      (gc-scan-fields state obj 8 48)
+                      (gc-scan-fields state obj (continuation-tag-off) (continuation-kind-off))
                       (let (((b64 csize) (object-size header)))
                         (if (= csize 88)
                             ;; Legacy 88B fixture/continuation layout:
                             ;; +56 stack, +64 top-off, +72 resume-addr.
-                            (let (((b64 stack) (load b64 p 56)))
+                            (let (((b64 stack) (load b64 p (continuation-stack-off))))
                               (when (!= stack 0)
-                                (let (((b64 top-off) (load b64 p 64))
-                                      ((b64 resume) (load b64 p 72)))
+                                (let (((b64 top-off) (load b64 p (continuation-off-off)))
+                                      ((b64 resume) (load b64 p (continuation-top-off))))
                                   (if (= code-map 0)
                                       (begin (scheme-runtime-trap) 0)
                                       (let (((b64 lm)
@@ -110,48 +110,48 @@
                             ;; v1 96B bounded-slice layout:
                             ;; +48 kind raw, +56 stack, +64 off, +72 top-off,
                             ;; +80 resume-addr, +88 flags.
-                            (let (((b64 stack) (load b64 p 56)))
+                            (let (((b64 stack) (load b64 p (continuation-stack-off))))
                               (when (!= stack 0)
-                                (let (((b64 off) (load b64 p 64))
-                                      ((b64 top-off) (load b64 p 72))
-                                      ((b64 resume) (load b64 p 80)))
+                                (let (((b64 off) (load b64 p (continuation-off-off)))
+                                      ((b64 top-off) (load b64 p (continuation-top-off)))
+                                      ((b64 resume) (load b64 p (continuation-resume-off))))
                                   (if (= code-map 0)
                                       (begin (scheme-runtime-trap) 0)
                                       (gc-scan-bounded-stack
                                        state stack off top-off resume code-map))))))))
-                    (if (= type 10)
+                    (if (= type (type-prompt))
                         (begin
                           ;; prompt: tag/handler/parent/winders/marks are GC
                           ;; fields; +48 raw stack base must follow a moved
                           ;; active stack block.
-                          (gc-scan-fields state obj 8 48)
+                          (gc-scan-fields state obj (prompt-tag-off) (prompt-seg-off))
                           (when (!= old-stack 0)
-                            (let (((b64 saved-seg) (load b64 p 48)))
+                            (let (((b64 saved-seg) (load b64 p (prompt-seg-off))))
                               (when (= saved-seg old-stack)
-                                (store b64 p 48 new-stack)))))
-                        (if (= type 13)
-                            (gc-scan-fields state obj 8 32)
-                            (if (= type 14)
-                                (gc-scan-fields state obj 8 size)
-                                (if (= type 16)
-                                    ;; hash handle: storage pointer at +16
-                                    (gc-scan-fields state obj 16 24)
-                                    (if (= type 17)
-                                        ;; hash storage: key/value entries from +24
-                                        (gc-scan-fields state obj 24 size)
+                                (store b64 p (prompt-seg-off) new-stack)))))
+                        (if (= type (type-winder))
+                            (gc-scan-fields state obj (winder-pre-off) (winder-depth-off))
+                            (if (= type (type-mark))
+                                (gc-scan-fields state obj (mark-key-off) size)
+                                (if (= type (type-hash))
+                                    ;; hash handle: storage pointer field
+                                    (gc-scan-fields state obj (hash-handle-storage-off) (hash-handle-size))
+                                    (if (= type (type-hash-storage))
+                                        ;; hash storage: key/value entries
+                                        (gc-scan-fields state obj (hash-storage-entries-off) size)
                                         ;; pair / vector / record / symbol value windows
-                                        (if (= type 1)
-                                            (gc-scan-fields state obj 8 size)
-                                            (if (= type 5)
-                                                (gc-scan-fields state obj 8 size)
-                                                (if (= type 4)
-                                                    ;; symbol: one value field at +8 (name)
-                                                    (gc-scan-fields state obj 8 16)
-                                                    (if (= type 12)
-                                                        (gc-scan-fields state obj 8 size)
+                                        (if (= type (type-pair))
+                                            (gc-scan-fields state obj (pair-car-off) size)
+                                            (if (= type (type-vector))
+                                                (gc-scan-fields state obj (vector-data-off) size)
+                                                (if (= type (type-symbol))
+                                                    ;; symbol: one value field (name)
+                                                    (gc-scan-fields state obj (symbol-name-off) (symbol-hash-off))
+                                                    (if (= type (type-record))
+                                                        (gc-scan-fields state obj (record-fields-off) size)
                                                         (if (>= type 32)
                                                             ;; user records: all fields are value words
-                                                            (gc-scan-fields state obj 8 size)
+                                                            (gc-scan-fields state obj (record-fields-off) size)
                                                             ;; bignum (15) and immediates/raw objects
                                                             (when #t 0)))))))))))))))
       (return)))
@@ -189,10 +189,10 @@
           (return)
           (let (((b64 v) (load b64 (b64->ptr slot) 0)))
             (if (= kind 1)
-                (when (= (band v 7) 0)
+                (when (= (band v (tag-mask)) 0)
                   (store b64 (b64->ptr slot) 0 (gc-relocate state v)))
                 (if (= kind 2)
-                    (if (= (band v 7) 0)
+                    (if (= (band v (tag-mask)) 0)
                         (store b64 (b64->ptr slot) 0
                                (gc-relocate state v))
                         (begin (scheme-runtime-trap) 0))
@@ -453,7 +453,7 @@
         (let (((b64 entry) (+ (gr-entries) (* i (gr-entry-size)))))
           (let (((b64 cell) (+ base (load b64 table entry))))
             (let (((b64 v) (load b64 (b64->ptr cell) 0)))
-              (when (= (band v 7) 0)
+              (when (= (band v (tag-mask)) 0)
                 (store b64 (b64->ptr cell) 0 (gc-relocate state v))))))
         (set! i (+ i 1)))
       (return)))
@@ -543,7 +543,7 @@
       (let (((b64 off) 0))
         (while (< off root-bytes)
           (let (((b64 v) (load b64 roots off)))
-            (when (= (band v 7) 0)
+            (when (= (band v (tag-mask)) 0)
               (store b64 roots off (gc-relocate state v))))
           (set! off (+ off 8))))
       (gc-finish ctx state code-map underflow-entry)

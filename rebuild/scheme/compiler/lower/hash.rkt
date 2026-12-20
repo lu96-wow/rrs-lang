@@ -12,6 +12,7 @@
          "../../../rt/compiler/core/api.rkt"
          "../datum.rkt"
          "../names.rkt"
+         "../objects.rkt"
          "../errors.rkt"
          "state.rkt"
          "object.rkt")
@@ -42,11 +43,11 @@
        #t))
 
 (define (storage-size-op st cap-raw)
-  (define cap-words (raw-binop! st 'mul cap-raw (core-i 16) 'hash-cap-bytes))
-  (raw-binop! st 'add cap-words (core-i 24) 'hash-storage-size))
+  (define cap-words (raw-binop! st 'mul cap-raw (core-i hash-entry-size) 'hash-cap-bytes))
+  (raw-binop! st 'add cap-words (core-i hash-storage-entries-off) 'hash-storage-size))
 
 (define (alloc-hash-handle! st mode-op immutable?)
-  (define h (alloc-object! st (core-i 24)))
+  (define h (alloc-object! st (core-i hash-handle-size)))
   (rt-call! st 'scheme.hash/hash-init-handle 'void
             (list h mode-op (core-i (if immutable? 1 0)))
             '(raw raw raw))

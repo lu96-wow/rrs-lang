@@ -24,6 +24,7 @@
          "../../../rt/compiler/core/registers.rkt"
          "../../../rt/compiler/core/types.rkt"
          "layout.rkt"
+         "lowering-state.rkt"
          "meta.rkt")
 
 ;; Read a fixed scheme machine-state register into a destination register.
@@ -200,13 +201,13 @@
          ;; sfp = seg + top-off
          (asm-insn 'add abi-sfp abi-seg 'x4)
          ;; restore prompt-chain / winders / marks from continuation fields
-         (asm-insn 'la 'x30 (asm-sym '(%scheme-control prompt-chain)))
+         (asm-insn 'la 'x30 (asm-sym control-prompt-chain-label))
          (asm-insn 'ld 'x31 'x1 continuation-prompt-chain-off)
          (asm-insn 'sd 'x31 'x30 0)
-         (asm-insn 'la 'x30 (asm-sym '(%scheme-control winders)))
+         (asm-insn 'la 'x30 (asm-sym control-winders-label))
          (asm-insn 'ld 'x31 'x1 continuation-winders-off)
          (asm-insn 'sd 'x31 'x30 0)
-         (asm-insn 'la 'x30 (asm-sym '(%scheme-control marks)))
+         (asm-insn 'la 'x30 (asm-sym control-marks-label))
          (asm-insn 'ld 'x31 'x1 continuation-marks-off)
          (asm-insn 'sd 'x31 'x30 0)
          (asm-insn 'jalr 'x0 'x5 0))))
@@ -225,15 +226,15 @@
          (asm-insn 'ld 'x5 'x1 prompt-resume-off) ; abort resume code label
          (asm-insn 'add abi-sfp abi-seg 'x2)
          ;; prompt-chain = prompt.parent
-         (asm-insn 'la 'x30 (asm-sym '(%scheme-control prompt-chain)))
+         (asm-insn 'la 'x30 (asm-sym control-prompt-chain-label))
          (asm-insn 'ld 'x31 'x1 prompt-parent-off)
          (asm-insn 'sd 'x31 'x30 0)
          ;; winders = prompt.winders
-         (asm-insn 'la 'x30 (asm-sym '(%scheme-control winders)))
+         (asm-insn 'la 'x30 (asm-sym control-winders-label))
          (asm-insn 'ld 'x31 'x1 prompt-winders-off)
          (asm-insn 'sd 'x31 'x30 0)
          ;; marks = prompt.marks
-         (asm-insn 'la 'x30 (asm-sym '(%scheme-control marks)))
+         (asm-insn 'la 'x30 (asm-sym control-marks-label))
          (asm-insn 'ld 'x31 'x1 prompt-marks-off)
          (asm-insn 'sd 'x31 'x30 0)
          (asm-insn 'jalr 'x0 'x5 0))))

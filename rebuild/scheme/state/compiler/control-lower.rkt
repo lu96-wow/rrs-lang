@@ -38,12 +38,7 @@
 ;; Continuation/control object field offsets and flags come from
 ;; state/compiler/layout.rkt (single source).
 
-;; Compose-target entries are 32B vectors: +8 target prompt, +16 caller C,
-;; +24 previous entry.
-(define compose-entry-size 32)
-(define compose-entry-target-off 8)
-(define compose-entry-cont-off 16)
-(define compose-entry-prev-off 24)
+;; Compose-target entry layout lives in layout.rkt (compose-entry-*).
 
 (define (store-raw-slot! st slot op)
   (emit! st 'store #f raw-type (core-s slot) (core-i 0) op))

@@ -17,6 +17,7 @@
   '(("rt" "runtime" "mem.rt")
     ("rt" "runtime" "object.rt")
     ("rt" "runtime" "rt.rt")
+    ("scheme" "runtime" "value-abi.rt")
     ("scheme" "state" "runtime" "state-abi.rt")
     ("scheme" "runtime" "trap.rt")
     ("scheme" "state" "runtime" "context.rt")

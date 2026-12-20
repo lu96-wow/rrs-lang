@@ -314,7 +314,7 @@
      ;; rator pointer tag must be 000 and header type field must be 9.
      (define rv (load-slot! st rator-slot val-type 'value "app-rator"))
      (define low-tag (new-vreg! st raw-type 'raw "app-rator-tag"))
-     (emit! st 'binop #f 'and (core-v low-tag) rv (core-i 7))
+     (emit! st 'binop #f 'and (core-v low-tag) rv (core-i scheme-tag-mask))
      (define tag-ok (new-vreg! st raw-type 'raw "app-rator-tag-ok"))
      (emit! st 'cmp #f 'eq (core-v tag-ok) (core-v low-tag) (core-i 0))
      ;; Only dereference the object header when the low pointer tag is 000;
@@ -326,10 +326,10 @@
      (define hdr (new-vreg! st raw-type 'raw "app-rator-hdr"))
      (emit! st 'load #f raw-type (core-v hdr) rv2 (core-i 0))
      (define tyraw (new-vreg! st raw-type 'raw "app-rator-tyraw"))
-     (emit! st 'binop #f 'shr (core-v tyraw) (core-v hdr) (core-i 16))
+     (emit! st 'binop #f 'shr (core-v tyraw) (core-v hdr) (core-i object-type-shift))
      (define ty (new-vreg! st raw-type 'raw "app-rator-type"))
      (emit! st 'binop #f 'and (core-v ty) (core-v tyraw)
-            (core-i #xffffff))
+            (core-i object-type-mask))
      (define type-ok (new-vreg! st raw-type 'raw "app-rator-type-ok"))
      (emit! st 'cmp #f 'eq (core-v type-ok) (core-v ty)
             (core-i type-continuation))

@@ -66,8 +66,11 @@
 - 通用 core IR/后端算法/relax/image/linker；
 - rt 语言本身的 raw 内存/对象头/trap/allocator 原语（`rt/runtime/`）。
 
-> 对象布局常量里只要与状态对象/GC 扫描/边界有关的部分放 `state/compiler/layout`；
-> 一般对象布局由 `scheme/runtime` 的对象模块拥有，state 只引用其契约。
+> `state/compiler/layout.rkt` 作为 scheme runtime/state 共享布局 ABI 的声明源，
+> 同时登记状态对象与一般值对象（pair/vector/string/bytes/symbol/bignum/hash 等）
+> 的字段偏移/type/flag；rt 侧一般值布局由 `scheme/runtime/value-abi.rt` 生成，
+> state/world 布局由 `state/runtime/state-abi.rt` 生成。一般值对象的具体操作仍
+> 属于 `scheme/runtime/`。
 
 ## 2. 文件布局（独立实现 / 测试 / 设计）
 
@@ -75,7 +78,9 @@
 rebuild/scheme/state/
   README.md                 # 入口：职责、文件索引、测试/设计命令
   compiler/                 # 编译器侧（Racket 实现）
-    layout.rkt              # 已实现：状态/对象布局、type code/tag、偏移、flags
+    layout.rkt              # 已实现：声明式状态/对象布局表（define/alist/registry 单源）
+    layout-table.rkt        # 已实现：define-layout-scalars / define-layout-block 宏
+    layout-runtime.rkt      # 已实现：生成 value-abi.rt / state-abi.rt
     meta.rkt                # 已实现：scheme core metadata 形状与标签派生
     lowering-state.rkt      # 已实现：lstate/slot/vreg/block/emit/tag 等 lowering kit
     control-lower.rkt       # 已实现：prompt/abort/winder/mark/continuation lowering
@@ -87,7 +92,7 @@ rebuild/scheme/state/
     api.rkt                 # 已实现：state/compiler 公开门面（无 compiler 反向依赖）
     roots-lower.rkt         # 已实现：控制全局 cells、symbol intern table 常量、global-roots 元数据
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
-    state-abi.rt            # 已实现：状态/type/字段偏移/flag（127 零参宏，含 wc-boundary-state）
+    state-abi.rt            # 已实现：生成的状态 ABI 宏（144 项，勿手改）
     context.rt              # 已实现：固定寄存器现场 save-rt-context（raw helper）
     init.rt                 # 已实现：scheme-init-from-desc（真实 boot）+ 低层 scheme-init
     alloc.rt                # 已实现：scheme-alloc/bump-alloc raw 分配辅助
@@ -115,10 +120,19 @@ rebuild/scheme/state/
 
 ### 3.1 布局常量单一来源
 
-- 编译器侧：`state/compiler/layout.rkt` 导出所有 state 对象尺寸/off/type/flags；
-- runtime 侧：`state/runtime/state-abi.rt` 用零参 `define-syntax` 导出同一组字面量；
-- 两边通过 **golden 测试**比对：布局 s-exp、rt 宏展开值、对象/快照 header 字段一致；
-- 任何布局修改必须同步：`state.md`、compiler layout、runtime abi、GC 扫描、测试。
+- 声明源：`state/compiler/layout.rkt` 的 scalar/block 表是 Racket 侧唯一声明；
+  `layout-table.rkt` 展开生成常量 binding、offset alist/lookup 与
+  `state-layout-constants`，不再分别手写三份；
+- 跨世界冻结 raw ABI：world-context/init-desc 的 size 与 slot 表由
+  `rt/compiler/core/rt-abi.rkt` 拥有；`layout.rkt` 的 `wc-rt-*`/`idesc-*` 从它派生，
+  golden test 检查 scheme 扩展字段不越界、不重叠且覆盖全部 init-desc 槽；
+- runtime 侧：`layout-runtime.rkt` 从同一布局表生成
+  `state/runtime/state-abi.rt`（state/world/control 布局，144 宏）与
+  `scheme/runtime/value-abi.rt`（immediate/type/对象字段，67 宏）；生成文件
+  checked-in，golden test 重新生成并逐字比对；
+- runtime `.rt` 与 lowering 不得再写对象字段魔法数；immediate/tag/type/对象
+  layout 使用生成宏或 `layout.rkt` 常量；
+- 任何布局修改只改声明源与 `rt-abi.rkt`（如涉及冻结块），再运行生成器与测试。
 
 ### 3.2 控制对象布局（当前 v1 基线）
 

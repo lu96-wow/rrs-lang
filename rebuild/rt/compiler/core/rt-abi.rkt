@@ -2,17 +2,22 @@
 
 ;; Frozen raw cross-world ABI block layout used by the rt world.
 ;;
-;; This module owns raw offsets only; it does not interpret any consumer value
-;; or control semantics.  The blocks keep the v1 numeric shapes so a consumer
-;; world can attach its own state fields at reserved offsets without changing
-;; rt boot/init code.
+;; This module is the canonical owner of the cross-world raw blocks shared by
+;; the rt world and any consumer world (currently the scheme world):
+;;   - the rt stack/arena sizes;
+;;   - the shared world-context raw block size and rt-owned slots;
+;;   - the full init-desc slot table (neutral slot names, no scheme policy).
+;;
+;; Consumer worlds derive their own field aliases/values from these tables
+;; instead of restating numeric offsets; the state layout golden test checks
+;; that consumer extensions fit the frozen block and do not overlap rt slots.
 
 (provide rt-context-label
          rt-stack-label rt-stack-end-label
          rt-arena-label rt-arena-end-label
          rt-context-size
          rt-stack-size rt-arena-size
-         rt-context-offset
+         rt-context-offsets rt-context-offset
          rt-init-desc-offsets rt-init-desc-offset rt-init-desc-size)
 
 (define rt-context-label 'world-context)
@@ -45,23 +50,25 @@
   '((entry-world . 0)
     (entry . 8)
     (context . 16)
-    (external-runtime-state . 24)
-    (external-code-map . 32)
-    (external-underflow-entry . 40)
-    (external-global-roots . 48)
-    (external-stack-arena . 56)
-    (external-stack-arena-end . 64)
-    (external-heap-a . 72)
-    (external-heap-a-end . 80)
-    (external-heap-b . 88)
-    (external-heap-b-end . 96)
+    (runtime-state . 24)
+    (code-map . 32)
+    (underflow-entry . 40)
+    (global-roots . 48)
+    (stack-arena . 56)
+    (stack-arena-end . 64)
+    (heap-a . 72)
+    (heap-a-end . 80)
+    (heap-b . 88)
+    (heap-b-end . 96)
     (halt . 104)
     (rt-stack . 112)
     (rt-stack-end . 120)
     (rt-arena . 128)
     (rt-arena-end . 136)
-    (external-snapshot-arena . 160)
-    (external-snapshot-arena-end . 168)))
+    (seg-ap . 144)
+    (seg-lim . 152)
+    (snapshot-arena . 160)
+    (snapshot-arena-end . 168)))
 
 (define rt-init-desc-size 176)
 

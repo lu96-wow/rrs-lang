@@ -26,6 +26,7 @@
          "../../../rt/compiler/core/api.rkt"
          "../datum.rkt"
          "../names.rkt"
+         "../objects.rkt"
          "../errors.rkt"
          "state.rkt"
          "boundary.rkt")
@@ -41,7 +42,7 @@
   (define v (ensure-vreg! st (op-of op) val-type 'value name))
   (define r (new-vreg! st raw-type 'raw
                        (string->symbol (format "~a-raw" name))))
-  (emit! st 'binop #f 'sar (core-v r) v (core-i 3))
+  (emit! st 'binop #f 'sar (core-v r) v (core-i scheme-tag-bits))
   (core-v r))
 
 (define (alloc-object! st size-op)
@@ -66,7 +67,7 @@
 
 (define (lower-record-new-slots! st type-code field-slots src)
   (define n (length field-slots))
-  (define obj (alloc-object! st (core-i (+ 8 (* 8 n)))))
+  (define obj (alloc-object! st (core-i (+ record-fields-off (* 8 n)))))
   (rt-call! st 'scheme.objects/record-init 'void
             (list obj
                   (core-i type-code)
@@ -120,7 +121,7 @@
 (define (lower-string-constant! st str)
   (define bs (string->bytes/utf-8 str))
   (define len (bytes-length bs))
-  (define obj (alloc-object! st (core-i (+ 12 len))))
+  (define obj (alloc-object! st (core-i (+ string-bytes-off len))))
   (rt-call! st 'scheme.objects/string-const-init 'void
             (list obj (core-i len)) '(raw raw))
   (emit-const-bytes! st 'scheme.objects/string-const-set-word obj bs)
@@ -130,7 +131,7 @@
 (define (lower-bytes-constant! st byte-list)
   (define bs (apply bytes byte-list))
   (define len (bytes-length bs))
-  (define obj (alloc-object! st (core-i (+ 8 len))))
+  (define obj (alloc-object! st (core-i (+ bytevector-data-off len))))
   (rt-call! st 'scheme.objects/bytes-const-init 'void
             (list obj (core-i len)) '(raw raw))
   (emit-const-bytes! st 'scheme.objects/bytes-const-set-word obj bs)
@@ -172,7 +173,7 @@
   (define cdr-op
     (rt-call! st 'scheme.objects/pair-cdr 'raw
               (list (core-s cur-slot)) '(raw)))
-  (define pair-op (alloc-object! st (core-i 24)))
+  (define pair-op (alloc-object! st (core-i pair-size)))
   (rt-call! st 'scheme.objects/pair-init 'void
             (list pair-op car-op (core-i scheme-imm-null))
             '(raw raw raw))
@@ -223,7 +224,7 @@
     ;; pairs / lists
     [(cons)
      (need 2 (length arg-slots) name)
-     (define obj (alloc-object! st (core-i 24)))
+     (define obj (alloc-object! st (core-i pair-size)))
      (rt-call! st 'scheme.objects/pair-init 'void
                (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
                '(raw raw raw))
@@ -275,7 +276,7 @@
     ;; vectors
     [(make-vector)
      (need 2 (length arg-slots) name)
-     (define size (size-from-fixnum-slot st (car arg-slots) 8 8))
+     (define size (size-from-fixnum-slot st (car arg-slots) 8 vector-data-off))
      (define obj (alloc-object! st size))
      (rt-call! st 'scheme.objects/vector-init 'void
                (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
@@ -317,7 +318,7 @@
     [(make-string)
      (need 2 (length arg-slots) name)
      ;; Upper bound: 4 bytes per UTF-8 codepoint + 12-byte header.
-     (define size (size-from-fixnum-slot st (car arg-slots) 4 12))
+     (define size (size-from-fixnum-slot st (car arg-slots) 4 string-bytes-off))
      (define obj (alloc-object! st size))
      (rt-call! st 'scheme.objects/string-fill-init 'void
                (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
@@ -350,7 +351,7 @@
      (define ra (raw-fixnum! st la-slot 'str-la))
      (define rb (raw-fixnum! st lb-slot 'str-lb))
      (define total (raw-binop! st 'add ra rb 'str-total))
-     (define size (raw-binop! st 'add total (core-i 12) 'str-size))
+     (define size (raw-binop! st 'add total (core-i string-bytes-off) 'str-size))
      (define obj (alloc-object! st size))
      (rt-call! st 'scheme.objects/string-append-init 'void
                (list obj
@@ -363,7 +364,7 @@
     ;; bytevectors
     [(make-bytes)
      (need 2 (length arg-slots) name)
-     (define size (size-from-fixnum-slot st (car arg-slots) 1 8))
+     (define size (size-from-fixnum-slot st (car arg-slots) 1 bytevector-data-off))
      (define obj (alloc-object! st size))
      (rt-call! st 'scheme.objects/bytes-init 'void
                (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
