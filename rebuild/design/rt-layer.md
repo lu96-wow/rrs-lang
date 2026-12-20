@@ -6,8 +6,9 @@ rt 层是整个实现的地基：
 
 - **低层语言与运行时**：无 GC、raw 内存、显式类型、place、inline asm；用于实现
   底层 runtime helper；
-- **编译器实现基础**：语言无关的数据模型、诊断、模块协议/图、宏前端、flow、
-  core IR、后端算法、world-artifact/linker/boot/image plan、boundary 协议；
+- **编译器实现基础**：语言无关的数据模型、诊断、模块协议/图、共享宏前端
+  （Racket 实现的 phase 解释器/transformer）、flow、core IR、后端算法、
+  world-artifact/linker/boot/image plan、boundary 协议；
 - **rt 语言前端**：reader/declare/parse/check/optimize/storage/lower。
 
 rt 层不包含：
@@ -23,16 +24,17 @@ rebuild/rt/
   compiler/
     common/       sexp/syntax/scope/module-path/module-spec/module-graph/topo/
                   diagnostic/error/compiler-site/phase/protocol-path
-    macro/        macro-program/model/binding/interface/graph/expand-program/
-                  phase-store/phase-*/syntax-rules/syntax-case/quasiquote
+    macro/        共享宏前端：syntax/scope/hygiene/phase、module-graph/macro-graph、
+                  expand-program/module-expand、宿主 Racket phase 解释器、
+                  syntax-rules/syntax-case/quasiquote、宏协议投影
     flow/         stage 依赖/产出/诊断短路
     core/         IR/schema/verify/dce/cfg/liveness/weights/interference/
                   allocate/spill/spill-plan/materialize/frame/emit/relax/
                   image/linker/world/world-init/rt-abi/boot/riscv-api
     backend/      rt world profile：ops/frame ABI/emit handlers/helpers/metadata
     driver/       rt CLI/driver、world-artifact 文件 IO
-  frontend/       rt reader/loader + declare/parse/check/optimize/storage/lower
-                  + 多模块项目与 core 合并
+  frontend/       独立 rt reader/loader + declare/parse/check/optimize/storage/lower
+                  + 多模块投影与 core 合并
   runtime/        rt 源文件（.rt）：mem/boot/raw object/trap/allocator/world init
   tests/          common/flow/core/backend/frontend/rt/syntax 测试
 ```
@@ -45,7 +47,9 @@ rebuild/rt/
 
 - 可打印 s-exp 数据形状与通用 helper；
 - macro 前端：scope/hygiene/phase/module-graph/expand-program；
-- 统一 `frontend-program` 图与 reader 选择器契约；
+- 共享 `module-graph` / `macro-program` 数据契约；
+- 独立 rt reader 与 scheme reader 之外的混合分派由 `scheme/compiler/mixed-reader.rkt`
+  负责（只选择语言，不共享 reader 核心）；
 - 共享 core IR/schema/verify 与全部后端 pass；
 - world-artifact、section 表、linker、boot stub、`init-desc`/`__init`、
   image-plan；
@@ -54,9 +58,11 @@ rebuild/rt/
 
 ### 3.2 rt 语言前端（`rt/frontend/`）
 
-- 独立 rt reader（拒绝 quote/quasiquote，支持 rt 默认语法模块）；
-- `declare -> parse -> check -> optimize -> storage -> lower` 纯 pass；
+- 独立 rt reader（拒绝 quote/quasiquote，支持 rt 默认语法模块、shorthand/module
+  规范化、相对路径解析与文件依赖加载）；
+- 接收共享宏前端输出的 `macro-program`；
 - 多模块 value/type require/provide 投影与 core 合并；
+- `declare -> parse -> check -> optimize -> storage -> lower` 纯 pass；
 - 输出共享 core IR。
 
 ### 3.3 rt runtime 源文件（`rt/runtime/`）
@@ -86,6 +92,7 @@ rebuild/rt/
 |---|---|
 | RT1 | rt/** 不依赖 scheme/** |
 | RT2 | rt 前端只实现 rt 语言语义，不承载 scheme tagged value/GC 控制状态 |
+| RT2b | rt/scheme reader 完整独立；共享宏前端只处理 macro/phase 空间与模块图 |
 | RT3 | 共享 core/backend 不出现 scheme 专用分支；扩展通过 profile 显式声明 |
 | RT4 | rt runtime 只实现 raw 机制与 rt 语言 helper |
 | RT5 | 阶段间数据可打印、确定性顺序；诊断只在 driver/CLI 边界转异常 |

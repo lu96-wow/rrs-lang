@@ -10,16 +10,20 @@ scheme 语言前端、lowering、boundary 与 backend profile。
   symbol 共 116 项，与 L2 manifest 同形状）；lowering 通过
   `emit-runtime-helper-call!` 消费，`object-alloc` 的 `may-gc?`/`state-param=1`
   只在此声明；
-- `reader.rkt` + `reader/*`：独立 scheme reader/loader（quote/quasiquote、
-  `scheme-default-syntax.scm` 默认语法模块、文件依赖加载）；
+- `reader.rkt` + `reader/*`：独立 scheme reader/loader（自带 lexer/datum/syntax/
+  module/loader；quote/quasiquote、`scheme-default-syntax.scm` 默认语法模块、
+  相对路径解析与文件依赖加载；不共享 rt reader 核心或语言策略）；
 - `datum.rkt`、`forms.rkt`、`names.rkt`、`errors.rkt`、`provides.rkt`、
   `declare.rkt`、`parse.rkt`、`prim-wrappers.rkt`、`closure.rkt`、`imports.rkt`、
   `frontend.rkt`：prepare/analyze/compile 前端；
   - `objects.rkt` 作为 `../state/compiler/layout.rkt` 的前端门面；
   - `imports.rkt` 的 scheme -> rt 跨世界投影消费 L2 manifest entries；
-- `mixed-reader.rkt`：按顶层 module 语言标签在 rt/scheme 独立 reader 间分派；
-- `program.rkt`：多模块程序分析（provider-first 排序、type-code 分配、value/type
-  import 投影、core/global/init 合并、`__scheme-start` 合成）；
+- `mixed-reader.rkt`：跨语言选择器；只扫描顶层 span/module header 并按下发语言
+  交给独立的 rt/scheme reader，按语言分区默认语法模块并去重，不解析 datum；
+- `program.rkt`：多模块程序分析（基于共享 module-graph 的 provider-first 排序、
+  type-code 分配、value/type import 投影、core/global/init 合并、
+  `__scheme-start` 合成）；宏展开复用 `rt/compiler/macro`，phase 1 由宿主
+  Racket 解释执行；
 - `driver.rkt` / `api.rkt`：scheme program + 默认 rt runtime `.rt` 双 world 编译；
   scheme/rt 各自产出 world-artifact，scheme world 显式 import rt exports，helper
   manifest 对照 rt exports 校验，经 L3 `image-plan`/`compose-image` 组合；支持同源

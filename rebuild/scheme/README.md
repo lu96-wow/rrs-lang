@@ -5,7 +5,7 @@ scheme 语言层：构建在 rt 之上，并以 rt 作为 runtime 实现语言�
 
 ```text
 scheme/
-  compiler/   scheme reader/declare/parse/closure/lower/boundary
+  compiler/   独立 scheme reader + mixed-reader、declare/parse/closure/lower/boundary
   runtime/    一般 scheme runtime 库（rt 源文件 .rt）
   state/      复杂语言状态管理（独立实现/测试/设计入口）
   tests/      非状态专项测试

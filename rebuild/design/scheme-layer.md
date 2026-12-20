@@ -4,7 +4,8 @@
 
 scheme 层是构建在 rt 之上的动态语言 consumer：
 
-- **语言前端**：scheme reader/loader、宏展开、declare/parse/closure/lower；
+- **前端**：独立 scheme reader/loader、mixed-reader 跨语言分派、接入共享宏
+  前端（scope/hygiene/phase + module-graph）、declare/parse/closure/lower；
 - **runtime 实现语言是 rt**：scheme 对象、数字、hash、符号、GC、控制/状态 helper
   以 `.rt` 源文件实现，随 rt world 编译；
 - **状态管理独立**：复杂语言状态（continuation/prompt/winder/mark/snapshot/GC 根/
@@ -15,7 +16,7 @@ scheme 层是构建在 rt 之上的动态语言 consumer：
 ## 2. 依赖方向
 
 ```text
-scheme/compiler ──> rt/compiler
+scheme/compiler ──> rt/compiler（共享宏前端/模块图/core/backend）
        │
        └──────────> scheme/state/compiler ──> rt/compiler
 scheme/runtime (.rt) ──> rt 低层 runtime 原语
@@ -35,7 +36,8 @@ scheme/state/tests ──> 上述模块 + rt driver/linker
 
 ```text
 rebuild/scheme/
-  compiler/      reader/loader、宏前端接入、forms/imports/provides/declare/parse/
+  compiler/      独立 scheme reader/loader、mixed-reader（跨语言选择/分派）、
+                 共享宏前端接入、forms/imports/provides/declare/parse/
                  closure/lower、boundary manifest、backend profile/emit、driver
   runtime/       一般 scheme runtime 库（rt 源文件）：
                  value-abi.rt（生成）/ objects / numbers / hash / trap
@@ -53,7 +55,10 @@ rebuild/scheme/
 ## 4. compiler 职责
 
 - reader/loader：独立 scheme reader（quote/quasiquote、默认语法模块、文件依赖）；
-- 宏展开：复用 `rt/compiler/macro` 通用前端；
+- mixed-reader：只在跨语言源/文件中按 header 语言标签分派到独立 reader，
+  合并默认语法模块，不做 datum 解析或语言策略；
+- 宏展开：复用 `rt/compiler/macro` 共享前端；phase 1 由宿主 Racket 解释执行，
+  宏前端只处理 macro/phase 空间，scheme 前端投影 value/type/record；
 - declare/parse/closure/lower：模块 value/type 投影、letrec、record type code、
   closure/box 分析、表达式/函数 lowering；
 - lowering 只负责：

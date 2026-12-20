@@ -4,7 +4,8 @@
 
 | 文件 | 内容 |
 |---|---|
-| `architecture.md` | 总分层：rt 基础层、scheme 语言层、状态层与依赖方向 |
+| `architecture.md` | 总分层：前端层、rt 基础层、scheme 语言层、状态层与依赖方向 |
+| `frontend-layer.md` | 前端层：独立 rt/scheme reader、mixed-reader、共享宏前端、宿主 Racket phase 解释器与模块图 |
 | `rt-layer.md` | rt 层职责：低层 runtime、共享编译器实现、rt 语言前端与约束 |
 | `scheme-layer.md` | scheme 前端/lowering、rt 源实现的 runtime 与状态层边界 |
 | `link-layer.md` | 跨世界连接层：L1 符号连接、L2 boundary manifest、L3 boot/image 组合 |

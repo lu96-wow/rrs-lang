@@ -5,8 +5,10 @@ RISC-V 上的 rt / Scheme 编译器与运行时实现。
 ## 架构
 
 - `rebuild/` — 当前实现：
+  - **前端层**：独立 rt/scheme reader、mixed-reader 跨语言分派、共享宏前端
+    （scope/hygiene/phase、宿主 Racket phase 解释器/transformer）、共享模块图；
   - **rt 层**：低层 rt 语言与 raw runtime、共享编译器实现基础
-    （reader/macro/flow/core IR/backend/linker/boot/image plan）、rt 语言前端；
+    （flow/core IR/backend/linker/boot/image plan）、rt 语言前端；
   - **scheme 层**：独立 scheme reader/前端/lowering/backend profile，以及基于 rt
     源文件实现的一般 runtime（对象/数字/hash/符号/GC 基础）；
   - **scheme/state**：复杂语言状态管理（layout/元数据/控制与快照 lowering +
