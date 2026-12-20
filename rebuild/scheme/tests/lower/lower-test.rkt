@@ -96,6 +96,75 @@
 (check-equal? (list-ref bc-alloc-args 3) '(may-gc?))
 (check-equal? (core-operand-imm-value (list-ref bc-alloc-args 4)) 1)
 
+;; Compiler-emitted fixnum fast paths: ordinary core IR guards/ops with no
+;; boundary-call for strict fx* operations, and a guarded fast path ahead of
+;; the existing helper slow path for generic integer arithmetic.
+(define (main-fun label src)
+  (define core (check-lowered label src))
+  (findf (lambda (f) (equal? (core-fun-label f) '(m main)))
+         (core-module-funs core)))
+
+(define (main-instrs label src)
+  (core-fun-instrs (main-fun label src)))
+
+(define (has-binop? instrs op)
+  (ormap (lambda (i)
+           (and (eq? (core-instr-op i) 'binop)
+                (eq? (list-ref (core-instr-args i) 0) op)))
+         instrs))
+(define (has-boundary-call? instrs)
+  (ormap (lambda (i) (eq? (core-instr-op i) 'boundary-call)) instrs))
+
+(define fx+-insns
+  (main-instrs 'fx+
+   "(module m scheme (define (main x y) (fx+ x y)) (provide main))"))
+(check-false (has-boundary-call? fx+-insns))
+(check-true (has-binop? fx+-insns 'add))
+(check-true (has-binop? fx+-insns 'sar))
+(check-true (ormap (lambda (i) (eq? (core-instr-op i) 'trap)) fx+-insns))
+
+(define fx*-insns
+  (main-instrs 'fx*
+   "(module m scheme (define (main x y) (fx* x y)) (provide main))"))
+(check-false (has-boundary-call? fx*-insns))
+(check-true (has-binop? fx*-insns 'mul))
+(check-true (has-binop? fx*-insns 'div))
+
+(define fx=-insns
+  (main-instrs 'fx=
+   "(module m scheme (define (main x y) (fx= x y)) (provide main))"))
+(check-false (has-boundary-call? fx=-insns))
+(check-true (has-binop? fx=-insns 'and))
+
+(define fixnump-insns
+  (main-instrs 'fixnum?
+   "(module m scheme (define (main x) (fixnum? x)) (provide main))"))
+(check-false (has-boundary-call? fixnump-insns))
+
+(define generic-add-main
+  (main-fun 'generic-add
+   "(module m scheme (define (main x y) (+ x y)) (provide main))"))
+(define generic-add-insns (core-fun-instrs generic-add-main))
+(check-true (has-binop? generic-add-insns 'add))
+(check-true (has-boundary-call? generic-add-insns))
+;; Fast and slow branches join through one result slot; the slow helper must
+;; write that same slot instead of allocating a second merge temporary.
+(check-true (ormap (lambda (sl) (eq? (core-slot-name sl) 'int-fast-result))
+                   (core-fun-slots generic-add-main)))
+(check-false (ormap (lambda (sl) (eq? (core-slot-name sl) 'int-result))
+                    (core-fun-slots generic-add-main)))
+
+;; Predicate fast paths also reuse one result slot for their slow helper.
+(define zero-main
+  (main-fun 'zero?
+   "(module m scheme (define (main x) (zero? x)) (provide main))"))
+(check-false (ormap (lambda (sl) (eq? (core-slot-name sl) 'rt-result))
+                    (core-fun-slots zero-main)))
+(define fixnump-main
+  (main-fun 'fixnum?
+   "(module m scheme (define (main x) (fixnum? x)) (provide main))"))
+(check-equal? (map core-slot-name (core-fun-slots fixnump-main)) '("x"))
+
 ;; static call + closure
 (define c-call
   (check-lowered 'call

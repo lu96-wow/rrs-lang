@@ -13,61 +13,23 @@
 
 (require rackunit
          racket/list
-         racket/path
          "../../../rt/compiler/common/api.rkt"
          "../../../rt/compiler/core/api.rkt"
          "../../compiler/api.rkt"
-         "../../compiler/driver.rkt")
+         "../../compiler/driver.rkt"
+         "support.rkt")
 
-(define (compile-scheme-image src expected-tagged)
-  (define c (compile-scheme-source src 'm #:expected expected-tagged))
-  (scheme-compilation-image c))
-
-(define (run-qemu image tag)
-  (define path
-    (build-path (find-system-path 'temp-dir)
-                (format "rt-compiler-scheme-number-hash-~a.bin" tag)))
-  (call-with-output-file path #:exists 'replace
-    (lambda (out) (write-bytes (image->bytes image) out)))
-  (define qemu-exe
-    (or (find-executable-path "qemu-system-riscv64")
-        (error 'qemu "qemu-system-riscv64 not found")))
-  (define-values (proc stdout stdin stderr)
-    (parameterize ([subprocess-group-enabled #t])
-      (subprocess #f #f #f qemu-exe
-                  "-machine" "virt" "-nographic" "-bios" "none"
-                  "-kernel" (path->string path))))
-  (close-output-port stdin)
-  (define out-box (box ""))
-  (define done (make-semaphore))
-  (thread (lambda ()
-            (with-handlers ([exn? (lambda (_e) (void))])
-              (let loop ()
-                (define c (read-char stdout))
-                (unless (eof-object? c)
-                  (set-box! out-box (string-append (unbox out-box) (string c)))
-                  (loop))))
-            (semaphore-post done)))
-  (let loop ([n 0])
-    (define o (unbox out-box))
-    (unless (or (regexp-match? #rx"AOK" o)
-                (regexp-match? #rx"TRAP" o)
-                (>= n 60))
-      (sleep 0.05)
-      (loop (add1 n))))
-  (when (eq? 'running (subprocess-status proc))
-    (subprocess-kill proc #t))
-  (subprocess-wait proc)
-  (sync/timeout 5 (semaphore-peek-evt done))
-  (unbox out-box))
+(define program-checks '())
 
 (define (check-program src value tag)
-  (define output (run-qemu (compile-scheme-image src (scheme-tag-fixnum value))
-                           tag))
-  (check-regexp-match #rx"AOK" output))
+  ;; The independent arithmetic/GC/hash programs are compiled and run as one
+  ;; batch image; each module still checks its own expected value.
+  (set! program-checks (cons (list src value tag) program-checks)))
 
 (define (check-trap src tag)
-  (define output (run-qemu (compile-scheme-image src #f) tag))
+  ;; A trap ends the process, so trap cases stay one image each.
+  (define output
+    (run-qemu (compile-scheme-image src #f) #:tag (format "number-~a" tag)))
   (check-regexp-match #rx"TRAP" output))
 
 ;; ---------------------------------------------------------------------------
@@ -105,8 +67,26 @@
     "(= (sub1 1152921504606846976) 1152921504606846975)"
     "(< (- 0 1329227995784915872903807060280344576) 1152921504606846976 1329227995784915872903807060280344576)"
     "(= (fx+ 40 2) 42)"
+    "(= (fx+ 1 2 3 4) 10)"
     "(= (fx- 44 2) 42)"
     "(= (fx* 6 7) 42)"
+    "(= (fx* 2 3 4) 24)"
+    "(= (fx* most-positive-fixnum 0) 0)"
+    "(= (fx* (- 0 2) 3) (- 0 6))"
+    "(= (fx* most-negative-fixnum 1) most-negative-fixnum)"
+    "(= (fxand 15 6) 6)"
+    "(= (fxior 40 2) 42)"
+    "(= (fxnot 0) (- 0 1))"
+    "(= (+ most-positive-fixnum 1) 1152921504606846976)"
+    "(= (- most-negative-fixnum 1) (- 0 1152921504606846977))"
+    "(= (* most-positive-fixnum 2) 2305843009213693950)"
+    "(= (+ (- 0 42) 40) (- 0 2))"
+    "(fixnum? (fx* 100 100))"
+    "(zero? (- 0 0))"
+    "(positive? 1)"
+    "(negative? (- 0 1))"
+    "(even? (- 0 42))"
+    "(odd? (- 0 41))"
     "(= (fxquotient 85 2) 42)"
     "(= (fxremainder 85 2) 1)"
     "(= (fxmodulo (- 0 85) 3) 2)"
@@ -224,8 +204,22 @@
 (check-trap "(module m scheme (define (main) (quotient 1 0)))" "divzero")
 (check-trap "(module m scheme (define (main) (fx+ most-positive-fixnum 1)))" "fxoverflow")
 (check-trap "(module m scheme (define (main) (fx+ 1 1152921504606846976)))" "fxnonfix")
+(check-trap "(module m scheme (define (main) (fx- most-negative-fixnum 1)))" "fxsuboverflow")
+(check-trap "(module m scheme (define (main) (fx* most-positive-fixnum 2)))" "fxmuloverflow")
+(check-trap "(module m scheme (define (main) (fx* most-negative-fixnum (- 0 1))))" "fxmulminoverflow")
+(check-trap "(module m scheme (define (main) (fxabs most-negative-fixnum)))" "fxabsoverflow")
+(check-trap "(module m scheme (define (main) (fxnot 1152921504606846976)))" "fxnotnonfix")
+(check-trap "(module m scheme (define (main) (fx= 1 1152921504606846976)))" "fxcmponlyone")
 (check-trap "(module m scheme (define (main) (hash-ref (make-hash) 1)))" "hashmissing")
 (check-trap "(module m scheme (define (main) (hash-set! (hash 1 2) 3 4)))" "hashimmutable")
 (check-trap "(module m scheme (define (main) (make-hash (list 1))))" "badassoc")
+
+(run-batched-program-checks!
+ (reverse (for/list ([ck (in-list program-checks)])
+            (list (car ck) (cadr ck))))
+ #:tag "number"
+ ;; Each number/hash program is large enough that one image per program is
+ ;; cheaper than concatenating their scheme-text into one composed image.
+ #:batch-size 1)
 
 (printf "tests/scheme/number-hash-qemu: ok\n")

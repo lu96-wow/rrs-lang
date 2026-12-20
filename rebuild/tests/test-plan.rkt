@@ -188,13 +188,32 @@
               #:when (member rel (caddr g)))
     (car g)))
 
+(define qemu-group-names
+  '(qemu-basic qemu-continuation qemu-syntax qemu-runtime))
+
+(define (fast-file-containing-group rel)
+  ;; QEMU groups are explicit opt-in; do not select them from fast routing.
+  (for/first ([g (in-list atomic-groups)]
+              #:when (and (not (memq (car g) qemu-group-names))
+                          (member rel (caddr g))))
+    (car g)))
+
 (define (scope-groups-for paths)
   (append*
    (for/list ([raw (in-list paths)])
      (define p (normalize-path raw))
      (or
-      (and (file-containing-group p) (list (file-containing-group p)))
+      (and (fast-file-containing-group p)
+           (list (fast-file-containing-group p)))
       (cond
+        [(path-in? p '("scheme/tests/qemu/"
+                       "scheme/tests/driver/cross-world-test.rkt"
+                       "scheme/tests/driver/boundary-reloc-test.rkt"
+                       "scheme/tests/syntax/syntax-qemu-test.rkt"
+                       "scheme/tests/syntax/boundary-syntax-test.rkt"
+                       "rt/tests/core/image-qemu-test.rkt"
+                       "rt/tests/syntax/syntax-qemu-test.rkt"))
+         '()]
         [(path-in? p '("rt/compiler/common/")) '(rt-common)]
         [(path-in? p '("rt/frontend/" "rt/compiler/macro/" "rt/compiler/graph/"))
          '(rt-frontend)]
@@ -221,8 +240,7 @@
         [(path-in? p '("scheme/tests/syntax/")) '(scheme-syntax)]
         [(path-prefix? p "scheme/tests/") '(fast)]
         [(path-prefix? p "rt/tests/") '(fast)]
-        [else '(fast)])
-      (list 'fast)))))
+        [else '()])))))
 
 (define (scope-qemu-groups-for paths)
   (append*
@@ -252,6 +270,7 @@
                       "scheme/runtime/hash.rt" "scheme/runtime/value-abi.rt"
                       "scheme/compiler/lower/"
                       "scheme/compiler/backend/"
+                      "scheme/tests/qemu/support.rkt"
                       "scheme/tests/qemu/backend-qemu-test.rkt"
                       "scheme/tests/qemu/constant-qemu-test.rkt"
                       "scheme/tests/qemu/function-value-qemu-test.rkt"

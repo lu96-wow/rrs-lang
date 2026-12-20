@@ -7,7 +7,7 @@ scheme 语言前端、lowering、boundary 与 backend profile。
 - `boundary/manifest.rkt`：L2 `scheme-boundary-manifest` 可打印契约、转换类型、
   `state-param`/flags 校验，以及对 L1 rt code exports 的 ABI 兼容诊断；
 - `boundary/helpers.rkt`：built-in runtime helper manifest（objects/numbers/hash/
-  symbol 共 116 项，与 L2 manifest 同形状）；lowering 通过
+  symbol 共 105 项，与 L2 manifest 同形状）；lowering 通过
   `emit-runtime-helper-call!` 消费，`object-alloc` 的 `may-gc?`/`state-param=1`
   只在此声明；
 - `reader.rkt` + `reader/*`：独立 scheme reader/loader（自带 lexer/datum/syntax/
@@ -32,6 +32,9 @@ scheme 语言前端、lowering、boundary 与 backend profile。
 - `lower.rkt` + `lower/*`：表达式/函数/闭包/常量/对象/数字/hash/symbol/prim/
   boundary lowering；`lower/control.rkt` 只保留控制原语参数校验并转发到
   `../state/compiler/control-lower.rkt`，`lower/state.rkt` 为 lowering kit facade；
+  `lower/fixnum-fast.rkt` 生成编译器 fixnum fast path（普通 core IR 的 tag guard、
+  raw binop/cmp、61-bit payload 范围检查与 retag），非 fixnum/溢出/大整数结果仍
+  回落到 `numbers.rt` helper 慢路径；
 - `lower/boundary.rkt`：`emit-runtime-helper-call!` 根据 helper manifest 生成
   boundary-call；调用点只提供实参与目标 helper 名，不携带重复 ABI 声明。
 

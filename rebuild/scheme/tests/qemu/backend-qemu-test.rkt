@@ -6,77 +6,23 @@
 
 (require rackunit
          racket/list
-         racket/port
-         racket/path
          "../../../rt/compiler/common/api.rkt"
          "../../../rt/compiler/macro/api.rkt"
          "../../../rt/compiler/core/api.rkt"
          "../../compiler/api.rkt"
-         "../../compiler/driver.rkt")
+         "../../compiler/driver.rkt"
+         "support.rkt")
 
-(define (compile-scheme-image src expected-tagged)
-  (define c (compile-scheme-source src 'm #:expected expected-tagged))
-  (scheme-compilation-image c))
-
-(define (run-qemu image)
-  (define path
-    (build-path (find-system-path 'temp-dir) "rt-compiler-scheme-qemu.bin"))
-  (call-with-output-file path
-    #:exists 'replace
-    (lambda (out) (write-bytes (image->bytes image) out)))
-  (define qemu-exe
-    (or (find-executable-path "qemu-system-riscv64")
-        (error 'qemu "qemu-system-riscv64 not found")))
-  (define-values (proc stdout stdin stderr)
-    (parameterize ([subprocess-group-enabled #t])
-      (subprocess #f #f #f
-                  qemu-exe
-                  "-machine" "virt"
-                  "-nographic"
-                  "-bios" "none"
-                  "-kernel" (path->string path))))
-  (close-output-port stdin)
-  (define out-box (box ""))
-  (define done (make-semaphore))
-  (thread (lambda ()
-            (with-handlers ([exn? (lambda (_e) (void))])
-              (let loop ()
-                (define c (read-char stdout))
-                (unless (eof-object? c)
-                  (set-box! out-box (string-append (unbox out-box) (string c)))
-                  (loop))))
-            (semaphore-post done)))
-  (define err-box (box ""))
-  (define edone (make-semaphore))
-  (thread (lambda ()
-            (with-handlers ([exn? (lambda (_e) (void))])
-              (let loop ()
-                (define c (read-char stderr))
-                (unless (eof-object? c)
-                  (set-box! err-box (string-append (unbox err-box) (string c)))
-                  (loop))))
-            (semaphore-post edone)))
-  ;; Wait briefly for the expected UART output instead of always sleeping 2s.
-  (let loop ([n 0])
-    (define o (unbox out-box))
-    (unless (or (regexp-match? #rx"OK" o)
-                (regexp-match? #rx"TRAP" o)
-                (>= n 40))
-      (sleep 0.05)
-      (loop (add1 n))))
-  (when (eq? 'running (subprocess-status proc))
-    (subprocess-kill proc #t))
-  (subprocess-wait proc)
-  (sync/timeout 5 (semaphore-peek-evt done))
-  (sync/timeout 5 (semaphore-peek-evt edone))
-  (string-append (unbox out-box) (unbox err-box)))
+(define program-checks '())
 
 (define (check-program src value)
-  (define output (run-qemu (compile-scheme-image src (scheme-tag-fixnum value))))
-  (check-regexp-match #rx"AOK" output))
+  ;; Independent non-trap programs are batched into one scheme image at the
+  ;; end of the file; each check still asserts its own expected value.
+  (set! program-checks (cons (list src value) program-checks)))
 
 (define (check-trap src)
-  (define output (run-qemu (compile-scheme-image src #f)))
+  (define output
+    (run-qemu (compile-scheme-image src #f) #:tag "backend-trap"))
   (check-regexp-match #rx"TRAP" output))
 
 ;; direct call + let-based lambda application + if/and/or/equality
@@ -528,5 +474,7 @@
 (check-trap
  "(module m scheme
     (define (main) (apply (lambda (x) x) 1)))")
+
+(run-batched-program-checks! (reverse program-checks) #:tag "backend-batch")
 
 (printf "tests/scheme/backend-qemu: ok\n")

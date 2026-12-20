@@ -113,12 +113,11 @@
    (helper 'scheme.objects/box-p '(raw) 'boolean)))
 
 ;; ---------------------------------------------------------------------------
-;; scheme.numbers/* helpers (43 entries)
+;; scheme.numbers/* helpers (32 entries)
 
 (define number-helper-entries
   (list
    (helper 'scheme.numbers/int-p '(raw) 'boolean)
-   (helper 'scheme.numbers/fixnum-p '(raw) 'boolean)
    (helper 'scheme.numbers/bignum-p '(raw) 'boolean)
    (helper 'scheme.numbers/int-cmp '(raw raw raw) 'boolean)
    (helper 'scheme.numbers/int-even-p '(raw) 'boolean)
@@ -148,21 +147,11 @@
    (helper 'scheme.numbers/int-abs-into '(raw raw) 'raw)
 
    ;; safe fixnum operations
-   (helper 'scheme.numbers/fx-add '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-sub '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-mul '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-neg '(raw) 'raw)
-   (helper 'scheme.numbers/fx-abs '(raw) 'raw)
    (helper 'scheme.numbers/fx-quotient '(raw raw) 'raw)
    (helper 'scheme.numbers/fx-remainder '(raw raw) 'raw)
    (helper 'scheme.numbers/fx-modulo '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-cmp '(raw raw raw) 'boolean)
    (helper 'scheme.numbers/fx-min '(raw raw) 'raw)
    (helper 'scheme.numbers/fx-max '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-and '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-ior '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-xor '(raw raw) 'raw)
-   (helper 'scheme.numbers/fx-not '(raw) 'raw)
    (helper 'scheme.numbers/fx-lshift '(raw raw) 'raw)
    (helper 'scheme.numbers/fx-rshift '(raw raw) 'raw)))
 

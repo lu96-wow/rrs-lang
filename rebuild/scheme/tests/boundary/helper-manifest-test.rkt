@@ -19,11 +19,11 @@
 (define m (scheme-runtime-helper-manifest))
 (check-not-false (validate-scheme-runtime-helper-manifest))
 (define entries (scheme-runtime-helper-entries))
-(check-equal? (length entries) 116)
+(check-equal? (length entries) 105)
 (check-equal? (length (remove-duplicates
                        (map (lambda (e) (link-label->chain (boundary-entry-symbol e)))
                             entries)))
-              116)
+              105)
 
 ;; Round-trip through the shared L2 printable contract.
 (check-equal? (string->scheme-boundary-manifest
