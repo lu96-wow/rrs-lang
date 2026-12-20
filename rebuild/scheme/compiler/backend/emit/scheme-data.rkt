@@ -17,7 +17,8 @@
          "layout-compat.rkt"
          "../../../../rt/compiler/core/bitset.rkt"
          "../../../../rt/compiler/core/emit/data.rkt"
-         "../../../../rt/compiler/core/types.rkt")
+         "../../../../rt/compiler/core/types.rkt"
+         "../../../state/compiler/roots-lower.rkt")
 
 (define (slot-kind-code kind)
   (case kind
@@ -147,23 +148,6 @@
                     (cadr arity)
                     live-maps)))
 
-;; Global roots table: count followed by one base-relative cell offset per
-;; module global.  GC scans each cell as a Scheme `value` slot and writes the
-;; relocated pointer back in place.
-(define (global-root-items module)
-  ;; Only Scheme value globals are GC roots.  Raw globals (for example the
-  ;; scheme boundary-state pointer cell) live in the same data section but are
-  ;; explicitly outside the value root table.
-  (define globals
-    (filter (lambda (g) (eq? (core-global-type g) val-type))
-            (core-module-globals module)))
-  (append
-   (list (list 'align 8)
-         (data-label-def 'scheme-global-roots)
-         (data-word (length globals)))
-   (for/list ([g (in-list globals)])
-     (data-rel-ref (core-global-label g) 'scheme-global-roots))))
-
 ;; Case-lambda clause functions carry their owning case closure label and
 ;; source order in scheme metadata flags.  Group them into one case-desc per
 ;; owner.  Entry layout (see scheme-layout.rkt): min-arity, flags
@@ -272,4 +256,4 @@
    (empty-case-desc-item)
    (app-arg-table-items funs frame-map)
    (code-map-items (code-map-entry-points funs frame-map))
-   (global-root-items module)))
+   (scheme-global-root-items module)))

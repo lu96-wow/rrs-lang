@@ -106,16 +106,21 @@ rebuild/
     多模块分析 + 双 world-artifact（scheme/rt）+ `state/compiler/world-init.rkt`
     boot/init-desc/context + `image-plan`/`compose-image` 组合；scheme world 显式
     import rt exports，helper manifest 在 driver 中对照 rt exports 校验；
+  - 混合语言 reader 与跨 world 用户 rt 模块：`scheme/compiler/mixed-reader.rkt`
+    + driver `#:rt-manifests` 外部 L2 manifest；`driver/cross-world-test.rkt`
+    验证混写 rt.demo + scheme 调用的 QEMU 闭环；
+  - `state/compiler/roots-lower.rkt`：control globals / symbol intern table 常量 /
+    global-roots 元数据迁出 compiler lowering；
   - QEMU/端到端测试已迁入 `scheme/tests/qemu/`（backend/constant/object/record/
     symbol/number-hash/continuation/tco/function-value/module-init/multi-module）
     与 `scheme/tests/driver/`；
-- 测试基线：rt 29、scheme 20、scheme/state 4 个测试通过。
+- 测试基线：rt 29、scheme 21、scheme/state 4 个测试通过。
 
 尚未开始：
 
-- `state/runtime/{control,snapshot,roots,boundary}.rt` 与 `compiler/roots-lower.rkt`
-  的进一步拆分；混合语言 reader/用户 rt 模块的外部 L2 manifest 传递；
-- 跨世界 user rt 模块边界测试迁移（boundary/syntax-qemu）；
+- `state/runtime/{control,snapshot,roots,boundary}.rt` 拆分与
+  module-init/`__scheme-start` 编排迁入 roots-lower；
+- boundary/syntax-qemu 旧用例按新 L2 manifest 语义重写迁移；
 - Chez 风格 continuation/stack 下一阶段设计。
 
 ## 硬约束

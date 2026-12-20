@@ -82,7 +82,7 @@ rebuild/scheme/state/
     boundary-state.rkt      # 已实现：per-call boundary-state call emitter
     world-init.rkt          # 已实现：scheme boot/dual-world __init/init-desc/boot data sections
     api.rkt                 # 已实现：state/compiler 公开门面（无 compiler 反向依赖）
-    roots-lower.rkt         # planned：控制全局/global roots/module init/__scheme-start 状态
+    roots-lower.rkt         # 已实现：控制全局 cells、symbol intern table 常量、global-roots 元数据
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
     state-abi.rt            # 已实现：状态/type/字段偏移/flag（126 零参宏）
     context.rt              # 已实现：固定寄存器现场 save-rt-context

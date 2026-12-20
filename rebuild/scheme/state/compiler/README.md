@@ -25,8 +25,10 @@ scheme 状态管理的编译器侧实现（Racket 模块；无 `scheme/compiler`
 - `world-init.rkt` — 已实现：scheme world boot stub、dual-world `__init` asm、
   init-desc、world-context 与 boot-owned memory sections；
 - `api.rkt` — 已实现：对 scheme/compiler 的公开门面；
-- `roots-lower.rkt` — planned：control globals/global roots/module init/`__scheme-start`
-  状态（runtime 侧 control/snapshot/boundary 拆分见 `../runtime/README.md`）。
+- `roots-lower.rkt` — 已实现：control global cells、symbol intern table 常量与
+  `scheme-global-roots` 元数据生成；module init/`__scheme-start` 编排仍在
+  `scheme/compiler/lower.rkt`（runtime 侧 control/snapshot/boundary 拆分见
+  `../runtime/README.md`）。
 
 规则：
 

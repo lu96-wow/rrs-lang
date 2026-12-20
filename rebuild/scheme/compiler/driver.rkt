@@ -38,7 +38,7 @@
          "../../rt/compiler/backend/profile.rkt"
          "../../rt/frontend/api.rkt"
          (prefix-in rt-reader: "../../rt/frontend/reader.rkt")
-         (prefix-in scheme-reader: "reader.rkt")
+         (prefix-in mixed-reader: "mixed-reader.rkt")
          "boundary/helpers.rkt"
          "boundary/manifest.rkt"
          "datum.rkt"
@@ -176,30 +176,28 @@
                             "export" e)]))
 
 ;; Runtime world compilation is deterministic and independent of the user
-;; scheme program; memoize it per driver process so test batches / repeated
-;; compilations do not recompile the runtime library each time.
+;; scheme program when no user rt modules are present; memoize that common case
+;; per driver process.
 (define runtime-world-cache (make-hash))
 
-(define (compile-rt-world runtime-sources rt-scope-world)
-  (define cache-key (string-join runtime-sources "\n"))
-  (define cached (hash-ref runtime-world-cache cache-key #f))
-  (if cached
-      (apply values cached)
-      (let-values ([(analysis final fm exports world)
-                    (compile-rt-world/uncached runtime-sources rt-scope-world)])
-        (hash-set! runtime-world-cache cache-key
-                   (list analysis final fm exports world))
-        (values analysis final fm exports world))))
+(define (validate-user-rt-manifests! rt-manifests rt-exports)
+  (for ([(path provider) (in-hash rt-manifests)])
+    (define manifest
+      (cond
+        [(scheme-boundary-manifest? provider)
+         (validate-scheme-boundary-manifest provider)
+         provider]
+        [(list? provider)
+         (make-scheme-boundary-manifest
+          (for/list ([e (in-list provider)]) (validate-boundary-entry e)))]
+        [else
+         (raise-arguments-error 'scheme-driver
+                                "rt manifest must be a manifest or entry list"
+                                "module" path "provider" provider)]))
+    (raise-if-diags!
+     (boundary-manifest-diagnostics manifest rt-exports))))
 
-(define (compile-rt-world/uncached runtime-sources rt-scope-world)
-  (define source (string-join runtime-sources "\n"))
-  (define modules (rt-reader:read-program-string source 'scheme-rt-runtime))
-  (define program (expand-program modules #:scope-world rt-scope-world))
-  (define-values (rt-analysis rt-diags)
-    (analyze-rt-runtime-program-analysis program
-                                        #:image-init? #f
-                                        #:scope-world rt-scope-world))
-  (raise-if-diags! rt-diags)
+(define (finish-rt-world rt-analysis)
   (define rt-core (rt-program-analysis-core-module rt-analysis))
   (define-values (backend backend-diags)
     (run-backend-module-flow/profile rt-profile rt-core))
@@ -221,6 +219,36 @@
                          (emit-module-metadata/profile rt-profile rt-final rt-fm)))))
   (values rt-analysis rt-final rt-fm rt-exports
           (make-world-artifact 'rt sections rt-exports '())))
+
+(define (compile-rt-world runtime-sources rt-scope-world)
+  (define cache-key (string-join runtime-sources "\n"))
+  (define cached (hash-ref runtime-world-cache cache-key #f))
+  (if cached
+      (apply values cached)
+      (let-values ([(analysis final fm exports world)
+                    (compile-rt-world/uncached runtime-sources rt-scope-world)])
+        (hash-set! runtime-world-cache cache-key
+                   (list analysis final fm exports world))
+        (values analysis final fm exports world))))
+
+(define (compile-rt-world/uncached runtime-sources rt-scope-world)
+  (define source (string-join runtime-sources "\n"))
+  (define modules (rt-reader:read-program-string source 'scheme-rt-runtime))
+  (define program (expand-program modules #:scope-world rt-scope-world))
+  (define-values (rt-analysis rt-diags)
+    (analyze-rt-runtime-program-analysis program
+                                        #:image-init? #f
+                                        #:scope-world rt-scope-world))
+  (raise-if-diags! rt-diags)
+  (finish-rt-world rt-analysis))
+
+(define (compile-rt-world-from-program program rt-scope-world)
+  (define-values (rt-analysis rt-diags)
+    (analyze-rt-runtime-program-analysis program
+                                        #:image-init? #f
+                                        #:scope-world rt-scope-world))
+  (raise-if-diags! rt-diags)
+  (finish-rt-world rt-analysis))
 
 ;; ---------------------------------------------------------------------------
 ;; scheme world construction
@@ -316,6 +344,10 @@
   (define d (stx->datum stx))
   (and (pair? d) (eq? (car d) 'module) (cadr d)))
 
+(define (module-form-language stx)
+  (define d (stx->datum stx))
+  (and (pair? d) (eq? (car d) 'module) (caddr d)))
+
 (define (last-user-module-path modules)
   (define paths
     (for/list ([m (in-list modules)]
@@ -323,13 +355,25 @@
       (module-form-path m)))
   (and (pair? paths) (car (reverse paths))))
 
-(define (resolve-scheme-program user-modules entry-mod-info scope-world)
-  (expand-program user-modules #:scope-world scope-world))
+(define (modules-have-rt? modules)
+  (for/or ([m (in-list modules)])
+    (eq? (module-form-language m) 'rt)))
 
-(define (analyze-scheme! program entry-mod-info scope-world)
+(define (merge-module-stxs module-lists)
+  (define seen (make-hash))
+  (define out-rev '())
+  (for ([mods (in-list module-lists)])
+    (for ([m (in-list mods)])
+      (define key (or (module-form-path m) m))
+      (unless (hash-has-key? seen key)
+        (hash-set! seen key #t)
+        (set! out-rev (cons m out-rev)))))
+  (reverse out-rev))
+
+(define (analyze-scheme! program entry-mod-info scope-world rt-manifests)
   (define-values (analysis diags)
     (analyze-scheme-program program entry-mod-info
-                            #:rt-providers (hash)
+                            #:rt-providers rt-manifests
                             #:scope-world scope-world))
   (raise-if-diags! diags)
   analysis)
@@ -341,59 +385,82 @@
 
 (define (build-worlds user-modules entry-mod-info source
                       #:expected [expected #f]
-                      #:runtime-sources [runtime-sources #f])
-  (define rt-scope-world (make-scope-world))
+                      #:runtime-sources [runtime-sources #f]
+                      #:rt-manifests [rt-manifests (hash)])
   (define rt-sources (if runtime-sources runtime-sources (default-runtime-sources)))
-  (define-values (rt-analysis rt-final rt-fm rt-exports rt-world)
-    (compile-rt-world rt-sources rt-scope-world))
-  (define scheme-scope-world (make-scope-world))
-  (define scheme-program
-    (resolve-scheme-program user-modules entry-mod-info scheme-scope-world))
+  (define user-has-rt? (modules-have-rt? user-modules))
+  (define-values (rt-analysis rt-final rt-fm rt-exports rt-world
+                              scheme-program scheme-scope-world)
+    (if user-has-rt?
+        (let* ([rt-scope-world (make-scope-world)]
+               [runtime-source (string-join rt-sources "\n")]
+               [runtime-modules
+                (rt-reader:read-program-string runtime-source 'scheme-rt-runtime)]
+               [combined-modules (merge-module-stxs (list user-modules runtime-modules))]
+               [combined-world (make-scope-world)]
+               [program (expand-program combined-modules
+                                        #:scope-world combined-world)]
+               [vals (let-values ([(a f fm ex w)
+                                   (compile-rt-world-from-program
+                                    program combined-world)])
+                       (list a f fm ex w))])
+          (values (list-ref vals 0) (list-ref vals 1) (list-ref vals 2)
+                  (list-ref vals 3) (list-ref vals 4)
+                  program combined-world))
+        (let* ([rt-scope-world (make-scope-world)]
+               [vals (let-values ([(a f fm ex w)
+                                   (compile-rt-world rt-sources rt-scope-world)])
+                       (list a f fm ex w))]
+               [scheme-scope-world (make-scope-world)]
+               [scheme-program (expand-program user-modules
+                                               #:scope-world scheme-scope-world)])
+          (values (list-ref vals 0) (list-ref vals 1) (list-ref vals 2)
+                  (list-ref vals 3) (list-ref vals 4)
+                  scheme-program scheme-scope-world))))
+  (validate-user-rt-manifests! rt-manifests rt-exports)
   (define analysis
-    (analyze-scheme! scheme-program entry-mod-info scheme-scope-world))
+    (analyze-scheme! scheme-program entry-mod-info
+                     scheme-scope-world rt-manifests))
   (define scheme-core (scheme-program-analysis-core-module analysis))
   (define entry-label
     (s-entry-label (scheme-program-analysis-entry analysis)))
   (define start-label (scheme-program-analysis-start-label analysis))
-  ;; Pass the analysis via a small shim expected by compile-scheme-world.
-  (define-values (final-scheme scheme-asm scheme-world)
-    (let ([analysis* analysis])
-      (define-values (backend backend-diags)
-        (run-backend-module-flow/profile
-         scheme-profile scheme-core
-         #:options (list (cons 'boundary-exports rt-exports))))
-      (raise-if-diags! backend-diags)
-      (define final-scheme (flow-result-ref backend 'final-module))
-      (define fm (flow-result-ref backend 'frame-map))
-      (define scheme-asm (flow-result-ref backend 'asm))
-      (define boot-section
-        (make-section
-         'boot 'code 4
-         (append (scheme-boot-items start-label 'scheme-halt #:expected expected)
-                 (scheme-world-init-code-items rt-fm))))
-      (define sections
-        (filter
-         (lambda (s) (pair? (section-items s)))
-         (append
-          (list
-           boot-section
-           (make-section 'scheme-text 'code 4 (asm-items scheme-asm))
-           (make-section 'scheme-data 'data 8 (emit-module-globals final-scheme))
-           (make-section 'scheme-rodata 'data 8
-                         (emit-module-metadata/profile scheme-profile
-                                                       final-scheme fm))
-           (make-section 'boundary-rodata 'data 8
-                         (scheme-world-init-desc-items
-                          #:entry-label start-label)))
-          (scheme-boot-data-sections))))
-      (define exports
-        (list (scheme-boot-export)
-              (scheme-start-export final-scheme fm start-label)
-              (make-data-export 'init-desc init-desc-size 8)
-              (make-data-export 'world-context world-context-size 16)))
-      (define imports (map export->import rt-exports))
-      (values final-scheme scheme-asm
-              (make-world-artifact 'scheme sections exports imports))))
+  (define-values (backend backend-diags)
+    (run-backend-module-flow/profile
+     scheme-profile scheme-core
+     #:options (list (cons 'boundary-exports rt-exports))))
+  (raise-if-diags! backend-diags)
+  (define final-scheme (flow-result-ref backend 'final-module))
+  (define fm (flow-result-ref backend 'frame-map))
+  (define scheme-asm (flow-result-ref backend 'asm))
+  (define boot-section
+    (make-section
+     'boot 'code 4
+     (append (scheme-boot-items start-label 'scheme-halt #:expected expected)
+             (scheme-world-init-code-items rt-fm))))
+  (define sections
+    (filter
+     (lambda (s) (pair? (section-items s)))
+     (append
+      (list
+       boot-section
+       (make-section 'scheme-text 'code 4 (asm-items scheme-asm))
+       (make-section 'scheme-data 'data 8 (emit-module-globals final-scheme))
+       (make-section 'scheme-rodata 'data 8
+                     (emit-module-metadata/profile scheme-profile
+                                                   final-scheme fm))
+       (make-section 'boundary-rodata 'data 8
+                     (scheme-world-init-desc-items
+                      #:entry-label start-label)))
+      (scheme-boot-data-sections))))
+  (define exports
+    (list (scheme-boot-export)
+          (scheme-start-export final-scheme fm start-label)
+          (make-data-export 'init-desc init-desc-size 8)
+          (make-data-export 'world-context world-context-size 16)))
+  (define imports (map export->import rt-exports))
+  (define scheme-world
+    (make-world-artifact 'scheme sections exports imports))
   (built-worlds source entry-label scheme-core final-scheme scheme-asm
                 scheme-world rt-world start-label))
 
@@ -416,57 +483,67 @@
                                #:module-path [module-path #f]
                                #:base [base default-image-base]
                                #:expected [expected #f]
-                               #:runtime-sources [runtime-sources #f])
+                               #:runtime-sources [runtime-sources #f]
+                               #:rt-manifests [rt-manifests (hash)])
   (with-diagnostic-boundary
    (lambda ()
      (define user-modules
-       (scheme-reader:read-program-string source name #:module-path module-path))
+       (mixed-reader:read-program-string source name #:module-path module-path))
      (define entry-path (last-user-module-path user-modules))
      (define entry-mod-info (and entry-path (entry-module entry-path)))
      (finish-compilation
       (build-worlds user-modules entry-mod-info name
                     #:expected expected
-                    #:runtime-sources runtime-sources)
+                    #:runtime-sources runtime-sources
+                    #:rt-manifests rt-manifests)
       #:base base))))
 
 (define (compile-scheme-file path
                              #:base [base default-image-base]
                              #:expected [expected #f]
-                             #:runtime-sources [runtime-sources #f])
+                             #:runtime-sources [runtime-sources #f]
+                             #:rt-manifests [rt-manifests (hash)])
   (with-diagnostic-boundary
    (lambda ()
-     (define-values (user-modules entry-module) (scheme-reader:read-program-file path))
+     (define-values (user-modules entry-module)
+       (mixed-reader:read-program-file path))
      (finish-compilation
       (build-worlds user-modules entry-module path
                     #:expected expected
-                    #:runtime-sources runtime-sources)
+                    #:runtime-sources runtime-sources
+                    #:rt-manifests rt-manifests)
       #:base base))))
 
 (define (compile-scheme-source-worlds source [name '<scheme>]
                                       #:module-path [module-path #f]
                                       #:expected [expected #f]
-                                      #:runtime-sources [runtime-sources #f])
+                                      #:runtime-sources [runtime-sources #f]
+                                      #:rt-manifests [rt-manifests (hash)])
   (with-diagnostic-boundary
    (lambda ()
      (define user-modules
-       (scheme-reader:read-program-string source name #:module-path module-path))
+       (mixed-reader:read-program-string source name #:module-path module-path))
      (define entry-path (last-user-module-path user-modules))
      (define entry-mod-info (and entry-path (entry-module entry-path)))
      (define w (build-worlds user-modules entry-mod-info name
                              #:expected expected
-                             #:runtime-sources runtime-sources))
+                             #:runtime-sources runtime-sources
+                             #:rt-manifests rt-manifests))
      (values (built-worlds-scheme-world w)
              (built-worlds-rt-world w)))))
 
 (define (compile-scheme-file-worlds path
                                      #:expected [expected #f]
-                                     #:runtime-sources [runtime-sources #f])
+                                     #:runtime-sources [runtime-sources #f]
+                                     #:rt-manifests [rt-manifests (hash)])
   (with-diagnostic-boundary
    (lambda ()
-     (define-values (user-modules entry-module) (scheme-reader:read-program-file path))
+     (define-values (user-modules entry-module)
+       (mixed-reader:read-program-file path))
      (define w (build-worlds user-modules entry-module path
                              #:expected expected
-                             #:runtime-sources runtime-sources))
+                             #:runtime-sources runtime-sources
+                             #:rt-manifests rt-manifests))
      (values (built-worlds-scheme-world w)
              (built-worlds-rt-world w)))))
 

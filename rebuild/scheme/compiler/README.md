@@ -26,7 +26,10 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
 - `driver.rkt`：scheme 程序 + 默认 rt runtime `.rt` 双 world 编译；
   scheme/rt 各自生成 world-artifact，scheme world 显式 import rt exports，
   helper manifest 对照 rt exports 校验，L3 `image-plan`/`compose-image` 组合，
-  `#:expected` QEMU 期望值支持；`api.rkt` 为公开门面；
+  `#:expected` QEMU 期望值支持；支持同源混写 rt 模块与 `#:rt-manifests`
+  外部 L2 manifest；`api.rkt` 为公开门面；
+- `mixed-reader.rkt`：按顶层 module 语言标签在 rt/scheme 独立 reader 间分派，
+  合并两者 default syntax 模块；
 - `meta.rkt`：scheme core metadata（code-desc/live-map/frame-layout 标签派生）；
 - `lower.rkt` + `lower/*`：表达式/函数/闭包/常量/对象/数字/hash/symbol/prim/
   boundary lowering 已迁入，可产出 core IR；`lower/control.rkt` 只保留控制原语
@@ -51,8 +54,7 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
 
 计划内容：
 
-- 混合语言 reader/用户 rt 模块的外部 L2 manifest 传递（当前 driver 主要面向
-  scheme 模块 + 默认 rt runtime sources）；
-- roots/module-init/global-roots 状态迁往 `../state/compiler/roots-lower.rkt`。
+- module init/`__scheme-start` 编排迁往 `../state/compiler/roots-lower.rkt`
+  （control globals/global roots 元数据已迁入）。
 
 依赖：`rt/compiler/**`、`scheme/state/compiler/**`。

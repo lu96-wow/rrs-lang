@@ -11,6 +11,8 @@
                        "gc-abi.rkt"
                        "gc-meta.rkt"
                        "lowering-state.rkt"
+         "roots-lower.rkt"
+                       "roots-lower.rkt"
                        "control-lower.rkt"
                        "snapshot-lower.rkt"
                        "boundary-state.rkt"))
@@ -20,6 +22,7 @@
          "gc-abi.rkt"
          "gc-meta.rkt"
          "lowering-state.rkt"
+         "roots-lower.rkt"
          "control-lower.rkt"
          "snapshot-lower.rkt"
          "boundary-state.rkt")

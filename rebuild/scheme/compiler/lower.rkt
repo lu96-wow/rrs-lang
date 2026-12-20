@@ -39,6 +39,7 @@
          "errors.rkt"
          "objects.rkt"
          "meta.rkt"
+         "../state/compiler/roots-lower.rkt"
          "lower/state.rkt"
          "lower/expr.rkt"
          "lower/function.rkt"
@@ -60,26 +61,6 @@
 
 (define (lower-constant-cell label)
   (make-core-global label val-type (core-i scheme-imm-undefined)))
-
-;; Control/runtime globals shared across programs.  Duplicate labels are
-;; deduplicated when module cores are combined.
-(define (lower-control-globals)
-  (list (make-core-global scheme-symbol-intern-table-label val-type
-                          (core-i scheme-imm-false))
-        (make-core-global control-prompt-chain-label val-type
-                          (core-i scheme-imm-false))
-        (make-core-global control-winders-label val-type
-                          (core-i scheme-imm-false))
-        (make-core-global control-marks-label val-type
-                          (core-i scheme-imm-false))
-        (make-core-global control-next-tag-label val-type
-                          (core-i (scheme-tag-fixnum 2)))
-        (make-core-global control-compose-targets-label val-type
-                          (core-i scheme-imm-false))
-        ;; Raw (non-GC-root) cell holding the active per-call boundary-state
-        ;; pointer for scheme -> rt boundary return recovery.
-        (make-core-global scheme-boundary-state-cell-label raw-type
-                          (core-i 0))))
 
 (define (emit-fun-value-closure! st fun-label)
   ;; Module functions have no free environment slots, so the cached
@@ -186,7 +167,7 @@
       (make-core-module
        path
        (append const-cells fun-value-cells user-global-cells
-               (lower-control-globals))
+               (scheme-control-globals))
        (append funs closure-funs case-clause-funs
                (if init-fun (list init-fun) '())))
       '()))))

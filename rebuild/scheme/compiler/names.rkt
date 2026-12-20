@@ -39,7 +39,8 @@
          scheme-tag-fixnum scheme-tag-char scheme-tag-immediate)
 
 (require "../../rt/compiler/common/api.rkt"
-         "../state/compiler/layout.rkt")
+         "../state/compiler/layout.rkt"
+         "../state/compiler/roots-lower.rkt")
 
 (define (add-scope-to-syntax s sc)
   (define (walk x)
@@ -113,12 +114,8 @@
 (define (scheme-top-expr-label path index)
   (append (module-path-list path) (list '%top-expr index)))
 
-;; Program-wide hidden symbol intern table (initialized by __scheme-start).
-(define scheme-symbol-intern-table-label
-  '(%scheme-runtime symbol-intern-table))
-(define scheme-symbol-intern-table-capacity 256)
-(define scheme-symbol-intern-table-size
-  (+ 8 (* 8 scheme-symbol-intern-table-capacity)))
+;; Symbol intern table constants live in state/compiler/roots-lower.rkt and
+;; are re-exported through this module's provide list.
 
 ;; Compiler-generated scheme entry wrapper label; calls module initializers in
 ;; provider-first order then tailcalls the user entry function.

@@ -132,9 +132,15 @@ emit 可测试。
      sections；
    - 已迁移并通过：backend/constant/object/record/symbol/number-hash/continuation/
      tco/function-value/module-init/multi-module QEMU 测试与 driver/world 序列化测试；
+   - 混合语言 reader 已实现（`scheme/compiler/mixed-reader.rkt`）；driver 支持同源
+     混写 rt 模块 + `#:rt-manifests` 外部 L2 manifest（`driver/cross-world-test.rkt`
+     QEMU 通过），并在编译前对照 rt exports 校验；
+   - `state/compiler/roots-lower.rkt` 已接管控制全局 cells、symbol intern table
+     常量与 `scheme-global-roots` 元数据生成；module init / `__scheme-start` 的
+     lowering 编排仍在 `compiler/lower.rkt`；
    - 仍待拆分/补齐：`state/runtime/{control,snapshot,roots,boundary}.rt`（策略仍在
-     `state/compiler/`）、混合语言 reader/用户 rt 模块的外部 L2 manifest 传递、以及
-     `compiler/roots-lower.rkt`。
+     `state/compiler/`）、module-init/`__scheme-start` 编排迁入 roots-lower、以及
+     boundary/syntax-qemu 旧用例按新 L2 manifest 语义重写迁移。
 2. **built-in primitive helper ABI 已收口（过渡调用签名待清理）**：新增
    `scheme/compiler/boundary/helpers.rkt`，以同一 `scheme-boundary-manifest` /
    `boundary-entry` 形状登记 116 个 objects/numbers/hash/symbol helper 的
