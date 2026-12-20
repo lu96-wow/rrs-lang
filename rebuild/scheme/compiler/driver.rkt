@@ -43,6 +43,7 @@
          "boundary/manifest.rkt"
          "datum.rkt"
          "program.rkt"
+         "runtime-sources.rkt"
          "backend/profile.rkt"
          "../state/compiler/layout.rkt"
          "../state/compiler/world-init.rkt")
@@ -76,22 +77,13 @@
 
 ;; ---------------------------------------------------------------------------
 ;; default runtime .rt sources compiled into the rt world
-
-(define runtime-world-files
-  (list "rt/runtime/mem.rt"
-        "rt/runtime/rt.rt"
-        "rt/runtime/object.rt"
-        "scheme/state/runtime/state-abi.rt"
-        "scheme/runtime/trap.rt"
-        "scheme/state/runtime/gc.rt"
-        "scheme/runtime/objects.rt"
-        "scheme/runtime/numbers.rt"
-        "scheme/runtime/hash.rt"
-        "scheme/state/runtime/world_init.rt"))
+;;
+;; The module list lives in runtime-sources.rkt and is shared with the
+;; scheme/state runtime tests so both always compile the same runtime world.
 
 (define (default-runtime-sources)
-  (for/list ([rel (in-list runtime-world-files)])
-    (file->string (build-path rebuild-root rel))))
+  (for/list ([path (in-list (runtime-module-paths rebuild-root))])
+    (file->string path)))
 
 ;; ---------------------------------------------------------------------------
 ;; rt world construction

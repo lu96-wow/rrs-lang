@@ -1,9 +1,12 @@
 # scheme 复杂语言状态管理（独立设计）
 
 > 状态：编译器侧已落地 `compiler/{layout,meta,gc-meta,gc-abi,lowering-state,
-> control-lower,snapshot-lower,boundary-state,world-init,api}.rkt`；runtime 侧已迁入
-> `runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`，并通过 rt
-> 编译 + QEMU runtime/GC/stress + helper ABI manifest 校验。scheme driver/L3
+> control-lower,snapshot-lower,boundary-state,world-init,api,roots-lower}.rkt`；
+> runtime 侧已迁入 `runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`，
+> 统一模块清单见 `scheme/compiler/runtime-sources.rkt`（driver 与 state tests 同源），
+> 并通过 rt 编译 + QEMU runtime/GC/stress + helper ABI manifest 校验。
+> `init.rt/scheme-init-from-desc` 是真实 boot 初始化实现，
+> `world_init.rt/scheme-world-init` 委托给它。scheme driver/L3
 > 多 world 组合与 scheme QEMU 闭环已打通（boot/init-desc/context 由
 > `compiler/world-init.rkt` 生成）。仍待完成：`compiler/roots-lower.rkt` 与
 > `runtime/{control,snapshot,roots,boundary}.rt` 拆分；当前过渡位置见
@@ -85,12 +88,12 @@ rebuild/scheme/state/
     roots-lower.rkt         # 已实现：控制全局 cells、symbol intern table 常量、global-roots 元数据
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
     state-abi.rt            # 已实现：状态/type/字段偏移/flag（126 零参宏）
-    context.rt              # 已实现：固定寄存器现场 save-rt-context
-    init.rt                 # 已实现：scheme-init 初始化
-    alloc.rt                # 已实现：scheme-alloc/bump-alloc
-    segment.rt              # 已实现：segment-alloc/init/copy-prefix
+    context.rt              # 已实现：固定寄存器现场 save-rt-context（raw helper）
+    init.rt                 # 已实现：scheme-init-from-desc（真实 boot）+ 低层 scheme-init
+    alloc.rt                # 已实现：scheme-alloc/bump-alloc raw 分配辅助
+    segment.rt              # 已实现：segment-alloc/init/copy-prefix raw helper
     gc.rt                   # 已实现：对象/栈/根/冻结 segment/snapshot 精确 GC
-    world_init.rt           # 已实现：rt/scheme world-init（init-desc）
+    world_init.rt           # 已实现：rt-world-init + scheme-world-init（委托 init.rt）
     control.rt              # planned：prompt/winder/mark/continuation 状态 helper/转移
     snapshot.rt             # planned：snapshot capture/resume/abort leaf helper
     roots.rt                # planned：global roots 表扫描/登记

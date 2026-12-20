@@ -17,7 +17,8 @@
          "../../../rt/compiler/common/error.rkt"
          "../../../rt/compiler/driver/driver.rkt"
          "../../../rt/frontend/api.rkt"
-         "../../../rt/compiler/core/api.rkt")
+         "../../../rt/compiler/core/api.rkt"
+         "../../compiler/runtime-sources.rkt")
 
 (define-runtime-path here ".")
 (define rebuild-root (simplify-path (build-path here 'up 'up 'up)))
@@ -25,21 +26,7 @@
 (define (rebuild-file . parts)
   (apply build-path rebuild-root parts))
 
-(define runtime-files
-  (list (rebuild-file "rt" "runtime" "mem.rt")
-        (rebuild-file "rt" "runtime" "object.rt")
-        (rebuild-file "rt" "runtime" "rt.rt")
-        (rebuild-file "scheme" "state" "runtime" "state-abi.rt")
-        (rebuild-file "scheme" "state" "runtime" "context.rt")
-        (rebuild-file "scheme" "state" "runtime" "init.rt")
-        (rebuild-file "scheme" "state" "runtime" "alloc.rt")
-        (rebuild-file "scheme" "state" "runtime" "segment.rt")
-        (rebuild-file "scheme" "runtime" "trap.rt")
-        (rebuild-file "scheme" "state" "runtime" "gc.rt")
-        (rebuild-file "scheme" "runtime" "numbers.rt")
-        (rebuild-file "scheme" "runtime" "hash.rt")
-        (rebuild-file "scheme" "runtime" "objects.rt")
-        (rebuild-file "scheme" "state" "runtime" "world_init.rt")))
+(define runtime-files (runtime-module-paths rebuild-root))
 
 (define fixture-file (build-path here "runtime-rt-fixture.rt"))
 

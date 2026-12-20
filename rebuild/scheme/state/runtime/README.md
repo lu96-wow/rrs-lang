@@ -7,12 +7,22 @@ scheme 状态管理的 runtime 侧实现（rt 源文件 `.rt`，由 rt 前端/�
 
 - `state-abi.rt` — 状态/对象类型常量、字段偏移/size/flags（126 个零参宏），与
   `../compiler/layout.rkt` 由 layout golden 锁定；
-- `context.rt` — `save-rt-context` 固定角色寄存器 → world-context；
-- `init.rt` — `scheme-init` 初始化 scheme segment/semispace/context/state；
+- `context.rt` — `save-rt-context` 固定角色寄存器 → world-context（raw helper）；
+- `init.rt` — scheme 初始化：`scheme-init-from-desc` 为真实 boot 权威实现
+  （A/B 双 stack block + semispace + snapshot arena + context/runtime-state），
+  `scheme-init` 为 standalone runtime 测试使用的显式指针单 stack 入口；
 - `alloc.rt` — `scheme-alloc` / `bump-alloc` raw 分配辅助；
 - `segment.rt` — `segment-alloc` / `segment-init` / `segment-copy-prefix`；
 - `gc.rt` — semispace GC、对象/栈/全局根/冻结 segment/有界 snapshot 扫描与边界回收；
-- `world_init.rt` — `rt-world-init` / `scheme-world-init`（init-desc 初始化）。
+- `world_init.rt` — `rt-world-init`，以及委托给 `scheme-init-from-desc` 的
+  `scheme-world-init`（init-desc 入口）。
+
+运行时模块清单统一由 `scheme/compiler/runtime-sources.rkt` 维护，真实 scheme
+driver 与 `scheme/state/tests` 共用同一列表（`runtime-module-manifest-test.rkt`
+防止 .rt 文件漏登记）。当前 `context.rt` / `alloc.rt` / `segment.rt` 已编入真实
+rt world 并作为 raw runtime helper 导出/测试；compiler-generated boundary /
+snapshot / allocation 路径仍直接发射 leaf 操作或使用 `objects.rt`，这些 helper
+的 hot-path 接入属于后续迁移。
 
 仍待拆分/迁移：
 

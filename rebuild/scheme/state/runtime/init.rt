@@ -1,9 +1,39 @@
 (module scheme.init rt
-  ;; rt-written scheme-init: initialize scheme segment/semispace/context/state
-  ;; using only raw memory and raw addresses.
+  ;; rt-written scheme initialization.
+  ;;
+  ;; `scheme-init-from-desc` is the authoritative boot initializer used by
+  ;; `scheme.world-init/scheme-world-init` (called from compiler-generated
+  ;; `__init`): it reads the frozen init-desc block and initializes the A/B
+  ;; movable scheme stack blocks, heap semispaces, snapshot arena, context and
+  ;; GC runtime state.
+  ;;
+  ;; `scheme-init` is the explicit-pointer low-level entry retained for
+  ;; standalone runtime tests (single stack segment + caller-provided memory).
+  ;;
+  ;; Only raw memory and raw addresses are touched here.
 
-  (require scheme.state.abi)
-  (provide scheme-init)
+  (require scheme.state.abi scheme.trap)
+  (provide scheme-init scheme-init-from-desc)
+
+  ;; Common 64-byte scheme stack-segment header.
+  (define (init-segment-header ((ptr b8) seg)
+                               (b64 limit)
+                               (b64 flags)) void
+    (store b64 seg 0 0)             ; link
+    (store b64 seg 8 0)             ; owner
+    (store b64 seg 16 limit)        ; limit
+    (store b64 seg 24 0)            ; used
+    (store b64 seg 32 flags)        ; flags
+    (store b64 seg 40 0)            ; ur.ret-addr
+    (store b64 seg 48 0)            ; ur.parent-sfp
+    (store b64 seg 56 0)            ; reserved
+    (return))
+
+  ;; Fake caller frame: SFP[0] = halt, SFP[1] = 0.
+  (define (init-fake-caller-frame ((ptr b8) seg) (b64 halt)) void
+    (store b64 seg 64 halt)
+    (store b64 seg 72 0)
+    (return))
 
   (define (scheme-init ((ptr b8) ctx)
                        ((ptr b8) state)
@@ -14,18 +44,9 @@
                        ((ptr b8) heap-b)
                        (b64 halt-addr)) void
     (let ((((ptr b8) seg-ap) (ptr-add seg-arena 4096)))
-      ;; initial scheme segment header (64 bytes)
-      (store b64 seg-arena 0 0)          ; link
-      (store b64 seg-arena 8 0)          ; owner
-      (store b64 seg-arena 16 4096)      ; limit
-      (store b64 seg-arena 24 0)         ; used
-      (store b64 seg-arena 32 1)         ; flags = bottom
-      (store b64 seg-arena 40 0)         ; ur.ret-addr
-      (store b64 seg-arena 48 0)         ; ur.parent-sfp
-      (store b64 seg-arena 56 0)         ; reserved
-      ;; fake caller frame: SFP[0] = halt, SFP[1] = 0
-      (store b64 seg-arena 64 halt-addr)
-      (store b64 seg-arena 72 0)
+      ;; Single active segment header + fake caller frame (test fixture mode).
+      (init-segment-header seg-arena 4096 1)
+      (init-fake-caller-frame seg-arena halt-addr)
 
       ;; context.scheme state
       (store b64 ctx (wc-scheme-seg) (bitcast b64 seg-arena))
@@ -63,4 +84,82 @@
       ;; free-list head is 0 and wc-scheme-snapshot-base stays 0 so GC sweep
       ;; skips the snapshot arena.
       (store b64 state (state-snapshot-free-list) 0)
-      (return))))
+      (return)))
+
+  (define (desc-ptr ((ptr b8) desc) (b64 off)) b64
+    (return (+ (ptr->b64 desc) off)))
+
+  (define (scheme-init-from-desc ((ptr b8) ctx) ((ptr b8) desc)) void
+    (let (((b64 state)
+           (desc-ptr desc (load b64 desc (idesc-scheme-runtime-state))))
+          ((b64 code-map)
+           (desc-ptr desc (load b64 desc (idesc-scheme-code-map))))
+          ((b64 underflow)
+           (desc-ptr desc (load b64 desc (idesc-scheme-underflow-entry))))
+          ((b64 globals)
+           (desc-ptr desc (load b64 desc (idesc-scheme-global-roots))))
+          ((b64 seg-arena)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-arena))))
+          ((b64 seg-arena-end)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-arena-end))))
+          ((b64 heap-a) (desc-ptr desc (load b64 desc (idesc-scheme-heap-a))))
+          ((b64 heap-a-end)
+           (desc-ptr desc (load b64 desc (idesc-scheme-heap-a-end))))
+          ((b64 heap-b) (desc-ptr desc (load b64 desc (idesc-scheme-heap-b))))
+          ((b64 heap-b-end)
+           (desc-ptr desc (load b64 desc (idesc-scheme-heap-b-end))))
+          ((b64 halt) (desc-ptr desc (load b64 desc (idesc-scheme-halt))))
+          ((b64 seg-ap-cell)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-ap))))
+          ((b64 seg-lim-cell)
+           (desc-ptr desc (load b64 desc (idesc-scheme-seg-lim))))
+          ((b64 snap-arena)
+           (desc-ptr desc (load b64 desc (idesc-scheme-snapshot-arena))))
+          ((b64 snap-arena-end)
+           (desc-ptr desc (load b64 desc (idesc-scheme-snapshot-arena-end)))))
+      ;; The stack section is split into two equal movable stack blocks
+      ;; (Chez copy_stack model): the active fixed single stack flips between
+      ;; A and B on each collection while frame links stay segment-relative.
+      (let (((b64 stack-size) (shr (- seg-arena-end seg-arena) 1))
+            ((b64 stack-b) (+ seg-arena stack-size)))
+        (when (<= stack-size 64)
+          (scheme-runtime-trap)
+          (return))
+        ;; Active stack A header + fake caller frame.
+        (init-segment-header (b64->ptr seg-arena) stack-size 1)
+        (init-fake-caller-frame (b64->ptr seg-arena) halt)
+        ;; Inactive stack B header is initialized too; GC rewrites it on flip.
+        (init-segment-header (b64->ptr stack-b) stack-size 1)
+        ;; Legacy segment arena cells are no longer used for scheme calls.
+        (store b64 seg-ap-cell 0 0)
+        (store b64 seg-lim-cell 0 0)
+        ;; context scheme state (x22 ctx)
+        (store b64 ctx (wc-scheme-seg) seg-arena)
+        (store b64 ctx (wc-scheme-slim) (+ seg-arena stack-size))
+        (store b64 ctx (wc-scheme-sfp) (+ seg-arena 64))
+        (store b64 ctx (wc-scheme-heap-lim) heap-a-end)
+        (store b64 ctx (wc-scheme-heap-ap) heap-a)
+        (store b64 ctx (wc-scheme-live-map) 0)
+        (store b64 ctx (wc-scheme-stack-a) seg-arena)
+        (store b64 ctx (wc-scheme-stack-b) stack-b)
+        (store b64 ctx (wc-scheme-stack-size) stack-size)
+        (store b64 ctx (wc-scheme-snapshot-base) snap-arena)
+        (store b64 ctx (wc-rt-entry) 0)
+        (store b64 ctx (wc-rt-rv) 0)
+        (store b64 ctx (wc-argc) 0)
+        (store b64 ctx (wc-flags) 0)
+        (store b64 ctx (wc-rt-desc) 0)
+        (store b64 ctx (wc-scheme-code-map) code-map)
+        (store b64 ctx (wc-scheme-underflow-entry) underflow)
+        (store b64 ctx (wc-scheme-global-roots) globals)
+        (store b64 ctx (wc-scheme-runtime-state) state)
+        ;; 64B rt-private GC runtime state.
+        (store b64 state (state-heap-from) heap-a)
+        (store b64 state (state-heap-from-end) heap-a-end)
+        (store b64 state (state-heap-to) heap-b)
+        (store b64 state (state-heap-to-end) heap-b-end)
+        (store b64 state (state-seg-arena-ap) snap-arena)
+        (store b64 state (state-seg-arena-lim) snap-arena-end)
+        (store b64 state (state-gc-alloc) 0)
+        (store b64 state (state-snapshot-free-list) 0)
+        (return)))))

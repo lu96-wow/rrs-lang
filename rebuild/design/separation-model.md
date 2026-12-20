@@ -122,6 +122,14 @@ emit 可测试。
      `scheme/state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`
      已迁入 rebuild 路径，删除全部旧 `boundary-export`，`object-alloc` 使用显式
      `(b64 bstate)` tail 参数；
+   - runtime 源模块清单统一由 `scheme/compiler/runtime-sources.rkt` 维护，
+     scheme driver 与 `scheme/state/tests` 共用同一列表并全部编入真实 rt world
+     （`state/tests/runtime-module-manifest-test.rkt` 防止 .rt 文件漏登记）；
+   - `state/runtime/init.rt` 的 `scheme-init-from-desc` 是真实 boot 初始化；
+     `state/runtime/world_init.rt/scheme-world-init` 仅保留 init-desc 入口并委托
+     给它。`context.rt`/`alloc.rt`/`segment.rt` 作为 raw helper 编入真实 rt world
+     并由 state runtime 测试覆盖；compiler-generated boundary/snapshot/allocation
+     路径仍为 inline leaf 操作或 `objects.rt`，hot-path 接入属于后续迁移；
    - 通过 rt pipeline 编译并新增 QEMU runtime/GC/stress 测试；helper manifest
      在 `state/tests/runtime-abi-manifest-test.rkt` 与实际 rt exports 校验通过；
    - 新增 `scheme/compiler/program.rkt`（多模块分析/合并/`__scheme-start`）、
