@@ -7,10 +7,11 @@
 - runtime 侧实现：`runtime/`（rt 源文件 `.rt`：control/snapshot/gc/roots/init/boundary）
 - 专项测试：`tests/`（运行：`cd rebuild/scheme && racket state/tests/run.rkt`）
 
-当前已实现首片：`compiler/layout.rkt`、`compiler/gc-meta.rkt`、
-`compiler/gc-abi.rkt` 与 `runtime/state-abi.rt`（layout 子集由
-`tests/layout-golden-test.rkt` 锁定一致）；control/snapshot/gc/roots/init/boundary
-runtime `.rt` 仍待迁入，过渡位置与拆分边界见 `../../design/separation-model.md`。
+当前已实现：`compiler/{layout,meta,lowering-state,control-lower,snapshot-lower,
+gc-meta,gc-abi,boundary-state,api}.rkt` 与 `runtime/state-abi.rt`；
+control/continuation 状态 lowering、boundary emitter 与 snapshot leaf op 发射均已从
+`scheme/compiler/` 拆出且无反向依赖（`scheme/tests/architecture/layer-test.rkt`
+回归检查）；runtime `.rt` 状态模块与 `roots-lower.rkt` 仍待迁入。
 
 本目录拥有：
 

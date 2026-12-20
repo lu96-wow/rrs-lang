@@ -129,11 +129,22 @@ emit 可测试。
    `lower/{object,number,hash,symbol}.rkt` 现有 `rt-call!` 调用参数暂时保留为
    断言，用于交叉校验 manifest（不一致会在 lowering 失败）；迁移 runtime /
    拆 state 时再移除这层声明参数。
-3. **状态语义文件位置仍是过渡态**：`control.rkt`（prompt/winder/mark/continuation
-   状态机）仍在 `scheme/compiler/lower/`，snapshot/resume/abort 机器操作仍在
-   `scheme/compiler/backend/emit/scheme.rkt`；`scheme/state/compiler` 目前只有
-   `layout.rkt`、`gc-meta.rkt`、`gc-abi.rkt`。目标仍是把状态 lowering/emit 拆到
-   `scheme/state/`，但需要同时拆出 lower state 依赖，不能在本次清理里制造反向依赖。
+3. **状态 lowering/emit 已迁入 scheme/state，runtimes 仍是下一步**：
+   - `scheme/state/compiler/control-lower.rkt` 承载 prompt/winder/mark/
+     continuation 状态机 lowering；`scheme/compiler/lower/control.rkt` 只保留
+     参数个数/诊断校验并转发；
+   - `scheme/state/compiler/snapshot-lower.rkt` 承载 `state-get` 与
+     snapshot-capture/resume/abort 的 leaf machine op 发射；
+     `scheme/compiler/backend/emit/scheme.rkt` 仅保留 alloc/trap/runtime-helpers；
+   - `scheme/state/compiler/boundary-state.rkt` 承载 boundary-call emitter，
+     `scheme/compiler/backend/emit/boundary.rkt` 为 facade；
+   - `scheme/state/compiler/{lowering-state,meta,layout,gc-abi,gc-meta,api}.rkt`
+     提供 lowering-state/元数据/布局/公开接口；`scheme/state/compiler` 不再依赖
+     `scheme/compiler`（`gc-meta -> meta` 已改为 state 内部依赖，接入
+     `scheme/tests/architecture/layer-test.rkt` 回归检查）；
+   - 仍待完成：`roots-lower.rkt`（module init/`__scheme-start`/global roots
+     状态）与 `scheme/state/runtime` `.rt` 模块迁移；`snapshot-lower.rkt` 中
+     leaf machine asm 将随 runtime 迁移替换为 rt helper。
 4. **状态布局单源已锁定，一般对象字段布局待收敛**：`layout.rkt` 的
    `state-layout-constants` 现覆盖全部 literal 数值 define 与
    `state-abi-constants`（108 个，含新增 `segment-flag-frozen` /

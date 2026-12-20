@@ -7,6 +7,8 @@ scheme 非状态专项测试（已建立 runner；L2 manifest、reader、前端 
 
 已覆盖：
 
+- 分层依赖：rt 不依赖 scheme、`scheme/state/compiler` 不依赖 `scheme/compiler`
+  （`architecture/layer-test.rkt`）；
 - L2 manifest 形状/round-trip/ABI 诊断（`boundary/`）；
 - built-in runtime helper manifest：116 项结构校验/round-trip、lowering 引用与
   manifest 双向一致（`boundary/helper-manifest-test.rkt`）；
@@ -16,7 +18,7 @@ scheme 非状态专项测试（已建立 runner；L2 manifest、reader、前端 
   L2 manifest boundary-call 投影与显式 state-param（`lower/`）；
 - scheme backend profile：op schema/校验、16B frame layout、slot liveness/
   live-map/code-desc、完整 scheme emit/backend flow（closure/app/alloc/boundary/
-  continuation control）与 scheme rodata 元数据（`backend/`）。
+  continuation/prompt/abort/wind/mark control）与 scheme rodata 元数据（`backend/`）；
 
 待迁入：
 

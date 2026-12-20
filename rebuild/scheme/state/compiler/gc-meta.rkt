@@ -16,7 +16,7 @@
 (require racket/list
          "../../../rt/compiler/common/sexp.rkt"
          "../../../rt/compiler/core/api.rkt"
-         "../../compiler/meta.rkt")
+         "meta.rkt")
 
 (define (slot-id-of x)
   (and (core-operand-slot? x) (core-operand-slot-id x)))

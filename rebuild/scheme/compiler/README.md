@@ -23,15 +23,19 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
   `compile-scheme-module` 已实现；
 - `meta.rkt`：scheme core metadata（code-desc/live-map/frame-layout 标签派生）；
 - `lower.rkt` + `lower/*`：表达式/函数/闭包/常量/对象/数字/hash/symbol/prim/
-  control/boundary lowering 已迁入，可产出 core IR；
+  boundary lowering 已迁入，可产出 core IR；`lower/control.rkt` 只保留控制原语
+  参数个数/诊断校验并转发到 `../state/compiler/control-lower.rkt`；
+  `lower/state.rkt` 为 lowering kit facade（实现位于
+  `../state/compiler/lowering-state.rkt`）；
 - `backend/profile.rkt`：scheme backend profile（ops schema/barrier、16B 帧布局、
   pipeline/metadata/artifact hooks）；profile verify/liveness/frame/emit 可用；
 - `backend/emit/`：已迁入 `call.rkt`（仅 scheme 直接 call/tailcall/ret；
   **无 call-ptr/tailcall-ptr**，raw 函数指针调用是 rt 专属语义）、
-  `boundary.rkt`（L2 显式 state-param + scheme 自有 boundary-state 单元恢复路径；
+  `boundary.rkt`（facade；实现位于 `../state/compiler/boundary-state.rkt`，
+  使用 L2 显式 state-param + scheme 自有 boundary-state 单元恢复路径，
   不引用 rt-stack 局部符号）、
-  `scheme.rkt`（alloc/state-get/snapshot/resume/abort/trap/runtime-helpers：
-  scheme 本地 `scheme-stack-fault`/`scheme-trap`/`scheme-snapshot-fault`）、
+  `scheme.rkt`（仅 alloc/trap/runtime-helpers；state-get 与 snapshot/resume/abort
+  发射位于 `../state/compiler/snapshot-lower.rkt`）、
   `scheme-app.rkt`（app/app-list/tailcall-app/tailcall-app-list）、
   `handlers.rkt`、`scheme-data.rkt`（frame-layout/live-map/code-desc/code-map/
   case-desc/app-args/global-roots rodata）、`layout-compat.rkt`；
@@ -44,6 +48,6 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
 - scheme driver、runtime sources 组合与 L3 image-plan 接入；
 - `program.rkt` 多模块分析与统一 frontend 图接入；
 - `api.rkt` 完整语言门面；
-- control/snapshot 状态实现从当前过渡位置迁往 `../state/compiler/` 的拆分。
+- roots/module-init/global-roots 状态迁往 `../state/compiler/roots-lower.rkt`。
 
 依赖：`rt/compiler/**`、`scheme/state/compiler/**`。

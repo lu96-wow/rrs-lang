@@ -38,7 +38,8 @@
          scheme-imm-eof scheme-imm-undefined scheme-imm-unspecified
          scheme-tag-fixnum scheme-tag-char scheme-tag-immediate)
 
-(require "../../rt/compiler/common/api.rkt")
+(require "../../rt/compiler/common/api.rkt"
+         "../state/compiler/layout.rkt")
 
 (define (add-scope-to-syntax s sc)
   (define (walk x)
@@ -123,24 +124,11 @@
 ;; provider-first order then tailcalls the user entry function.
 (define scheme-start-label '__scheme-start)
 
-;; Scheme-owned raw cell holding the active per-call boundary-state pointer.
-;; It is a raw Scheme data cell (not a GC value root) used only by the scheme
-;; caller side to reload the boundary-state slot after an rt boundary call.
-;; Boundary calls are non-reentrant within one scheme world; reentrant worlds
-;; must extend this protocol explicitly instead of relying on an rt stack slot.
-(define scheme-boundary-state-cell-label
-  '(%scheme-runtime boundary-state-ptr))
+;; `scheme-boundary-state-cell-label` lives in state/compiler/layout.rkt and
+;; is re-exported through this module's provide list.
 
-;; v1 fixnum/immediate tags (design/scheme-core-ir.md §2.1)
-(define (scheme-tag-fixnum n) (bitwise-ior (arithmetic-shift n 3) 1))
-(define (scheme-tag-char cp) (bitwise-ior (arithmetic-shift cp 3) 2))
-(define (scheme-tag-immediate i) (bitwise-ior (arithmetic-shift i 3) 3))
-(define scheme-imm-false       (scheme-tag-immediate 0)) ; #x03
-(define scheme-imm-true        (scheme-tag-immediate 1)) ; #x0b
-(define scheme-imm-null        (scheme-tag-immediate 2)) ; #x13
-(define scheme-imm-eof         (scheme-tag-immediate 3)) ; #x1b
-(define scheme-imm-undefined   (scheme-tag-immediate 4)) ; #x23
-(define scheme-imm-unspecified (scheme-tag-immediate 5)) ; #x2b
+;; v1 fixnum/immediate tags live in state/compiler/layout.rkt and are
+;; re-exported through this module's provide list.
 
 ;; Parse-time primitive arity table.  It is the source of truth for surface
 ;; arity checks; lowering family predicates in lower/{prim,control,symbol,

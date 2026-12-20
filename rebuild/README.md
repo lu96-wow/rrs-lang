@@ -93,7 +93,12 @@ rebuild/
     `state-layout-constants`）；golden 测试同时锁定两侧一致与常量登记完整性；
     control/emit 的 continuation/prompt/winder/mark/segment/snapshot/runtime-state
     偏移已全部改用 layout 常量；
-- 测试基线：rt 29、scheme 7、scheme/state 1 个测试通过。
+  - 控制/快照状态 lowering 已迁入 `state/compiler/`：
+    `control-lower.rkt`、`snapshot-lower.rkt`、`boundary-state.rkt`、
+    `lowering-state.rkt`、`meta.rkt`、`api.rkt`；`scheme/compiler/lower/control.rkt`
+    仅保留 arity/诊断校验，backend emit 仅保留 alloc/trap/helpers；
+    `state/compiler` 无 `scheme/compiler` 反向依赖（由 architecture layer 测试锁定）；
+- 测试基线：rt 29、scheme 8、scheme/state 1 个测试通过。
 
 尚未开始：
 

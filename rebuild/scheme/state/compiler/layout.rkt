@@ -7,6 +7,12 @@
 ;; and flag constants; it does not implement control/GC/snapshot policy.
 
 (provide
+ ;; state/runtime labels
+ scheme-boundary-state-cell-label
+ ;; value immediates / tagging
+ scheme-imm-false scheme-imm-true scheme-imm-null
+ scheme-imm-eof scheme-imm-undefined scheme-imm-unspecified
+ scheme-tag-fixnum scheme-tag-char scheme-tag-immediate
  ;; object header + canonical type codes
  object-header-word
  type-pair type-string type-string-zero type-symbol type-vector
@@ -84,6 +90,24 @@
  state-abi-constants)
 
 (require racket/list)
+
+;; Scheme-owned raw cell holding the active per-call boundary-state pointer.
+(define scheme-boundary-state-cell-label
+  '(%scheme-runtime boundary-state-ptr))
+
+;; ---------------------------------------------------------------------------
+;; value immediates / tagging (v1 fixed immediate codes)
+
+(define scheme-imm-false 3)       ; #x03
+(define scheme-imm-true 11)       ; #x0b
+(define scheme-imm-null 19)       ; #x13
+(define scheme-imm-eof 27)        ; #x1b
+(define scheme-imm-undefined 35)  ; #x23
+(define scheme-imm-unspecified 43) ; #x2b
+
+(define (scheme-tag-immediate i) (bitwise-ior (arithmetic-shift i 3) 3))
+(define (scheme-tag-fixnum n) (bitwise-ior (arithmetic-shift n 3) 1))
+(define (scheme-tag-char cp) (bitwise-ior (arithmetic-shift cp 3) 2))
 
 ;; ---------------------------------------------------------------------------
 ;; object header / type codes
@@ -431,6 +455,12 @@
 (define state-layout-constants
   (append
    (list
+    (cons 'scheme-imm-false scheme-imm-false)
+    (cons 'scheme-imm-true scheme-imm-true)
+    (cons 'scheme-imm-null scheme-imm-null)
+    (cons 'scheme-imm-eof scheme-imm-eof)
+    (cons 'scheme-imm-undefined scheme-imm-undefined)
+    (cons 'scheme-imm-unspecified scheme-imm-unspecified)
     (cons 'type-pair type-pair)
     (cons 'type-string type-string)
     (cons 'type-string-zero type-string-zero)

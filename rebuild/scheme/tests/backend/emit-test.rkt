@@ -137,6 +137,34 @@
      (define (main) (call/cc (lambda (k) 1)))
      (provide main))")
 
+;; full control state lowering surface (prompt/abort/wind/marks/escape)
+(check-emitted! 'call-ec
+  "(module m scheme
+     (define (main) (call/ec (lambda (k) 1)))
+     (provide main))")
+(check-emitted! 'prompt
+  "(module m scheme
+     (define (main) (call-with-continuation-prompt (lambda () 1)))
+     (provide main))")
+(check-emitted! 'abort
+  "(module m scheme
+     (define (main)
+       (abort-current-continuation (make-continuation-prompt-tag) 1))
+     (provide main))")
+(check-emitted! 'dynamic-wind
+  "(module m scheme
+     (define (main)
+       (dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3)))
+     (provide main))")
+(check-emitted! 'marks
+  "(module m scheme
+     (define (main) (%with-continuation-mark 1 2 (lambda () 3)))
+     (provide main))")
+(check-emitted! 'mark-first
+  "(module m scheme
+     (define (main) (continuation-mark-set-first 1 0))
+     (provide main))")
+
 ;; L2 boundary-call with explicit external L1 export ABI (state-param = 0)
 (define bworld (make-scope-world))
 (define bsrc

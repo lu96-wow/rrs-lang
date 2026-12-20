@@ -1,8 +1,10 @@
 # scheme 复杂语言状态管理（独立设计）
 
-> 状态：部分已实现首片（`compiler/layout.rkt`、`compiler/gc-meta.rkt`、
-> `compiler/gc-abi.rkt`、`runtime/state-abi.rt`）；control/snapshot/runtime `.rt`
-> 仍在迁移，当前过渡位置与拆分边界见 `separation-model.md`。
+> 状态：编译器侧已落地 `compiler/{layout,meta,gc-meta,gc-abi,lowering-state,
+> control-lower,snapshot-lower,boundary-state,api}.rkt` 与 `runtime/state-abi.rt`；
+> 控制/快照 lowering 与 boundary emitter 已从 `scheme/compiler` 拆出且无反向依赖。
+> 仍待迁移：`compiler/roots-lower.rkt` 与 `runtime/*.rt` 状态模块；当前过渡位置与
+> 拆分边界见 `separation-model.md`。
 > 入口目录：`rebuild/scheme/state/`；测试：`rebuild/scheme/state/tests/`。
 > 目标：把 scheme 的复杂语言状态从表达式 lowering、通用对象 runtime、inline asm 中
 > 彻底隔离出来，使当前 bounded-snapshot 实现与下一阶段 Chez 风格 stack reify/整栈
@@ -67,13 +69,16 @@
 rebuild/scheme/state/
   README.md                 # 入口：职责、文件索引、测试/设计命令
   compiler/                 # 编译器侧（Racket 实现）
-    layout.rkt              # 状态对象/快照/边界状态布局、type code、字段偏移、flags
-    control-lower.rkt       # prompt/abort/winder/mark/continuation 原语 lowering
-    snapshot-lower.rkt      # capture/resume/abort/composable dispatch lowering
-    roots-lower.rkt         # 控制全局/global roots/module init/__scheme-start 状态
-    gc-meta.rkt             # live-map/code-map/frame-layout/code-desc 的 scheme 元数据
-    boundary-state.rkt      # per-call boundary-state 布局与 save/restore lowering
-    api.rkt                 # scheme/state/compiler 对 scheme/compiler 的公开接口
+    layout.rkt              # 已实现：状态/对象布局、type code/tag、偏移、flags
+    meta.rkt                # 已实现：scheme core metadata 形状与标签派生
+    lowering-state.rkt      # 已实现：lstate/slot/vreg/block/emit/tag 等 lowering kit
+    control-lower.rkt       # 已实现：prompt/abort/winder/mark/continuation lowering
+    snapshot-lower.rkt      # 已实现：state-get/leaf snapshot capture/resume/abort emitter
+    gc-meta.rkt             # 已实现：live-map/code-map/frame-layout/code-desc 元数据
+    gc-abi.rkt              # 已实现：内部 GC slow-path boundary ABI 常量
+    boundary-state.rkt      # 已实现：per-call boundary-state call emitter
+    api.rkt                 # 已实现：state/compiler 公开门面（无 compiler 反向依赖）
+    roots-lower.rkt         # planned：控制全局/global roots/module init/__scheme-start 状态
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
     state-abi.rt            # 状态常量/字段偏移/flag bit（零参宏）+ 类型说明
     control.rt              # prompt/winder/mark/continuation 状态 helper/转移
@@ -93,7 +98,7 @@ rebuild/scheme/state/
     stress-qemu-test.rkt
 ```
 
-未实现文件仍为 planned；已实现首片及过渡位置以 `separation-model.md` 为准。
+未实现文件仍为 planned；已实现切片及过渡位置以 `separation-model.md` 为准。
 如某文件在实现中发现需要拆分，必须先更新本设计。
 
 ## 3. 状态对象与接口契约

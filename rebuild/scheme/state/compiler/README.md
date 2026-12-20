@@ -1,6 +1,6 @@
 # rebuild/scheme/state/compiler
 
-scheme 状态管理的编译器侧实现（Racket 模块；当前已实现 `layout.rkt`，其余 planned）。
+scheme 状态管理的编译器侧实现（Racket 模块；无 `scheme/compiler` 反向依赖）。
 
 文件：
 
@@ -8,16 +8,23 @@ scheme 状态管理的编译器侧实现（Racket 模块；当前已实现 `layo
   runtime-state/GC 元数据布局常量与 flags；全部 literal 数值常量进入
   `state-layout-constants`，由 `state/tests/layout-golden-test.rkt` 锁定登记完整性
   与 runtime `state-abi.rt` 一致性；
+- `meta.rkt` — 已实现：scheme core metadata 形状与 code-desc/live-map/point/label
+  派生（`scheme/compiler/meta.rkt` 为 facade）；
+- `lowering-state.rkt` — 已实现：lstate/slot/vreg/block/emit/control-global 标签与
+  typed lowering helpers（`scheme/compiler/lower/state.rkt` 为 facade + 语言级 loc 帮助）；
 - `gc-abi.rkt` — 已实现：scheme 内部 GC slow path `(scheme.gc gc-collect-boundary)`
   的显式 state-param/raw frame ABI 常量；
-- `control-lower.rkt` — prompt/abort/dynamic-wind/with-continuation-mark/continuation
-  原语 lowering；
-- `snapshot-lower.rkt` — capture/resume/abort/composable dispatch 校验与调用生成；
-- `roots-lower.rkt` — control globals、global roots、module init/`__scheme-start` 状态；
+- `control-lower.rkt` — 已实现：prompt/abort/dynamic-wind/with-continuation-mark/
+  continuation 原语状态机 lowering；
+- `snapshot-lower.rkt` — 已实现：`state-get` 与 snapshot capture/resume/abort/leaf
+  machine op emitter；
 - `gc-meta.rkt` — 已实现：profile-aware slot liveness、live-map/code-desc、
   value/ptr 槽过滤；
-- `boundary-state.rkt` — per-call boundary-state 布局与保存/恢复 lowering；
-- `api.rkt` — 对 scheme/compiler 的公开接口。
+- `boundary-state.rkt` — 已实现：per-call boundary-state call emitter（L2 显式
+  state-param + scheme-owned 恢复单元）；
+- `api.rkt` — 已实现：对 scheme/compiler 的公开门面；
+- `roots-lower.rkt` — planned：control globals/global roots/module init/`__scheme-start`
+  状态。
 
 规则：
 
