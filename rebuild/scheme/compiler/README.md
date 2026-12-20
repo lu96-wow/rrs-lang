@@ -1,0 +1,46 @@
+# rebuild/scheme/compiler
+
+scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁入并拆分）。
+
+已实现：
+
+- `boundary/manifest.rkt`：L2 `scheme-boundary-manifest` 可打印契约、转换类型、
+  `state-param`/flags 校验，以及对 L1 rt code exports 的 ABI 兼容诊断；
+- `reader.rkt` + `reader/*`：独立 scheme reader/loader（quote/quasiquote、
+  `scheme-default-syntax.scm` 默认语法模块、文件依赖加载）；
+- 前端 prepare 段：`datum.rkt`、`forms.rkt`、`names.rkt`、`errors.rkt`、
+  `provides.rkt`、`declare.rkt`、`parse.rkt`、`prim-wrappers.rkt`、`closure.rkt`、
+  `imports.rkt`、`frontend.rkt`（`prepare-scheme-module`）；
+  - `objects.rkt` 作为 `../state/compiler/layout.rkt` 的前端门面；
+  - `imports.rkt` 的 scheme -> rt 跨世界投影消费 L2 manifest entries，而不是旧
+    rt `boundary-decl`。
+
+- `frontend.rkt`：`prepare-scheme-module` / `analyze-scheme-module` /
+  `compile-scheme-module` 已实现；
+- `meta.rkt`：scheme core metadata（code-desc/live-map/frame-layout 标签派生）；
+- `lower.rkt` + `lower/*`：表达式/函数/闭包/常量/对象/数字/hash/symbol/prim/
+  control/boundary lowering 已迁入，可产出 core IR；
+- `backend/profile.rkt`：scheme backend profile（ops schema/barrier、16B 帧布局、
+  pipeline/metadata/artifact hooks）；profile verify/liveness/frame/emit 可用；
+- `backend/emit/`：已迁入 `call.rkt`（仅 scheme 直接 call/tailcall/ret；
+  **无 call-ptr/tailcall-ptr**，raw 函数指针调用是 rt 专属语义）、
+  `boundary.rkt`（L2 显式 state-param + scheme 自有 boundary-state 单元恢复路径；
+  不引用 rt-stack 局部符号）、
+  `scheme.rkt`（alloc/state-get/snapshot/resume/abort/trap/runtime-helpers：
+  scheme 本地 `scheme-stack-fault`/`scheme-trap`/`scheme-snapshot-fault`）、
+  `scheme-app.rkt`（app/app-list/tailcall-app/tailcall-app-list）、
+  `handlers.rkt`、`scheme-data.rkt`（frame-layout/live-map/code-desc/code-map/
+  case-desc/app-args/global-roots rodata）、`layout-compat.rkt`；
+- `boundary/manifest.rkt` 已接入 `imports.rkt` 与 `lower/boundary.rkt`：
+  manifest `symbol/args/ret/state-param/flags` 进入 parser binding 与
+  `boundary-call` core instruction（显式 state-param 操作数）。
+
+计划内容：
+
+- scheme driver、runtime sources 组合与 L3 image-plan 接入；
+- `program.rkt` 多模块分析与统一 frontend 图接入；
+- `api.rkt` 完整语言门面；
+- built-in primitive boundary ABI 统一到 scheme 侧 manifest/helper 表；
+- control/snapshot 状态实现从当前过渡位置迁往 `../state/compiler/` 的拆分。
+
+依赖：`rt/compiler/**`、`scheme/state/compiler/**`。

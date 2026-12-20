@@ -16,11 +16,11 @@
          riscv-instruction-writes
          riscv-instruction-csr-reads
          riscv-instruction-csr-writes
-         (all-from-out "../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
-         (all-from-out "../../refs/racket-s-compiler/riscv/riscv-compiler/tools/instruction-effects/main.rkt"))
+         (all-from-out "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
+         (all-from-out "../../../refs/racket-s-compiler/riscv/riscv-compiler/tools/instruction-effects/main.rkt"))
 
-(require "../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
-         "../../refs/racket-s-compiler/riscv/riscv-compiler/tools/instruction-effects/main.rkt")
+(require "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
+         "../../../refs/racket-s-compiler/riscv/riscv-compiler/tools/instruction-effects/main.rkt")
 
 (define riscv-api-commit "0a8816018c6f242cdc6465b79128e4735b1ee1b0")
 (define riscv-target target-rv64-base)

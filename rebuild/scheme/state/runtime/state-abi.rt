@@ -1,0 +1,252 @@
+(module scheme.state.abi rt
+  ;; Scheme state raw ABI constants (zero-argument syntax macros).
+  ;; Single runtime-side mirror of `state/compiler/layout.rkt`.
+  (provide b64->ptr ptr->b64
+           idesc-entry-world idesc-entry idesc-context idesc-scheme-runtime-state
+           idesc-scheme-code-map idesc-scheme-underflow-entry idesc-scheme-global-roots idesc-scheme-seg-arena
+           idesc-scheme-seg-arena-end idesc-scheme-heap-a idesc-scheme-heap-a-end idesc-scheme-heap-b
+           idesc-scheme-heap-b-end idesc-scheme-halt idesc-rt-stack idesc-rt-stack-end
+           idesc-rt-arena idesc-rt-arena-end idesc-scheme-seg-ap idesc-scheme-seg-lim
+           idesc-scheme-snapshot-arena idesc-scheme-snapshot-arena-end idesc-size wc-scheme-seg
+           wc-scheme-slim wc-scheme-sfp wc-scheme-heap-lim wc-scheme-heap-ap
+           wc-scheme-live-map wc-rt-seg wc-rt-slim wc-rt-sfp
+           wc-rt-arena-lim wc-rt-arena-ap wc-scheme-resume wc-scheme-snapshot-base
+           wc-rt-entry wc-rt-rv wc-argc wc-flags
+           wc-rt-desc wc-scheme-code-map wc-scheme-underflow-entry wc-scheme-global-roots
+           wc-scheme-runtime-state wc-scheme-stack-a wc-scheme-stack-b wc-scheme-stack-size
+           wc-size bs-live-map bs-ctx bs-scheme-seg
+           bs-scheme-slim bs-scheme-sfp bs-scheme-heap-lim bs-scheme-heap-ap
+           bs-reserved bs-size state-heap-from state-heap-from-end
+           state-heap-to state-heap-to-end state-seg-arena-ap state-seg-arena-lim
+           state-gc-alloc state-snapshot-free-list state-size lm-frame-layout-off
+           lm-frame-size lm-nslots lm-mask-words lm-mask
+           fl-size fl-align fl-header fl-n-param
+           fl-n-slots fl-params fl-param-entry-size fl-slot-entry-size
+           fl-slot-id-off fl-slot-offset-off fl-slot-kind-off cm-count
+           cm-entries cm-entry-size cm-point-off cm-lm-off
+           gr-count gr-entries gr-entry-size seg-link
+           seg-owner seg-limit seg-used seg-flags
+           seg-ur-ret seg-ur-parent seg-first-frame snapshot-free-next
+           snapshot-live-flag segment-flag-bottom snapshot-header-size segment-header-size
+           cont-flag-root-boundary cont-flag-used
+  )
+
+  (define (b64->ptr (b64 a)) (ptr b8)
+    (return (bitcast (ptr b8) a)))
+
+  (define (ptr->b64 ((ptr b8) p)) b64
+    (return (bitcast b64 p)))
+
+  (define-syntax idesc-entry-world
+    (syntax-rules () [(_) 0]))
+  (define-syntax idesc-entry
+    (syntax-rules () [(_) 8]))
+  (define-syntax idesc-context
+    (syntax-rules () [(_) 16]))
+  (define-syntax idesc-scheme-runtime-state
+    (syntax-rules () [(_) 24]))
+  (define-syntax idesc-scheme-code-map
+    (syntax-rules () [(_) 32]))
+  (define-syntax idesc-scheme-underflow-entry
+    (syntax-rules () [(_) 40]))
+  (define-syntax idesc-scheme-global-roots
+    (syntax-rules () [(_) 48]))
+  (define-syntax idesc-scheme-seg-arena
+    (syntax-rules () [(_) 56]))
+  (define-syntax idesc-scheme-seg-arena-end
+    (syntax-rules () [(_) 64]))
+  (define-syntax idesc-scheme-heap-a
+    (syntax-rules () [(_) 72]))
+  (define-syntax idesc-scheme-heap-a-end
+    (syntax-rules () [(_) 80]))
+  (define-syntax idesc-scheme-heap-b
+    (syntax-rules () [(_) 88]))
+  (define-syntax idesc-scheme-heap-b-end
+    (syntax-rules () [(_) 96]))
+  (define-syntax idesc-scheme-halt
+    (syntax-rules () [(_) 104]))
+  (define-syntax idesc-rt-stack
+    (syntax-rules () [(_) 112]))
+  (define-syntax idesc-rt-stack-end
+    (syntax-rules () [(_) 120]))
+  (define-syntax idesc-rt-arena
+    (syntax-rules () [(_) 128]))
+  (define-syntax idesc-rt-arena-end
+    (syntax-rules () [(_) 136]))
+  (define-syntax idesc-scheme-seg-ap
+    (syntax-rules () [(_) 144]))
+  (define-syntax idesc-scheme-seg-lim
+    (syntax-rules () [(_) 152]))
+  (define-syntax idesc-scheme-snapshot-arena
+    (syntax-rules () [(_) 160]))
+  (define-syntax idesc-scheme-snapshot-arena-end
+    (syntax-rules () [(_) 168]))
+  (define-syntax idesc-size
+    (syntax-rules () [(_) 176]))
+  (define-syntax wc-scheme-seg
+    (syntax-rules () [(_) 0]))
+  (define-syntax wc-scheme-slim
+    (syntax-rules () [(_) 8]))
+  (define-syntax wc-scheme-sfp
+    (syntax-rules () [(_) 16]))
+  (define-syntax wc-scheme-heap-lim
+    (syntax-rules () [(_) 24]))
+  (define-syntax wc-scheme-heap-ap
+    (syntax-rules () [(_) 32]))
+  (define-syntax wc-scheme-live-map
+    (syntax-rules () [(_) 40]))
+  (define-syntax wc-rt-seg
+    (syntax-rules () [(_) 48]))
+  (define-syntax wc-rt-slim
+    (syntax-rules () [(_) 56]))
+  (define-syntax wc-rt-sfp
+    (syntax-rules () [(_) 64]))
+  (define-syntax wc-rt-arena-lim
+    (syntax-rules () [(_) 72]))
+  (define-syntax wc-rt-arena-ap
+    (syntax-rules () [(_) 80]))
+  (define-syntax wc-scheme-resume
+    (syntax-rules () [(_) 88]))
+  (define-syntax wc-scheme-snapshot-base
+    (syntax-rules () [(_) 88]))
+  (define-syntax wc-rt-entry
+    (syntax-rules () [(_) 96]))
+  (define-syntax wc-rt-rv
+    (syntax-rules () [(_) 104]))
+  (define-syntax wc-argc
+    (syntax-rules () [(_) 112]))
+  (define-syntax wc-flags
+    (syntax-rules () [(_) 120]))
+  (define-syntax wc-rt-desc
+    (syntax-rules () [(_) 128]))
+  (define-syntax wc-scheme-code-map
+    (syntax-rules () [(_) 136]))
+  (define-syntax wc-scheme-underflow-entry
+    (syntax-rules () [(_) 144]))
+  (define-syntax wc-scheme-global-roots
+    (syntax-rules () [(_) 152]))
+  (define-syntax wc-scheme-runtime-state
+    (syntax-rules () [(_) 160]))
+  (define-syntax wc-scheme-stack-a
+    (syntax-rules () [(_) 168]))
+  (define-syntax wc-scheme-stack-b
+    (syntax-rules () [(_) 176]))
+  (define-syntax wc-scheme-stack-size
+    (syntax-rules () [(_) 184]))
+  (define-syntax wc-size
+    (syntax-rules () [(_) 192]))
+  (define-syntax bs-live-map
+    (syntax-rules () [(_) 0]))
+  (define-syntax bs-ctx
+    (syntax-rules () [(_) 8]))
+  (define-syntax bs-scheme-seg
+    (syntax-rules () [(_) 16]))
+  (define-syntax bs-scheme-slim
+    (syntax-rules () [(_) 24]))
+  (define-syntax bs-scheme-sfp
+    (syntax-rules () [(_) 32]))
+  (define-syntax bs-scheme-heap-lim
+    (syntax-rules () [(_) 40]))
+  (define-syntax bs-scheme-heap-ap
+    (syntax-rules () [(_) 48]))
+  (define-syntax bs-reserved
+    (syntax-rules () [(_) 56]))
+  (define-syntax bs-size
+    (syntax-rules () [(_) 64]))
+  (define-syntax state-heap-from
+    (syntax-rules () [(_) 0]))
+  (define-syntax state-heap-from-end
+    (syntax-rules () [(_) 8]))
+  (define-syntax state-heap-to
+    (syntax-rules () [(_) 16]))
+  (define-syntax state-heap-to-end
+    (syntax-rules () [(_) 24]))
+  (define-syntax state-seg-arena-ap
+    (syntax-rules () [(_) 32]))
+  (define-syntax state-seg-arena-lim
+    (syntax-rules () [(_) 40]))
+  (define-syntax state-gc-alloc
+    (syntax-rules () [(_) 48]))
+  (define-syntax state-snapshot-free-list
+    (syntax-rules () [(_) 56]))
+  (define-syntax state-size
+    (syntax-rules () [(_) 64]))
+  (define-syntax lm-frame-layout-off
+    (syntax-rules () [(_) 0]))
+  (define-syntax lm-frame-size
+    (syntax-rules () [(_) 8]))
+  (define-syntax lm-nslots
+    (syntax-rules () [(_) 16]))
+  (define-syntax lm-mask-words
+    (syntax-rules () [(_) 24]))
+  (define-syntax lm-mask
+    (syntax-rules () [(_) 32]))
+  (define-syntax fl-size
+    (syntax-rules () [(_) 0]))
+  (define-syntax fl-align
+    (syntax-rules () [(_) 8]))
+  (define-syntax fl-header
+    (syntax-rules () [(_) 16]))
+  (define-syntax fl-n-param
+    (syntax-rules () [(_) 24]))
+  (define-syntax fl-n-slots
+    (syntax-rules () [(_) 32]))
+  (define-syntax fl-params
+    (syntax-rules () [(_) 40]))
+  (define-syntax fl-param-entry-size
+    (syntax-rules () [(_) 32]))
+  (define-syntax fl-slot-entry-size
+    (syntax-rules () [(_) 40]))
+  (define-syntax fl-slot-id-off
+    (syntax-rules () [(_) 0]))
+  (define-syntax fl-slot-offset-off
+    (syntax-rules () [(_) 8]))
+  (define-syntax fl-slot-kind-off
+    (syntax-rules () [(_) 16]))
+  (define-syntax cm-count
+    (syntax-rules () [(_) 0]))
+  (define-syntax cm-entries
+    (syntax-rules () [(_) 8]))
+  (define-syntax cm-entry-size
+    (syntax-rules () [(_) 16]))
+  (define-syntax cm-point-off
+    (syntax-rules () [(_) 0]))
+  (define-syntax cm-lm-off
+    (syntax-rules () [(_) 8]))
+  (define-syntax gr-count
+    (syntax-rules () [(_) 0]))
+  (define-syntax gr-entries
+    (syntax-rules () [(_) 8]))
+  (define-syntax gr-entry-size
+    (syntax-rules () [(_) 8]))
+  (define-syntax seg-link
+    (syntax-rules () [(_) 0]))
+  (define-syntax seg-owner
+    (syntax-rules () [(_) 8]))
+  (define-syntax seg-limit
+    (syntax-rules () [(_) 16]))
+  (define-syntax seg-used
+    (syntax-rules () [(_) 24]))
+  (define-syntax seg-flags
+    (syntax-rules () [(_) 32]))
+  (define-syntax seg-ur-ret
+    (syntax-rules () [(_) 40]))
+  (define-syntax seg-ur-parent
+    (syntax-rules () [(_) 48]))
+  (define-syntax seg-first-frame
+    (syntax-rules () [(_) 64]))
+  (define-syntax snapshot-free-next
+    (syntax-rules () [(_) 40]))
+  (define-syntax snapshot-live-flag
+    (syntax-rules () [(_) 4]))
+  (define-syntax segment-flag-bottom
+    (syntax-rules () [(_) 1]))
+  (define-syntax snapshot-header-size
+    (syntax-rules () [(_) 64]))
+  (define-syntax segment-header-size
+    (syntax-rules () [(_) 64]))
+  (define-syntax cont-flag-root-boundary
+    (syntax-rules () [(_) 1]))
+  (define-syntax cont-flag-used
+    (syntax-rules () [(_) 2]))
+)

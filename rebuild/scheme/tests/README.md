@@ -1,0 +1,26 @@
+# rebuild/scheme/tests
+
+scheme 非状态专项测试（已建立 runner；L2 manifest、reader、前端 prepare 段
+首片已测；其余从 `history/compiler/tests/scheme/` 中非状态部分迁入）。
+
+运行：`cd rebuild/scheme && racket tests/run.rkt`。
+
+已覆盖：
+
+- L2 manifest 形状/round-trip/ABI 诊断（`boundary/`）；
+- scheme reader：默认语法注入、datum 归一化、shorthand、文件依赖（`reader/`）；
+- frontend prepare：reader + 宏展开 -> declare -> parse（`frontend/`）；
+- lowering：literal/if/let/lambda/closure/static-call/built-in boundary-call，
+  L2 manifest boundary-call 投影与显式 state-param（`lower/`）；
+- scheme backend profile：op schema/校验、16B frame layout、slot liveness/
+  live-map/code-desc、完整 scheme emit/backend flow（closure/app/alloc/boundary/
+  continuation control）与 scheme rodata 元数据（`backend/`）。
+
+待迁入：
+
+- reader/宏/前端/多模块/模块 init 全量；
+- syntax/frontend golden；
+- 对象/record/number/hash/symbol/function-value/TCO/backend；
+- 跨语言 frontend 测试。
+
+状态专项测试在 `../state/tests/`，不要混在一起。

@@ -1,0 +1,109 @@
+# rebuild
+
+下一阶段编译器重构目录。
+
+## 目标
+
+先把整个编译器的职责边界重新钉死，再开始 Chez 风格 continuation/stack 设计：
+
+1. **`rt` 是底层支持与编译器实现基础**：
+   - rt 语言/运行时低层原语；
+   - 共享的编译器实现基础设施（数据/诊断/宏前端/flow/core IR/后端/linker/boot/边界协议）；
+   - rt 语言前端（reader/declare/parse/check/optimize/storage/lower）；
+   - 不持有 scheme tagged value、closure、prompt/winder/mark/continuation 语义。
+2. **`scheme` 构建在 `rt` 之上，并以 `rt` 作为 runtime 实现语言**：
+   - scheme 语言前端/lowering 输出共享 core IR + rt 边界；
+   - scheme runtime 库与复杂状态 helper 用 rt 源文件（`.rt`）实现；
+   - scheme 不反向进入 rt 前端或 rt 语言语义。
+3. **scheme 复杂语言状态管理单独文件化**：
+   - 实现：`rebuild/scheme/state/compiler/` + `rebuild/scheme/state/runtime/`
+   - 测试：`rebuild/scheme/state/tests/`
+   - 设计：`rebuild/design/scheme-state.md`
+4. **当前阶段不直接搬入 Chez 整栈 continuation**；先在接口/文件层面把状态管理隔离出来，
+   使后续可替换 snapshot 后端或加入 stack reify/多栈段而不污染其它层。
+
+## 目录
+
+```text
+rebuild/
+  README.md
+  design/
+    README.md
+    architecture.md      # 总分层/依赖方向/边界/不变量
+    rt-layer.md          # rt 底层与编译器实现基础
+    scheme-layer.md      # scheme 语言层与 rt runtime 实现约定
+    scheme-state.md      # scheme 复杂语言状态管理设计与文件规划
+    separation-model.md  # rt/scheme 语言差异、边界状态与耦合清理契约
+  rt/
+    compiler/            # 共享编译器实现基础：common/macro/flow/core/backend/linker/boot
+    frontend/            # rt 语言前端
+    runtime/             # rt 低层 runtime 源文件（.rt）
+    tests/               # rt compiler/frontend/runtime 测试
+  scheme/
+    compiler/            # scheme reader/declare/parse/closure/lower/boundary
+    runtime/             # scheme 一般 runtime 库（rt 源文件）
+    state/               # scheme 复杂语言状态管理（独立实现/测试/设计入口）
+      compiler/          # 状态布局/降低/元数据生成（编译器侧）
+      runtime/           # 状态机/GC/快照/prompt/winder/mark 等 runtime（rt 源文件）
+      tests/             # 状态专项测试
+    tests/               # scheme 非状态专项测试
+```
+
+## 阶段状态
+
+当前已建立：
+
+- `history/` 归档；
+- `rebuild/` 分层设计文档与目录骨架；
+- **干净 rt 基础垂直片**：rt common/macro/flow/frontend/runtime、profile-driven backend engine、
+  rt backend profile、rt-only driver/boot/world-artifact/linker；
+- L1 raw 符号连接层（world-artifact exports/imports + link 校验，rt 侧无
+  `boundary-export`/GC 语义）；
+- L2 scheme boundary manifest 契约与 ABI 校验首片
+  （`rebuild/scheme/compiler/boundary/manifest.rkt`，转换类型/state-param/
+  leaf/may-gc? 仅留在 scheme 侧）；
+- L3 `image-plan` / `compose-image` 首片（`rebuild/rt/compiler/core/image-plan.rkt`）：
+  显式 section 顺序、boot/entry/init-desc/context 校验、anchor materialization，
+  rt driver 已改为由 image-plan 驱动；
+- **scheme 迁移首片**：
+  - 独立 scheme reader 已迁入（`rebuild/scheme/compiler/reader*.rkt`），
+    `rebuild/lang-lib/scheme-default-syntax.scm` 就位；
+  - scheme 前端与 lowering 已迁入（`datum/forms/names/objects/errors/provides/
+    declare/parse/prim-wrappers/closure/imports/frontend/lower*.rkt`）：
+    reader + 宏展开 -> declare -> parse -> closure -> lower 到 core IR 可运行；
+  - scheme backend profile 已建立（`compiler/backend/profile.rkt`）：scheme ops
+    schema/barrier、16B header frame layout、profile verify/liveness/frame/emit
+    全流程可用；已迁入 call/alloc/state-get/app/app-list/tailcall-app/
+    boundary-call/snapshot/resume/abort/trap emit handlers、scheme-runtime-helpers
+    与 scheme-data rodata 元数据生成；共享 engine 无 scheme 分支；
+    `call-ptr`/`tailcall-ptr` 仅属于 rt，scheme profile 不包含；
+    rt/scheme helper label、boundary-state 恢复单元与共享 context 契约见
+    `design/separation-model.md`；
+  - shared spill slot 保留 vreg kind（raw/value/ptr），scheme frame/GC live-map
+    可直接消费；
+  - scheme meta/gc-meta 已迁入：`compiler/meta.rkt`（code-desc/live-map/label
+    派生）与 `state/compiler/gc-meta.rkt`（slot liveness/live-map/code-desc）；
+  - L2 manifest 已接入 scheme import 投影与 lowering：boundary-call 使用
+    manifest 的 symbol/args/ret/state-param/flags，显式 `state-param` 进入 core
+    instruction；built-in runtime calls 生成同一 raw boundary-call 形状；
+  - scheme 状态布局契约首片：`state/compiler/layout.rkt` 与
+    `state/runtime/state-abi.rt`，由 golden 测试锁定；
+- 测试基线：rt 29、scheme 6、scheme/state 1 个测试通过。
+
+尚未开始：
+
+- scheme runtime/state `.rt` 源模块按层迁入与拆分；
+- scheme driver + 多 world 组合；
+- scheme driver + L3 多 world（scheme + rt）boot/dispatch 与 scheme boot 元数据；
+- 跨世界完整 scheme→rt 链接/运行与 scheme 状态专项测试；
+- Chez 风格 continuation/stack 下一阶段设计。
+
+## 硬约束
+
+- 依赖方向：`scheme/* -> rt/*`；`rt/*` 不得依赖 `scheme/*`。
+- 阶段之间只传可打印 s-exp；pass 纯函数、诊断是数据，异常只在 driver 边界。
+- 复杂语言状态（continuation/prompt/winder/mark/snapshot/GC 根与边界状态等）只在
+  `scheme/state/` 实现，不散落到表达式 lowering、对象库或 inline asm 中。
+- scheme runtime 状态 helper 以 rt 源文件实现；编译器只生成布局/调用/校验与
+  必要的 leaf core 操作。
+- `history/` 仅作参考；新实现以 `rebuild/design/` 为契约。

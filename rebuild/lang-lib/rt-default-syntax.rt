@@ -1,0 +1,137 @@
+(module #%rt-default-syntax rt
+  ;; Default rt surface macros.  This is a normal rt module read by the same
+  ;; reader; the reader injects `(require #%rt-default-syntax)` into ordinary
+  ;; modules.  These definitions are compile-time only and expand away before
+  ;; rt declare/parse/lower.
+
+  ;; `cond` follows Racket's syntax-operation implementation shape: it is a
+  ;; phase-language procedure that walks our datum syntax objects and builds
+  ;; the result with our syntax constructors.  rt has no implicit truthiness and
+  ;; no untyped let, so a temporary used by a test-only or `=>` clause is
+  ;; declared `bool`.
+  (begin-for-syntax
+    (define cond-sym (syntax-e (quote-syntax cond)))
+    (define else-sym (syntax-e (quote-syntax else)))
+    (define arrow-sym (syntax-e (quote-syntax =>)))
+    (define begin-sym (syntax-e (quote-syntax begin)))
+    (define if-sym (syntax-e (quote-syntax if)))
+    (define let-sym (syntax-e (quote-syntax let)))
+    (define bool-sym (syntax-e (quote-syntax bool)))
+    (define temp-sym (syntax-e (quote-syntax cond-tmp)))
+    (define arrow-call-sym (syntax-e (quote-syntax lambda-ptr-call)))
+
+    (define (rt-cond-error msg form)
+      (raise-syntax-error cond-sym (symbol->string msg) form))
+
+    (define (rt-cond-keyword? s sym)
+      (and (identifier? s) (eq? (syntax-e s) sym)))
+
+    (define (rt-cond-fresh-temp loc)
+      (define ids
+        (make-syntax-list
+         (list (make-introduced-id temp-sym loc))
+         loc empty-scope-set))
+      (car (generate-temporaries ids)))
+
+    (define (rt-cond-body-begin body loc)
+      (define els (syntax->list body))
+      (unless els
+        (rt-cond-error (syntax-e (quote-syntax |malformed cond clause body|))
+                       body))
+      (cond
+        [(null? els) (make-introduced-form begin-sym loc (list))]
+        [(null? (cdr els)) (car els)]
+        [else (make-introduced-form begin-sym loc els)]))
+
+    ;; (let (((bool t) test)) body), where t is fresh at the test loc.
+    (define (rt-cond-temp-let loc test t body)
+      (define type-id (make-introduced-id bool-sym loc))
+      (define binding
+        (make-syntax-list
+         (list (make-syntax-list (list type-id t) loc empty-scope-set)
+               test)
+         loc empty-scope-set))
+      (define bindings
+        (make-syntax-list (list binding) loc empty-scope-set))
+      (make-introduced-form let-sym loc (list bindings body)))
+
+    (define (rt-cond-clauses clauses loc)
+      (cond
+        [(syntax-null? clauses)
+         (make-introduced-form begin-sym loc (list))]
+        [(not (syntax-pair? clauses))
+         (rt-cond-error
+          (syntax-e (quote-syntax |bad syntax (body must contain a list of pairs)|))
+          clauses)]
+        [else
+         (let* ((line (syntax-car clauses))
+                (rest (syntax-cdr clauses)))
+           (unless (syntax-pair? line)
+             (rt-cond-error
+              (syntax-e (quote-syntax |bad syntax (clause is not a test-value pair)|))
+              line))
+           (let* ((test (syntax-car line))
+                  (value (syntax-cdr line))
+                  (value-els (syntax->list value)))
+             (unless value-els
+               (rt-cond-error (syntax-e (quote-syntax |malformed cond clause|))
+                              line))
+             (let* ((else? (rt-cond-keyword? test else-sym)))
+               (when (and else? (not (syntax-null? rest)))
+                 (rt-cond-error
+                  (syntax-e (quote-syntax |`else` must be the last cond clause|))
+                  line))
+               (cond
+                 [else?
+                  (when (null? value-els)
+                    (rt-cond-error
+                     (syntax-e (quote-syntax |missing expressions in `else` clause|))
+                     line))
+                  (when (rt-cond-keyword? (car value-els) arrow-sym)
+                    (rt-cond-error
+                     (syntax-e (quote-syntax |`else` clause cannot use `=>`|))
+                     line))
+                  (rt-cond-body-begin value loc)]
+                 [(and (pair? value-els)
+                       (rt-cond-keyword? (car value-els) arrow-sym))
+                  (unless (= 2 (length value-els))
+                    (rt-cond-error
+                     (syntax-e (quote-syntax |`=>` clause must be (test => receiver)|))
+                     line))
+                  (let* ((recv (car (cdr value-els)))
+                         (rest-exp (rt-cond-clauses rest loc))
+                         (t (rt-cond-fresh-temp loc))
+                         (body
+                          (make-introduced-form
+                           if-sym loc
+                           (list t
+                                 (make-introduced-form arrow-call-sym loc (list recv t))
+                                 rest-exp))))
+                    (rt-cond-temp-let loc test t body))]
+                 [(null? value-els)
+                  (let* ((rest-exp (rt-cond-clauses rest loc))
+                         (t (rt-cond-fresh-temp loc))
+                         (body (make-introduced-form if-sym loc (list t t rest-exp))))
+                    (rt-cond-temp-let loc test t body))]
+                 [else
+                  (let* ((rest-exp (rt-cond-clauses rest loc)))
+                    (make-introduced-form
+                     if-sym loc
+                     (list test (rt-cond-body-begin value loc) rest-exp)))]))))]))
+
+    (define (rt-cond stx)
+      (unless (syntax-pair? stx)
+        (rt-cond-error (syntax-e (quote-syntax |malformed cond|)) stx))
+      (rt-cond-clauses (syntax-cdr stx) (syntax-srcloc stx))))
+
+  (define-syntax cond
+    (lambda (stx) (rt-cond stx)))
+
+  ;; `when` is a core rt form (single-arm guard region).  `unless` desugars to
+  ;; core `when` with the boolean test inverted.
+  (define-syntax unless
+    (syntax-rules ()
+      [(_ test body ...)
+       (when (lnot test) body ...)]))
+
+  (provide cond unless))

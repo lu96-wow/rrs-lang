@@ -1,0 +1,25 @@
+# rebuild/scheme/state/tests
+
+scheme 状态专项测试（已建立 runner 与 `layout-golden-test.rkt` 首片；其余从
+`history/compiler/tests/scheme/` 中状态相关测试拆分）。
+
+运行：`cd rebuild/scheme && racket state/tests/run.rkt`。
+
+已实现：
+
+- `layout-golden-test.rkt` — compiler layout 常量、runtime `state-abi.rt` 零参宏
+  数值对照，以及 rt 编译器宏展开常量检查。
+
+计划分组：
+
+- `control-qemu-test.rkt` — prompt/abort/composable/call/cc/call/ec/marks/winders；
+- `snapshot-qemu-test.rkt` — capture/resume/abort、GC 回收/free-list/live snapshot、耗尽；
+- `gc-qemu-test.rkt` — 状态对象精确扫描、根表、活动栈 A/B 搬移、snapshot 扫描；
+- `boundary-state-qemu-test.rkt` — per-call boundary state/leaf/may-gc?/GC 回写；
+- `stress-qemu-test.rkt` — 状态 + GC + 多模块压力。
+
+规则：
+
+- 测试必须独立于 `history/`（只以 rebuild 路径运行）；
+- 每个测试断言可打印/可观测结果或 QEMU 输出，不只依赖随机压力；
+- 状态布局/语义改动必须同时更新本目录测试与 `../../design/scheme-state.md`。

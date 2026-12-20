@@ -1,0 +1,153 @@
+# rt / scheme 分离模型与边界状态契约
+
+> 状态：本文件记录当前已落地的分离边界、明确保留的语言/ABI 差异，以及尚未迁移的
+> 过渡项。目标是让“语言差异”和“耦合错误”不再混在一起。
+
+## 1. 结论：哪些是语言差异，哪些是耦合错误
+
+### 1.1 保留的语言 / ABI 差异（不是 bug）
+
+| 维度 | rt world | scheme world |
+|---|---|---|
+| 调用语义 | 静态 `call`/`tailcall`；需要间接调用时用 raw function-pointer descriptor `call-ptr`/`tailcall-ptr` | 静态 `call`/`tailcall` 到 Scheme code label；动态调用走 closure `app`/`app-list`/`tailcall-app`/`tailcall-app-list`；**不设计 raw function-pointer 调用语义** |
+| 帧头 | 24B raw header：`SFP[0]=ret`、`SFP[1]=no-scan`、`SFP[2]=parent-off` | 16B header：`SFP[0]=ret`、`SFP[1]=parent-off` |
+| 栈模型 | rt 分段 raw stack，带 `underflow_entry` 与 `abi-seg-ap/lim` | 固定单 Scheme stack（GC 可在 A/B 块间搬移），没有 rt 分段 overflow/underflow 路径 |
+| 值与 GC | 无 GC、无 tagged value、无 live-map/root 语义 | tagged value、closure、精确 GC、code-desc/live-map/global roots/snapshot/control 状态 |
+| 局部 runtime helper | rt artifact 自带 `underflow_entry` / `stack-fault` | scheme artifact 自带 `scheme-stack-fault` / `scheme-trap` / `scheme-snapshot-fault` |
+| 跨世界调用 | 只看到 raw code/data/anchor export/import 与 raw ABI | 通过 L2 boundary manifest 描述参数/结果转换、`state-param`、`leaf`/`may-gc?` |
+
+因此 scheme backend profile **不包含** `call-ptr` / `tailcall-ptr` op；这两个 op 只在
+rt profile 中存在。scheme 的 `backend/emit/call.rkt` 只实现 scheme 16B 头与固定栈的
+直接 `call`/`tailcall`/`ret`。
+
+### 1.2 本轮修复的耦合错误
+
+1. **删除 scheme 的 `call-ptr`/`tailcall-ptr`**：之前 scheme profile 复制了 rt 的
+   emitter，导致 16B scheme 帧头与 24B rt 帧头/分段栈混用。
+2. **scheme/rt helper label 分离**：scheme 固定栈溢出走 scheme 自己的
+   `scheme-stack-fault`，不再引用 rt 的 `stack-fault`/`underflow_entry`。
+3. **scheme boundary 不再直接访问 rt 局部 `rt-stack` 符号**：
+   - rt 根帧基址从共享 `world-context.wc-rt-sfp` 读取；
+   - per-call boundary-state 指针保存到 scheme 自有的 raw 全局单元
+     `(%scheme-runtime boundary-state-ptr)`；
+   - 不再占用 `rt-stack+56` 这种 rt 栈头隐式保留字。
+4. **去掉 hidden-last state 参数约定**：boundary emitter 的 state-param 下标必须显式
+   （来自 L2 manifest，或 scheme state 的内部 `gc-abi.rkt` 常量）。
+5. **leaf/may-gc? lowering 语义对齐**：只有 `may-gc?` boundary call 在 lowering 侧发
+   safepoint/发布 live-map；`leaf` 仍保存/恢复 per-call boundary-state 槽，但不写
+   live-map。
+6. **L1/L3 小校验补强**：拒绝重复 world 标签、重复 local label、anchor 与 local label
+   冲突；image-plan 校验 boot section 属于 boot ref 所在 world。
+7. **scheme GC global roots 只包含 scheme value globals**：新增的 raw boundary-state
+   指针单元不进入 `scheme-global-roots`。
+
+## 2. 分离后的所有权模型
+
+### 2.1 World / 连接层
+
+```text
+rt world artifact
+  - rt sections / raw code-data
+  - L1 exports: rt runtime/helper 的 raw code/data/anchor
+  - 不包含 scheme 状态、live-map、转换语义
+
+scheme world artifact
+  - scheme code/data/metadata sections
+  - scheme 自有 runtime helpers 与 global cells（如 boundary-state 指针单元）
+  - 只通过 L1 imports 引用 rt world 的导出符号
+  - 通过 L2 manifest 描述 scheme -> rt 调用转换/state-param/flags
+
+共享世界上下文（冻结 192B）
+  - scheme 字段：scheme-seg/slim/sfp/heap-lim/heap-ap/live-map（0..40）
+  - rt 字段：rt-seg/slim/sfp/arena-lim/arena-ap（48..80）
+  - scheme 状态指针/栈/快照字段（88..184）
+  - 布局由 rt-abi.rkt 与 scheme/state/compiler/layout.rkt 数值对齐
+```
+
+### 2.2 scheme -> rt boundary call 协议
+
+```text
+scheme caller frame
+  - 分配 raw boundary-state 槽（64B）：live-map/ctx/scheme 寄存器现场
+  - 把该槽地址写入 scheme 自有 raw cell (%scheme-runtime boundary-state-ptr)
+
+rt 根帧
+  - 帧基址取 world-context wc-rt-sfp（不引用 rt-stack label）
+  - 写 rt 24B raw header 和 raw 8B 参数
+  - 按 L2 manifest 的显式 state-param 下标写入 boundary-state 指针（若有）
+  - 切换 rt 固定角色寄存器，检查 rt 帧空间，跳转目标
+
+rt 返回
+  - 从 scheme raw cell 取回 boundary-state 指针
+  - 把 rt 角色写回 world-context
+  - 从 boundary-state 恢复 scheme ctx/seg/slim/sfp/heap 寄存器
+  - 返回 scheme ret-label
+```
+
+约束：
+
+- **non-reentrant**：一个 scheme world 同一时刻只有一个活动 boundary call。rt 不得
+  回调 scheme；未来支持重入时必须显式设计 boundary-state 栈/ctx mailbox，不能复用
+  固定 cell。
+- 若 rt GC 触发 scheme 活动栈 A/B 搬移，GC 必须同时更新通过 `state-param` 传入的
+  rt 调用帧参数以及 scheme cell 当前指向的 boundary-state 槽（旧槽与本轮新槽）中的
+  scheme seg/slim/sfp/heap 字段，保证返回侧能恢复到搬移后的栈；迁移 gc.rt 时必须
+  保留并测试这条约束。
+- `state-param` 永远显式；`#f` 表示该 rt 调用没有 state 形参（leaf 也可为 `#f`），
+  被调 rt 函数的 ABI 由 L1 export 描述，由 L2 diagnostics 校验。
+- scheme 与 rt 的本地 helper label 必须带 world 前缀，不能依赖同名 local label 跨
+  world 共享。
+
+### 2.3 scheme 内部 GC slow path
+
+scheme alloc/app 的 GC slow path 目标 `(scheme.gc gc-collect-boundary)` 是 scheme
+state 侧选择的 runtime entry，编译成 rt-language 函数，因此调用帧使用 rt raw ABI：
+
+```scheme
+;; scheme/state/compiler/gc-abi.rkt
+symbol       (scheme.gc gc-collect-boundary)
+frame-size   32
+param[0]     offset 24, raw 8
+state-param  0      ; explicit index, no hidden-last
+```
+
+迁移 scheme runtime/state `.rt` 后，driver 应通过 `boundary-exports`/L1 export 校验
+该内部 entry 的 ABI；当前常量是 compiler-side 冻结契约，用于在 runtime 存在前保持
+emit 可测试。
+
+## 3. 尚未迁移 / 仍需收敛的耦合（明确标注）
+
+1. **scheme runtime/state `.rt` 源文件未迁入**：目前只有 `state-abi.rt`；objects/
+   numbers/hash/symbol/GC/control/snapshot/init/boundary runtime 尚未进入
+   `rebuild/scheme/runtime` 与 `rebuild/scheme/state/runtime`，因此 scheme 还不能
+   完整 link/QEMU。
+2. **built-in primitive boundary call 仍是第二套 ABI 真源**：`lower/object.rkt`、
+   `number.rkt`、`hash.rkt`、`symbol.rkt` 通过 `emit-runtime-call!` 硬编码参数/返回
+   转换与 trailing state-param 约定，尚未改为消费 scheme 侧 helper manifest 表。
+   迁移 runtime 时必须统一到 L2 manifest/helper ABI 表，否则错误不会被 manifest
+   校验捕获。
+3. **状态语义文件位置仍是过渡态**：`control.rkt`（prompt/winder/mark/continuation
+   状态机）仍在 `scheme/compiler/lower/`，snapshot/resume/abort 机器操作仍在
+   `scheme/compiler/backend/emit/scheme.rkt`；`scheme/state/compiler` 目前只有
+   `layout.rkt`、`gc-meta.rkt`、`gc-abi.rkt`。目标仍是把状态 lowering/emit 拆到
+   `scheme/state/`，但需要同时拆出 lower state 依赖，不能在本次清理里制造反向依赖。
+4. **布局单源尚未完全锁定**：`layout.rkt` 的常量多于 `state-abi.rt` 的 106 个宏；
+   emitter/lowering 仍有 hardcoded continuation/snapshot offset。后续需扩大 golden
+   对照并去掉硬编码。
+5. **L1/L3 深层校验仍缺**：data export 声明的 size/align 尚未对照实际 section 数据
+   验证；image-plan 的 `entry` 仍只验证存在性，未强制与 `init-desc.entry` 一致；
+   scheme 多模块 driver（type-code 分配、core 合并、global/init 去重）尚未实现。
+6. **状态布局/元数据说明文档**：`design/scheme-state.md` 中 “planned/尚无实现”
+   已不准确，按“已实现 slice + 过渡位置 + 目标位置”理解；后续迁移完成后再收紧。
+
+## 4. 不变量
+
+| ID | 不变量 |
+|---|---|
+| SEP1 | scheme profile 不定义 rt 专属 op（`call-ptr`/`tailcall-ptr` 等）；跨世界只能通过显式 boundary/runtime ABI |
+| SEP2 | scheme world 不直接引用 rt 局部 label（`rt-stack`/`underflow_entry`/`stack-fault`）；跨 world 只引用 L1 import/export 或共享 `world-context` 的契约字段 |
+| SEP3 | rt 不使用/不解释 scheme tagged value、live-map、boundary-state、control 状态 |
+| SEP4 | 所有 boundary-call 的 state-param 必须显式（manifest 或 scheme 内部 gc-abi 常量），禁止 hidden trailing 约定 |
+| SEP5 | scheme 与 rt 的 local helper label 命名按 world 隔离；链接器拒绝重复 local label/world label |
+| SEP6 | scheme boundary-state 槽由 scheme caller frame 拥有；per-call 指针保存在 scheme 自有 raw cell，未来重入必须显式扩展协议 |
+| SEP7 | 方案的复杂控制状态目标归属 `scheme/state/`；迁移完成前，过渡位置必须在本文件与 README 中明确标注，不能伪装成已完成 |
