@@ -27,4 +27,4 @@ scheme 非状态专项测试（已建立 runner；L2 manifest、reader、前端 
 - 对象/record/number/hash/symbol/function-value/TCO/backend；
 - 跨语言 frontend 测试。
 
-状态专项测试在 `../state/tests/`，不要混在一起。
+状态/runtime `.rt` 专项测试在 `../state/tests/`，不要混在一起。

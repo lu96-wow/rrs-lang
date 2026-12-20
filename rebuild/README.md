@@ -89,7 +89,7 @@ rebuild/
   - built-in runtime helper ABI 已收口到 `compiler/boundary/helpers.rkt`
     （116 项、与 L2 manifest 同形状），`emit-runtime-helper-call!` 只消费该表；
   - scheme 状态布局契约：`state/compiler/layout.rkt` 与
-    `state/runtime/state-abi.rt`（108 个 runtime 宏，全部 literal 布局常量进入
+    `state/runtime/state-abi.rt`（126 个 runtime 宏，含 type code，全部 literal 布局常量进入
     `state-layout-constants`）；golden 测试同时锁定两侧一致与常量登记完整性；
     control/emit 的 continuation/prompt/winder/mark/segment/snapshot/runtime-state
     偏移已全部改用 layout 常量；
@@ -98,11 +98,16 @@ rebuild/
     `lowering-state.rkt`、`meta.rkt`、`api.rkt`；`scheme/compiler/lower/control.rkt`
     仅保留 arity/诊断校验，backend emit 仅保留 alloc/trap/helpers；
     `state/compiler` 无 `scheme/compiler` 反向依赖（由 architecture layer 测试锁定）；
-- 测试基线：rt 29、scheme 8、scheme/state 1 个测试通过。
+  - scheme runtime/state `.rt` 首轮迁入：`scheme/runtime/{objects,numbers,hash,trap}.rt`
+    与 `state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`；
+    旧 `boundary-export` 已删除，`object-alloc` 显式 `(b64 bstate)`；通过 rt pipeline
+    编译 + QEMU runtime/GC/stress 测试，并与 helper manifest 校验实际 exports；
+- 测试基线：rt 29、scheme 8、scheme/state 4 个测试通过。
 
 尚未开始：
 
-- scheme runtime/state `.rt` 源模块按层迁入与拆分；
+- `state/runtime/{control,snapshot,roots,boundary}.rt` 与 `compiler/roots-lower.rkt`
+  的进一步拆分（首轮 runtime `.rt` 已迁入并测试）；
 - scheme driver + 多 world 组合；
 - scheme driver + L3 多 world（scheme + rt）boot/dispatch 与 scheme boot 元数据；
 - 跨世界完整 scheme→rt 链接/运行与 scheme 状态专项测试；

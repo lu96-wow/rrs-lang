@@ -1,0 +1,66 @@
+(module scheme.init rt
+  ;; rt-written scheme-init: initialize scheme segment/semispace/context/state
+  ;; using only raw memory and raw addresses.
+
+  (require scheme.state.abi)
+  (provide scheme-init)
+
+  (define (scheme-init ((ptr b8) ctx)
+                       ((ptr b8) state)
+                       ((ptr b8) seg-arena)
+                       (b64 seg-arena-size)
+                       ((ptr b8) heap-a)
+                       (b64 semispace-size)
+                       ((ptr b8) heap-b)
+                       (b64 halt-addr)) void
+    (let ((((ptr b8) seg-ap) (ptr-add seg-arena 4096)))
+      ;; initial scheme segment header (64 bytes)
+      (store b64 seg-arena 0 0)          ; link
+      (store b64 seg-arena 8 0)          ; owner
+      (store b64 seg-arena 16 4096)      ; limit
+      (store b64 seg-arena 24 0)         ; used
+      (store b64 seg-arena 32 1)         ; flags = bottom
+      (store b64 seg-arena 40 0)         ; ur.ret-addr
+      (store b64 seg-arena 48 0)         ; ur.parent-sfp
+      (store b64 seg-arena 56 0)         ; reserved
+      ;; fake caller frame: SFP[0] = halt, SFP[1] = 0
+      (store b64 seg-arena 64 halt-addr)
+      (store b64 seg-arena 72 0)
+
+      ;; context.scheme state
+      (store b64 ctx (wc-scheme-seg) (bitcast b64 seg-arena))
+      (store b64 ctx (wc-scheme-slim) (bitcast b64 seg-ap))
+      (store b64 ctx (wc-scheme-sfp) (+ (bitcast b64 seg-arena) 64))
+      (store b64 ctx (wc-scheme-heap-lim)
+             (+ (bitcast b64 heap-a) semispace-size))
+      (store b64 ctx (wc-scheme-heap-ap) (bitcast b64 heap-a))
+      (store b64 ctx (wc-scheme-live-map) 0)
+      ;; context.rt fields are filled by save-rt-context at boot/boundary.
+      (store b64 ctx (wc-rt-seg) 0)
+      (store b64 ctx (wc-rt-slim) 0)
+      (store b64 ctx (wc-rt-sfp) 0)
+      (store b64 ctx (wc-rt-arena-lim) 0)
+      (store b64 ctx (wc-rt-arena-ap) 0)
+      ;; boundary call state
+      (store b64 ctx (wc-scheme-snapshot-base) 0)
+      (store b64 ctx (wc-rt-entry) 0)
+      (store b64 ctx (wc-rt-rv) 0)
+      (store b64 ctx (wc-argc) 0)
+      (store b64 ctx (wc-flags) 0)
+
+      ;; runtime state semispaces and segment arena
+      (store b64 state (state-heap-from) (bitcast b64 heap-a))
+      (store b64 state (state-heap-from-end)
+             (+ (bitcast b64 heap-a) semispace-size))
+      (store b64 state (state-heap-to) (bitcast b64 heap-b))
+      (store b64 state (state-heap-to-end)
+             (+ (bitcast b64 heap-b) semispace-size))
+      (store b64 state (state-seg-arena-ap) (bitcast b64 seg-ap))
+      (store b64 state (state-seg-arena-lim)
+             (+ (bitcast b64 seg-arena) seg-arena-size))
+      (store b64 state (state-gc-alloc) 0)
+      ;; RB1 fixtures use a legacy raw segment arena, not snapshot blocks;
+      ;; free-list head is 0 and wc-scheme-snapshot-base stays 0 so GC sweep
+      ;; skips the snapshot arena.
+      (store b64 state (state-snapshot-free-list) 0)
+      (return))))

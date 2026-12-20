@@ -612,6 +612,16 @@
 
 (define state-abi-constants
   (list
+    (cons 'type-pair type-pair) (cons 'type-string type-string)
+    (cons 'type-string-zero type-string-zero) (cons 'type-symbol type-symbol)
+    (cons 'type-vector type-vector) (cons 'type-bytevector type-bytevector)
+    (cons 'type-closure type-closure) (cons 'type-box type-box)
+    (cons 'type-continuation type-continuation) (cons 'type-prompt type-prompt)
+    (cons 'type-segment type-segment) (cons 'type-record type-record)
+    (cons 'type-winder type-winder) (cons 'type-mark type-mark)
+    (cons 'type-bignum type-bignum) (cons 'type-hash type-hash)
+    (cons 'type-hash-storage type-hash-storage)
+    (cons 'type-case-closure type-case-closure)
     (cons 'idesc-entry-world idesc-entry-world) (cons 'idesc-entry idesc-entry) (cons 'idesc-context idesc-context)
     (cons 'idesc-scheme-runtime-state idesc-scheme-runtime-state) (cons 'idesc-scheme-code-map idesc-scheme-code-map) (cons 'idesc-scheme-underflow-entry idesc-scheme-underflow-entry)
     (cons 'idesc-scheme-global-roots idesc-scheme-global-roots) (cons 'idesc-scheme-seg-arena idesc-scheme-seg-arena) (cons 'idesc-scheme-seg-arena-end idesc-scheme-seg-arena-end)

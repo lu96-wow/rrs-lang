@@ -8,10 +8,13 @@
 - 专项测试：`tests/`（运行：`cd rebuild/scheme && racket state/tests/run.rkt`）
 
 当前已实现：`compiler/{layout,meta,lowering-state,control-lower,snapshot-lower,
-gc-meta,gc-abi,boundary-state,api}.rkt` 与 `runtime/state-abi.rt`；
+gc-meta,gc-abi,boundary-state,api}.rkt` 与
+`runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`；
 control/continuation 状态 lowering、boundary emitter 与 snapshot leaf op 发射均已从
 `scheme/compiler/` 拆出且无反向依赖（`scheme/tests/architecture/layer-test.rkt`
-回归检查）；runtime `.rt` 状态模块与 `roots-lower.rkt` 仍待迁入。
+回归检查）；runtime 首轮迁入通过 rt 编译 + QEMU runtime/GC/stress + helper ABI
+manifest 校验。仍待拆分：`runtime/{control,snapshot,roots,boundary}.rt` 与
+`compiler/roots-lower.rkt`。
 
 本目录拥有：
 

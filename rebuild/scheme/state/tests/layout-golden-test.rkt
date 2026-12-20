@@ -25,8 +25,8 @@
   (for/list ([m (in-list (regexp-match* macro-pattern abi-text #:match-select values))])
     (cons (string->symbol (cadr m)) (string->number (caddr m)))))
 
-(check-equal? (length runtime-macros) 108)
-(check-equal? (length state-abi-constants) 108)
+(check-equal? (length runtime-macros) 126)
+(check-equal? (length state-abi-constants) 126)
 
 ;; Every runtime macro has a compiler layout constant with the same value.
 (define compiler-table

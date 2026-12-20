@@ -117,10 +117,17 @@ emit 可测试。
 
 ## 3. 尚未迁移 / 仍需收敛的耦合（明确标注）
 
-1. **scheme runtime/state `.rt` 源文件未迁入**：目前只有 `state-abi.rt`；objects/
-   numbers/hash/symbol/GC/control/snapshot/init/boundary runtime 尚未进入
-   `rebuild/scheme/runtime` 与 `rebuild/scheme/state/runtime`，因此 scheme 还不能
-   完整 link/QEMU。
+1. **scheme runtime/state `.rt` 首轮迁入已完成，控制/边界 helper 拆分待续**：
+   - `scheme/runtime/{objects,numbers,hash,trap}.rt` 与
+     `scheme/state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`
+     已迁入 rebuild 路径，删除全部旧 `boundary-export`，`object-alloc` 使用显式
+     `(b64 bstate)` tail 参数；
+   - 通过 rt pipeline 编译并新增 QEMU runtime/GC/stress 测试；helper manifest
+     在 `state/tests/runtime-abi-manifest-test.rkt` 与实际 rt exports 校验通过；
+   - 仍待拆分：`state/runtime/{control,snapshot,roots,boundary}.rt`（当前控制/快照/
+     boundary 策略仍在 `state/compiler/{control-lower,snapshot-lower,boundary-state}.rkt`
+     的 lowering/leaf asm 中）；scheme driver/L3 多 world 未接入，因此尚无完整
+     scheme→rt 链接/QEMU 闭环。
 2. **built-in primitive helper ABI 已收口（过渡调用签名待清理）**：新增
    `scheme/compiler/boundary/helpers.rkt`，以同一 `scheme-boundary-manifest` /
    `boundary-entry` 形状登记 116 个 objects/numbers/hash/symbol helper 的
@@ -129,7 +136,7 @@ emit 可测试。
    `lower/{object,number,hash,symbol}.rkt` 现有 `rt-call!` 调用参数暂时保留为
    断言，用于交叉校验 manifest（不一致会在 lowering 失败）；迁移 runtime /
    拆 state 时再移除这层声明参数。
-3. **状态 lowering/emit 已迁入 scheme/state，runtimes 仍是下一步**：
+3. **状态 lowering/emit 已迁入 scheme/state，runtime 策略拆分是下一步**：
    - `scheme/state/compiler/control-lower.rkt` 承载 prompt/winder/mark/
      continuation 状态机 lowering；`scheme/compiler/lower/control.rkt` 只保留
      参数个数/诊断校验并转发；
@@ -143,11 +150,11 @@ emit 可测试。
      `scheme/compiler`（`gc-meta -> meta` 已改为 state 内部依赖，接入
      `scheme/tests/architecture/layer-test.rkt` 回归检查）；
    - 仍待完成：`roots-lower.rkt`（module init/`__scheme-start`/global roots
-     状态）与 `scheme/state/runtime` `.rt` 模块迁移；`snapshot-lower.rkt` 中
-     leaf machine asm 将随 runtime 迁移替换为 rt helper。
+     状态）与 `state/runtime/{control,snapshot,roots,boundary}.rt`；`snapshot-lower.rkt`
+     中 leaf machine asm 将随 runtime 迁移替换为 rt helper。
 4. **状态布局单源已锁定，一般对象字段布局待收敛**：`layout.rkt` 的
    `state-layout-constants` 现覆盖全部 literal 数值 define 与
-   `state-abi-constants`（108 个，含新增 `segment-flag-frozen` /
+   `state-abi-constants`（126 个，含 type code 与 `segment-flag-frozen` /
    `snapshot-default-flags`），golden 测试会拒绝任何未登记常量或两侧不一致；
    `lower/control.rkt` 与 `backend/emit/scheme.rkt` 的 continuation/prompt/
    winder/mark/segment/snapshot/runtime-state 偏移已全部改为 `layout.rkt` 常量。

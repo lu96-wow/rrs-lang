@@ -2,6 +2,10 @@
   ;; Scheme state raw ABI constants (zero-argument syntax macros).
   ;; Single runtime-side mirror of `state/compiler/layout.rkt`.
   (provide b64->ptr ptr->b64
+           type-pair type-string type-string-zero type-symbol type-vector
+           type-bytevector type-closure type-box type-continuation type-prompt
+           type-segment type-record type-winder type-mark type-bignum
+           type-hash type-hash-storage type-case-closure
            idesc-entry-world idesc-entry idesc-context idesc-scheme-runtime-state
            idesc-scheme-code-map idesc-scheme-underflow-entry idesc-scheme-global-roots idesc-scheme-seg-arena
            idesc-scheme-seg-arena-end idesc-scheme-heap-a idesc-scheme-heap-a-end idesc-scheme-heap-b
@@ -37,6 +41,44 @@
 
   (define (ptr->b64 ((ptr b8) p)) b64
     (return (bitcast b64 p)))
+
+  ;; Object type codes (mirror of state/compiler/layout.rkt type-* constants).
+  (define-syntax type-pair
+    (syntax-rules () [(_) 1]))
+  (define-syntax type-string
+    (syntax-rules () [(_) 2]))
+  (define-syntax type-string-zero
+    (syntax-rules () [(_) 3]))
+  (define-syntax type-symbol
+    (syntax-rules () [(_) 4]))
+  (define-syntax type-vector
+    (syntax-rules () [(_) 5]))
+  (define-syntax type-bytevector
+    (syntax-rules () [(_) 6]))
+  (define-syntax type-closure
+    (syntax-rules () [(_) 7]))
+  (define-syntax type-box
+    (syntax-rules () [(_) 8]))
+  (define-syntax type-continuation
+    (syntax-rules () [(_) 9]))
+  (define-syntax type-prompt
+    (syntax-rules () [(_) 10]))
+  (define-syntax type-segment
+    (syntax-rules () [(_) 11]))
+  (define-syntax type-record
+    (syntax-rules () [(_) 12]))
+  (define-syntax type-winder
+    (syntax-rules () [(_) 13]))
+  (define-syntax type-mark
+    (syntax-rules () [(_) 14]))
+  (define-syntax type-bignum
+    (syntax-rules () [(_) 15]))
+  (define-syntax type-hash
+    (syntax-rules () [(_) 16]))
+  (define-syntax type-hash-storage
+    (syntax-rules () [(_) 17]))
+  (define-syntax type-case-closure
+    (syntax-rules () [(_) 18]))
 
   (define-syntax idesc-entry-world
     (syntax-rules () [(_) 0]))

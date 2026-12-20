@@ -1,10 +1,11 @@
 # scheme 复杂语言状态管理（独立设计）
 
 > 状态：编译器侧已落地 `compiler/{layout,meta,gc-meta,gc-abi,lowering-state,
-> control-lower,snapshot-lower,boundary-state,api}.rkt` 与 `runtime/state-abi.rt`；
-> 控制/快照 lowering 与 boundary emitter 已从 `scheme/compiler` 拆出且无反向依赖。
-> 仍待迁移：`compiler/roots-lower.rkt` 与 `runtime/*.rt` 状态模块；当前过渡位置与
-> 拆分边界见 `separation-model.md`。
+> control-lower,snapshot-lower,boundary-state,api}.rkt`；runtime 侧已迁入
+> `runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`，并通过 rt
+> 编译 + QEMU runtime/GC/stress + helper ABI manifest 校验。
+> 仍待完成：`compiler/roots-lower.rkt`、`runtime/{control,snapshot,roots,boundary}.rt`
+> 拆分与 scheme driver/L3 多 world 接入；当前过渡位置见 `separation-model.md`。
 > 入口目录：`rebuild/scheme/state/`；测试：`rebuild/scheme/state/tests/`。
 > 目标：把 scheme 的复杂语言状态从表达式 lowering、通用对象 runtime、inline asm 中
 > 彻底隔离出来，使当前 bounded-snapshot 实现与下一阶段 Chez 风格 stack reify/整栈
@@ -80,14 +81,17 @@ rebuild/scheme/state/
     api.rkt                 # 已实现：state/compiler 公开门面（无 compiler 反向依赖）
     roots-lower.rkt         # planned：控制全局/global roots/module init/__scheme-start 状态
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
-    state-abi.rt            # 状态常量/字段偏移/flag bit（零参宏）+ 类型说明
-    control.rt              # prompt/winder/mark/continuation 状态 helper/转移
-    snapshot.rt             # snapshot arena 分配/回收/扫描/owner/free-list
-    gc.rt                   # scheme 状态 GC 编排（根/栈/快照/控制对象）
-    roots.rt                # global roots 表扫描/登记
-    init.rt                 # scheme state 初始化（runtime-state/ctx/world-context）
-    boundary.rt             # boundary-state 隐藏参数/现场保存恢复 raw helper
-    api.rt?                 # 如需 rt 模块门面，按 rt 前端要求提供
+    state-abi.rt            # 已实现：状态/type/字段偏移/flag（126 零参宏）
+    context.rt              # 已实现：固定寄存器现场 save-rt-context
+    init.rt                 # 已实现：scheme-init 初始化
+    alloc.rt                # 已实现：scheme-alloc/bump-alloc
+    segment.rt              # 已实现：segment-alloc/init/copy-prefix
+    gc.rt                   # 已实现：对象/栈/根/冻结 segment/snapshot 精确 GC
+    world_init.rt           # 已实现：rt/scheme world-init（init-desc）
+    control.rt              # planned：prompt/winder/mark/continuation 状态 helper/转移
+    snapshot.rt             # planned：snapshot capture/resume/abort leaf helper
+    roots.rt                # planned：global roots 表扫描/登记
+    boundary.rt             # planned：boundary-state 现场保存恢复 raw helper
   tests/                    # 状态专项测试（独立目录）
     README.md
     layout-golden-test.rkt

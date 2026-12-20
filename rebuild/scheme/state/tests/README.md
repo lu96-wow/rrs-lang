@@ -8,10 +8,15 @@ scheme 状态专项测试（已建立 runner 与 `layout-golden-test.rkt` 首片
 已实现：
 
 - `layout-golden-test.rkt` — compiler layout 常量、runtime `state-abi.rt` 零参宏
-  数值对照（108 项）、`state-layout-constants` 完整性/唯一性（每个 literal 数值
-  define 都必须登记），以及 rt 编译器宏展开常量检查。
+  数值对照（126 项，含 type code）、`state-layout-constants` 完整性/唯一性（每个
+  literal 数值 define 都必须登记），以及 rt 编译器宏展开常量检查；
+- `runtime-abi-manifest-test.rkt` — 编译迁移后的 runtime `.rt` 模块为 rt
+  world-artifact，并用 scheme runtime helper manifest 校验实际 L1 code exports；
+- `runtime-rt-qemu-test.rkt` / `runtime-rt-stress-qemu-test.rkt` — 独立 runtime
+  `.rt` 模块经 rt pipeline 编译后在 QEMU 运行：init/alloc/segment/context/GC、
+  active/frozen segment、underflow、50 次 semispace 翻转与精确 root 扫描。
 
-计划分组：
+计划分组（尚未迁入）：
 
 - `control-qemu-test.rkt` — prompt/abort/composable/call/cc/call/ec/marks/winders；
 - `snapshot-qemu-test.rkt` — capture/resume/abort、GC 回收/free-list/live snapshot、耗尽；

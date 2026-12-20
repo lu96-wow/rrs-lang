@@ -1,0 +1,873 @@
+(module scheme.numbers rt
+  ;; Raw exact-integer helpers for the Scheme fixnum/bignum tower.
+  ;;
+  ;; A fixnum is the tagged immediate (n << 3) | 1 with a signed 61-bit
+  ;; payload.  A bignum is a heap object (type 15) with:
+  ;;   +8  raw sign (0 positive, 1 negative)
+  ;;   +16 raw limb count
+  ;;   +24 limbs, little endian, each a 32-bit unsigned value in a b64 word
+  ;; Bignum values are always normalized: values fitting a fixnum are returned
+  ;; as fixnums, so bignum objects are never zero and always exceed the fixnum
+  ;; range in magnitude.
+  ;;
+  ;; To keep rt frames GC-free, variable-size arithmetic is split into a leaf
+  ;; size query, a scheme-managed `object-alloc`, and a leaf `*-into` that
+  ;; writes the allocated object and returns either the normalized fixnum or
+  ;; the object pointer.
+
+  (require scheme.state.abi scheme.trap rt.object)
+  (provide int-p fixnum-p bignum-p int-cmp int-sign int-limb-count int-limb
+           int-add-size int-add-into
+           int-sub-size int-sub-into
+           int-neg-size int-neg-into
+           int-abs-size int-abs-into
+           int-mul-size int-mul-into
+           int-quotient-size int-quotient-into
+           int-remainder-size int-remainder-into
+           int-modulo-size int-modulo-into
+           int-min-op int-max-op
+           int-even-p int-odd-p
+           bignum-init bignum-set-limb
+           bignum-sign bignum-length bignum-limb
+           fx-add fx-sub fx-mul fx-neg fx-abs
+           fx-quotient fx-remainder fx-modulo
+           fx-cmp fx-min fx-max
+           fx-and fx-ior fx-xor fx-not
+           fx-lshift fx-rshift)
+
+  (define-syntax imm-zero
+    (syntax-rules () [(_) 1]))       ; tagged fixnum 0
+  (define-syntax imm-one
+    (syntax-rules () [(_) 9]))        ; tagged fixnum 1
+  (define-syntax limb-mask
+    (syntax-rules () [(_) 4294967295]))
+  (define (min-raw) b64
+    (let (((b64 one) 1))
+      (return (- 0 (shl one 60)))))
+  (define (max-raw) b64
+    (let (((b64 one) 1))
+      (return (- (shl one 60) 1))))
+
+  ;; -------------------------------------------------------------------------
+  ;; basic classification / views
+
+  (define (fixnum-p (b64 v)) b64
+    (if (= (band v 7) 1) (return 1) (return 0)))
+
+  (define (bignum-p (b64 v)) b64
+    (if (lor (!= (band v 7) 0) (= v 0))
+        (return 0)
+        (let (((b64 h) (load b64 v 0)))
+          (if (< (object-size h) 24)
+              (return 0)
+              (if (= (object-type h) (type-bignum))
+                  (return 1)
+                  (return 0))))))
+
+  (define (int-p (b64 v)) b64
+    (if (!= (fixnum-p v) 0)
+        (return 1)
+        (let (((b64 bp) (bignum-p v)))
+          (if (!= bp 0)
+              (return 1)
+              (return 0)))))
+
+  (define (expect-int (b64 v)) void
+    (when (= (int-p v) 0)
+      (scheme-runtime-trap)
+      (return))
+    (return))
+
+  (define (make-fixnum (b64 raw)) b64
+    (return (bor (shl raw 3) 1)))
+
+  (define (raw-fixnum (b64 v)) b64
+    (return (sar v 3)))
+
+  (define (abs-raw (b64 n)) b64
+    (if (< n 0) (return (- 0 n)) (return n)))
+
+  (define (sdiv-raw (b64 a) (b64 b)) b64
+    (let (((s64 sa) (bitcast s64 a))
+          ((s64 sb) (bitcast s64 b))
+          ((s64 sq) (/ sa sb)))
+      (return (bitcast b64 sq))))
+
+  (define (srem-raw (b64 a) (b64 b)) b64
+    (let (((s64 sa) (bitcast s64 a))
+          ((s64 sb) (bitcast s64 b))
+          ((s64 sr) (rem sa sb)))
+      (return (bitcast b64 sr))))
+
+  (define (int-limb-count (b64 v)) b64
+    (if (!= (fixnum-p v) 0)
+        (let (((b64 mag) (abs-raw (raw-fixnum v))))
+          (if (= mag 0)
+              (return 0)
+              (if (= (shr mag 32) 0)
+                  (return 1)
+                  (return 2))))
+        (let (((b64 h) (load b64 v 0)))
+          (if (!= (object-type h) (type-bignum))
+              (begin (scheme-runtime-trap) (return 0))
+              (return (load b64 v 16))))))
+
+  (define (int-limb (b64 v) (b64 idx)) b64
+    (if (!= (fixnum-p v) 0)
+        (let (((b64 mag) (abs-raw (raw-fixnum v))))
+          (if (= idx 0)
+              (return (band mag (limb-mask)))
+              (if (= idx 1)
+                  (return (band (shr mag 32) (limb-mask)))
+                  (return 0))))
+        (let (((b64 h) (load b64 v 0))
+              ((b64 n) (load b64 v 16)))
+          (if (!= (object-type h) (type-bignum))
+              (begin (scheme-runtime-trap) (return 0))
+              (if (lor (< idx 0) (>= idx n))
+                  (return 0)
+                  (return (load b64 v (+ 24 (* idx 8)))))))))
+
+  ;; 0 = zero, 1 = positive, 2 = negative
+  (define (int-sign (b64 v)) b64
+    (if (!= (fixnum-p v) 0)
+        (let (((b64 r) (raw-fixnum v)))
+          (if (= r 0) (return 0)
+              (if (< r 0) (return 2) (return 1))))
+        (let (((b64 h) (load b64 v 0)))
+          (if (!= (object-type h) (type-bignum))
+              (begin (scheme-runtime-trap) (return 0))
+              (if (= (load b64 v 8) 0)
+                  (return 1)
+                  (return 2))))))
+
+  (define (bignum-sign (b64 v)) b64
+    (when (= (bignum-p v) 0) (scheme-runtime-trap) (return 0))
+    (return (load b64 v 8)))
+
+  (define (bignum-length (b64 v)) b64
+    (when (= (bignum-p v) 0) (scheme-runtime-trap) (return 0))
+    (return (load b64 v 16)))
+
+  (define (bignum-limb (b64 v) (b64 idx)) b64
+    (when (= (bignum-p v) 0) (scheme-runtime-trap) (return 0))
+    (let (((b64 n) (load b64 v 16)))
+      (if (lor (< idx 0) (>= idx n))
+          (begin (scheme-runtime-trap) (return 0))
+          (return (load b64 v (+ 24 (* idx 8)))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; bignum object allocation/init
+
+  (define (bignum-write-header (b64 obj) (b64 sign) (b64 count) (b64 cap)) void
+    (store b64 obj 0
+           (object-header (+ 24 (* cap 8)) (type-bignum) 0 0))
+    (store b64 obj 8 sign)
+    (store b64 obj 16 count)
+    (return))
+
+  ;; Compiler literal/helper leaf: initialize the header; limbs are filled by
+  ;; bignum-set-limb immediately without any intervening GC.
+  (define (bignum-init (b64 obj) (b64 sign) (b64 n)) void
+    (when (< n 1)
+      (scheme-runtime-trap)
+      (return))
+    (bignum-write-header obj sign n n)
+    (return))
+
+  (define (bignum-set-limb (b64 obj) (b64 idx) (b64 val)) void
+    (bignum-write-header obj (load b64 obj 8) (load b64 obj 16)
+                         (load b64 obj 16))
+    (let (((b64 n) (load b64 obj 16)))
+      (if (lor (< idx 0) (>= idx n))
+          (begin (scheme-runtime-trap) (return))
+          (store b64 obj (+ 24 (* idx 8)) (band val (limb-mask)))))
+    (return))
+
+  ;; Write a valid (empty) bignum object header on an unused allocation so
+  ;; the heap scanner can always skip the object safely.
+  (define (poison-obj (b64 obj) (b64 cap)) void
+    (when (!= obj 0)
+      (bignum-write-header obj 0 0 cap))
+    (return))
+
+  ;; Normalize result limbs stored in obj[+24 ...] and return either a tagged
+  ;; fixnum or obj.  Always leaves a valid object header in obj.
+  (define (normalize-mag (b64 obj) (b64 cap) (b64 hsign) (b64 count)) b64
+    (if (= count 0)
+        (begin
+          (bignum-write-header obj 0 0 cap)
+          (let (((b64 tv1) (imm-zero))) (return tv1)))
+        (if (= count 1)
+            (let (((b64 mag) (load b64 obj 24))
+                  ((b64 raw) (if (= hsign 0) mag (- 0 mag))))
+              (bignum-write-header obj 0 0 cap)
+              (let (((b64 tv2) (make-fixnum raw))) (return tv2)))
+            (if (= count 2)
+                (let (((b64 l0) (load b64 obj 24))
+                      ((b64 l1) (load b64 obj 32)))
+                  (if (< l1 268435456)
+                      (let (((b64 mag) (bor l0 (shl l1 32)))
+                            ((b64 raw) (if (= hsign 0) mag (- 0 mag))))
+                        (bignum-write-header obj 0 0 cap)
+                        (let (((b64 tv3) (make-fixnum raw))) (return tv3)))
+                      (if (land (= hsign 1)
+                                (land (= l1 268435456) (= l0 0)))
+                          (begin
+                            (bignum-write-header obj 0 0 cap)
+                            (let (((b64 tv4) (make-fixnum (- 0 (shl 1 60))))) (return tv4)))
+                          (begin
+                            (bignum-write-header obj hsign count cap)
+                            (return obj)))))
+                (begin
+                  (bignum-write-header obj hsign count cap)
+                  (return obj))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; magnitude compare/add/sub helpers
+
+  (define (int-mag-cmp (b64 a) (b64 b)) b64
+    (let (((b64 la) (int-limb-count a))
+          ((b64 lb) (int-limb-count b)))
+      (if (< la lb)
+          (return 2)
+          (if (> la lb)
+              (return 1)
+              (let (((b64 i) (- la 1))
+                    ((b64 out) 0)
+                    ((bool done) #f))
+                (while (land (>= i 0) (lnot done))
+                  (let (((b64 x) (int-limb a i))
+                        ((b64 y) (int-limb b i)))
+                    (if (< x y)
+                        (begin (set! out 2) (set! done #t))
+                        (if (> x y)
+                            (begin (set! out 1) (set! done #t))
+                            (set! i (- i 1))))))
+                (return out))))))
+
+  (define (int-compare (b64 a) (b64 b)) b64
+    (expect-int a)
+    (expect-int b)
+    (let (((b64 sa) (int-sign a))
+          ((b64 sb) (int-sign b)))
+      (if (= sa sb)
+          (if (= sa 0)
+              (return 0)
+              (if (= sa 1)
+                  (let (((b64 tv5) (int-mag-cmp a b))) (return tv5))
+                  (let (((b64 tv6) (int-mag-cmp b a))) (return tv6))))
+          (if (= sa 0)
+              (return 2)
+              (if (= sb 0)
+                  (return 1)
+                  (if (= sa 1)
+                      (return 1)
+                      (return 2)))))))
+
+  ;; cmp op: 0 eq, 1 lt, 2 gt, 3 le, 4 ge
+  (define (int-cmp (b64 a) (b64 b) (b64 op)) b64
+    (let (((b64 c) (int-compare a b)))
+      (if (= op 0) (if (= c 0) (return 1) (return 0))
+          (if (= op 1) (if (= c 2) (return 1) (return 0))
+              (if (= op 2) (if (= c 1) (return 1) (return 0))
+                  (if (= op 3) (if (!= c 1) (return 1) (return 0))
+                      (if (= op 4) (if (!= c 2) (return 1) (return 0))
+                          (begin (scheme-runtime-trap) (return 0)))))))))
+
+  (define (mag-trim (b64 obj) (b64 count)) b64
+    (let (((b64 n) count))
+      (while (land (> n 0)
+                   (= (load b64 obj (+ 24 (* (- n 1) 8))) 0))
+        (set! n (- n 1)))
+      (return n)))
+
+  (define (mag-add-into (b64 obj) (b64 a) (b64 b)
+                        (b64 cap) (b64 hsign)) b64
+    (let (((b64 la) (int-limb-count a))
+          ((b64 lb) (int-limb-count b))
+          ((b64 maxl) (if (> la lb) la lb))
+          ((b64 carry) 0)
+          ((b64 i) 0))
+      (while (< i maxl)
+        (let (((b64 sum) (+ (+ (int-limb a i) (int-limb b i)) carry)))
+          (store b64 obj (+ 24 (* i 8)) (band sum (limb-mask)))
+          (set! carry (shr sum 32))
+          (set! i (+ i 1))))
+      (when (!= carry 0)
+        (store b64 obj (+ 24 (* maxl 8)) (band carry (limb-mask)))
+        (set! maxl (+ maxl 1)))
+      (let (((b64 tv7) (normalize-mag obj cap hsign (mag-trim obj maxl)))) (return tv7))))
+
+  ;; Assumes |a| >= |b|.
+  (define (mag-sub-into (b64 obj) (b64 a) (b64 b)
+                        (b64 cap) (b64 hsign)) b64
+    (let (((b64 la) (int-limb-count a))
+          ((b64 borrow) 0)
+          ((b64 i) 0))
+      (while (< i la)
+        (let (((b64 x) (- (- (int-limb a i) (int-limb b i)) borrow)))
+          (if (< x 0)
+              (begin
+                (store b64 obj (+ 24 (* i 8)) (+ x 4294967296))
+                (set! borrow 1))
+              (begin
+                (store b64 obj (+ 24 (* i 8)) (band x (limb-mask)))
+                (set! borrow 0)))
+          (set! i (+ i 1))))
+      (let (((b64 tv8) (normalize-mag obj cap hsign (mag-trim obj la)))) (return tv8))))
+
+  (define (int-add-cap (b64 a) (b64 b)) b64
+    (let (((b64 la) (int-limb-count a))
+          ((b64 lb) (int-limb-count b)))
+      (return (+ (if (> la lb) la lb) 1))))
+
+  (define (int-add-size (b64 a) (b64 b)) b64
+    (expect-int a) (expect-int b)
+    (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+        (let (((b64 r) (+ (raw-fixnum a) (raw-fixnum b))))
+          (if (land (>= r (min-raw)) (<= r (max-raw)))
+              (return 0)
+              (return (+ 24 (* 8 (int-add-cap a b))))))
+        (return (+ 24 (* 8 (int-add-cap a b))))))
+
+  (define (copy-signed-into (b64 b) (b64 hsign) (b64 cap)
+                            (b64 obj)) b64
+    (let (((b64 n) (int-limb-count b))
+          ((b64 i) 0))
+      (while (< i n)
+        (store b64 obj (+ 24 (* i 8)) (int-limb b i))
+        (set! i (+ i 1)))
+      (let (((b64 r) (normalize-mag obj cap hsign n)))
+        (return r))))
+
+  (define (add-signed-into (b64 a) (b64 b) (b64 sa) (b64 sb)
+                           (b64 obj)) b64
+    (let (((b64 cap) (int-add-cap a b)))
+      (if (= sa 0)
+          (if (= sb 0)
+              (begin
+                (poison-obj obj cap)
+                (let (((b64 z) (imm-zero))) (return z)))
+              (let (((b64 hsign) (if (= sb 1) 0 1)))
+                (let (((b64 r) (copy-signed-into b hsign cap obj)))
+                  (return r))))
+          (if (= sb 0)
+              (begin (poison-obj obj cap) (return a))
+              (if (= sa sb)
+                  (let (((b64 hsign) (if (= sa 1) 0 1)))
+                    (let (((b64 tv9) (mag-add-into obj a b cap hsign))) (return tv9)))
+                  (let (((b64 c) (int-mag-cmp a b)))
+                    (if (= c 0)
+                        (begin
+                          (poison-obj obj cap)
+                          (let (((b64 tv10) (imm-zero))) (return tv10)))
+                        (if (= c 1)
+                            (let (((b64 hsign) (if (= sa 1) 0 1)))
+                              (let (((b64 tv11) (mag-sub-into obj a b cap hsign))) (return tv11)))
+                            (let (((b64 hsign) (if (= sb 1) 0 1)))
+                              (let (((b64 tv12) (mag-sub-into obj b a cap hsign))) (return tv12)))))))))))
+
+  (define (int-add-into (b64 a) (b64 b) (b64 obj)) b64
+    (expect-int a) (expect-int b)
+    (if (= obj 0)
+        (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+            (let (((b64 tv13) (make-fixnum (+ (raw-fixnum a) (raw-fixnum b))))) (return tv13))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 tv14) (add-signed-into a b (int-sign a) (int-sign b) obj))) (return tv14))))
+
+  (define (int-sub-size (b64 a) (b64 b)) b64
+    (expect-int a) (expect-int b)
+    (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+        (let (((b64 r) (- (raw-fixnum a) (raw-fixnum b))))
+          (if (land (>= r (min-raw)) (<= r (max-raw)))
+              (return 0)
+              (return (+ 24 (* 8 (int-add-cap a b))))))
+        (return (+ 24 (* 8 (int-add-cap a b))))))
+
+  (define (int-sub-into (b64 a) (b64 b) (b64 obj)) b64
+    (expect-int a) (expect-int b)
+    (if (= obj 0)
+        (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+            (let (((b64 tv15) (make-fixnum (- (raw-fixnum a) (raw-fixnum b))))) (return tv15))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 sa) (int-sign a))
+              ((b64 sb0) (int-sign b))
+              ((b64 sb) (if (= sb0 1) 2 (if (= sb0 2) 1 0))))
+          (let (((b64 tv16) (add-signed-into a b sa sb obj))) (return tv16)))))
+
+  ;; -------------------------------------------------------------------------
+  ;; negation / abs
+
+  (define (int-neg-size (b64 a)) b64
+    (expect-int a)
+    (if (!= (fixnum-p a) 0)
+        (let (((b64 r) (raw-fixnum a)))
+          (if (= r (min-raw))
+              (return (+ 24 (* 8 (int-limb-count a))))
+              (return 0)))
+        (return (+ 24 (* 8 (int-limb-count a))))))
+
+  (define (int-neg-into (b64 a) (b64 obj)) b64
+    (expect-int a)
+    (if (= obj 0)
+        (if (!= (fixnum-p a) 0)
+            (let (((b64 tv17) (make-fixnum (- 0 (raw-fixnum a))))) (return tv17))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 n) (int-limb-count a))
+              ((b64 cap) (int-limb-count a))
+              ((b64 sa) (int-sign a))
+              ((b64 hsign) (if (= sa 1) 1 0))
+              ((b64 i) 0))
+          (while (< i n)
+            (store b64 obj (+ 24 (* i 8)) (int-limb a i))
+            (set! i (+ i 1)))
+          (if (= sa 0)
+              (begin
+                (poison-obj obj cap)
+                (let (((b64 tv18) (imm-zero))) (return tv18)))
+              (let (((b64 tv19) (normalize-mag obj cap hsign n))) (return tv19))))))
+
+  (define (int-abs-size (b64 a)) b64
+    (expect-int a)
+    (if (!= (fixnum-p a) 0)
+        (if (= (raw-fixnum a) (min-raw))
+            (return (+ 24 (* 8 (int-limb-count a))))
+            (return 0))
+        (return (+ 24 (* 8 (int-limb-count a))))))
+
+  (define (int-abs-into (b64 a) (b64 obj)) b64
+    (expect-int a)
+    (if (= obj 0)
+        (if (!= (fixnum-p a) 0)
+            (let (((b64 tv20) (make-fixnum (abs-raw (raw-fixnum a))))) (return tv20))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 n) (int-limb-count a))
+              ((b64 cap) (int-limb-count a))
+              ((b64 i) 0))
+          (while (< i n)
+            (store b64 obj (+ 24 (* i 8)) (int-limb a i))
+            (set! i (+ i 1)))
+          (if (= (int-sign a) 0)
+              (begin
+                (poison-obj obj cap)
+                (let (((b64 tv21) (imm-zero))) (return tv21)))
+              (let (((b64 tv22) (normalize-mag obj cap 0 n))) (return tv22))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; multiply
+
+  (define (fixnum-mul-fits (b64 araw) (b64 braw)) b64
+    (let (((b64 aa) (abs-raw araw))
+          ((b64 bb) (abs-raw braw)))
+      (if (lor (= aa 0) (= bb 0))
+          (return 1)
+          (let (((bool neg) (lor (land (< araw 0) (> braw 0)) (land (> araw 0) (< braw 0))))
+                ((b64 lim) (if neg
+                               (let (((b64 one) 1)) (shl one 60))
+                               (max-raw))))
+            (if (> aa (/ lim bb))
+                (return 0)
+                (return 1))))))
+
+  (define (int-mul-cap (b64 a) (b64 b)) b64
+    (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+        (return 4)
+        (return (+ (int-limb-count a) (int-limb-count b)))))
+
+  (define (int-mul-size (b64 a) (b64 b)) b64
+    (expect-int a) (expect-int b)
+    (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+        (if (!= (fixnum-mul-fits (raw-fixnum a) (raw-fixnum b)) 0)
+            (return 0)
+            (return (+ 24 (* 8 (int-mul-cap a b)))))
+        (return (+ 24 (* 8 (int-mul-cap a b))))))
+
+  (define (int-mul-into (b64 a) (b64 b) (b64 obj)) b64
+    (expect-int a) (expect-int b)
+    (if (= obj 0)
+        (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+            (let (((b64 tv23) (make-fixnum (* (raw-fixnum a) (raw-fixnum b))))) (return tv23))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 cap) (int-mul-cap a b))
+              ((b64 i) 0))
+          (while (< i cap)
+            (store b64 obj (+ 24 (* i 8)) 0)
+            (set! i (+ i 1)))
+          (let (((b64 sa) (int-sign a))
+                ((b64 sb) (int-sign b)))
+            (if (lor (= sa 0) (= sb 0))
+                (begin
+                  (poison-obj obj cap)
+                  (let (((b64 tv24) (imm-zero))) (return tv24)))
+                (let (((b64 la) (int-limb-count a))
+                      ((b64 lb) (int-limb-count b))
+                      ((b64 ai) 0))
+                  (while (< ai la)
+                    (let (((b64 carry) 0)
+                          ((b64 bj) 0)
+                          ((b64 av) (int-limb a ai)))
+                      (while (< bj lb)
+                        (let (((b64 pos) (+ ai bj))
+                              ((b64 cur)
+                               (+ (+ (* av (int-limb b bj))
+                                     (load b64 obj (+ 24 (* pos 8))))
+                                  carry)))
+                          (store b64 obj (+ 24 (* pos 8))
+                                 (band cur (limb-mask)))
+                          (set! carry (shr cur 32))
+                          (set! bj (+ bj 1))))
+                      (let (((b64 pos) (+ ai lb)))
+                        (store b64 obj (+ 24 (* pos 8))
+                               (band carry (limb-mask))))
+                      (set! ai (+ ai 1))))
+                  (let (((b64 count) (mag-trim obj cap))
+                        ((b64 hsign)
+                         (if (= sa sb) 0 1)))
+                    (let (((b64 tv25) (normalize-mag obj cap hsign count))) (return tv25)))))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; division (bitwise restoring; magnitudes use 32-bit limbs)
+
+  (define (scratch-shift-bit! (b64 obj) (b64 base) (b64 count) (b64 bit)) b64
+    (let (((b64 carry) bit)
+          ((b64 i) 0))
+      (while (< i count)
+        (let (((b64 val) (load b64 obj (+ 24 (* (+ base i) 8))))
+              ((b64 out) (bor (band (shl val 1) (limb-mask)) carry))
+              ((b64 next) (shr val 31)))
+          (store b64 obj (+ 24 (* (+ base i) 8)) out)
+          (set! carry next)
+          (set! i (+ i 1))))
+      (if (!= carry 0)
+          (begin
+            (store b64 obj (+ 24 (* (+ base count) 8)) carry)
+            (return (+ count 1)))
+          (return count))))
+
+  (define (scratch-trim (b64 obj) (b64 base) (b64 count)) b64
+    (let (((b64 n) count))
+      (while (land (> n 0)
+                   (= (load b64 obj (+ 24 (* (+ base (- n 1)) 8))) 0))
+        (set! n (- n 1)))
+      (return n)))
+
+  (define (scratch-cmp-int (b64 obj) (b64 base) (b64 count) (b64 b)) b64
+    (let (((b64 lb) (int-limb-count b)))
+      (if (< count lb)
+          (return 2)
+          (if (> count lb)
+              (return 1)
+              (let (((b64 i) (- count 1))
+                    ((b64 out) 0)
+                    ((bool done) #f))
+                (while (land (>= i 0) (lnot done))
+                  (let (((b64 x) (load b64 obj (+ 24 (* (+ base i) 8))))
+                        ((b64 y) (int-limb b i)))
+                    (if (< x y)
+                        (begin (set! out 2) (set! done #t))
+                        (if (> x y)
+                            (begin (set! out 1) (set! done #t))
+                            (set! i (- i 1))))))
+                (return out))))))
+
+  (define (scratch-sub-int! (b64 obj) (b64 base) (b64 count) (b64 b)) b64
+    (let (((b64 borrow) 0)
+          ((b64 i) 0))
+      (while (< i count)
+        (let (((b64 x)
+               (- (- (load b64 obj (+ 24 (* (+ base i) 8)))
+                     (int-limb b i))
+                  borrow)))
+          (if (< x 0)
+              (begin
+                (store b64 obj (+ 24 (* (+ base i) 8))
+                       (+ x 4294967296))
+                (set! borrow 1))
+              (begin
+                (store b64 obj (+ 24 (* (+ base i) 8))
+                       (band x (limb-mask)))
+                (set! borrow 0)))
+          (set! i (+ i 1))))
+      (let (((b64 tv26) (scratch-trim obj base count))) (return tv26))))
+
+  ;; mode: 0 quotient, 1 remainder, 2 modulo.
+  (define (divide-core (b64 a) (b64 b) (b64 obj) (b64 cap)
+                       (b64 mode)) b64
+    (let (((b64 la) (int-limb-count a))
+          ((b64 lb) (int-limb-count b))
+          ((b64 qbase) 0)
+          ((b64 rbase) (if (= mode 0) la 0))
+          ((b64 i) 0))
+      ;; clear capacity including scratch area
+      (while (< i cap)
+        (store b64 obj (+ 24 (* i 8)) 0)
+        (set! i (+ i 1)))
+      (let (((b64 sa) (int-sign a))
+            ((b64 sb) (int-sign b))
+            ((b64 pos) (- (* la 32) 1))
+            ((b64 rcount) 0))
+        (while (>= pos 0)
+          (let (((b64 limb-idx) (shr pos 5))
+                ((b64 bit-idx) (band pos 31))
+                ((b64 bit)
+                 (band (shr (int-limb a limb-idx) bit-idx) 1)))
+            (set! rcount
+                  (scratch-shift-bit! obj rbase rcount bit))
+            (when (!= (scratch-cmp-int obj rbase rcount b) 2)
+              (set! rcount
+                    (scratch-sub-int! obj rbase rcount b))
+              (when (= mode 0)
+                (let (((b64 off) (+ 24 (* limb-idx 8)))
+                      ((b64 old) (load b64 obj off)))
+                  (store b64 obj off
+                         (bor old (shl 1 bit-idx)))))))
+          (set! pos (- pos 1)))
+        (if (= mode 0)
+            (let (((b64 qcount) (mag-trim obj la))
+                  ((b64 hsign)
+                   (if (= qcount 0)
+                       0
+                       (if (= sa sb) 0 1))))
+              (when (= qcount 0)
+                (set! rcount 0))
+              (let (((b64 tv27) (normalize-mag obj cap hsign qcount))) (return tv27)))
+            (let (((b64 rcount2) (scratch-trim obj rbase rcount))
+                  ((b64 hsign)
+                   (if (= rcount2 0)
+                       0
+                       (if (= mode 2)
+                           (if (= sa sb)
+                               (if (= sa 1) 0 1)
+                               (if (= sb 1) 0 1))
+                           (if (= sa 1) 0 1)))))
+              (when (land (= mode 2)
+                          (!= rcount2 0)
+                          (!= sa sb))
+                (let (((b64 j) 0)
+                      ((b64 borrow) 0))
+                  (while (< j lb)
+                    (let (((b64 x)
+                           (- (- (int-limb b j)
+                                 (load b64 obj
+                                       (+ 24 (* (+ rbase j) 8))))
+                              borrow)))
+                      (if (< x 0)
+                          (begin
+                            (store b64 obj
+                                   (+ 24 (* (+ rbase j) 8))
+                                   (+ x 4294967296))
+                            (set! borrow 1))
+                          (begin
+                            (store b64 obj
+                                   (+ 24 (* (+ rbase j) 8))
+                                   (band x (limb-mask)))
+                            (set! borrow 0)))
+                      (set! j (+ j 1))))
+                  (set! rcount2 (scratch-trim obj rbase lb))))
+              (let (((b64 tv28) (normalize-mag obj cap hsign rcount2))) (return tv28)))))))
+
+  (define (int-quotient-size (b64 a) (b64 b)) b64
+    (expect-int a) (expect-int b)
+    (when (= (int-sign b) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+        (let (((b64 q) (sdiv-raw (raw-fixnum a) (raw-fixnum b))))
+          (if (land (>= q (min-raw)) (<= q (max-raw)))
+              (return 0)
+              (return (+ 24 (* 8 (+ (+ (int-limb-count a)
+                                      (int-limb-count b)) 1))))))
+        (return (+ 24 (* 8 (+ (+ (int-limb-count a)
+                                (int-limb-count b)) 1))))))
+
+  (define (int-quotient-into (b64 a) (b64 b) (b64 obj)) b64
+    (expect-int a) (expect-int b)
+    (when (= (int-sign b) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (if (= obj 0)
+        (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+            (let (((b64 tv29) (make-fixnum (sdiv-raw (raw-fixnum a) (raw-fixnum b))))) (return tv29))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 cap) (+ (+ (int-limb-count a)
+                               (int-limb-count b)) 1))
+              ((b64 r) (divide-core a b obj cap 0)))
+          (return r))))
+
+  (define (int-remainder-size (b64 a) (b64 b)) b64
+    (expect-int a) (expect-int b)
+    (when (= (int-sign b) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+        (return 0)
+        (return (+ 24 (* 8 (+ (int-limb-count b) 1))))))
+
+  (define (int-remainder-into (b64 a) (b64 b) (b64 obj)) b64
+    (expect-int a) (expect-int b)
+    (when (= (int-sign b) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (if (= obj 0)
+        (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+            (let (((b64 tv30) (make-fixnum (srem-raw (raw-fixnum a) (raw-fixnum b))))) (return tv30))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 cap) (+ (int-limb-count b) 1))
+              ((b64 r) (divide-core a b obj cap 1)))
+          (return r))))
+
+  (define (int-modulo-size (b64 a) (b64 b)) b64
+    (expect-int a) (expect-int b)
+    (when (= (int-sign b) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+        (return 0)
+        (return (+ 24 (* 8 (+ (int-limb-count b) 1))))))
+
+  (define (int-modulo-into (b64 a) (b64 b) (b64 obj)) b64
+    (expect-int a) (expect-int b)
+    (when (= (int-sign b) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (if (= obj 0)
+        (if (land (!= (fixnum-p a) 0) (!= (fixnum-p b) 0))
+            (let (((b64 ra) (raw-fixnum a))
+                  ((b64 rb) (raw-fixnum b))
+                  ((b64 r) (srem-raw ra rb)))
+              (if (land (!= r 0)
+                        (lor (land (< ra 0) (> rb 0)) (land (> ra 0) (< rb 0))))
+                  (let (((b64 tv31) (make-fixnum (+ r rb)))) (return tv31))
+                  (let (((b64 tv32) (make-fixnum r))) (return tv32))))
+            (begin (scheme-runtime-trap) (return 0)))
+        (let (((b64 cap) (+ (int-limb-count b) 1))
+              ((b64 r) (divide-core a b obj cap 2)))
+          (return r))))
+
+  ;; -------------------------------------------------------------------------
+  ;; min/max and simple predicates
+
+  (define (int-min-op (b64 a) (b64 b)) b64
+    (if (= (int-compare a b) 2) (return a) (return b)))
+
+  (define (int-max-op (b64 a) (b64 b)) b64
+    (if (= (int-compare a b) 1) (return a) (return b)))
+
+  (define (int-even-p (b64 a)) b64
+    (expect-int a)
+    (if (= (band (int-limb a 0) 1) 0) (return 1) (return 0)))
+
+  (define (int-odd-p (b64 a)) b64
+    (if (!= (int-even-p a) 0) (return 0) (return 1)))
+
+  ;; -------------------------------------------------------------------------
+  ;; fixnum-checked operations (racket/fixnum safe semantics: trap on non-fixnum
+  ;; argument or non-fixnum result)
+
+  (define (expect-fixnum (b64 a)) void
+    (when (= (fixnum-p a) 0)
+      (scheme-runtime-trap)
+      (return))
+    (return))
+
+  (define (fx-add (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (if (= (int-add-size a b) 0)
+        (let (((b64 tv33) (int-add-into a b 0))) (return tv33))
+        (begin (scheme-runtime-trap) (return 0))))
+
+  (define (fx-sub (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (if (= (int-sub-size a b) 0)
+        (let (((b64 tv34) (int-sub-into a b 0))) (return tv34))
+        (begin (scheme-runtime-trap) (return 0))))
+
+  (define (fx-mul (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (if (= (int-mul-size a b) 0)
+        (let (((b64 tv35) (int-mul-into a b 0))) (return tv35))
+        (begin (scheme-runtime-trap) (return 0))))
+
+  (define (fx-neg (b64 a)) b64
+    (expect-fixnum a)
+    (if (= (int-neg-size a) 0)
+        (let (((b64 tv36) (int-neg-into a 0))) (return tv36))
+        (begin (scheme-runtime-trap) (return 0))))
+
+  (define (fx-abs (b64 a)) b64
+    (expect-fixnum a)
+    (if (= (int-abs-size a) 0)
+        (let (((b64 tv37) (int-abs-into a 0))) (return tv37))
+        (begin (scheme-runtime-trap) (return 0))))
+
+  (define (fx-quotient (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (if (= (int-quotient-size a b) 0)
+        (let (((b64 tv38) (int-quotient-into a b 0))) (return tv38))
+        (begin (scheme-runtime-trap) (return 0))))
+
+  (define (fx-remainder (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 r) (int-remainder-into a b 0)))
+      (expect-fixnum r)
+      (return r)))
+
+  (define (fx-modulo (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 tv39) (int-modulo-into a b 0))) (return tv39)))
+
+  (define (fx-cmp (b64 a) (b64 b) (b64 op)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 tv40) (int-cmp a b op))) (return tv40)))
+
+  (define (fx-min (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 tv41) (int-min-op a b))) (return tv41)))
+
+  (define (fx-max (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 tv42) (int-max-op a b))) (return tv42)))
+
+  (define (fx-and (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 tv43) (make-fixnum (band (raw-fixnum a) (raw-fixnum b))))) (return tv43)))
+
+  (define (fx-ior (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 tv44) (make-fixnum (bor (raw-fixnum a) (raw-fixnum b))))) (return tv44)))
+
+  (define (fx-xor (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 tv45) (make-fixnum (bxor (raw-fixnum a) (raw-fixnum b))))) (return tv45)))
+
+  (define (fx-not (b64 a)) b64
+    (expect-fixnum a)
+    (let (((b64 tv46) (make-fixnum (bnot (raw-fixnum a))))) (return tv46)))
+
+  (define (fx-lshift (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 va) (raw-fixnum a))
+          ((b64 vb) (raw-fixnum b)))
+      (when (lor (< vb 0) (> vb 60))
+        (scheme-runtime-trap)
+        (return 0))
+      (let (((b64 aa) (abs-raw va))
+            ((b64 lim)
+             (if (< va 0)
+                 (let (((b64 one) 1)) (shl one 60))
+                 (max-raw))))
+        (if (lor (= aa 0)
+                (<= aa (/ lim (shl 1 vb))))
+            (let (((b64 tv47) (make-fixnum (shl va vb)))) (return tv47))
+            (begin (scheme-runtime-trap) (return 0))))))
+
+  (define (fx-rshift (b64 a) (b64 b)) b64
+    (expect-fixnum a) (expect-fixnum b)
+    (let (((b64 va) (raw-fixnum a))
+          ((b64 vb) (raw-fixnum b)))
+      (when (lor (< vb 0) (> vb 60))
+        (scheme-runtime-trap)
+        (return 0))
+      (let (((b64 tv48) (make-fixnum (sar va vb)))) (return tv48))))
+)

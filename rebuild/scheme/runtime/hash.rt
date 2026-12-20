@@ -1,0 +1,620 @@
+(module scheme.hash rt
+  ;; Raw Scheme hash-table helpers and structural equality.
+  ;;
+  ;; Hash handle (type 16, size 24):
+  ;;   +8  raw meta: bits 0..1 equality mode (0 equal?, 1 eqv?, 2 eq?)
+  ;;                 bit 8 immutable flag
+  ;;   +16 value storage pointer (tagged heap pointer)
+  ;; Storage (type 17):
+  ;;   +8  raw capacity (power of two)
+  ;;   +16 raw live count
+  ;;   +24 entries: [key value] pairs (tagged words)
+  ;; Empty key slots hold `undefined`; removed slots hold an internal tombstone
+  ;; immediate (code 6) so probe chains remain valid.  Growth allocates a new
+  ;; storage in the scheme lowerer and `hash-copy-resize` installs it in place,
+  ;; preserving mutable hash object identity.  All hash helpers are leaf (no GC).
+
+  (require scheme.state.abi scheme.trap rt.object scheme.numbers)
+  (provide hash-p hash-equal-p hash-eq-p hash-eqv-p
+           hash-mode hash-mutable-p hash-immutable-p
+           hash-init-handle hash-freeze hash-install
+           hash-storage-init hash-copy-resize
+           hash-capacity hash-len
+           hash-find hash-get-trap hash-get-default
+           hash-get-key-trap hash-get-key-default
+           hash-has-key hash-needs-grow
+           hash-put-raw hash-put-mut hash-remove hash-clear
+           hash-assoc-capacity hash-populate-assocs
+           hash-capacity-for hash-copy-to-handle
+           value-eqv value-equal hash-code)
+
+  (define-syntax imm-null
+    (syntax-rules () [(_) 19]))
+  (define-syntax imm-undefined
+    (syntax-rules () [(_) 35]))
+  (define-syntax imm-tombstone
+    (syntax-rules () [(_) 51]))
+
+  (define (ptr-type-p (b64 v) (b64 ty)) b64
+    (if (lor (!= (band v 7) 0) (= v 0))
+        (return 0)
+        (let (((b64 h) (load b64 v 0)))
+          (if (< (object-size h) 8)
+              (return 0)
+              (if (= (object-type h) ty)
+                  (return 1)
+                  (return 0))))))
+
+  (define (pair-obj-p (b64 v)) b64
+    (let (((b64 tv1) (ptr-type-p v (type-pair)))) (return tv1)))
+
+  (define (string-obj-type (b64 v)) b64
+    (if (lor (!= (band v 7) 0) (= v 0))
+        (return 0)
+        (let (((b64 h) (load b64 v 0)))
+          (if (< (object-size h) 8)
+              (return 0)
+              (let (((b64 t) (object-type h)))
+                (if (= t (type-string))
+                    (return t)
+                    (if (= t (type-string-zero))
+                        (return t)
+                        (return 0))))))))
+
+  (define (str-offset (b64 v) (b64 ty)) b64
+    (if (= ty (type-string)) (return 12) (return 8)))
+
+  (define (str-length (b64 v) (b64 ty)) b64
+    (if (= ty (type-string))
+        (return (zext b64 (load b32 v 8)))
+        (let (((b64 i) 0))
+          (while (!= (zext b64 (load b8 v (+ 8 i))) 0)
+            (set! i (+ i 1)))
+          (return i))))
+
+  (define (str-equal? (b64 a) (b64 b)) b64
+    (let (((b64 ta) (string-obj-type a))
+          ((b64 tb) (string-obj-type b)))
+      (if (lor (= ta 0) (= tb 0))
+          (return 0)
+          (let (((b64 la) (str-length a ta))
+                ((b64 lb) (str-length b tb))
+                ((b64 oa) (str-offset a ta))
+                ((b64 ob) (str-offset b tb)))
+            (if (!= la lb)
+                (return 0)
+                (let (((b64 i) 0) ((b64 ok) 1))
+                  (while (land (< i la) (!= ok 0))
+                    (if (!= (load b8 a (+ oa i))
+                            (load b8 b (+ ob i)))
+                        (set! ok 0)
+                        (set! i (+ i 1))))
+                  (return ok)))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; equality / eqv
+
+  (define (value-eqv (b64 a) (b64 b)) b64
+    (if (= a b)
+        (return 1)
+        (if (land (!= (int-p a) 0) (!= (int-p b) 0))
+            (let (((b64 tv2) (int-cmp a b 0))) (return tv2))
+            (return 0))))
+
+  ;; forward declaration via module-level function order: equal calls itself.
+  (define (value-equal (b64 a) (b64 b)) b64
+    (if (= a b)
+        (return 1)
+        (if (lor (!= (band a 7) 0) (!= (band b 7) 0) (= a 0) (= b 0))
+            (return 0)
+            (let (((b64 na) (int-p a))
+                  ((b64 nb) (int-p b)))
+              (if (lor (!= na 0) (!= nb 0))
+                  (if (land (!= na 0) (!= nb 0))
+                      (let (((b64 tv3) (int-cmp a b 0))) (return tv3))
+                      (return 0))
+                  (let (((b64 ha) (load b64 a 0))
+                        ((b64 hb) (load b64 b 0))
+                        ((b64 ta) (object-type ha))
+                        ((b64 tb) (object-type hb)))
+                    (if (!= ta tb)
+                        (return 0)
+                        (if (= ta (type-pair))
+                            (if (= (value-equal (load b64 a 8) (load b64 b 8)) 0)
+                                (return 0)
+                                (let (((b64 tv4) (value-equal (load b64 a 16)
+                                                     (load b64 b 16)))) (return tv4)))
+                            (if (lor (= ta (type-string))
+                                     (= ta (type-string-zero)))
+                                (let (((b64 tv5) (str-equal? a b))) (return tv5))
+                                (if (= ta (type-bytevector))
+                                    (let (((b64 sa) (object-size ha))
+                                          ((b64 sb) (object-size hb)))
+                                      (if (!= sa sb)
+                                          (return 0)
+                                          (let (((b64 i) 8) ((b64 ok) 1))
+                                            (while (land (< i sa) (!= ok 0))
+                                              (if (!= (load b8 a i) (load b8 b i))
+                                                  (set! ok 0)
+                                                  (set! i (+ i 1))))
+                                            (return ok))))
+                                    (if (= ta (type-vector))
+                                        (let (((b64 na2) (shr (- (object-size ha) 8) 3))
+                                              ((b64 nb2) (shr (- (object-size hb) 8) 3)))
+                                          (if (!= na2 nb2)
+                                              (return 0)
+                                              (let (((b64 i) 0) ((b64 ok) 1))
+                                                (while (land (< i na2) (!= ok 0))
+                                                  (if (= (value-equal
+                                                          (load b64 a (+ 8 (* i 8)))
+                                                          (load b64 b (+ 8 (* i 8))))
+                                                         0)
+                                                      (set! ok 0)
+                                                      (set! i (+ i 1))))
+                                                (return ok))))
+                                        (if (= ta (type-symbol))
+                                            ;; Interned symbols have identity
+                                            ;; equality; a and b are known
+                                            ;; distinct here.
+                                            (return 0)
+                                            (if (lor (= ta (type-record)) (>= ta 32))
+                                                (let (((b64 sa) (object-size ha))
+                                                      ((b64 sb) (object-size hb)))
+                                                  (if (!= sa sb)
+                                                      (return 0)
+                                                      (let (((b64 i) 8) ((b64 ok) 1))
+                                                        (while (land (< i sa) (!= ok 0))
+                                                          (if (= (value-equal
+                                                                  (load b64 a i)
+                                                                  (load b64 b i))
+                                                                 0)
+                                                              (set! ok 0)
+                                                              (set! i (+ i 8))))
+                                                        (return ok))))
+                                                (return 0))))))))))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; hash codes
+
+  (define (mix-code (b64 x)) b64
+    (let (((b64 a) (bxor x (shr x 23)))
+          ((b64 b) (bxor a (shl a 13)))
+          ((b64 c) (bxor b (shr b 7))))
+      (return c)))
+
+  (define (hash-int-code (b64 v)) b64
+    (let (((b64 n) (int-limb-count v))
+          ((b64 h) (if (= (int-sign v) 2) 1000003 0))
+          ((b64 i) 0))
+      (while (< i n)
+        (set! h (bxor (* h 33) (int-limb v i)))
+        (set! i (+ i 1)))
+      (let (((b64 tv7) (mix-code h))) (return tv7))))
+
+  (define (hash-bytes-loop (b64 v) (b64 off) (b64 len)) b64
+    (let (((b64 i) 0) ((b64 h) 5381))
+      (while (< i len)
+        (set! h (bxor (* h 33) (zext b64 (load b8 v (+ off i)))))
+        (set! i (+ i 1)))
+      (let (((b64 tv8) (mix-code h))) (return tv8))))
+
+  (define (hash-code (b64 v) (b64 mode)) b64
+    (if (= mode 2)
+        (let (((b64 tv9) (mix-code v))) (return tv9))
+        (if (!= (int-p v) 0)
+            (let (((b64 tv10) (hash-int-code v))) (return tv10))
+            (if (= mode 1)
+                (let (((b64 tv11) (mix-code v))) (return tv11))
+                (if (lor (!= (band v 7) 0) (= v 0))
+                    (let (((b64 tv12) (mix-code v))) (return tv12))
+                    (let (((b64 h) (load b64 v 0))
+                          ((b64 t) (object-type h))
+                          ((b64 sz) (object-size h)))
+                      (if (= t (type-pair))
+                          (let (((b64 hc) (hash-code (load b64 v 8) mode))
+                                ((b64 hd) (hash-code (load b64 v 16) mode)))
+                            (let (((b64 tv13) (mix-code (bxor (* hc 33) hd)))) (return tv13)))
+                          (if (lor (= t (type-string))
+                                  (= t (type-string-zero)))
+                              (let (((b64 tv14) (hash-bytes-loop v (str-offset v t)
+                                                       (str-length v t)))) (return tv14))
+                              (if (= t (type-bytevector))
+                                  (let (((b64 tv15) (hash-bytes-loop v 8 (- sz 8)))) (return tv15))
+                                  (if (= t (type-vector))
+                                      (let (((b64 n) (shr (- sz 8) 3))
+                                            ((b64 hc) 5381)
+                                            ((b64 i) 0))
+                                        (while (< i n)
+                                          (set! hc
+                                                (bxor (* hc 33)
+                                                      (hash-code
+                                                       (load b64 v (+ 8 (* i 8)))
+                                                       mode)))
+                                          (set! i (+ i 1)))
+                                        (let (((b64 tv16) (mix-code hc))) (return tv16)))
+                                      (if (= t (type-symbol))
+                                          (let (((b64 tv17) (load b64 v 16))) (return tv17))
+                                          (if (lor (= t (type-record)) (>= t 32))
+                                              (let (((b64 hc) (* t 17))
+                                                    ((b64 i) 8))
+                                                (while (< i sz)
+                                                  (set! hc
+                                                        (bxor (* hc 33)
+                                                              (hash-code
+                                                               (load b64 v i)
+                                                               mode)))
+                                                  (set! i (+ i 8)))
+                                                (let (((b64 tv18) (mix-code hc))) (return tv18)))
+                                              (let (((b64 tv19) (mix-code v))) (return tv19))))))))))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; hash handle / storage primitives
+
+  (define (hash-p (b64 v)) b64
+    (let (((b64 tv20) (ptr-type-p v (type-hash)))) (return tv20)))
+
+  (define (hash-handle-meta (b64 h)) b64
+    (if (= (hash-p h) 0)
+        (begin (scheme-runtime-trap) (return 0))
+        (return (load b64 h 8))))
+
+  (define (hash-mode (b64 h)) b64
+    (return (band (hash-handle-meta h) 3)))
+
+  (define (hash-mode-of-meta (b64 meta)) b64
+    (return (band meta 3)))
+
+  (define (hash-immutable-p (b64 h)) b64
+    (if (!= (band (hash-handle-meta h) 256) 0)
+        (return 1)
+        (return 0)))
+
+  (define (hash-mutable-p (b64 h)) b64
+    (if (= (hash-immutable-p h) 0) (return 1) (return 0)))
+
+  (define (hash-equal-p (b64 h)) b64
+    (if (= (hash-mode h) 0) (return 1) (return 0)))
+
+  (define (hash-eqv-p (b64 h)) b64
+    (if (= (hash-mode h) 1) (return 1) (return 0)))
+
+  (define (hash-eq-p (b64 h)) b64
+    (if (= (hash-mode h) 2) (return 1) (return 0)))
+
+  (define (hash-init-handle (b64 h) (b64 mode) (b64 immutable)) void
+    (store b64 h 0 (object-header 24 (type-hash) 0 0))
+    (store b64 h 8 (bor (band mode 3) (if (!= immutable 0) 256 0)))
+    (store b64 h 16 (imm-undefined))
+    (return))
+
+  (define (hash-freeze (b64 h)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (store b64 h 8 (bor (load b64 h 8) 256))
+    (return))
+
+  (define (hash-install (b64 h) (b64 storage)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (store b64 h 16 storage)
+    (return))
+
+  (define (hash-storage-init (b64 s) (b64 cap)) void
+    (when (lor (< cap 1) (!= (band cap (- cap 1)) 0))
+      (scheme-runtime-trap)
+      (return))
+    (store b64 s 0
+           (object-header (+ 24 (* cap 16)) (type-hash-storage) 0 0))
+    (store b64 s 8 cap)
+    (store b64 s 16 0)
+    (let (((b64 i) 0))
+      (while (< i cap)
+        (store b64 s (+ 24 (* i 16)) (imm-undefined))
+        (store b64 s (+ 32 (* i 16)) (imm-undefined))
+        (set! i (+ i 1))))
+    (return))
+
+  (define (hash-capacity (b64 h)) b64
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (let (((b64 s) (load b64 h 16)))
+      (return (load b64 s 8))))
+
+  (define (hash-len (b64 h)) b64
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (return (load b64 (load b64 h 16) 16)))
+
+  (define (hash-key-eq? (b64 mode) (b64 a) (b64 b)) b64
+    (if (= mode 2)
+        (if (= a b) (return 1) (return 0))
+        (if (= mode 1)
+            (let (((b64 tv21) (value-eqv a b))) (return tv21))
+            (let (((b64 tv22) (value-equal a b))) (return tv22)))))
+
+  (define (hash-storage-find (b64 s) (b64 mode) (b64 key)) b64
+    (let (((b64 cap) (load b64 s 8))
+          ((b64 mask) (- cap 1))
+          ((b64 hc) (hash-code key mode))
+          ((b64 idx) (band hc mask))
+          ((b64 start) (band hc mask))
+          ((b64 out) 0)
+          ((bool done) #f))
+      (while (lnot done)
+        (let (((b64 k) (load b64 s (+ 24 (* idx 16)))))
+          (if (= k (imm-undefined))
+              (begin
+                (set! out 0)
+                (set! done #t))
+              (if (land (!= k (imm-tombstone))
+                       (!= (hash-key-eq? mode k key) 0))
+                  (begin
+                    (set! out (+ idx 1))
+                    (set! done #t))
+                  (let (((b64 next) (band (+ idx 1) mask)))
+                    (if (= next start)
+                        (begin
+                          (set! out 0)
+                          (set! done #t))
+                        (set! idx next)))))))
+      (return out)))
+
+  (define (hash-find (b64 h) (b64 key)) b64
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (let (((b64 tv23) (hash-storage-find (load b64 h 16) (hash-mode h) key))) (return tv23)))
+
+  (define (hash-get-trap (b64 h) (b64 key)) b64
+    (let (((b64 idx) (hash-find h key)))
+      (if (= idx 0)
+          (begin (scheme-runtime-trap) (return 0))
+          (let (((b64 s) (load b64 h 16)))
+            (return (load b64 s (+ 32 (* (- idx 1) 16))))))))
+
+  (define (hash-get-default (b64 h) (b64 key) (b64 def)) b64
+    (let (((b64 idx) (hash-find h key)))
+      (if (= idx 0)
+          (return def)
+          (return (load b64 (load b64 h 16)
+                        (+ 32 (* (- idx 1) 16)))))))
+
+  (define (hash-get-key-trap (b64 h) (b64 key)) b64
+    (let (((b64 idx) (hash-find h key)))
+      (if (= idx 0)
+          (begin (scheme-runtime-trap) (return 0))
+          (return (load b64 (load b64 h 16)
+                        (+ 24 (* (- idx 1) 16)))))))
+
+  (define (hash-get-key-default (b64 h) (b64 key) (b64 def)) b64
+    (let (((b64 idx) (hash-find h key)))
+      (if (= idx 0)
+          (return def)
+          (return (load b64 (load b64 h 16)
+                        (+ 24 (* (- idx 1) 16)))))))
+
+  (define (hash-has-key (b64 h) (b64 key)) b64
+    (if (!= (hash-find h key) 0) (return 1) (return 0)))
+
+  (define (hash-needs-grow (b64 h)) b64
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return 0))
+    (let (((b64 s) (load b64 h 16))
+          ((b64 cap) (load b64 s 8))
+          ((b64 count) (load b64 s 16)))
+      (if (>= (* (+ count 1) 4) (* cap 3))
+          (return 1)
+          (return 0))))
+
+  ;; Insert into a storage whose capacity is already sufficient.
+  (define (storage-put (b64 s) (b64 mode) (b64 key) (b64 val)
+                       (b64 replace-key)) void
+    (let (((b64 cap) (load b64 s 8))
+          ((b64 mask) (- cap 1))
+          ((b64 hc) (hash-code key mode))
+          ((b64 idx) (band hc mask))
+          ((b64 start) (band hc mask))
+          ((b64 first-tomb) 0)
+          ((bool done) #f))
+      (while (lnot done)
+        (let (((b64 off) (+ 24 (* idx 16)))
+              ((b64 k) (load b64 s off)))
+          (if (= k (imm-undefined))
+              (let (((b64 use)
+                     (if (!= first-tomb 0) (- first-tomb 1) idx))
+                    ((b64 uoff) (+ 24 (* use 16))))
+                (store b64 s uoff key)
+                (store b64 s (+ uoff 8) val)
+                (store b64 s 16 (+ (load b64 s 16) 1))
+                (set! done #t))
+              (if (= k (imm-tombstone))
+                  (let (((b64 next) (band (+ idx 1) mask)))
+                    (when (= first-tomb 0)
+                      (set! first-tomb (+ idx 1)))
+                    (if (= next start)
+                        (begin (scheme-runtime-trap) (set! done #t))
+                        (set! idx next)))
+                  (if (!= (hash-key-eq? mode k key) 0)
+                      (begin
+                        (when (!= replace-key 0)
+                          (store b64 s off key))
+                        (store b64 s (+ off 8) val)
+                        (set! done #t))
+                      (let (((b64 next) (band (+ idx 1) mask)))
+                        (if (= next start)
+                            (begin (scheme-runtime-trap) (set! done #t))
+                            (set! idx next)))))))))
+    (return))
+
+  (define (hash-put-raw (b64 h) (b64 key) (b64 val) (b64 replace-key)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (storage-put (load b64 h 16) (hash-mode h) key val replace-key)
+    (return))
+
+  (define (hash-put-mut (b64 h) (b64 key) (b64 val)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (when (!= (hash-immutable-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (storage-put (load b64 h 16) (hash-mode h) key val 0)
+    (return))
+
+  (define (hash-remove (b64 h) (b64 key)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (when (!= (hash-immutable-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (let (((b64 idx) (hash-find h key)))
+      (when (!= idx 0)
+        (let (((b64 s) (load b64 h 16))
+              ((b64 off) (+ 24 (* (- idx 1) 16))))
+          (store b64 s off (imm-tombstone))
+          (store b64 s (+ off 8) (imm-undefined))
+          (store b64 s 16 (- (load b64 s 16) 1)))))
+    (return))
+
+  (define (hash-clear (b64 h)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (when (!= (hash-immutable-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (let (((b64 s) (load b64 h 16))
+          ((b64 cap) (load b64 s 8))
+          ((b64 i) 0))
+      (while (< i cap)
+        (store b64 s (+ 24 (* i 16)) (imm-undefined))
+        (store b64 s (+ 32 (* i 16)) (imm-undefined))
+        (set! i (+ i 1)))
+      (store b64 s 16 0))
+    (return))
+
+  (define (hash-copy-resize (b64 h) (b64 ns) (b64 newcap)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (let (((b64 old) (load b64 h 16))
+          ((b64 oldcap) (load b64 old 8))
+          ((b64 mode) (hash-mode h))
+          ((b64 i) 0))
+      (store b64 ns 0
+             (object-header (+ 24 (* newcap 16)) (type-hash-storage) 0 0))
+      (store b64 ns 8 newcap)
+      (store b64 ns 16 0)
+      (let (((b64 j) 0))
+        (while (< j newcap)
+          (store b64 ns (+ 24 (* j 16)) (imm-undefined))
+          (store b64 ns (+ 32 (* j 16)) (imm-undefined))
+          (set! j (+ j 1))))
+      (while (< i oldcap)
+        (let (((b64 k) (load b64 old (+ 24 (* i 16)))))
+          (when (land (!= k (imm-undefined))
+                     (!= k (imm-tombstone)))
+            (storage-put ns mode k
+                         (load b64 old (+ 32 (* i 16))) 0)))
+        (set! i (+ i 1)))
+      (store b64 ns 16 (load b64 old 16))
+      (store b64 h 16 ns))
+    (return))
+
+  (define (hash-capacity-for (b64 count)) b64
+    (let (((b64 need) (* (+ count 1) 2))
+          ((b64 cap) 8))
+      (while (< cap need)
+        (set! cap (* cap 2)))
+      (return cap)))
+
+  (define (hash-copy-to-handle (b64 old) (b64 newh) (b64 ns)
+                               (b64 newcap)) void
+    (when (lor (= (hash-p old) 0) (= (hash-p newh) 0))
+      (scheme-runtime-trap)
+      (return))
+    (let (((b64 oldst) (load b64 old 16))
+          ((b64 oldcap) (load b64 oldst 8))
+          ((b64 mode) (hash-mode old))
+          ((b64 i) 0))
+      (store b64 ns 0
+             (object-header (+ 24 (* newcap 16)) (type-hash-storage) 0 0))
+      (store b64 ns 8 newcap)
+      (store b64 ns 16 0)
+      (let (((b64 j) 0))
+        (while (< j newcap)
+          (store b64 ns (+ 24 (* j 16)) (imm-undefined))
+          (store b64 ns (+ 32 (* j 16)) (imm-undefined))
+          (set! j (+ j 1))))
+      (while (< i oldcap)
+        (let (((b64 k) (load b64 oldst (+ 24 (* i 16)))))
+          (when (land (!= k (imm-undefined))
+                     (!= k (imm-tombstone)))
+            (storage-put ns mode k
+                         (load b64 oldst (+ 32 (* i 16))) 0)))
+        (set! i (+ i 1)))
+      (store b64 ns 16 (load b64 oldst 16))
+      (store b64 newh 16 ns))
+    (return))
+
+  ;; -------------------------------------------------------------------------
+  ;; association-list population for make-hash/hash
+
+  (define (hash-assoc-capacity (b64 lst)) b64
+    (let (((b64 cur) lst)
+          ((b64 count) 0)
+          ((bool done) #f))
+      (while (lnot done)
+        (if (= cur (imm-null))
+            (set! done #t)
+            (if (= (pair-obj-p cur) 0)
+                (begin (scheme-runtime-trap) (set! done #t))
+                (begin
+                  (when (= (pair-obj-p (load b64 cur 8)) 0)
+                    (scheme-runtime-trap)
+                    (set! done #t))
+                  (set! count (+ count 1))
+                  (set! cur (load b64 cur 16))))))
+      (let (((b64 cap) 8)
+            ((b64 need) (* count 2)))
+        (while (< cap need)
+          (set! cap (* cap 2)))
+        (return cap))))
+
+  (define (hash-populate-assocs (b64 h) (b64 lst)) void
+    (when (= (hash-p h) 0)
+      (scheme-runtime-trap)
+      (return))
+    (let (((b64 cur) lst)
+          ((b64 s) (load b64 h 16))
+          ((b64 mode) (hash-mode h))
+          ((bool done) #f))
+      (while (lnot done)
+        (if (= cur (imm-null))
+            (set! done #t)
+            (if (= (pair-obj-p cur) 0)
+                (begin (scheme-runtime-trap) (set! done #t))
+                (let (((b64 item) (load b64 cur 8)))
+                  (if (= (pair-obj-p item) 0)
+                      (begin (scheme-runtime-trap) (set! done #t))
+                      (let (((b64 key) (load b64 item 8))
+                            ((b64 cdr) (load b64 item 16))
+                            ((b64 val) 0))
+                        (if (!= (pair-obj-p cdr) 0)
+                            (if (= (load b64 cdr 16) (imm-null))
+                                (set! val (load b64 cdr 8))
+                                (set! val cdr))
+                            (set! val cdr))
+                        (storage-put s mode key val 1)
+                        (set! cur (load b64 cur 16)))))))))
+    (return))
+)
+

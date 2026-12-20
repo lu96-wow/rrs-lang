@@ -1,0 +1,42 @@
+(module scheme.alloc rt
+  ;; Raw scheme heap bump helper operating on world-context heap-ap/lim.
+
+  (require scheme.state.abi)
+  (provide scheme-alloc bump-alloc)
+
+  (define (scheme-alloc ((ptr b8) ctx) (b64 n)) (ptr b8)
+    (let (((b64 size) (band (+ n 7) (bnot 7)))
+          ((b64 ap) (load b64 ctx (wc-scheme-heap-ap)))
+          ((b64 lim) (load b64 ctx (wc-scheme-heap-lim)))
+          ((b64 end) (+ ap size)))
+      (if (<= end lim)
+          (begin
+            (store b64 ctx (wc-scheme-heap-ap) end)
+            (return (b64->ptr ap)))
+          (return (b64->ptr 0)))))
+
+  ;; Bump from the current world's x26(ap)/x25(lim) pair.  In the rt test
+  ;; boot those are the boot heap; in the scheme world they are the semispace.
+  (define (bump-alloc (b64 n)) addr
+    (let (((b64 size) (band (+ n 7) (bnot 7)))
+          ((b64 ap) 0)
+          ((b64 lim) 0))
+      (asm (bind ((temp r-ap (b64))
+                  (out ap o-ap)
+                  (temp r-lim (b64))
+                  (out lim o-lim)))
+           (effects)
+           (fixed-reg r-ap s10)
+           (fixed-reg r-lim s9)
+           (addi o-ap r-ap 0)
+           (addi o-lim r-lim 0))
+      (let (((b64 end) (+ ap size)))
+        (if (<= end lim)
+            (begin
+              (asm (bind ((temp r-ap (b64))
+                          (in end in-end)))
+                   (effects)
+                   (fixed-reg r-ap s10)
+                   (addi r-ap in-end 0))
+              (return (ptr-add (ptr-null) ap)))
+            (return (ptr-add (ptr-null) 0)))))))
