@@ -29,7 +29,7 @@ rebuild/rt/
     core/         IR/schema/verify/dce/cfg/liveness/weights/interference/
                   allocate/spill/spill-plan/materialize/frame/emit/relax/
                   image/linker/world/world-init/boundary/boot/riscv-api
-    driver/       rt CLI/driver、world-artifact 文件 IO（planned）
+    driver/       rt CLI/driver、world-artifact 文件 IO（已实现）
   frontend/       rt reader/loader + declare/parse/check/optimize/storage/lower
   runtime/        rt 源文件（.rt）：mem/boot/raw object/trap/raw alloc/world 初始化等
   tests/          编译器基础/后端/rt 前端/rt runtime 测试

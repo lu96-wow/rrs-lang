@@ -1,0 +1,45 @@
+rt
+;; rt syntax §1: reader/literal edge coverage.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define (main) void
+  (let (((char c-tab) #\tab)
+        ((char c-return) #\return)
+        ((char c-nul) #\nul)
+        ((char c-null) #\null)
+        ((char c-alt) #\altmode)
+        ((char c-esc) #\escape)
+        ((char c-bs) #\backspace)
+        ((char c-del) #\delete)
+        ((char c-alarm) #\alarm)
+        ((char c-vtab) #\vtab)
+        ((char c-page) #\page)
+        ((char c-lambda) #\λ)
+        ((string s) "a\n\t\r\a\b\v\f\0\"\\λ")
+        ((bytes b-u8) #u8())
+        ((bytes b-vu8) #vu8())
+        ((bytes b2) #u8(0 10 255))
+        (((vector s64 0) v0) #())
+        (((vector s64 2) v2) #(65 66)))
+    (put (if (= c-tab #\tab) 65 33))                 ; A
+    (put (if (= c-return #\return) 66 33))           ; B
+    (put (if (land (= c-nul c-null) (= c-null #\nul)) 67 33)) ; C
+    (put (if (land (= c-alt #\escape) (= c-esc #\escape)) 68 33)) ; D
+    (put (if (= c-bs #\backspace) 69 33))            ; E
+    (put (if (= c-del #\delete) 70 33))              ; F
+    (put (if (= c-alarm #\alarm) 71 33))             ; G
+    (put (if (= c-vtab #\vtab) 72 33))               ; H
+    (put (if (= c-page #\page) 73 33))               ; I
+    (put (if (= c-lambda #\λ) 74 33))                ; J
+    (put (if (= s s) 75 33))                         ; K
+    (put (if (land (= b-u8 b-u8) (= b-vu8 b-vu8)) 76 33)) ; L
+    (put (if (land (= b2 b2) (= (sizeof bytes) 8)) 77 33)) ; M
+    (put (if (= (sizeof (vector s64 0)) 0) 78 33))   ; N
+    (put (if (= (index-ref v2 1) 66) 79 33))         ; O
+    (put 10)
+    (return)))
+
+(define (put (s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

@@ -18,7 +18,7 @@
 (check-equal? (cadr (assq 'frame-header (cdr summary))) 16)
 (define ops (cadr (assq 'ops (cdr summary))))
 (for ([op (in-list '(boundary-call app app-list tailcall-app alloc state-get
-                     safepoint snapshot-capture resume-point))])
+                     safepoint resume-point resume-jump))])
   (check-true (and (memq op ops) #t) (format "missing scheme op ~a" op)))
 ;; Raw function-pointer descriptor calls are rt-only; scheme profile must not
 ;; define or emit them.

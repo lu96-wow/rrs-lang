@@ -5,7 +5,7 @@
   ;; segment chains, segment header fields, global-root tables, bignum raw
   ;; objects, and hash handle/storage objects.
 
-  (require scheme.value.abi scheme.state.abi scheme.trap rt.object)
+  (require scheme.value.abi scheme.state.abi scheme.trap scheme.roots scheme.boundary rt.object)
   (provide gc-relocate
            gc-scan-object
            gc-lookup-live-map
@@ -16,42 +16,6 @@
            gc-collect
            gc-collect-stack
            gc-collect-boundary)
-
-  (define (gc-relocate ((ptr b8) state) (b64 v)) b64
-    (if (!= (band v (tag-mask)) 0)
-        (return v)
-        (let (((b64 from) (load b64 state (state-heap-from)))
-              ((b64 from-end) (load b64 state (state-heap-from-end))))
-          (if (< v from)
-              (return v)
-              (if (>= v from-end)
-                  (return v)
-                  (let ((((ptr b8) old) (b64->ptr v)))
-                    (let (((b64 header) (load b64 old 0)))
-                      (if (!= (band header (tag-mask)) 0)
-                          (return (band header (bnot 7)))
-                          (let (((b64 raw-size) (object-size header)))
-                            (if (< raw-size 8)
-                                (begin (scheme-runtime-trap) (return 0))
-                                (let (((b64 size)
-                                       (band (+ raw-size 7) (bnot 7)))
-                                      ((b64 alloc) (load b64 state (state-gc-alloc)))
-                                      ((b64 to-end)
-                                       (load b64 state (state-heap-to-end)))
-                                      ((b64 end) (+ alloc size)))
-                                  (if (> end to-end)
-                                      (begin (scheme-runtime-trap) (return 0))
-                                      (let ((((ptr b8) newp) (b64->ptr alloc)))
-                                        ;; copy header + payload words; padding in
-                                        ;; the last word is copied with the object
-                                        (let (((b64 i) 0))
-                                          (while (< i size)
-                                            (store b64 newp i (load b64 old i))
-                                            (set! i (+ i 8))))
-                                        ;; forwarding marker new-address | 1
-                                        (store b64 old 0 (bor alloc 1))
-                                        (store b64 state (state-gc-alloc) end)
-                                        (return alloc))))))))))))))
 
   (define (gc-scan-fields ((ptr b8) state)
                           (b64 obj)
@@ -435,28 +399,13 @@
             (let (((b64 new-slim) (+ new-base stack-size))
                   ((b64 new-sfp) (+ new-base old-off))
                   ((b64 new-bstate) (+ new-base bstate-off)))
-              (store b64 ctx (wc-scheme-seg) new-base)
-              (store b64 ctx (wc-scheme-slim) new-slim)
-              (store b64 ctx (wc-scheme-sfp) new-sfp)
-              (store b64 ctx (wc-boundary-state) new-bstate)
-              (store b64 new-bstate (bs-scheme-seg) new-base)
-              (store b64 new-bstate (bs-scheme-slim) new-slim)
-              (store b64 new-bstate (bs-scheme-sfp) new-sfp)
+              (boundary-publish-stack (ptr->b64 ctx) new-base new-slim new-sfp new-bstate)
               (return new-base)))))))
 
-  ;; Scan module global root table: count + relative offsets to value cells.
+  ;; Compatibility wrapper over the roots owner module.
   (define (gc-scan-globals ((ptr b8) state) ((ptr b8) table)) void
-    (let (((b64 base) (ptr->b64 table))
-          ((b64 count) (load b64 table (gr-count)))
-          ((b64 i) 0))
-      (while (< i count)
-        (let (((b64 entry) (+ (gr-entries) (* i (gr-entry-size)))))
-          (let (((b64 cell) (+ base (load b64 table entry))))
-            (let (((b64 v) (load b64 (b64->ptr cell) 0)))
-              (when (= (band v (tag-mask)) 0)
-                (store b64 (b64->ptr cell) 0 (gc-relocate state v))))))
-        (set! i (+ i 1)))
-      (return)))
+    (roots-scan state table)
+    (return))
 
   ;; Reclaim unreachable snapshot blocks after Cheney scanning.  Live blocks
   ;; were marked by gc-mark-snapshot; dead blocks are linked into the
@@ -516,10 +465,9 @@
       (store b64 state (state-heap-from-end) to-end)
       (store b64 state (state-heap-to) from)
       (store b64 state (state-heap-to-end) from-end)
-      ;; update scheme heap ap/lim in context
+      ;; update scheme heap ap/lim in context and active boundary-state
       (let (((b64 new-ap) (load b64 state (state-gc-alloc))))
-        (store b64 ctx (wc-scheme-heap-ap) new-ap)
-        (store b64 ctx (wc-scheme-heap-lim) to-end))
+        (boundary-publish-heap (ptr->b64 ctx) to-end new-ap))
       ;; All live snapshot blocks have been marked during Cheney scanning.
       (gc-sweep-snapshots ctx state)
       (return)))
@@ -561,7 +509,7 @@
     (let (((b64 to) (load b64 state (state-heap-to))))
       (store b64 state (state-gc-alloc) to)
       (gc-scan-stack state seg frame live-map (ptr->b64 code-map) underflow-entry)
-      (gc-scan-globals state global-table)
+      (roots-scan state global-table)
       (gc-finish ctx state (ptr->b64 code-map) underflow-entry)
       (return)))
 
@@ -598,13 +546,7 @@
             (store b64 state (state-gc-alloc) to)
             (gc-scan-fixed-stack (b64->ptr state)
                                  new-seg new-slim new-sfp lm code-map)
-            (gc-scan-globals (b64->ptr state) (b64->ptr globals))
+            (roots-scan (b64->ptr state) (b64->ptr globals))
             (gc-finish* (b64->ptr ctx) (b64->ptr state)
                         code-map underflow old-seg new-seg)
-            ;; Publish the new semispace ap/lim back to the relocated
-            ;; boundary-state slot; rt callers reload bstate through ctx.
-            (let (((b64 heap-lim) (load b64 ctx (wc-scheme-heap-lim)))
-                  ((b64 heap-ap) (load b64 ctx (wc-scheme-heap-ap))))
-              (store b64 new-bstate (bs-scheme-heap-lim) heap-lim)
-              (store b64 new-bstate (bs-scheme-heap-ap) heap-ap)
-              (return))))))))
+            (return)))))))

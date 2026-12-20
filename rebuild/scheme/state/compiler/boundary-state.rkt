@@ -40,7 +40,8 @@
          "../../../rt/compiler/core/link-contract.rkt"
          "layout.rkt"
          "gc-abi.rkt"
-         "meta.rkt")
+         "meta.rkt"
+         "runtime-helpers.rkt")
 
 (define (raw-width-store w)
   (case w
@@ -77,6 +78,23 @@
   (equal? (link-label->chain target-label)
           (link-label->chain gc-boundary-label)))
 
+;; State runtime helpers have frozen raw-8 parameter shapes identical to their
+;; manifest rows.  Actual driver builds always provide the real rt L1 exports
+;; first; this fallback keeps standalone scheme backend emission tests able to
+;; resolve those calls without compiling the runtime world.
+(define (intrinsic-state-export target-label)
+  (define e (state-runtime-helper-find target-label))
+  (and e
+       (let* ([field (lambda (key)
+                       (define p (assq key (cdr e)))
+                       (and p (cadr p)))]
+              [args (field 'args)]
+              [state-param (field 'state-param)]
+              [n (+ (length args) (if state-param 1 0))])
+         (list 512
+               (for/list ([i (in-range n)])
+                 (list (+ 24 (* i 8)) 'raw 8))))))
+
 (define (resolve-callee target-label code-info boundary-abi)
   (define export (l1-export-for-label boundary-abi target-label))
   (define info (hash-ref code-info target-label #f))
@@ -105,6 +123,8 @@
      ;; branch above validates/takes precedence instead of this frozen shape.
      (values gc-boundary-frame-size
              (list (list gc-boundary-param-offset 'raw 8)))]
+    [(intrinsic-state-export target-label)
+     => (lambda (x) (values (car x) (cadr x)))]
     [else
      (errorf 'emit
              "boundary-call to unknown rt entry ~a (no export or module layout)"
@@ -182,7 +202,16 @@
       (asm-insn 'sd 'x0 'x29 (boundary-state-offset 'bs-reserved))
       ;; Publish the active boundary-state slot in the per-process context.
       ;; GC relocates this field when it moves the active scheme stack block.
-      (asm-insn 'sd 'x29 abi-ctx (world-context-offset 'wc-boundary-state)))
+      (asm-insn 'sd 'x29 abi-ctx (world-context-offset 'wc-boundary-state))
+      ;; Publish the current scheme fixed roles into the stable per-process
+      ;; context mirror.  GC stack/heap moves update these fields too; the
+      ;; return path reloads from them so a state helper that rewrites the
+      ;; active stack slice cannot invalidate the caller recovery state.
+      (asm-insn 'sd abi-seg abi-ctx (world-context-offset 'wc-scheme-seg))
+      (asm-insn 'sd abi-slim abi-ctx (world-context-offset 'wc-scheme-slim))
+      (asm-insn 'sd abi-sfp abi-ctx (world-context-offset 'wc-scheme-sfp))
+      (asm-insn 'sd abi-seg-lim abi-ctx (world-context-offset 'wc-scheme-heap-lim))
+      (asm-insn 'sd abi-seg-ap abi-ctx (world-context-offset 'wc-scheme-heap-ap)))
      (if (not index)
          '()
          ;; Explicit state-param passes the stable per-process ctx handle.
@@ -201,23 +230,23 @@
       (asm-insn 'add 'x29 abi-sfp 'x29)
       (asm-insn 'bltu abi-slim 'x29 (asm-sym scheme-stack-fault-label))
       (asm-insn 'j (asm-sym target-label)))))
-  (define recover-state
-    (list (asm-insn 'ld 'x29 abi-ctx (world-context-offset 'wc-boundary-state))))
   (define restore-world
-    (append
-     recover-state
-     (list
-      (asm-insn 'ld 'x31 'x29 (boundary-state-offset 'bs-ctx))
-      (asm-insn 'sd abi-seg 'x31 (world-context-offset 'wc-rt-seg))
-      (asm-insn 'sd abi-slim 'x31 (world-context-offset 'wc-rt-slim))
-      (asm-insn 'sd abi-seg-lim 'x31 (world-context-offset 'wc-rt-arena-lim))
-      (asm-insn 'sd abi-seg-ap 'x31 (world-context-offset 'wc-rt-arena-ap))
-      (asm-insn 'ld abi-ctx 'x29 (boundary-state-offset 'bs-ctx))
-      (asm-insn 'ld abi-seg 'x29 (boundary-state-offset 'bs-scheme-seg))
-      (asm-insn 'ld abi-slim 'x29 (boundary-state-offset 'bs-scheme-slim))
-      (asm-insn 'ld abi-sfp 'x29 (boundary-state-offset 'bs-scheme-sfp))
-      (asm-insn 'ld abi-seg-lim 'x29 (boundary-state-offset 'bs-scheme-heap-lim))
-      (asm-insn 'ld abi-seg-ap 'x29 (boundary-state-offset 'bs-scheme-heap-ap)))))
+    (list
+     ;; Save rt fixed roles into the per-process context.
+     (asm-insn 'sd abi-seg abi-ctx (world-context-offset 'wc-rt-seg))
+     (asm-insn 'sd abi-slim abi-ctx (world-context-offset 'wc-rt-slim))
+     (asm-insn 'sd abi-sfp abi-ctx (world-context-offset 'wc-rt-sfp))
+     (asm-insn 'sd abi-seg-lim abi-ctx (world-context-offset 'wc-rt-arena-lim))
+     (asm-insn 'sd abi-seg-ap abi-ctx (world-context-offset 'wc-rt-arena-ap))
+     ;; Restore scheme fixed roles from the stable per-process context mirror.
+     ;; The boundary-state slot still owns the per-call live-map/raw snapshot
+     ;; for GC relocation; the ctx mirror stays valid even when a state helper
+     ;; restores/overwrites the active stack slice.
+     (asm-insn 'ld abi-seg abi-ctx (world-context-offset 'wc-scheme-seg))
+     (asm-insn 'ld abi-slim abi-ctx (world-context-offset 'wc-scheme-slim))
+     (asm-insn 'ld abi-sfp abi-ctx (world-context-offset 'wc-scheme-sfp))
+     (asm-insn 'ld abi-seg-lim abi-ctx (world-context-offset 'wc-scheme-heap-lim))
+     (asm-insn 'ld abi-seg-ap abi-ctx (world-context-offset 'wc-scheme-heap-ap))))
   (append
    frame-build
    state-fill

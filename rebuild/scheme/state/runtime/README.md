@@ -1,7 +1,7 @@
 # rebuild/scheme/state/runtime
 
 scheme 状态管理的 runtime 侧实现（rt 源文件 `.rt`，由 rt 前端/后端编译）。
-首轮迁入已在 rebuild 路径下通过 rt 编译 + QEMU runtime/GC 用例。
+已迁入 rebuild 路径并通过 rt 编译 + QEMU runtime/GC/stress/continuation 用例。
 
 已实现（从 history/runtime/scheme 迁入并适配新 rt 分层）：
 
@@ -10,6 +10,13 @@ scheme 状态管理的 runtime 侧实现（rt 源文件 `.rt`，由 rt 前端/�
   runtime-state/segment/snapshot/GC metadata/control 对象布局），不要手改；
   生成器/ golden 测试锁定其与 `scheme/runtime/value-abi.rt`（67 个宏）及
   `rt/compiler/core/rt-abi.rkt` 的关系；
+- `roots.rt` — global roots 表扫描 `roots-scan` 与值转发 `gc-relocate`（GC
+  扫描共享 raw helper）；
+- `boundary.rt` — `boundary-publish-stack` / `boundary-publish-heap`：栈搬移与
+  semispace 翻转后同步 per-process ctx 与活动 boundary-state 字段；
+- `control.rt` — prompt 链 tag/tag+off 查找与 winder 链深度（leaf raw helper）；
+- `snapshot.rt` — `snapshot-capture`（free-list/arena 分配 + 切片复制）、
+  `restore-continuation`、`abort-to-prompt`（栈/控制全局恢复与 resume 目标/值发布）；
 - `context.rt` — `save-rt-context` 固定角色寄存器 → world-context（raw helper）；
 - `init.rt` — scheme 初始化：`scheme-init-from-desc` 为真实 boot 权威实现
   （A/B 双 stack block + semispace + snapshot arena + context/runtime-state），
@@ -23,20 +30,17 @@ scheme 状态管理的 runtime 侧实现（rt 源文件 `.rt`，由 rt 前端/�
 
 运行时模块清单统一由 `scheme/compiler/runtime-sources.rkt` 维护，真实 scheme
 driver 与 `scheme/state/tests` 共用同一列表（`runtime-module-manifest-test.rkt`
-防止 .rt 文件漏登记）。当前 `context.rt` / `alloc.rt` / `segment.rt` 已编入真实
-rt world 并作为 raw runtime helper 导出/测试；compiler-generated boundary /
-snapshot / allocation 路径仍直接发射 leaf 操作或使用 `objects.rt`，这些 helper
-的 hot-path 接入属于后续迁移。
+防止 .rt 文件漏登记）。compiler lowering 通过
+`../compiler/runtime-helpers.rkt` 的 manifest/emitter 调用 control/snapshot
+helper，driver 与 `runtime-abi-manifest-test.rkt` 对照真实 rt exports 校验；
+GC 内部扫描复用 roots/boundary helper。`scheme/state/compiler/snapshot-lower.rkt`
+仅保留 `state-get` / `resume-point` / `resume-jump` 三个登记 leaf op。
 
-仍待拆分/迁移：
+仍保留的后续收敛项（不属于 runtime 文件拆分）：
 
-- `control.rt` — prompt/winder/mark/continuation/escape/composable 状态转移 helper
-  （当前控制策略仍主要在 `../compiler/control-lower.rkt`）；
-- `snapshot.rt` — snapshot capture/resume/abort leaf helper（当前仍在
-  `../compiler/snapshot-lower.rkt` 以 leaf asm 发射）；
-- `roots.rt` — global roots/module init/`__scheme-start` 状态登记；
-- `boundary.rt` — per-call boundary-state 状态保存/恢复 helper（当前在
-  `../compiler/boundary-state.rkt`）。
+- module init/`__scheme-start` 编排已在 `../compiler/roots-lower.rkt` 落地；
+- scheme fast alloc 仍保留 inline bump 路径；context/alloc/segment raw helper
+  的 hot-path 接入可在后续性能阶段继续收敛。
 
 规则：
 

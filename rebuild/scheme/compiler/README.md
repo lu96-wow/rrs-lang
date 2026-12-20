@@ -1,6 +1,6 @@
 # rebuild/scheme/compiler
 
-scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁入并拆分）。
+scheme 语言前端（已从 `history/compiler/lang/scheme/` 迁入并拆分）。
 
 已实现：
 
@@ -44,8 +44,10 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
   使用 L2 显式 state-param（per-process ctx 句柄）+ per-process
   `world-context.wc-boundary-state` 恢复路径，
   不引用 rt-stack 局部符号）、
-  `scheme.rkt`（仅 alloc/trap/runtime-helpers；state-get 与 snapshot/resume/abort
-  发射位于 `../state/compiler/snapshot-lower.rkt`）、
+  `scheme.rkt`（仅 alloc/trap/runtime-helpers；state-get 与
+  resume-point/resume-jump 最小 leaf 发射位于
+  `../state/compiler/snapshot-lower.rkt`，snapshot/control 策略在
+  `../state/runtime/*.rt`）、
   `scheme-app.rkt`（app/app-list/tailcall-app/tailcall-app-list）、
   `handlers.rkt`、`scheme-data.rkt`（frame-layout/live-map/code-desc/code-map/
   case-desc/app-args/global-roots rodata）、`layout-compat.rkt`；
@@ -53,9 +55,12 @@ scheme 语言前端（骨架已建立；从 `history/compiler/lang/scheme/` 迁�
   manifest `symbol/args/ret/state-param/flags` 进入 parser binding 与
   `boundary-call` core instruction（显式 state-param 操作数）。
 
-计划内容：
+说明：
 
-- module init/`__scheme-start` 编排迁往 `../state/compiler/roots-lower.rkt`
-  （control globals/global roots 元数据已迁入）。
+- module init/`__scheme-start` 编排已迁往 `../state/compiler/roots-lower.rkt`；
+  `lower.rkt` 仅保留 constant/global-init lowering 回调与 symbol intern table
+  vector-init 调用注入，输出 core 与原实现一致。
+- `lower/function.rkt` 的 `finish-core-fun!` 由
+  `../state/compiler/lowering-state.rkt` 统一提供。
 
 依赖：`rt/compiler/**`、`scheme/state/compiler/**`。

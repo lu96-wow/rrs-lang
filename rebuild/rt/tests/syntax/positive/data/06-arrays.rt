@@ -1,0 +1,97 @@
+rt
+;; rt-syntax §4.1, §6.5-6.6: arrays and vectors (dynamic index, copy, call, sret).
+
+(struct Cell ((v s64) (tag b32)))
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define (main) void
+  ;; make-zero + dynamic b64 index loop
+  (let ((((array s64 4) a) (make-zero (array s64 4)))
+        ((b64 i) 0)
+        ((b64 base) 65))
+    (while (< i 4)
+      (set! (index-ref a i) (bitcast s64 (+ base i)))
+      (set! i (+ i 1)))
+    (put (index-ref a 0))                       ; A
+    (put (index-ref a 3))                       ; D
+    (put (if (= (array-bytes (array s64 4)) 32) 69 33))) ; E
+  ;; array-of literal + whole array assignment
+  (let ((((array s64 3) src) (array-of s64 69 70 71))
+        (((array s64 3) dst) (make-zero (array s64 3))))
+    (set! dst src)
+    (put (index-ref dst 1))                     ; F
+    (set! (index-ref src 1) 72)
+    (put (index-ref dst 1))                     ; F copy independent
+    (put (index-ref src 1)))                    ; H
+  ;; array of narrow element type
+  (let ((((array b8 3) bs) (array-of b8 73 74 75)))
+    (put (zext s64 (index-ref bs 0)))           ; I
+    (set! (index-ref bs 2) 76)
+    (put (zext s64 (index-ref bs 2))))          ; L
+  ;; array of bool
+  (let ((((array bool 2) flags) (array-of bool #t #f)))
+    (put (if (index-ref flags 0) 77 33))        ; M
+    (put (if (index-ref flags 1) 33 78)))       ; N
+  ;; array pass-by-value and return-by-value (hidden sret)
+  (let ((((array s64 3) a) (array-of s64 79 80 81)))
+    (let ((((array s64 3) b) (bumpArray a)))
+      (put (index-ref a 0))                     ; O caller unchanged
+      (put (index-ref b 0))                     ; P callee copy changed
+      (let ((((array s64 3) c) (idArray b)))
+        (put (index-ref c 1))))                 ; P 80
+    (let ((((array s64 3) t) (tailArray a)))
+      (put (index-ref t 2))))                   ; Q 81
+  ;; vector literal + dynamic index + whole vector copy/pass/return
+  (let ((((vector s64 3) v) #(83 84 85))
+        (((vector s64 3) vc) (make-zero (vector s64 3))))
+    (set! vc v)
+    (put (index-ref vc 0))                      ; S
+    (set! (index-ref vc 2) 86)
+    (put (index-ref vc 2))                      ; V
+    (put (index-ref v 2))                       ; U copy independent
+    (let ((((vector s64 3) v2) (bumpVector v)))
+      (put (index-ref v 0))                     ; S caller unchanged
+      (put (index-ref v2 0))))                  ; T callee changed
+  ;; nested array of arrays with dynamic outer index
+  (let ((((array (array s64 2) 2) m)
+         (array-of (array s64 2)
+                   (array-of s64 87 88)
+                   (array-of s64 89 90)))
+        ((b64 row) 1))
+    (put (index-ref (index-ref m row) 0))       ; Y 89
+    (set! (index-ref (index-ref m row) 1) 91)
+    (put (index-ref (index-ref m row) 1)))      ; [ 91
+  ;; array of structs with dynamic index
+  (let ((((array Cell 2) cells)
+         (array-of Cell
+                   (make Cell (v 92) (tag 1))
+                   (make Cell (v 93) (tag 2))))
+        ((b64 k) 1))
+    (put (field-ref (index-ref cells k) v))     ; ] 93
+    (set! (field-ref (index-ref cells k) v) 94)
+    (put (field-ref (index-ref cells 1) v)))    ; ^ 94
+  ;; layout queries
+  (put (if (= (sizeof (array s64 3)) 24) 95 33))      ; _
+  (put (if (= (sizeof (vector s64 3)) 24) 96 33))     ; `
+  (put (if (= (alignof (array b8 5)) 1) 97 33))       ; a
+  (put (if (= (array-bytes (vector b8 5)) 5) 98 33))  ; b
+  (put 10)
+  (return))
+
+(define (bumpArray ((array s64 3) a)) (array s64 3)
+  (set! (index-ref a 0) (+ (index-ref a 0) 1))
+  (return a))
+
+(define (idArray ((array s64 3) a)) (array s64 3)
+  (return a))
+
+(define (tailArray ((array s64 3) a)) (array s64 3)
+  (return (idArray a)))
+
+(define (bumpVector ((vector s64 3) v)) (vector s64 3)
+  (set! (index-ref v 0) (+ (index-ref v 0) 1))
+  (return v))
+
+(define (put (s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

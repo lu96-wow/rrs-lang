@@ -7,14 +7,15 @@
 - runtime 侧实现：`runtime/`（rt 源文件 `.rt`：control/snapshot/gc/roots/init/boundary）
 - 专项测试：`tests/`（局部入口：`cd rebuild && racket tests/run.rkt --for scheme/state/compiler/layout.rkt`；旧的目录级 runner 仍可用）
 
-当前已实现：`compiler/{layout,meta,lowering-state,control-lower,snapshot-lower,
-gc-meta,gc-abi,boundary-state,api}.rkt` 与
-`runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`；
-control/continuation 状态 lowering、boundary emitter 与 snapshot leaf op 发射均已从
-`scheme/compiler/` 拆出且无反向依赖（`scheme/tests/architecture/layer-test.rkt`
-回归检查）；runtime 首轮迁入通过 rt 编译 + QEMU runtime/GC/stress + helper ABI
-manifest 校验。仍待拆分：`runtime/{control,snapshot,roots,boundary}.rt` 与
-`compiler/roots-lower.rkt`。
+当前已实现：`compiler/{layout,meta,lowering-state,runtime-helpers,control-lower,
+snapshot-lower,gc-meta,gc-abi,boundary-state,roots-lower,world-init,api}.rkt` 与
+`runtime/{state-abi,context,init,alloc,segment,roots,boundary,control,snapshot,gc,
+world_init}.rt`；control/continuation lowering、boundary emitter 与最小 snapshot
+leaf op 均已从 `scheme/compiler/` 拆出且无反向依赖
+（`scheme/tests/architecture/layer-test.rkt` 回归检查）；runtime 策略已迁入
+`.rt` 并通过 rt 编译 + QEMU runtime/GC/stress/continuation + helper ABI manifest
+校验。module init/`__scheme-start` 编排已迁入 `compiler/roots-lower.rkt`；语法与
+boundary L2 manifest 一致性用例已迁移到 `../tests/syntax/` 与 `../../rt/tests/syntax/`。
 
 本目录拥有：
 

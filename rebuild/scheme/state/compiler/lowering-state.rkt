@@ -33,6 +33,7 @@
          emit-global-load!
          emit-control-global-get! emit-control-global-set!
          emit-state-vreg! emit-app-slots!
+         finish-core-fun!
          control-prompt-chain-label control-winders-label
          control-marks-label control-next-tag-label
          control-compose-targets-label
@@ -189,6 +190,18 @@
          (core-s result-slot) (core-s rator-slot)
          (append (map core-s arg-slots) (list ret-label)))
   result-slot)
+
+;; Finish a lowered scheme core function: ensure a return terminator and
+;; package vregs/slots/blocks.  Shared by expression/closure lowering and
+;; roots-lower's module-init orchestration.
+(define (finish-core-fun! st label name params ret meta src)
+  (unless (eq? ret terminated)
+    (emit-term! st 'ret #f ret))
+  (define blocks (reverse (lstate-blocks-rev st)))
+  (make-core-fun label name params val-type
+                 (reverse (lstate-vregs-rev st))
+                 (reverse (lstate-slots-rev st))
+                 'entry blocks src meta))
 
 ;; ---------------------------------------------------------------------------
 ;; typed operands and frame slots

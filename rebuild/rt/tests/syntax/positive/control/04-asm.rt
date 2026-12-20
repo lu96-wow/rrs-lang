@@ -1,0 +1,42 @@
+rt
+;; rt-syntax §7: inline asm bind/fixed-reg/effects and raw instructions.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define (main) void
+  ;; out binding from a temp
+  (let (((s64 x) 0))
+    (asm (bind ((out x t)))
+         (effects)
+         (li t 65))
+    (put x))                                    ; A
+  ;; inout binding reuses the variable's scalar vreg
+  (let (((s64 x) 65))
+    (asm (bind ((inout x a)))
+         (effects)
+         (addi a a 1))
+    (put x))                                    ; B
+  ;; in + out + temp, with a fixed physical register
+  (let (((s64 x) 66) ((s64 y) 0))
+    (asm (bind ((in x a)
+                (out y o)
+                (temp t (s64))))
+         (effects)
+         (fixed-reg t x31)
+         (li t 2)
+         (add t a t)
+         (addi o t 0))
+    (put y))                                    ; D (66+2)
+  ;; raw memory instruction writes UART directly; declare its effect
+  (asm (bind ((temp u (s64))
+              (temp ch (b8))))
+       (effects :memory-write)
+       (li u #x10000000)
+       (li ch 69)
+       (sb 0 u ch))                             ; E written by asm
+  (put 10)
+  (return))
+
+(define (put (s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

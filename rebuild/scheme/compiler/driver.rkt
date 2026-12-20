@@ -41,6 +41,7 @@
          (prefix-in mixed-reader: "mixed-reader.rkt")
          "boundary/helpers.rkt"
          "boundary/manifest.rkt"
+         "../state/compiler/runtime-helpers.rkt"
          "datum.rkt"
          "program.rkt"
          "runtime-sources.rkt"
@@ -198,9 +199,14 @@
   (define rt-fm (flow-result-ref backend 'frame-map))
   (define rt-asm (flow-result-ref backend 'asm))
   (define rt-exports (rt-world-exports rt-analysis rt-final rt-fm))
-  ;; Scheme-owned built-in helper manifest must match the actual rt ABI.
+  ;; Scheme-owned built-in helper manifests (general runtime + state runtime)
+  ;; must match the actual rt ABI.
+  (define helper-manifest
+    (make-scheme-boundary-manifest
+     (append (scheme-runtime-helper-entries)
+             (state-runtime-helper-entries))))
   (define helper-diags
-    (boundary-manifest-diagnostics (scheme-runtime-helper-manifest) rt-exports))
+    (boundary-manifest-diagnostics helper-manifest rt-exports))
   (raise-if-diags! helper-diags)
   (define sections
     (filter

@@ -1,0 +1,27 @@
+rt
+;; rt syntax §7: memory-read effects and asm expression result type.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define (main) void
+  (let (((s64 cell) 0))
+    (let ((((ptr s64) p) (get-addr cell)))
+      (store s64 p 0 65)
+      (let (((s64 y) 0))
+        (asm (bind ((in p addr)
+                    (out y v)))
+             (effects :memory-read)
+             (ld v addr 0))
+        (put y))))                                  ; A
+  (let (((s64 r) 0))
+    (let (((s64 y)
+           (asm (bind ((out r v)))
+                (effects)
+                (li v 66))))
+      (put y)))                                     ; B
+  (put 10)
+  (return))
+
+(define (put (s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

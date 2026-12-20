@@ -9,7 +9,9 @@
 racket tests/run.rkt --list
 racket tests/run.rkt --for scheme/state/compiler/layout.rkt
 racket tests/run.rkt language-core
+racket tests/run.rkt syntax
 racket tests/run.rkt qemu-continuation
+racket tests/run.rkt qemu-syntax
 racket tests/run.rkt --all
 ```
 

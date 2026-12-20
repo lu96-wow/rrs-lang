@@ -12,19 +12,22 @@ fast 测试，QEMU 端到端用例按功能域显式执行。测试入口是 `te
 |---|---|---|
 | `rt` | `rt-common` | rt common/diagnostic/sexp 纯数据工具 |
 | `rt` | `rt-frontend` | rt macro/projection、模块图、reader/frontend、lower/optimizer、聚合/变参/fnptr |
+| `syntax`（语法一致性） | `rt-syntax` | rt 全语法正例全管线编译 + 旧负例 + 按语法章节负例矩阵（`rt/tests/syntax/`） |
 | `rt` | `rt-backend` | shared flow/core IR/CFG/liveness/spill/frame/emit/relax/asm/profile/linker/image-plan、rt driver |
 | `scheme-frontend` | `scheme-frontend` | scheme reader、datum、宏展开、declare/parse/prepare |
+| `syntax`（语法一致性） | `scheme-syntax` | scheme reader/宏展开/分组编译烟测 + 按语法章节负例矩阵（`scheme/tests/syntax/`） |
 | `language-core`（语言核心） | `scheme-core` | scheme 架构分层约束（layer test）、L2 boundary manifest / helper manifest、lowering |
 | `language-core`（语言核心） | `state-abi` | layout 声明表/rt-abi/golden、生成 ABI 文件、runtime-abi manifest、runtime 源模块清单 |
 | `backend`（后端） | `rt-backend` + `scheme-backend` | shared backend + scheme profile/emit/code-desc + scheme/rt 双 world driver 组合（非 QEMU） |
 
 别名关系（`--list` 可查看）：
 
-- `rt = rt-common + rt-frontend + rt-backend`
+- `rt = rt-common + rt-frontend + rt-syntax + rt-backend`
+- `syntax = rt-syntax + scheme-syntax`
 - `language-core = scheme-core + state-abi`
 - `backend = rt-backend + scheme-backend`
-- `fast = rt + scheme-frontend + language-core + scheme-backend`（默认 profile，不含 QEMU）
-- `all = fast + qemu-basic + qemu-continuation + qemu-runtime`
+- `fast = rt + scheme-frontend + scheme-syntax + language-core + scheme-backend`（默认 profile，不含 QEMU）
+- `all = fast + qemu-basic + qemu-continuation + qemu-syntax + qemu-runtime`
 
 ### 1.2 QEMU 功能测试
 
@@ -35,6 +38,7 @@ fast 测试，QEMU 端到端用例按功能域显式执行。测试入口是 `te
 | `qemu-basic` | 值对象 | `qemu/object-qemu-test.rkt`、`record-qemu-test.rkt`、`symbol-qemu-test.rkt`、`number-hash-qemu-test.rkt` | pair/list/vector/string/bytes、record/type space、symbol intern、fixnum/bignum/hash |
 | `qemu-basic` | TCO/函数值/模块 | `qemu/tco-qemu-test.rkt`、`function-value-qemu-test.rkt`、`module-init-test.rkt`、`multi-module-test.rkt` | tailcall/tailcall-app、函数值闭包缓存、module init 顺序与多模块 |
 | `qemu-continuation` | 延续/控制状态 | `qemu/continuation-qemu-test.rkt` | prompt/abort/callcc/call/ec/composable/dynamic-wind/marks、snapshot GC/trap |
+| `qemu-syntax` | 全语言语法实例 | `rt/tests/syntax/syntax-qemu-test.rkt`、`scheme/tests/syntax/syntax-qemu-test.rkt`、`scheme/tests/syntax/boundary-syntax-test.rkt` | rt 全语法分组 QEMU 输出、scheme 语法组运行语义、mixed-reader L2 boundary 转换/state-param/leaf/may-gc? |
 | `qemu-runtime` | scheme runtime | `state/tests/runtime-rt-qemu-test.rkt`、`runtime-rt-stress-qemu-test.rkt`、`driver/cross-world-test.rkt`、`driver/boundary-reloc-test.rkt`、`rt/tests/core/image-qemu-test.rkt` | init/alloc/segment/context/GC/underflow/50 次翻转、跨 world 调用、boundary-state 搬移、rt 镜像 boot |
 
 QEMU 组定位是 **功能集成闸门**，不是每次局部改动的默认回归。
@@ -47,10 +51,12 @@ QEMU 组定位是 **功能集成闸门**，不是每次局部改动的默认回�
 | 修改区域 | 默认局部组（fast） | 可选 QEMU 闸门 |
 |---|---|---|
 | `rt/compiler/common/**` | `rt-common` | — |
-| `rt/frontend/**`、`rt/compiler/{macro,graph}/**` | `rt-frontend` | — |
+| `rt/frontend/**`、`rt/compiler/{macro,graph}/**` | `rt-frontend` | `qemu-syntax` |
+| `rt/tests/syntax/**` | `rt-syntax` | `qemu-syntax` |
 | `rt/compiler/{flow,core,backend}/**`、`rt/compiler/driver/**` | `rt-backend`（影响共享后端的改动同时跑 `scheme-backend`） | codegen/frame/emit 改动：`qemu-basic`；boot/link/image：`qemu-runtime` |
 | `rt/runtime/**` | `rt-backend` | `qemu-runtime` |
-| `scheme/compiler/{reader,datum,check,declare,parse,frontend,mixed-reader,program}*` | `scheme-frontend` | — |
+| `scheme/compiler/{reader,datum,check,declare,parse,frontend,mixed-reader,program}*` | `scheme-frontend` | `qemu-syntax` |
+| `scheme/tests/syntax/**` | `scheme-syntax` | `qemu-syntax` |
 | `scheme/compiler/lower/**`、`scheme/compiler/boundary/**` | `language-core` | 普通语义：`qemu-basic`；control/continuation 路径：`qemu-continuation` |
 | `scheme/state/compiler/{layout,layout-table,layout-runtime,world-init,boundary-state}*`、`rt/compiler/core/rt-abi.rkt` | `language-core`（含 `state-abi`） | `qemu-runtime`；对象值布局改动可加 `qemu-basic` |
 | `scheme/state/compiler/{control-lower,snapshot-lower,lowering-state}*` | `language-core` | `qemu-continuation` |
@@ -83,9 +89,11 @@ racket tests/run.rkt --for scheme/state/compiler/control-lower.rkt --with-qemu
 
 # 直接指定一个或多个组（逗号分隔也可）
 racket tests/run.rkt scheme-frontend
+racket tests/run.rkt syntax
 racket tests/run.rkt language-core
 racket tests/run.rkt backend
 racket tests/run.rkt qemu-continuation
+racket tests/run.rkt qemu-syntax
 racket tests/run.rkt qemu-runtime
 
 # 全量（含全部 QEMU，耗时较长）

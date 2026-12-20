@@ -1,0 +1,38 @@
+rt
+;; rt-syntax §7.1: inline asm in/out/inout bound to module globals and
+;; layout-bind variables.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define (s64 gv) 65)
+(define (s64 lb) 66)
+(layout-bind lb uart)
+
+(define (main) void
+  ;; inout global
+  (asm (bind ((inout gv a)))
+       (effects)
+       (addi a a 1))
+  (put (if (= gv 66) 65 33))                  ; A
+  ;; in global + out local
+  (let (((s64 y) 0))
+    (asm (bind ((in gv a) (out y o)))
+         (effects)
+         (addi o a 1))
+    (put (if (= y 67) 66 33)))                ; B
+  ;; layout-bind global inout
+  (asm (bind ((inout lb a)))
+       (effects)
+       (addi a a 2))
+  (put (if (= lb 68) 67 33))                  ; C
+  ;; out global
+  (asm (bind ((out gv o)))
+       (effects)
+       (li o 69))
+  (put (if (= gv 69) 68 33))                  ; D
+  (put 10)
+  (return))
+
+(define (put (s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

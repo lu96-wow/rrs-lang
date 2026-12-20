@@ -1,0 +1,45 @@
+rt
+;; rt-syntax §6.12 + default syntax module: cond / when / unless.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(define (main) void
+  ;; empty cond is a void statement
+  (cond)
+  ;; ordinary clauses and multi-expression bodies
+  (put (cond [#f 33] [#t 65] [else 33]))            ; A
+  (put (cond [#f 33] [#t 1 66] [else 33]))          ; B
+  ;; else fallback: single and multi expression
+  (put (cond [#f 33] [else 67]))                    ; C
+  (put (cond [#f 33] [else 1 68]))                  ; D
+  ;; test-only clause evaluates test once and returns its bool value
+  (let (((s64 n) 0)
+        ((bool r) (cond [(begin (set! n (+ n 1)) (= n 1))]
+                        [else #f])))
+    (put (if (land r (= n 1)) 69 33))               ; E
+    (put (if r 70 33)))                             ; F
+  ;; test-only clause recurses into rest, returning bool
+  (let (((bool r) (cond [#f] [#t] [else #f])))
+    (put (if r 71 33)))                             ; G
+  ;; =>
+  (put (cond [#f => recv] [else 72]))               ; H
+  (put (cond [#t => recv] [else 33]))               ; A (receiver gets #t)
+  ;; nested cond as the last clause
+  (put (cond [#f 33]
+             [#t (cond [#f 33] [else 73])]
+             [else 33]))                            ; I
+  ;; when / unless from the same default syntax module
+  (when #t (put 74) (put 75))                       ; JK
+  (unless #t (put 33))
+  (unless #f (put 76))                              ; L
+  (put 10)
+  (return))
+
+(define (yesno (bool b)) s64
+  (if b (return 65) (return 66)))
+
+(lambda-ptr recv yesno)
+
+(define (put (s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

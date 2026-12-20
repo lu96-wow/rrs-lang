@@ -1,0 +1,26 @@
+rt
+;; rt-syntax §3: module require/provide selectors across files.
+
+(layout-struct Uart (size 4) (align 4) ((thr b8 0)))
+
+(require (rename-in "mid.rt"
+                    [Point P]
+                    [base origin]
+                    [plus1 next]
+                    [makept mkp])
+         (prefix-in raw: "lib.rt"))
+
+(define (main) void
+  (put (if (= (next 65) 66) 65 33))          ; A
+  (put (if (= origin 10) 66 33))             ; B
+  (put (if (= (raw:inc 67) 68) 67 33))       ; C
+  (put (if (= raw:base 10) 68 33))           ; D
+  (let (((P p) (mkp 30 31)))
+    (put (if (= (field-ref p x) 30) 69 33))  ; E
+    (put (if (= (field-ref p y) 31) 70 33))) ; F
+  (put 10)
+  (return))
+
+(define (put (s64 v)) void
+  (set! (field-ref (deref #x10000000 Uart) thr) (truncate b8 v))
+  (return))

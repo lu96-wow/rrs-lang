@@ -39,7 +39,10 @@
          "errors.rkt"
          "objects.rkt"
          "meta.rkt"
-         "../state/compiler/roots-lower.rkt"
+         (only-in "../state/compiler/roots-lower.rkt"
+                  scheme-control-globals
+                  [lower-module-init-fun roots-lower-module-init-fun]
+                  [lower-scheme-start-fun roots-lower-scheme-start-fun])
          "lower/state.rkt"
          "lower/expr.rkt"
          "lower/function.rkt"
@@ -54,47 +57,11 @@
 ;; synthetic module init function in source order.  This keeps every global root
 ;; valid for the strict GC even if an earlier initializer allocates and triggers
 ;; GC while later globals are still uninitialized.
-(define (lower-global-cell g)
-  (make-core-global (scheme-global-label g)
-                    val-type
-                    (core-i scheme-imm-undefined)))
+(define (lower-global-cell label)
+  (make-core-global label val-type (core-i scheme-imm-undefined)))
 
 (define (lower-constant-cell label)
   (make-core-global label val-type (core-i scheme-imm-undefined)))
-
-(define (emit-fun-value-closure! st fun-label)
-  ;; Module functions have no free environment slots, so the cached
-  ;; first-class procedure object is a 16-byte closure header+codesc.
-  (define ptr (emit-alloc-object! st closure-header-size type-closure 1))
-  (emit! st 'store #f raw-type ptr (core-i closure-code-desc-off)
-         (core-c (scheme-code-desc-label fun-label)))
-  ptr)
-
-(define (lower-module-init-fun ctx globals const-entries const-labels
-                               fun-value-labels boundaries path)
-  (define init-label (scheme-module-init-label path))
-  (define st (make-lstate init-label boundaries const-labels))
-  ;; Quoted/literal constants are initialized before user globals in
-  ;; deterministic first-occurrence order.  Symbols canonicalize through the
-  ;; program-wide intern table; compound objects keep their own identity.
-  (for ([ent (in-list const-entries)])
-    (define label (car ent))
-    (define desc (cadr ent))
-    (define op (lower-constant-value! st desc (caddr ent)))
-    (emit! st 'global-set #f (core-g label) op))
-  ;; Cached first-class closures for module functions referenced as values.
-  ;; They must be ready before user global initializers can read them.
-  (for ([fun-label (in-list fun-value-labels)])
-    (define op (emit-fun-value-closure! st fun-label))
-    (emit! st 'global-set #f
-           (core-g (scheme-fun-value-label fun-label)) op))
-  (for ([g (in-list globals)])
-    (define op (lower-expr! ctx '() st (scheme-global-init g)))
-    (emit! st 'global-set #f (core-g (scheme-global-label g)) op))
-  (finish-core-fun! st init-label '#%module-init '()
-                    (core-i scheme-imm-unspecified)
-                    (make-core-scheme-meta 0 0 '())
-                    (and (pair? globals) (scheme-global-src (car globals)))))
 
 ;; ---------------------------------------------------------------------------
 ;; module lowering
@@ -138,12 +105,20 @@
      (define const-cells
        (for/list ([ent (in-list const-entries)])
          (lower-constant-cell (car ent))))
-     (define fun-value-cells
+     (define fun-value-entries
        (for/list ([fun-label (in-list fun-value-labels)])
-         (lower-constant-cell (scheme-fun-value-label fun-label))))
+         (list (scheme-fun-value-label fun-label) fun-label)))
+     (define fun-value-cells
+       (for/list ([ent (in-list fun-value-entries)])
+         (lower-constant-cell (car ent))))
      (define user-global-cells
        (for/list ([g (in-list raw-globals)])
-         (lower-global-cell g)))
+         (lower-global-cell (scheme-global-label g))))
+     (define global-entries
+       (for/list ([g (in-list raw-globals)])
+         (list (scheme-global-label g)
+               (scheme-global-init g)
+               (scheme-global-src g))))
      (define funs
        (for/list ([f (in-list (scheme-module-funs mod))])
          (lower-function ctx f boundaries* const-labels)))
@@ -155,13 +130,12 @@
         (for/list ([entry (in-list (closure-case-entries ctx))])
           (lower-case-lambda-funs ctx entry boundaries* const-labels))))
      (define init-fun
-       (and (or (pair? raw-globals)
-                (pair? const-entries)
-                (pair? fun-value-labels))
-            (lower-module-init-fun ctx raw-globals
-                                   const-entries const-labels
-                                   fun-value-labels
-                                   boundaries* path)))
+       (roots-lower-module-init-fun
+        path boundaries* const-labels
+        const-entries fun-value-entries global-entries
+        #:lower-constant lower-constant-value!
+        #:lower-global-init (lambda (st init-expr)
+                              (lower-expr! ctx '() st init-expr))))
 
      (values
       (make-core-module
@@ -174,36 +148,21 @@
 
 ;; ---------------------------------------------------------------------------
 ;; program entry wrapper
+;;
+;; Orchestration lives in state/compiler/roots-lower.rkt.  This facade keeps
+;; the compiler-side runtime helper call for symbol-intern table initialization
+;; (roots-lower has no dependency on scheme/compiler helper manifests).
 
-;; Compiler-generated scheme entry wrapper: initialize the program-wide symbol
-;; intern table, call each module initializer in provider-first order (each
-;; call is a safepoint/return point), then tailcall the user entry function.
-;; The top-level fake frame preserves SFP[0]=halt, so the entry result returns
-;; directly to the boot halt path.
 (define (lower-scheme-start-fun entry-label init-labels
                                 #:boundaries [boundaries '()])
-  (define st (make-lstate scheme-start-label boundaries))
-  ;; The symbol intern table must exist and be rooted before any module
-  ;; initializer can construct quoted symbols or call string->symbol.
-  (define table-slot
-    (emit-alloc-object! st scheme-symbol-intern-table-size type-vector 0))
-  (rt-call! st 'scheme.objects/vector-init 'void
-            (list table-slot
-                  (core-i (scheme-tag-fixnum
-                           scheme-symbol-intern-table-capacity))
-                  (core-i scheme-imm-false))
-            '(raw fixnum raw))
-  (emit! st 'global-set #f
-         (core-g scheme-symbol-intern-table-label) table-slot)
-  (for ([init-label (in-list init-labels)])
-    (emit-safepoint! st)
-    (define ret-label (fresh-ret! st))
-    (emit! st 'call #f #f (core-c init-label) ret-label))
-  (emit-term! st 'tailcall #f (core-c entry-label))
-  (make-core-fun scheme-start-label 'scheme-start '() val-type
-                 (reverse (lstate-vregs-rev st))
-                 (reverse (lstate-slots-rev st))
-                 'entry
-                 (reverse (lstate-blocks-rev st))
-                 #f
-                 (make-core-scheme-meta 0 0 '())))
+  (roots-lower-scheme-start-fun
+   entry-label init-labels
+   #:boundaries boundaries
+   #:emit-table-init
+   (lambda (st table-slot)
+     (rt-call! st 'scheme.objects/vector-init 'void
+               (list table-slot
+                     (core-i (scheme-tag-fixnum
+                              scheme-symbol-intern-table-capacity))
+                     (core-i scheme-imm-false))
+               '(raw fixnum raw)))))

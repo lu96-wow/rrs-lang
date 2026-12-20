@@ -30,7 +30,8 @@
          "../../../rt/compiler/core/api.rkt"
          "layout.rkt"
          "lowering-state.rkt"
-         "meta.rkt")
+         "meta.rkt"
+         "runtime-helpers.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; 1. control-object field offsets and small IR helper builders
@@ -56,23 +57,11 @@
   (core-v id))
 
 (define (emit-load-depth! st chain-slot depth-slot)
-  (define false-label (fresh-block-label! st))
-  (define node-label (fresh-block-label! st))
-  (define done-label (fresh-block-label! st))
-  (define v (load-slot! st chain-slot val-type 'value "depth-chain"))
-  (define is-false (new-vreg! st raw-type 'raw "depth-chain-false"))
-  (emit! st 'cmp #f 'eq (core-v is-false) v (core-i scheme-imm-false))
-  (emit-term! st 'brnz #f (core-v is-false) false-label node-label)
-  (start-block! st false-label)
-  (store-raw-slot! st depth-slot (core-i 0))
-  (emit-term! st 'jump #f done-label)
-  (start-block! st node-label)
-  (define node-v (load-slot! st chain-slot val-type 'value "depth-node"))
-  (define d (new-vreg! st raw-type 'raw "depth-value"))
-  (emit! st 'load #f raw-type (core-v d) node-v (core-i winder-depth-off))
-  (store-raw-slot! st depth-slot (core-v d))
-  (emit-term! st 'jump #f done-label)
-  (start-block! st done-label))
+  ;; Winder-chain depth policy lives in scheme.control/winder-depth.
+  (define depth-op
+    (emit-state-runtime-helper-call! st 'scheme.control/winder-depth
+                                     (list (core-s chain-slot))))
+  (store-raw-slot! st depth-slot depth-op))
 
 (define (emit-copy-value-slot! st dst-slot src-op)
   (define v (ensure-vreg! st src-op val-type 'value "slot-copy"))
@@ -302,105 +291,22 @@
 
 (define (emit-find-prompt-in-chain! st tag-slot chain-slot)
   ;; Returns a value slot holding the matching prompt object or #f.
-  ;; Leaves the current block at the lookup-done block.
   (define result-slot (new-temp-slot! st 'prompt-found))
-  (define cur-slot (new-temp-slot! st 'prompt-cur))
-  (define loop-label (fresh-block-label! st))
-  (define body-label (fresh-block-label! st))
-  (define match-label (fresh-block-label! st))
-  (define next-label (fresh-block-label! st))
-  (define done-label (fresh-block-label! st))
-  (store-slot! st result-slot (core-i scheme-imm-false))
-  (store-slot! st cur-slot (core-s chain-slot))
-  (emit-term! st 'jump #f loop-label)
-
-  (start-block! st loop-label)
-  (define cur-v (load-slot! st cur-slot val-type 'value "prompt-cur"))
-  (define live-flag (new-vreg! st raw-type 'raw "prompt-live"))
-  (emit! st 'cmp #f 'ne (core-v live-flag) cur-v
-         (core-i scheme-imm-false))
-  (emit-term! st 'brnz #f (core-v live-flag) body-label done-label)
-
-  (start-block! st body-label)
-  (define cur-b (load-slot! st cur-slot val-type 'value "prompt-cur"))
-  (define tag-field (new-vreg! st val-type 'value "prompt-tag"))
-  (emit! st 'load #f val-type (core-v tag-field) cur-b
-         (core-i prompt-tag-off))
-  (define tag-v (load-slot! st tag-slot val-type 'value "prompt-tag-query"))
-  (define eq-flag (new-vreg! st raw-type 'raw "prompt-tag-eq"))
-  (emit! st 'cmp #f 'eq (core-v eq-flag)
-         (core-v tag-field) tag-v)
-  (emit-term! st 'brnz #f (core-v eq-flag) match-label next-label)
-
-  (start-block! st match-label)
-  (define cur-m (load-slot! st cur-slot val-type 'value "prompt-hit"))
-  (store-slot! st result-slot cur-m)
-  (emit-term! st 'jump #f done-label)
-
-  (start-block! st next-label)
-  (define cur-n (load-slot! st cur-slot val-type 'value "prompt-cur"))
-  (define parent-field (new-vreg! st val-type 'value "prompt-parent"))
-  (emit! st 'load #f val-type (core-v parent-field) cur-n
-         (core-i prompt-parent-off))
-  (store-slot! st cur-slot (core-v parent-field))
-  (emit-term! st 'jump #f loop-label)
-
-  (start-block! st done-label)
+  (emit-state-runtime-helper-call!
+   st 'scheme.control/find-prompt
+   (list (core-s chain-slot) (core-s tag-slot))
+   result-slot)
   result-slot)
 
 ;; Find the prompt in the current chain matching both tag and prompt.sfp-off.
-;; Uses caller-provided value slots to avoid growing every dynamic-app frame.
+;; The lookup loop lives in scheme.control/find-prompt-by-tag-off.
 (define (emit-find-prompt-by-tag-off! st tag-op off-op chain-op
                                       result-slot cur-slot)
-  (define loop-label (fresh-block-label! st))
-  (define body-label (fresh-block-label! st))
-  (define check-off-label (fresh-block-label! st))
-  (define match-label (fresh-block-label! st))
-  (define next-label (fresh-block-label! st))
-  (define done-label (fresh-block-label! st))
-  (store-slot! st result-slot (core-i scheme-imm-false))
-  (store-slot! st cur-slot chain-op)
-  (emit-term! st 'jump #f loop-label)
-
-  (start-block! st loop-label)
-  (define cur-v (load-slot! st cur-slot val-type 'value "prompt-cur"))
-  (define live-flag (new-vreg! st raw-type 'raw "prompt-live"))
-  (emit! st 'cmp #f 'ne (core-v live-flag) cur-v
-         (core-i scheme-imm-false))
-  (emit-term! st 'brnz #f (core-v live-flag) body-label done-label)
-
-  (start-block! st body-label)
-  (define cur-b (load-slot! st cur-slot val-type 'value "prompt-cur"))
-  (define tag-field (new-vreg! st val-type 'value "prompt-tag"))
-  (emit! st 'load #f val-type (core-v tag-field) cur-b
-         (core-i prompt-tag-off))
-  (define tag-eq (new-vreg! st raw-type 'raw "prompt-tag-eq"))
-  (emit! st 'cmp #f 'eq (core-v tag-eq) (core-v tag-field) tag-op)
-  (emit-term! st 'brnz #f (core-v tag-eq) check-off-label next-label)
-
-  (start-block! st check-off-label)
-  (define cur-b2 (load-slot! st cur-slot val-type 'value "prompt-cur"))
-  (define off-field (new-vreg! st raw-type 'raw "prompt-sfp-off"))
-  (emit! st 'load #f raw-type (core-v off-field) cur-b2
-         (core-i prompt-sfp-off))
-  (define off-eq (new-vreg! st raw-type 'raw "prompt-off-eq"))
-  (emit! st 'cmp #f 'eq (core-v off-eq) (core-v off-field) off-op)
-  (emit-term! st 'brnz #f (core-v off-eq) match-label next-label)
-
-  (start-block! st match-label)
-  (define cur-m (load-slot! st cur-slot val-type 'value "prompt-hit"))
-  (store-slot! st result-slot cur-m)
-  (emit-term! st 'jump #f done-label)
-
-  (start-block! st next-label)
-  (define cur-n (load-slot! st cur-slot val-type 'value "prompt-cur"))
-  (define parent-field (new-vreg! st val-type 'value "prompt-parent"))
-  (emit! st 'load #f val-type (core-v parent-field) cur-n
-         (core-i prompt-parent-off))
-  (store-slot! st cur-slot (core-v parent-field))
-  (emit-term! st 'jump #f loop-label)
-
-  (start-block! st done-label))
+  (emit-state-runtime-helper-call!
+   st 'scheme.control/find-prompt-by-tag-off
+   (list chain-op tag-op off-op)
+   result-slot)
+  (void))
 
 ;; Find the prompt matching a continuation's tag+off and validate that it is
 ;; the active prompt on the current stack block.  `root-op` is a raw operand;
@@ -523,20 +429,45 @@
   (emit-store-field! st raw-type ptr continuation-resume-off resume-code)
   (emit-store-field! st raw-type ptr continuation-flags-off flags-op)
 
-  ;; Capture the frame slice [off, sfp-off + current-frame-size) into the
-  ;; snapshot arena.  Leaf machine operation: no safepoint/GC here.
+  ;; Capture the frame slice [off, sfp-off + current-frame-size) through the
+  ;; snapshot runtime helper (free-list allocation, header init, slice copy).
   (define top-end-v (emit-state-vreg! st 'top-end "cont-top-end"))
-  (define snap-v (new-vreg! st raw-type 'raw "snapshot"))
-  (emit! st 'snapshot-capture #f (core-v snap-v) off-op top-end-v
-         resume-code)
+  (define snap-op
+    (emit-state-runtime-helper-call!
+     st 'scheme.snapshot/snapshot-capture
+     (list off-op top-end-v resume-code)))
   ;; snapshot.owner = continuation pointer (GC field at snapshot+8).
-  (emit! st 'store #f val-type (core-v snap-v) (core-i snapshot-owner-off)
+  (emit! st 'store #f val-type snap-op (core-i snapshot-owner-off)
          (core-s cont-slot))
   ;; Reload continuation pointer (it may have been spilled across the
-  ;; snapshot-capture barrier) and store the snapshot pointer raw field.
+  ;; snapshot helper boundary call) and store the snapshot pointer raw field.
   (define cont-v (load-slot! st cont-slot val-type 'value "continuation"))
-  (emit-store-field! st raw-type cont-v continuation-stack-off (core-v snap-v))
+  (emit-store-field! st raw-type cont-v continuation-stack-off snap-op)
   cont-slot)
+
+;; Continuation apply/abort state restoration and control-global writes live in
+;; scheme.snapshot; the compiler emits a leaf boundary call plus the minimal
+;; resume-jump leaf.
+(define (control-global-cell-operands)
+  (list (core-g control-prompt-chain-label)
+        (core-g control-winders-label)
+        (core-g control-marks-label)))
+
+(define (emit-resume-continuation! st k-slot value-slot)
+  (define resume-op
+    (emit-state-runtime-helper-call!
+     st 'scheme.snapshot/restore-continuation
+     (append (list (core-s k-slot) (core-s value-slot))
+             (control-global-cell-operands))))
+  (emit! st 'resume-jump #f resume-op))
+
+(define (emit-abort-to-prompt! st prompt-slot value-slot)
+  (define resume-op
+    (emit-state-runtime-helper-call!
+     st 'scheme.snapshot/abort-to-prompt
+     (append (list (core-s prompt-slot) (core-s value-slot))
+             (control-global-cell-operands))))
+  (emit! st 'resume-jump #f resume-op))
 
 ;; Capture then invoke proc with the continuation: shared by
 ;; call-with-composable-continuation and call/cc.
@@ -783,11 +714,11 @@
      (emit-term! st 'brnz #f (core-v mode-esc) esc-run-label direct-run-label)
 
      (start-block! st direct-run-label)
-     (emit! st 'resume-continuation #f (core-s rator-slot) (core-s arg-slot))
+     (emit-resume-continuation! st rator-slot arg-slot)
      (emit-term! st 'jump #f merge-label)
 
      (start-block! st esc-run-label)
-     (emit! st 'abort-to-prompt #f (core-s c-slot) (core-s arg-slot))
+     (emit-abort-to-prompt! st c-slot arg-slot)
      (emit-term! st 'jump #f merge-label)
 
      (start-block! st comp-run-label)
@@ -804,7 +735,7 @@
      (emit-store-field! st val-type entry-ptr compose-entry-prev-off old-head)
      (emit-control-global-set! st control-compose-targets-label
                                (core-s entry-slot))
-     (emit! st 'resume-continuation #f (core-s rator-slot) (core-s arg-slot))
+     (emit-resume-continuation! st rator-slot arg-slot)
      (emit-false-branch! st cont-resume-block merge-label)
 
      (start-block! st cont-resume-block)
@@ -935,8 +866,7 @@
               compose-run-label normal-run-label)
 
   (start-block! st compose-run-label)
-  (emit! st 'resume-continuation #f (core-s compose-c-slot)
-         (core-s proc-result-slot))
+  (emit-resume-continuation! st compose-c-slot proc-result-slot)
   (emit-term! st 'jump #f merge-label)
 
   (start-block! st normal-run-label)
@@ -1120,7 +1050,7 @@
      (define ab-w-slot (new-temp-slot! st 'abort-winders-target))
      (store-slot! st ab-w-slot (core-v ab-w))
      (emit-winder-travel! st (core-s ab-w-slot))
-     (emit! st 'abort-to-prompt #f (core-s prompt-slot) (core-s value-slot))
+     (emit-abort-to-prompt! st prompt-slot value-slot)
      (emit-term! st 'jump #f merge-label)
      (start-block! st merge-label)
      (core-s result-slot)]

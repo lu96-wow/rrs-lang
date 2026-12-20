@@ -4,8 +4,9 @@
 ;;   alloc                  : bump allocate from scheme ap/lim + GC slow path
 ;;   trap/runtime-helpers   : scheme-local fatal helpers
 ;;
-;; Machine-state reads and bounded snapshot capture/resume/abort live in
-;; `scheme/state/compiler/snapshot-lower.rkt` (re-exported here for handlers).
+;; Minimal machine leaf ops (state-get/resume-point/resume-jump) live in
+;; `scheme/state/compiler/snapshot-lower.rkt` (re-exported here for handlers);
+;; snapshot allocation/copy/restore are rt state helpers.
 ;; Dynamic closure calls (`app` / `app-list`) live in `emit/scheme-app.rkt`.
 
 (provide emit-alloc

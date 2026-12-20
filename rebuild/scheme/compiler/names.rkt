@@ -104,21 +104,14 @@
 (define (scheme-prim-helper-label path name)
   (append (module-path-list path) (list '%prim-helper name)))
 
-;; Per-module synthetic initializer function label (source-order globals).
-(define (scheme-module-init-label path)
-  (append (module-path-list path) (list '#%module-init)))
-
 ;; Hidden global label for a module-level side-effecting expression evaluated
 ;; during module initialization in source order.
 (define (scheme-top-expr-label path index)
   (append (module-path-list path) (list '%top-expr index)))
 
-;; Symbol intern table constants live in state/compiler/roots-lower.rkt and
-;; are re-exported through this module's provide list.
-
-;; Compiler-generated scheme entry wrapper label; calls module initializers in
-;; provider-first order then tailcalls the user entry function.
-(define scheme-start-label '__scheme-start)
+;; Per-module init label, scheme-start label and symbol intern table constants
+;; live in state/compiler/roots-lower.rkt and are re-exported through this
+;; module's provide list.
 
 ;; v1 fixnum/immediate tags live in state/compiler/layout.rkt and are
 ;; re-exported through this module's provide list.

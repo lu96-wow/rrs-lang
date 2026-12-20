@@ -8,8 +8,7 @@
          scheme-emit-app scheme-emit-app-list
          scheme-emit-tailcall-app scheme-emit-tailcall-app-list
          scheme-emit-boundary-call
-         scheme-emit-snapshot-capture scheme-emit-resume-point
-         scheme-emit-resume-continuation scheme-emit-abort-to-prompt)
+         scheme-emit-resume-point scheme-emit-resume-jump)
 
 (require "../../../../rt/compiler/core/emit/context.rkt"
          "../../../../rt/compiler/core/emit/memory.rkt"
@@ -135,14 +134,6 @@
                        (boundary-abi-of ctx))
    state))
 
-(define (scheme-emit-snapshot-capture ctx instr state)
-  (define tid (emit-state-next-id state))
-  (values
-   (emit-snapshot-capture (emit-context-fun ctx)
-                          (emit-context-layout ctx)
-                          instr tid)
-   (emit-state (add1 tid) (emit-state-current-point state))))
-
 (define (scheme-emit-resume-point ctx instr state)
   (values
    (emit-resume-point (emit-context-fun ctx)
@@ -150,17 +141,9 @@
                       instr)
    state))
 
-(define (scheme-emit-resume-continuation ctx instr state)
-  (define tid (emit-state-next-id state))
+(define (scheme-emit-resume-jump ctx instr state)
   (values
-   (emit-resume-continuation (emit-context-fun ctx)
-                             (emit-context-layout ctx)
-                             instr tid)
-   (emit-state (add1 tid) (emit-state-current-point state))))
-
-(define (scheme-emit-abort-to-prompt ctx instr state)
-  (values
-   (emit-abort-to-prompt (emit-context-fun ctx)
-                         (emit-context-layout ctx)
-                         instr)
+   (emit-resume-jump (emit-context-fun ctx)
+                     (emit-context-layout ctx)
+                     instr)
    state))

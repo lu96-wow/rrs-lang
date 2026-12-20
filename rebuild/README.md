@@ -100,11 +100,20 @@ rebuild/
     `lowering-state.rkt`、`meta.rkt`、`api.rkt`；`scheme/compiler/lower/control.rkt`
     仅保留 arity/诊断校验，backend emit 仅保留 alloc/trap/helpers；
     `state/compiler` 无 `scheme/compiler` 反向依赖（由 architecture layer 测试锁定）；
-  - scheme runtime/state `.rt` 首轮迁入：`scheme/runtime/{objects,numbers,hash,trap}.rt`
-    与 `state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`；
-    旧 `boundary-export` 已删除，`object-alloc` 显式 per-process `(b64 ctx)`（从
-`ctx.wc-boundary-state` 取当前 boundary-state，GC 搬栈时更新）；通过 rt pipeline
-    编译 + QEMU runtime/GC/stress 测试，并与 helper manifest 校验实际 exports；
+  - scheme runtime/state `.rt` 已迁入：`scheme/runtime/{objects,numbers,hash,trap}.rt`
+    与 `state/runtime/{state-abi,context,init,alloc,segment,roots,boundary,control,
+    snapshot,gc,world_init}.rt`；旧 `boundary-export` 已删除，`object-alloc`
+    显式 per-process `(b64 ctx)`（从 `ctx.wc-boundary-state` 取当前
+    boundary-state，GC 搬栈时更新）；通过 rt pipeline 编译 + QEMU
+    runtime/GC/stress/continuation 测试，并与 helper manifest 校验实际 exports；
+  - 状态 runtime 策略拆分完成：`roots.rt`（global roots 扫描/转发）、
+    `boundary.rt`（栈搬移/堆区间发布的 ctx+槽字段同步）、`control.rt`
+    （prompt 链查找/winder 深度）、`snapshot.rt`（capture/restore/abort）；
+    compiler 侧 `state/compiler/runtime-helpers.rkt` 维护 manifest 与 leaf
+    boundary-call emitter，driver 校验 state helper exports；
+    `snapshot-lower.rkt` 仅保留 `state-get`/`resume-point`/`resume-jump`
+    登记 leaf op；boundary 入口发布 `ctx.wc-scheme-*` 稳定镜像、返回从镜像恢复，
+    restore/abort 把目标 sfp 与交付值（`ctx.wc-rt-rv`）通过 ctx 移交；
   - scheme driver / 多 world L3 已打通：`scheme/compiler/{program,driver,api}.rkt`
     多模块分析 + 双 world-artifact（scheme/rt）+ `state/compiler/world-init.rkt`
     boot/init-desc/context + `image-plan`/`compose-image` 组合；scheme world 显式
@@ -113,20 +122,27 @@ rebuild/
     + driver `#:rt-manifests` 外部 L2 manifest；`driver/cross-world-test.rkt`
     验证混写 rt.demo + scheme 调用的 QEMU 闭环；
   - `state/compiler/roots-lower.rkt`：control globals / symbol intern table 常量 /
-    global-roots 元数据迁出 compiler lowering；
+    global-roots 元数据、module `#%module-init` 与 `__scheme-start` 编排均迁出
+    compiler lowering（compiler 只注入 constant/global-init lowering 回调和
+    symbols-intern-table vector-init 调用）；
   - QEMU/端到端测试已迁入 `scheme/tests/qemu/`（backend/constant/object/record/
     symbol/number-hash/continuation/tco/function-value/module-init/multi-module）
     与 `scheme/tests/driver/`；
-- 测试基线：rt 29、scheme 22、scheme/state 5 个测试通过；日常使用
-  `racket tests/run.rkt --list` / `--for <path>` 只跑与修改区域对应的局部组
-  （QEMU 分为 `qemu-basic` / `qemu-continuation` / `qemu-runtime` 显式运行），
-  分类与范围见 `design/testing.md`。
+  - 语法一致性套件已按最终表面语法重写迁移：`rt/tests/syntax/` 按语法章节
+    组织正例全管线编译 + QEMU 输出 + 负例矩阵；`scheme/tests/syntax/` 覆盖
+    reader/核心形式/prelude/宏阶段/record/module/quasiquote 与 mixed-reader +
+    显式 L2 manifest 的 boundary 语义；归纳与覆盖矩阵见两侧 `syntax/README.md`；
+- 测试基线：`tests/test-plan.rkt` 当前为 42 个 fast 测试（rt-common 2 /
+  rt-frontend 13 / rt-syntax 1 / rt-backend 13 / scheme-frontend 2 /
+  scheme-syntax 1 / scheme-core 4 / state-abi 3 / scheme-backend 3）与 19 个
+  QEMU 测试（qemu-basic 10 / qemu-continuation 1 / qemu-syntax 3 /
+  qemu-runtime 5）；日常使用 `racket tests/run.rkt --list` / `--for <path>`
+  只跑与修改区域对应的局部组（QEMU 分为 `qemu-basic` / `qemu-continuation` /
+  `qemu-syntax` / `qemu-runtime` 显式运行），分类与范围见
+  `design/testing.md`。
 
 尚未开始：
 
-- `state/runtime/{control,snapshot,roots,boundary}.rt` 拆分与
-  module-init/`__scheme-start` 编排迁入 roots-lower；
-- boundary/syntax-qemu 旧用例按新 L2 manifest 语义重写迁移；
 - Chez 风格 continuation/stack 下一阶段设计。
 
 ## 硬约束

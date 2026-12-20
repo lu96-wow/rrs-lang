@@ -190,28 +190,20 @@
                  #:barrier 'call
                  #:point '(return-point last-arg)
                  #:emit scheme-emit-boundary-call)
-   ;; (snapshot-capture dst off top-end resume-code)
-   (make-op-spec 'snapshot-capture
-                 #:schema '((0 dst-mem) (1 mem-value) (2 mem-value) (3 mem-value))
-                 #:arity 4
-                 #:barrier 'safepoint
-                 #:emit scheme-emit-snapshot-capture)
    ;; (resume-point dst-slot)
    (make-op-spec 'resume-point
                  #:schema '((0 mem-value))
                  #:arity 1
                  #:barrier 'safepoint
                  #:emit scheme-emit-resume-point)
-   ;; (resume-continuation k value)
-   (make-op-spec 'resume-continuation
-                 #:schema '((0 mem-value) (1 mem-value))
-                 #:arity 2
-                 #:emit scheme-emit-resume-continuation)
-   ;; (abort-to-prompt prompt value)
-   (make-op-spec 'abort-to-prompt
-                 #:schema '((0 mem-value) (1 mem-value))
-                 #:arity 2
-                 #:emit scheme-emit-abort-to-prompt)))
+   ;; (resume-jump resume-code): minimal dynamic jump leaf after the
+   ;; snapshot runtime helper restored the stack/control state and published
+   ;; the delivered value in the per-process context.
+   (make-op-spec 'resume-jump
+                 #:schema '((0 mem-value))
+                 #:arity 1
+                 #:barrier 'call
+                 #:emit scheme-emit-resume-jump)))
 
 ;; ---------------------------------------------------------------------------
 ;; 16-byte-header scheme frame layout

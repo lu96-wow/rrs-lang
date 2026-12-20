@@ -19,22 +19,27 @@ scheme 状态管理的编译器侧实现（Racket 模块；无 `scheme/compiler`
   typed lowering helpers（`scheme/compiler/lower/state.rkt` 为 facade + 语言级 loc 帮助）；
 - `gc-abi.rkt` — 已实现：scheme 内部 GC slow path `(scheme.gc gc-collect-boundary)`
   的显式 state-param/raw frame ABI 常量；
+- `runtime-helpers.rkt` — 已实现：state runtime helper 的 L2 形状 manifest
+  （control/snapshot 6 项）与 leaf boundary-call emitter；driver 对照 rt exports
+  校验；
 - `control-lower.rkt` — 已实现：prompt/abort/dynamic-wind/with-continuation-mark/
-  continuation 原语状态机 lowering；
-- `snapshot-lower.rkt` — 已实现：`state-get` 与 snapshot capture/resume/abort/leaf
-  machine op emitter；
+  continuation 原语状态机 lowering；prompt 查找、winder 深度、snapshot
+  capture/restore/abort 通过 `runtime-helpers.rkt` 调用 rt helper；
+- `snapshot-lower.rkt` — 已实现：仅保留 `state-get` / `resume-point` /
+  `resume-jump` 三个登记 leaf machine op emitter；
 - `gc-meta.rkt` — 已实现：profile-aware slot liveness、live-map/code-desc、
   value/ptr 槽过滤；
 - `boundary-state.rkt` — 已实现：per-call boundary-state call emitter（槽位于 scheme
-  caller frame；L2 显式 state-param 传 per-process ctx；当前地址存
+  caller frame；L2 显式 state-param 传 per-process ctx；入口同步发布
+  `ctx.wc-scheme-*` 稳定镜像，返回从该镜像恢复，活动槽地址仍存
   `world-context.wc-boundary-state` 并由 GC 搬栈更新）；
 - `world-init.rkt` — 已实现：scheme world boot stub、dual-world `__init` asm、
   init-desc、world-context 与 boot-owned memory sections；
 - `api.rkt` — 已实现：对 scheme/compiler 的公开门面；
-- `roots-lower.rkt` — 已实现：control global cells、symbol intern table 常量与
-  `scheme-global-roots` 元数据生成；module init/`__scheme-start` 编排仍在
-  `scheme/compiler/lower.rkt`（runtime 侧 control/snapshot/boundary 拆分见
-  `../runtime/README.md`）。
+- `roots-lower.rkt` — 已实现：control global cells、symbol intern table 常量、
+  `scheme-global-roots` 元数据，以及 module `#%module-init` / `__scheme-start`
+  编排（compiler 通过回调注入 constant/global-init lowering 与 intern-table
+  vector-init 调用）。runtime 侧策略拆分已完成（`../runtime/README.md`）。
 
 规则：
 

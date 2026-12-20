@@ -1,7 +1,7 @@
 # rt / scheme 分离模型与边界状态契约
 
-> 状态：本文件记录当前已落地的分离边界、明确保留的语言/ABI 差异，以及尚未迁移的
-> 过渡项。目标是让“语言差异”和“耦合错误”不再混在一起。
+> 状态：本文件记录当前已落地的分离边界、明确保留的语言/ABI 差异，以及仍需
+> 收敛的过渡项。目标是让“语言差异”和“耦合错误”不再混在一起。
 
 ## 1. 结论：哪些是语言差异，哪些是耦合错误
 
@@ -93,10 +93,10 @@ rt 调用期间的 GC（may-gc? slow path）
   - rt helper 在 GC 返回后从 ctx 重新加载 current boundary-state（stable handle）
 
 rt 返回
-  - 从 ctx.wc-boundary-state 取回当前 boundary-state 指针
+  - boundary 入口已把当前 scheme 角色发布到稳定 ctx.wc-scheme-* 镜像
   - 把 rt 角色写回 world-context
-  - 从 boundary-state 恢复 scheme ctx/seg/slim/sfp/heap 寄存器
-  - 返回 scheme ret-label
+  - 从 ctx.wc-scheme-* 恢复 scheme seg/slim/sfp/heap 寄存器
+  - 返回 scheme ret-label（ctx.wc-boundary-state 继续供 rt helper/GC 定位活动槽）
 ```
 
 约束：
@@ -107,9 +107,12 @@ rt 返回
 - **per-process 而非 image-global**：当前 boundary-state 指针在
   `ctx.wc-boundary-state`；不同进程拥有各自 `ctx`/栈/heap，因此多进程互不覆盖。
 - 若 rt GC 触发 scheme 活动栈 A/B 搬移，GC 必须更新
-  `ctx.wc-boundary-state = new-bstate` 以及新槽内的 seg/slim/sfp/heap 字段；旧槽
-  不再作为镜像依赖。rt 侧仅持有稳定的 `ctx` 句柄，may-gc? helper 在 GC 返回后
-  必须从 `ctx.wc-boundary-state` 重载 boundary-state。
+  `ctx.wc-boundary-state = new-bstate`、`ctx.wc-scheme-*` 以及新槽内的
+  seg/slim/sfp/heap 字段；旧槽不再作为镜像依赖。rt 侧仅持有稳定的 `ctx` 句柄，
+  may-gc? helper 在 GC 返回后必须从 `ctx.wc-boundary-state` 重载 boundary-state。
+- snapshot restore/abort helper 会重写 active stack 切片；它把目标 sfp 发布到
+  `ctx.wc-scheme-sfp`、交付值发布到 `ctx.wc-rt-rv`，返回路径只读稳定 ctx 镜像，
+  不会读到被切片覆盖的 caller frame 临时槽。
 - `state-param` 永远显式；`#f` 表示该 rt 调用没有 state 形参（leaf 也可为 `#f`），
   被调 rt 函数的 ABI 由 L1 export 描述，由 L2 diagnostics 校验。整数 state-param
   槽接收 per-process `ctx` 句柄（raw 8B），而不是可搬移的 boundary-state 地址。
@@ -133,13 +136,13 @@ state-param  0      ; explicit index; receives per-process ctx handle, no hidden
 该内部 entry 的 ABI；当前常量是 compiler-side 冻结契约，用于在 runtime 存在前保持
 emit 可测试。
 
-## 3. 尚未迁移 / 仍需收敛的耦合（明确标注）
+## 3. 仍需收敛的过渡项（明确标注）
 
-1. **scheme runtime/state `.rt` 首轮迁入 + scheme driver/L3 多 world 已闭环**：
+1. **scheme runtime/state `.rt` 迁入 + scheme driver/L3 多 world 已闭环**：
    - `scheme/runtime/{objects,numbers,hash,trap}.rt` 与
-     `scheme/state/runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`
-     已迁入 rebuild 路径，删除全部旧 `boundary-export`，`object-alloc` 使用显式
-     per-process `ctx` state 参数；
+     `scheme/state/runtime/{state-abi,context,init,alloc,segment,roots,boundary,
+     control,snapshot,gc,world_init}.rt` 已迁入 rebuild 路径，删除全部旧
+     `boundary-export`，`object-alloc` 使用显式 per-process `ctx` state 参数；
    - runtime 源模块清单统一由 `scheme/compiler/runtime-sources.rkt` 维护，
      scheme driver 与 `scheme/state/tests` 共用同一列表并全部编入真实 rt world
      （`state/tests/runtime-module-manifest-test.rkt` 防止 .rt 文件漏登记）；
@@ -162,11 +165,12 @@ emit 可测试。
      混写 rt 模块 + `#:rt-manifests` 外部 L2 manifest（`driver/cross-world-test.rkt`
      QEMU 通过），并在编译前对照 rt exports 校验；
    - `state/compiler/roots-lower.rkt` 已接管控制全局 cells、symbol intern table
-     常量与 `scheme-global-roots` 元数据生成；module init / `__scheme-start` 的
-     lowering 编排仍在 `compiler/lower.rkt`；
-   - 仍待拆分/补齐：`state/runtime/{control,snapshot,roots,boundary}.rt`（策略仍在
-     `state/compiler/`）、module-init/`__scheme-start` 编排迁入 roots-lower、以及
-     boundary/syntax-qemu 旧用例按新 L2 manifest 语义重写迁移。
+     常量、`scheme-global-roots` 元数据，以及 module `#%module-init` /
+     `__scheme-start` lowering 编排；compiler 通过回调注入 constant/global-init
+     lowering 与 intern-table vector-init 调用，输出 core 与原实现逐字一致；
+   - 语法一致性套件已迁移重写：`rt/tests/syntax/`（正例 QEMU + 负例矩阵）与
+     `scheme/tests/syntax/`（reader/macro/core/prelude/record/module/quasiquote +
+     mixed-reader/L2 manifest boundary，`qemu-syntax` 组）。
 2. **built-in primitive helper ABI 已收口（过渡调用签名待清理）**：新增
    `scheme/compiler/boundary/helpers.rkt`，以同一 `scheme-boundary-manifest` /
    `boundary-entry` 形状登记 116 个 objects/numbers/hash/symbol helper 的
@@ -176,7 +180,7 @@ emit 可测试。
    `lower/{object,number,hash,symbol}.rkt` 现有 `rt-call!` 调用参数暂时保留为
    断言，用于交叉校验 manifest（不一致会在 lowering 失败）；迁移 runtime /
    拆 state 时再移除这层声明参数。
-3. **状态 lowering/emit 已迁入 scheme/state，runtime 策略拆分是下一步**：
+3. **状态 lowering/emit 已迁入 scheme/state，runtime 策略拆分已完成**：
    - `scheme/state/compiler/control-lower.rkt` 承载 prompt/winder/mark/
      continuation 状态机 lowering；`scheme/compiler/lower/control.rkt` 只保留
      参数个数/诊断校验并转发；
@@ -189,9 +193,10 @@ emit 可测试。
      提供 lowering-state/元数据/布局/公开接口；`scheme/state/compiler` 不再依赖
      `scheme/compiler`（`gc-meta -> meta` 已改为 state 内部依赖，接入
      `scheme/tests/architecture/layer-test.rkt` 回归检查）；
-   - 仍待完成：`roots-lower.rkt`（module init/`__scheme-start`/global roots
-     状态）与 `state/runtime/{control,snapshot,roots,boundary}.rt`；`snapshot-lower.rkt`
-     中 leaf machine asm 将随 runtime 迁移替换为 rt helper。
+   - 已完成 runtime 策略拆分：`state/runtime/{control,snapshot,roots,boundary}.rt`
+     与 `state/compiler/runtime-helpers.rkt`；`snapshot-lower.rkt` 仅保留
+     `state-get`/`resume-point`/`resume-jump` 三个登记 leaf op；module-init /
+     `__scheme-start` 编排已迁入 `roots-lower.rkt`。
 4. **布局单源已落地（rt-abi → layout 表 → 生成 ABI 宏）**：
    - `rt/compiler/core/rt-abi.rkt` 是冻结 raw 块（208B world-context、176B
      init-desc 槽表、rt stack/arena）的唯一 owner；
@@ -207,8 +212,9 @@ emit 可测试。
    验证；image-plan 的 `entry` 仍只验证存在性，未强制与 `init-desc.entry` 一致。
    scheme 多模块 driver（type-code 分配、core 合并、global/init 去重）已实现。
 6. **文档与测试范围**：布局/ABI/状态文档已同步到当前实现；测试按
-   `rt / scheme 前端 / 语言核心 / 后端 / qemu-basic / qemu-continuation /
-   qemu-runtime` 分类，局部验证入口与修改路径矩阵见 `design/testing.md`。
+   `rt / scheme 前端 / 语法一致性 / 语言核心 / 后端 / qemu-basic /
+   qemu-continuation / qemu-syntax / qemu-runtime` 分类，局部验证入口与修改路径
+   矩阵见 `design/testing.md`。
 
 ## 4. 不变量
 
@@ -220,4 +226,4 @@ emit 可测试。
 | SEP4 | 所有 boundary-call 的 state-param 必须显式（manifest 或 scheme 内部 gc-abi 常量），禁止 hidden trailing 约定 |
 | SEP5 | scheme 与 rt 的 local helper label 命名按 world 隔离；链接器拒绝重复 local label/world label |
 | SEP6 | scheme boundary-state 槽由 scheme caller frame 拥有并随活动栈搬移；当前地址保存在 per-process `ctx.wc-boundary-state`，GC 搬栈时更新；不得使用 image-global 可变 cell，未来重入必须显式扩展 per-context 协议 |
-| SEP7 | 方案的复杂控制状态目标归属 `scheme/state/`；迁移完成前，过渡位置必须在本文件与 README 中明确标注，不能伪装成已完成 |
+| SEP7 | 方案的复杂控制状态目标归属 `scheme/state/`；runtime 策略已迁入 `.rt`，compiler 只保留登记的最小 leaf op |

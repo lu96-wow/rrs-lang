@@ -1,16 +1,22 @@
 # scheme 复杂语言状态管理（独立设计）
 
 > 状态：编译器侧已落地 `compiler/{layout,meta,gc-meta,gc-abi,lowering-state,
-> control-lower,snapshot-lower,boundary-state,world-init,api,roots-lower}.rkt`；
-> runtime 侧已迁入 `runtime/{state-abi,context,init,alloc,segment,gc,world_init}.rt`，
-> 统一模块清单见 `scheme/compiler/runtime-sources.rkt`（driver 与 state tests 同源），
-> 并通过 rt 编译 + QEMU runtime/GC/stress + helper ABI manifest 校验。
+> runtime-helpers,control-lower,snapshot-lower,boundary-state,world-init,api,
+> roots-lower}.rkt`；runtime 侧已迁入 `runtime/{state-abi,context,init,alloc,
+> segment,roots,boundary,control,snapshot,gc,world_init}.rt`，统一模块清单见
+> `scheme/compiler/runtime-sources.rkt`（driver 与 state tests 同源），并通过 rt
+> 编译 + QEMU runtime/GC/stress/continuation + helper ABI manifest 校验。
 > `init.rt/scheme-init-from-desc` 是真实 boot 初始化实现，
-> `world_init.rt/scheme-world-init` 委托给它。scheme driver/L3
-> 多 world 组合与 scheme QEMU 闭环已打通（boot/init-desc/context 由
-> `compiler/world-init.rkt` 生成）。仍待完成：`compiler/roots-lower.rkt` 与
-> `runtime/{control,snapshot,roots,boundary}.rt` 拆分；当前过渡位置见
-> `separation-model.md`。
+> `world_init.rt/scheme-world-init` 委托给它。scheme driver/L3 多 world 组合与
+> scheme QEMU 闭环已打通（boot/init-desc/context 由 `compiler/world-init.rkt`
+> 生成）。控制链查找/深度、父表扫描/转发、boundary 状态发布、snapshot
+> capture/restore/abort 均由 runtime `.rt` helper 实现；compiler 侧只保留
+> `state-get`/`resume-point`/`resume-jump` 三个登记 leaf op。module
+> `#%module-init` 与 `__scheme-start` 编排已迁入 `compiler/roots-lower.rkt`
+> （compiler 仅通过回调注入 constant/global-init lowering 与 intern-table
+> vector-init 调用）。语法一致性（含 boundary L2 manifest）用例已迁入
+> `scheme/tests/syntax/` 与 `rt/tests/syntax/`；当前仍保留的过渡项见
+> `separation-model.md` §3。
 > 入口目录：`rebuild/scheme/state/`；测试：`rebuild/scheme/state/tests/`。
 > 目标：把 scheme 的复杂语言状态从表达式 lowering、通用对象 runtime、inline asm 中
 > 彻底隔离出来，使当前 bounded-snapshot 实现与下一阶段 Chez 风格 stack reify/整栈
@@ -83,14 +89,16 @@ rebuild/scheme/state/
     layout-runtime.rkt      # 已实现：生成 value-abi.rt / state-abi.rt
     meta.rkt                # 已实现：scheme core metadata 形状与标签派生
     lowering-state.rkt      # 已实现：lstate/slot/vreg/block/emit/tag 等 lowering kit
+    runtime-helpers.rkt     # 已实现：state runtime helper manifest + leaf boundary-call emitter
     control-lower.rkt       # 已实现：prompt/abort/winder/mark/continuation lowering
-    snapshot-lower.rkt      # 已实现：state-get/leaf snapshot capture/resume/abort emitter
+    snapshot-lower.rkt      # 已实现：state-get/resume-point/resume-jump 最小 leaf emitter
     gc-meta.rkt             # 已实现：live-map/code-map/frame-layout/code-desc 元数据
     gc-abi.rkt              # 已实现：内部 GC slow-path boundary ABI 常量
     boundary-state.rkt      # 已实现：per-call boundary-state call emitter
     world-init.rkt          # 已实现：scheme boot/dual-world __init/init-desc/boot data sections
     api.rkt                 # 已实现：state/compiler 公开门面（无 compiler 反向依赖）
-    roots-lower.rkt         # 已实现：控制全局 cells、symbol intern table 常量、global-roots 元数据
+    roots-lower.rkt         # 已实现：控制全局 cells、global-roots 元数据、
+                            # module init / __scheme-start 编排
   runtime/                  # runtime 侧（rt 源文件 .rt，由 rt 前端编译）
     state-abi.rt            # 已实现：生成的状态 ABI 宏（144 项，勿手改）
     context.rt              # 已实现：固定寄存器现场 save-rt-context（raw helper）
@@ -99,10 +107,10 @@ rebuild/scheme/state/
     segment.rt              # 已实现：segment-alloc/init/copy-prefix raw helper
     gc.rt                   # 已实现：对象/栈/根/冻结 segment/snapshot 精确 GC
     world_init.rt           # 已实现：rt-world-init + scheme-world-init（委托 init.rt）
-    control.rt              # planned：prompt/winder/mark/continuation 状态 helper/转移
-    snapshot.rt             # planned：snapshot capture/resume/abort leaf helper
-    roots.rt                # planned：global roots 表扫描/登记
-    boundary.rt             # planned：boundary-state 现场保存恢复 raw helper
+    control.rt              # 已实现：prompt 链查找 / winder 深度 raw helper
+    snapshot.rt             # 已实现：snapshot capture/restore-continuation/abort-to-prompt
+    roots.rt                # 已实现：global roots 表扫描 + 值转发转发标记 helper
+    boundary.rt             # 已实现：boundary 状态栈搬移/堆区间发布 raw helper
   tests/                    # 状态/ABI 专项测试（独立目录）
     README.md
     layout-golden-test.rkt
@@ -115,7 +123,9 @@ rebuild/scheme/state/
 QEMU 延续/控制状态端到端用例统一放在 `scheme/tests/qemu/continuation-qemu-test.rkt`；
 测试分组与局部验证矩阵见 `design/testing.md`。
 
-未实现文件仍为 planned；已实现切片及过渡位置以 `separation-model.md` 为准。
+所有 runtime 文件均为已实现切片；module-init/`__scheme-start` 编排位于
+`compiler/roots-lower.rkt`；语法与 boundary 一致性用例已迁移到
+`tests/syntax/` 与 `rt/tests/syntax/`；剩余过渡项以 `separation-model.md` §3 为准。
 如某文件在实现中发现需要拆分，必须先更新本设计。
 
 ## 3. 状态对象与接口契约
@@ -155,16 +165,22 @@ QEMU 延续/控制状态端到端用例统一放在 `scheme/tests/qemu/continuat
 
 - **compiler 侧**只生成：
   - 布局/常量/元数据（code-desc/live-map/code-map/frame-layout）；
-  - 对 rt 状态 helper 的 boundary-call / leaf core 操作；
-  - 必要的 leaf machine op（如 snapshot 字节复制、栈切换、resume 跳转）必须在
-    `state/runtime` 接口文档与 core schema 登记，不可在 lowering 扩散。
+  - 对 rt 状态 helper 的 leaf boundary-call（`state/compiler/runtime-helpers.rkt`
+    维护 manifest 与发射，driver 对照 rt exports 校验）；
+  - 仅三个登记 leaf machine op：`state-get`（读固定机器寄存器）、
+    `resume-point`（把 rv 写入 resume 结果槽）、`resume-jump`（从稳定 ctx 取
+    交付值并跳到 helper 返回的 resume-addr）。
 - **runtime 侧**用 rt 源文件实现所有策略：
-  - prompt/winder/mark 链操作；
-  - continuation 应用校验（tag/off/seg/root-boundary/one-shot）+ trap；
-  - capture/resume/abort 的状态转移；
-  - snapshot 分配/回收/扫描；
-  - GC 根/栈/快照扫描编排；
-  - module init/global roots。
+  - `control.rt`：prompt 链 tag/tag+off 查找、winder 链深度；
+  - `snapshot.rt`：snapshot 分配/free-list/切片复制、restore-continuation 与
+    abort-to-prompt 的状态转移/控制全局恢复/resume 值交付；
+  - `roots.rt`：global roots 表扫描与值转发；
+  - `boundary.rt`：boundary 状态随栈搬移/堆区间翻转的稳定 ctx 与槽字段发布；
+  - continuation/prompt/abort 校验与 winder travel 仍在 lowering 组织（需要
+    调用 scheme closure，不可在无闭包 rt 中表达）；
+  - snapshot 分配/回收/扫描、GC 根/栈/快照扫描编排；
+  - module init/global roots（`roots-lower.rkt` 生成 init/`__scheme-start`
+    编排与 root 表，runtime 扫描）。
 - 所有跨边界调用必须遵守 `scheme/runtime` 的 GC-safe 协议（可用 raw 参数、live-map
   在 home 槽、may-gc?/leaf 标注）。
 
@@ -186,7 +202,7 @@ QEMU 延续/控制状态端到端用例统一放在 `scheme/tests/qemu/continuat
 ```text
 boot -> __init -> rt-world-init + scheme-world-init
   -> 初始化 world-context/runtime-state/stack A-B/heap semispace/snapshot arena/free-list
-  -> __scheme-start:
+  -> __scheme-start（roots-lower.rkt 编排）:
        建立 symbol intern/root 状态
        按 provider-first 调用各模块 #%module-init（globals/常量/函数值缓存）
        tailcall entry
@@ -205,6 +221,10 @@ boot -> __init -> rt-world-init + scheme-world-init
   compose-target → 恢复 k → 目标 prompt 返回时恢复 C；
 - abort-to-prompt：截断 sfp 到 prompt 边界 → 恢复 prompt.parent/winders/marks →
   winder travel → 调 handler。
+- restore/abort 的栈复制/控制全局恢复由 `snapshot.rt` helper 完成；helper 把
+  目标 `ctx.wc-scheme-sfp` 与交付值（`ctx.wc-rt-rv`）发布到稳定 per-process
+  context，compiler 的 `resume-jump` 只负责重载 rv 并跳转 resume-addr，避免
+  snapshot 复制覆盖 caller frame 中的临时槽。
 
 ### 4.3 GC 与 snapshot 回收
 
@@ -223,7 +243,11 @@ boot -> __init -> rt-world-init + scheme-world-init
   从 `ctx.wc-boundary-state` 读取当前槽，may-gc? 返回后必须重新加载；
 - GC 搬移活动栈 A/B 时，一边复制边界槽到新栈帧，一边更新
   `ctx.wc-boundary-state` 与新槽的 seg/slim/sfp/heap 字段；旧槽不再作为镜像依赖；
-- rt 返回后从 `ctx.wc-boundary-state` 取回槽地址并恢复 scheme 现场；
+- 每次 boundary-call 进入时同时把当前 scheme seg/slim/sfp/heap-ap/heap-lim 发布到
+  per-process `ctx.wc-scheme-*` 稳定镜像；
+- rt 返回后从 `ctx.wc-scheme-*` 恢复 scheme 现场（不依赖可能被 snapshot restore
+  覆盖的 boundary-state 槽内容）；`ctx.wc-boundary-state` 继续用于 rt may-gc?
+  helper 与 GC 搬栈定位活动槽；
 - `x22 ctx` 固定角色保存 per-process context；state/返回路径不依赖 image-global cell
   或静态 world-context lamp，多进程各自持有独立 ctx/栈/heap。
 

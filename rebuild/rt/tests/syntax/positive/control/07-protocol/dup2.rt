@@ -1,0 +1,3 @@
+rt
+(define (s64 dupx) 71)
+(provide dupx)

@@ -4,7 +4,7 @@
 ;;
 ;; Atomic groups are leaf test sets.  Aliases compose them into the architecture
 ;; change scopes used during day-to-day development; QEMU end-to-end suites are
-;; kept in three explicit functional groups so they are not run by default.
+;; kept in explicit functional groups so they are not run by default.
 
 (provide atomic-groups
          group-aliases
@@ -40,6 +40,9 @@
            "rt/tests/rt/optimize-test.rkt"
            "rt/tests/rt/reader-file-test.rkt"
            "rt/tests/rt/variadic-prim-test.rkt"))
+   (list 'rt-syntax
+         "RT full-language syntax fixtures and negative diagnostics"
+         '("rt/tests/syntax/rt-syntax-test.rkt"))
    (list 'rt-backend
          "RT shared backend/flow/core IR/asm/relax/image/link/driver"
          '("rt/tests/core/asm-test.rkt"
@@ -59,6 +62,9 @@
          "Scheme reader/macro/prepare/frontend"
          '("scheme/tests/reader/reader-test.rkt"
            "scheme/tests/frontend/prepare-test.rkt"))
+   (list 'scheme-syntax
+         "Scheme surface-syntax reader/macro/compile/negative matrix"
+         '("scheme/tests/syntax/syntax-frontend-test.rkt"))
    (list 'scheme-core
          "Scheme language core: architecture/lowering/L2 boundary"
          '("scheme/tests/architecture/layer-test.rkt"
@@ -90,6 +96,11 @@
    (list 'qemu-continuation
          "QEMU continuation/prompt/abort/callcc/dynamic-wind/snapshot suites"
          '("scheme/tests/qemu/continuation-qemu-test.rkt"))
+   (list 'qemu-syntax
+         "QEMU full-language syntax conformance (rt/scheme/boundary)"
+         '("rt/tests/syntax/syntax-qemu-test.rkt"
+           "scheme/tests/syntax/syntax-qemu-test.rkt"
+           "scheme/tests/syntax/boundary-syntax-test.rkt"))
    (list 'qemu-runtime
          "QEMU scheme runtime/GC/state/boundary/cross-world suites"
          '("scheme/tests/driver/boundary-reloc-test.rkt"
@@ -99,14 +110,15 @@
            "rt/tests/core/image-qemu-test.rkt"))))
 
 (define group-aliases
-  '((rt rt-common rt-frontend rt-backend)
+  '((rt rt-common rt-frontend rt-syntax rt-backend)
+    (syntax rt-syntax scheme-syntax)
     (language-core scheme-core state-abi)
     (backend rt-backend scheme-backend)
-    (fast rt-common rt-frontend rt-backend
-          scheme-frontend scheme-core state-abi scheme-backend)
-    (all rt-common rt-frontend rt-backend
-         scheme-frontend scheme-core state-abi scheme-backend
-         qemu-basic qemu-continuation qemu-runtime)))
+    (fast rt-common rt-frontend rt-backend rt-syntax
+          scheme-frontend scheme-syntax scheme-core state-abi scheme-backend)
+    (all rt-common rt-frontend rt-backend rt-syntax
+         scheme-frontend scheme-syntax scheme-core state-abi scheme-backend
+         qemu-basic qemu-continuation qemu-syntax qemu-runtime)))
 
 (define (atomic-entry name)
   (findf (lambda (g) (eq? (car g) name)) atomic-groups))
@@ -190,6 +202,7 @@
                        "rt/compiler/driver/"))
          '(rt-backend)]
         [(path-in? p '("rt/runtime/")) '(rt-backend)]
+        [(path-in? p '("rt/tests/syntax/")) '(rt-syntax)]
         [(path-in? p '("scheme/compiler/reader" "scheme/compiler/datum"
                        "scheme/compiler/check" "scheme/compiler/declare"
                        "scheme/compiler/parse" "scheme/compiler/frontend"
@@ -205,6 +218,7 @@
         [(path-in? p '("scheme/state/compiler/" "scheme/state/runtime/"
                        "scheme/runtime/"))
          '(language-core)]
+        [(path-in? p '("scheme/tests/syntax/")) '(scheme-syntax)]
         [(path-prefix? p "scheme/tests/") '(fast)]
         [(path-prefix? p "rt/tests/") '(fast)]
         [else '(fast)])
@@ -216,6 +230,19 @@
      (define p (normalize-path raw))
      (cond
        [(path-in? p '("scheme/tests/qemu/continuation-qemu-test.rkt")) '(qemu-continuation)]
+       [(path-in? p '("rt/tests/syntax/syntax-qemu-test.rkt"
+                      "rt/tests/syntax/positive/"
+                      "scheme/tests/syntax/syntax-qemu-test.rkt"
+                      "scheme/tests/syntax/boundary-syntax-test.rkt"
+                      "scheme/tests/syntax/syntax-frontend-test.rkt"))
+        '(qemu-syntax)]
+       [(path-in? p '("rt/frontend/"
+                      "rt/compiler/macro/"
+                      "scheme/compiler/reader" "scheme/compiler/datum"
+                      "scheme/compiler/check" "scheme/compiler/declare"
+                      "scheme/compiler/parse" "scheme/compiler/frontend"
+                      "scheme/compiler/mixed-reader" "scheme/compiler/program"))
+        '(qemu-syntax)]
        [(path-in? p '("scheme/tests/driver/cross-world-test.rkt"
                       "scheme/tests/driver/boundary-reloc-test.rkt"
                       "scheme/state/tests/runtime-rt-qemu-test.rkt"
