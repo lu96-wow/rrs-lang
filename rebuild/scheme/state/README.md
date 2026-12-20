@@ -5,7 +5,7 @@
 - 设计：`../../design/scheme-state.md`
 - 编译器侧实现：`compiler/`（状态布局/元数据/控制与快照 lowering/边界状态）
 - runtime 侧实现：`runtime/`（rt 源文件 `.rt`：control/snapshot/gc/roots/init/boundary）
-- 专项测试：`tests/`（运行：`cd rebuild/scheme && racket state/tests/run.rkt`）
+- 专项测试：`tests/`（局部入口：`cd rebuild && racket tests/run.rkt --for scheme/state/compiler/layout.rkt`；旧的目录级 runner 仍可用）
 
 当前已实现：`compiler/{layout,meta,lowering-state,control-lower,snapshot-lower,
 gc-meta,gc-abi,boundary-state,api}.rkt` 与

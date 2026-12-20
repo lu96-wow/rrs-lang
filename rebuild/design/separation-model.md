@@ -206,8 +206,9 @@ emit 可测试。
 5. **L1/L3 深层校验仍缺**：data export 声明的 size/align 尚未对照实际 section 数据
    验证；image-plan 的 `entry` 仍只验证存在性，未强制与 `init-desc.entry` 一致。
    scheme 多模块 driver（type-code 分配、core 合并、global/init 去重）已实现。
-6. **状态布局/元数据说明文档**：`design/scheme-state.md` 中 “planned/尚无实现”
-   已不准确，按“已实现 slice + 过渡位置 + 目标位置”理解；后续迁移完成后再收紧。
+6. **文档与测试范围**：布局/ABI/状态文档已同步到当前实现；测试按
+   `rt / scheme 前端 / 语言核心 / 后端 / qemu-basic / qemu-continuation /
+   qemu-runtime` 分类，局部验证入口与修改路径矩阵见 `design/testing.md`。
 
 ## 4. 不变量
 

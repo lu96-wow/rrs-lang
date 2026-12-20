@@ -107,8 +107,7 @@
  state-abi-constants
  value-abi-constants)
 
-(require racket/list
-         "../../../rt/compiler/core/rt-abi.rkt"
+(require "../../../rt/compiler/core/rt-abi.rkt"
          "layout-table.rkt")
 
 ;; ---------------------------------------------------------------------------

@@ -1,7 +1,8 @@
 # rebuild/rt/tests
 
-rt 层测试分类见 `../../design/testing.md`；日常入口 `cd rebuild && racket tests/run.rkt rt`。（planned；从 `history/compiler/tests/{common,core,driver,flow,frontend,macro,graph,rt}/`
-迁入/整理）。
+rt 层测试分类见 `../../design/testing.md`；日常入口
+`cd rebuild && racket tests/run.rkt rt`（可细分为 `rt-common` / `rt-frontend` /
+`rt-backend`）。
 
 覆盖：
 

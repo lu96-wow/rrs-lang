@@ -28,8 +28,3 @@ scheme 一般 runtime 库（rt 源文件 `.rt`，从 `history/runtime/scheme/` �
 - GC 根/栈/快照扫描编排；
 - module init/control globals/boundary-state（在 `../state/runtime/`）。
 
-不包含：
-
-- continuation/prompt/winder/mark/snapshot 状态；
-- GC 根/栈/快照扫描编排；
-- module init/control globals/boundary-state（在 `../state/runtime/`）。

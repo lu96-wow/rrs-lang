@@ -103,15 +103,17 @@ rebuild/scheme/state/
     snapshot.rt             # planned：snapshot capture/resume/abort leaf helper
     roots.rt                # planned：global roots 表扫描/登记
     boundary.rt             # planned：boundary-state 现场保存恢复 raw helper
-  tests/                    # 状态专项测试（独立目录）
+  tests/                    # 状态/ABI 专项测试（独立目录）
     README.md
     layout-golden-test.rkt
-    control-qemu-test.rkt
-    snapshot-qemu-test.rkt
-    gc-qemu-test.rkt
-    boundary-state-qemu-test.rkt
-    stress-qemu-test.rkt
+    runtime-module-manifest-test.rkt
+    runtime-abi-manifest-test.rkt
+    runtime-rt-qemu-test.rkt
+    runtime-rt-stress-qemu-test.rkt
 ```
+
+QEMU 延续/控制状态端到端用例统一放在 `scheme/tests/qemu/continuation-qemu-test.rkt`；
+测试分组与局部验证矩阵见 `design/testing.md`。
 
 未实现文件仍为 planned；已实现切片及过渡位置以 `separation-model.md` 为准。
 如某文件在实现中发现需要拆分，必须先更新本设计。
