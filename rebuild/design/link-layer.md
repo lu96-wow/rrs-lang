@@ -225,8 +225,8 @@ flags 集合以及 `may-gc? -> state-param` 约束。
 `scheme/state/compiler/gc-abi.rkt` 的显式 state-param 常量。built-in primitive
 helper 也已统一到同形状的 scheme 侧 manifest：`scheme/compiler/boundary/helpers.rkt`
 登记 116 个 objects/numbers/hash/symbol helper，`lower/boundary.rkt` 的
-`emit-runtime-helper-call!` 以该表为唯一 ABI 真源（过渡说明见
-`separation-model.md` §3）。
+`emit-runtime-helper-call!` 以该表为唯一 ABI 真源；lowering 调用点只传实参，
+不再重复声明 ret/param/flags。
 
 ## 4. L3 boot/image composition（首片已实现）
 

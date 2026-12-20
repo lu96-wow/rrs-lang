@@ -25,6 +25,7 @@
          "../errors.rkt"
          "state.rkt"
          "object.rkt"
+         "boundary.rkt"
          "symbol.rkt"
          "number.rkt")
 
@@ -200,17 +201,13 @@
          (lower-constant-value! st e src)))
      (define n (length elem-ops))
      (define obj (alloc-object! st (core-i (+ vector-data-off (* 8 n)))))
-     (rt-call! st 'scheme.objects/vector-init 'void
-               (list obj
+     (emit-runtime-helper-call! st 'scheme.objects/vector-init (list obj
                      (core-i (scheme-tag-fixnum n))
-                     (core-i scheme-imm-false))
-               '(raw fixnum raw))
+                     (core-i scheme-imm-false)))
      (for ([op (in-list elem-ops)] [i (in-naturals)])
-       (rt-call! st 'scheme.objects/vector-set 'void
-                 (list obj
+       (emit-runtime-helper-call! st 'scheme.objects/vector-set (list obj
                        (core-i (scheme-tag-fixnum i))
-                       op)
-                 '(raw fixnum raw)))
+                       op)))
      obj]
     [(pair)
      (unless (= 3 (length desc))
@@ -218,9 +215,7 @@
      (define car-op (lower-constant-value! st (cadr desc) src))
      (define cdr-op (lower-constant-value! st (caddr desc) src))
      (define obj (alloc-object! st (core-i pair-size)))
-     (rt-call! st 'scheme.objects/pair-init 'void
-               (list obj car-op cdr-op)
-               '(raw raw raw))
+     (emit-runtime-helper-call! st 'scheme.objects/pair-init (list obj car-op cdr-op))
      obj]
     [else
      (constant-fail "unsupported constant descriptor" desc src)]))

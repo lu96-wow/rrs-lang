@@ -17,7 +17,8 @@
          "../objects.rkt"
          "../errors.rkt"
          "state.rkt"
-         "object.rkt")
+         "object.rkt"
+         "boundary.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; GC-safe interning and symbol constant materialization
@@ -36,8 +37,7 @@
   (define table1 (emit-global-load! st scheme-symbol-intern-table-label
                                     "intern-table"))
   (define found
-    (rt-call! st 'scheme.objects/symbol-intern-find 'raw
-              (list table1 name-op*) '(raw raw)))
+    (emit-runtime-helper-call! st 'scheme.objects/symbol-intern-find (list table1 name-op*)))
   (define found-v (ensure-vreg! st found raw-type 'raw "intern-found"))
   (define nz (new-vreg! st raw-type 'raw "intern-found?"))
   (emit! st 'cmp #f 'ne (core-v nz) found-v (core-i 0))
@@ -53,14 +53,11 @@
   (start-block! st miss-label)
   (define cand (alloc-object! st (core-i symbol-size)))
   ;; Give the candidate a complete symbol header before the next allocation.
-  (rt-call! st 'scheme.objects/symbol-init 'void
-            (list cand name-op*) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.objects/symbol-init (list cand name-op*))
   (define cell (alloc-object! st (core-i pair-size)))
   (define table2 (emit-global-load! st scheme-symbol-intern-table-label
                                     "intern-table"))
-  (rt-call! st 'scheme.objects/symbol-intern-commit 'raw
-            (list table2 name-op* cand cell)
-            '(raw raw raw raw) result-slot)
+  (emit-runtime-helper-call! st 'scheme.objects/symbol-intern-commit (list table2 name-op* cand cell) result-slot)
   (emit-term! st 'jump #f done-label)
 
   (start-block! st done-label)
@@ -88,12 +85,10 @@
      (lower-intern-string! st (core-s (car arg-slots)))]
     [(symbol?)
      (need 1)
-     (rt-call! st 'scheme.objects/symbol-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/symbol-p (list (core-s (car arg-slots))))]
     [(symbol->string)
      (need 1)
-     (rt-call! st 'scheme.objects/symbol-to-string 'raw
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/symbol-to-string (list (core-s (car arg-slots))))]
     [else
      (scheme-fail 'scheme-lower
                   (format "internal: not a symbol primitive: ~a" name)

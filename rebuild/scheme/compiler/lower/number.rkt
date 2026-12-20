@@ -16,7 +16,8 @@
          "../names.rkt"
          "../errors.rkt"
          "state.rkt"
-         "object.rkt")
+         "object.rkt"
+         "boundary.rkt")
 
 (define numeric-prims
   '(+ - * quotient remainder modulo
@@ -48,13 +49,9 @@
             (loop q (cons r rev))])))
      (define count (length limbs))
      (define obj (alloc-object! st (core-i (+ 24 (* 8 count)))))
-     (rt-call! st 'scheme.numbers/bignum-init 'void
-               (list obj (core-i (if neg? 1 0)) (core-i count))
-               '(raw raw raw))
+     (emit-runtime-helper-call! st 'scheme.numbers/bignum-init (list obj (core-i (if neg? 1 0)) (core-i count)))
      (for ([limb (in-list limbs)] [i (in-naturals)])
-       (rt-call! st 'scheme.numbers/bignum-set-limb 'void
-                 (list obj (core-i i) (core-i limb))
-                 '(raw raw raw)))
+       (emit-runtime-helper-call! st 'scheme.numbers/bignum-set-limb (list obj (core-i i) (core-i limb))))
      obj]))
 
 ;; ---------------------------------------------------------------------------
@@ -62,7 +59,7 @@
 
 (define (emit-sized-int-call! st size-entry into-entry args)
   (define size-slot
-    (rt-call! st size-entry 'fixnum args (make-list (length args) 'raw)))
+    (emit-runtime-helper-call! st size-entry args))
   (define raw-size (raw-fixnum! st size-slot 'int-size))
   (define nz (new-vreg! st raw-type 'raw "int-size-nz"))
   (emit! st 'cmp #f 'ne (core-v nz) raw-size (core-i 0))
@@ -73,14 +70,10 @@
   (emit-term! st 'brnz #f (core-v nz) alloc-label noalloc-label)
   (start-block! st alloc-label)
   (define obj (alloc-object! st raw-size))
-  (rt-call! st into-entry 'raw (append args (list obj))
-            (make-list (add1 (length args)) 'raw)
-            result-slot)
+  (emit-runtime-helper-call! st into-entry (append args (list obj)) result-slot)
   (emit-term! st 'jump #f merge-label)
   (start-block! st noalloc-label)
-  (rt-call! st into-entry 'raw (append args (list (core-i 0)))
-            (make-list (add1 (length args)) 'raw)
-            result-slot)
+  (emit-runtime-helper-call! st into-entry (append args (list (core-i 0))) result-slot)
   (emit-term! st 'jump #f merge-label)
   (start-block! st merge-label)
   (core-s result-slot))
@@ -134,10 +127,8 @@
        (emit-term! st 'jump #f done-label)]
       [else
        (define b
-         (rt-call! st entry-name 'boolean
-                   (list (core-s (car rest)) (core-s (cadr rest))
-                         (core-i op))
-                   '(raw raw raw)))
+         (emit-runtime-helper-call! st entry-name (list (core-s (car rest)) (core-s (cadr rest))
+                         (core-i op))))
        (define b-v (ensure-vreg! st b val-type 'value "cmp-bool"))
        (define flag (new-vreg! st raw-type 'raw "cmp-flag"))
        (emit! st 'cmp #f 'ne (core-v flag) b-v (core-i scheme-imm-false))
@@ -160,8 +151,7 @@
          [(null? rest) acc]
          [else
           (define next
-            (rt-call! st entry 'raw
-                      (list acc (core-s (car rest))) '(raw raw)))
+            (emit-runtime-helper-call! st entry (list acc (core-s (car rest)))))
           (loop next (cdr rest))]))]))
 
 (define (lower-number-prim! st name arg-slots src)
@@ -191,16 +181,12 @@
     [(zero? positive? negative?)
      (arity=? 1)
      (define op (case name [(zero?) 0] [(positive?) 2] [(negative?) 1]))
-     (rt-call! st 'scheme.numbers/int-cmp 'boolean
-               (list (core-s (car arg-slots)) (const-fixnum 0) (core-i op))
-               '(raw raw raw))]
+     (emit-runtime-helper-call! st 'scheme.numbers/int-cmp (list (core-s (car arg-slots)) (const-fixnum 0) (core-i op)))]
     [(even? odd?)
      (arity=? 1)
-     (rt-call! st
-               (if (eq? name 'even?)
+     (emit-runtime-helper-call! st (if (eq? name 'even?)
                    'scheme.numbers/int-even-p
-                   'scheme.numbers/int-odd-p)
-               'boolean (list (core-s (car arg-slots))) '(raw))]
+                   'scheme.numbers/int-odd-p) (list (core-s (car arg-slots))))]
     [(abs)
      (arity=? 1)
      (unary-int! st 'abs (core-s (car arg-slots)))]
@@ -216,16 +202,13 @@
                       arg-slots)]
     [(number? integer? exact-integer? exact?)
      (arity=? 1)
-     (rt-call! st 'scheme.numbers/int-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.numbers/int-p (list (core-s (car arg-slots))))]
     [(fixnum?)
      (arity=? 1)
-     (rt-call! st 'scheme.numbers/fixnum-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.numbers/fixnum-p (list (core-s (car arg-slots))))]
     [(bignum?)
      (arity=? 1)
-     (rt-call! st 'scheme.numbers/bignum-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.numbers/bignum-p (list (core-s (car arg-slots))))]
     [(most-positive-fixnum)
      (arity=? 0)
      (const-fixnum (- (expt 2 60) 1))]
@@ -237,13 +220,9 @@
      (const-fixnum 61)]
     [(eqv? equal?)
      (arity=? 2)
-     (rt-call! st
-               (if (eq? name 'eqv?)
+     (emit-runtime-helper-call! st (if (eq? name 'eqv?)
                    'scheme.hash/value-eqv
-                   'scheme.hash/value-equal)
-               'boolean
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw))]
+                   'scheme.hash/value-equal) (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     ;; -----------------------------------------------------------------------
     ;; safe fixnum operations
     [(fx+ fx*)
@@ -258,22 +237,17 @@
      (unless (pair? arg-slots)
        (scheme-fail 'scheme-lower "fx- expects at least 1 argument" name src))
      (if (null? (cdr arg-slots))
-         (rt-call! st 'scheme.numbers/fx-neg 'raw
-                   (list (core-s (car arg-slots))) '(raw))
+         (emit-runtime-helper-call! st 'scheme.numbers/fx-neg (list (core-s (car arg-slots))))
          (fold-raw-binop! st 'scheme.numbers/fx-sub arg-slots))]
     [(fxquotient fxremainder fxmodulo)
      (arity=? 2)
-     (rt-call! st (case name
+     (emit-runtime-helper-call! st (case name
                     [(fxquotient) 'scheme.numbers/fx-quotient]
                     [(fxremainder) 'scheme.numbers/fx-remainder]
-                    [(fxmodulo) 'scheme.numbers/fx-modulo])
-               'raw
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw))]
+                    [(fxmodulo) 'scheme.numbers/fx-modulo]) (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [(fxabs)
      (arity=? 1)
-     (rt-call! st 'scheme.numbers/fx-abs 'raw
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.numbers/fx-abs (list (core-s (car arg-slots))))]
     [(fx= fx< fx> fx<= fx>=)
      (emit-compare-chain! st 'scheme.numbers/fx-cmp arg-slots
                           (case name
@@ -302,16 +276,12 @@
                          arg-slots)])]
     [(fxnot)
      (arity=? 1)
-     (rt-call! st 'scheme.numbers/fx-not 'raw
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.numbers/fx-not (list (core-s (car arg-slots))))]
     [(fxlshift fxrshift)
      (arity=? 2)
-     (rt-call! st (if (eq? name 'fxlshift)
+     (emit-runtime-helper-call! st (if (eq? name 'fxlshift)
                       'scheme.numbers/fx-lshift
-                      'scheme.numbers/fx-rshift)
-               'raw
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw))]
+                      'scheme.numbers/fx-rshift) (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [else
      (scheme-fail 'scheme-lower
                   (format "internal: not a numeric primitive: ~a" name)

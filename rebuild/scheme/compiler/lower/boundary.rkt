@@ -8,8 +8,7 @@
 ;; same raw boundary-call core instruction.
 
 (provide lower-boundary!
-         emit-runtime-helper-call!
-         emit-runtime-call!)
+         emit-runtime-helper-call!)
 
 (require racket/list
          racket/string
@@ -129,34 +128,6 @@
                   (format "unsupported runtime boundary result type: ~a"
                           ret-ty)
                   entry-name #f)]))
-
-;; Transitional wrapper kept while lowering call sites still spell out the
-;; expected ret/param/flags.  Those declarations are only assertions: the
-;; manifest entry above is authoritative and emitted IR always uses it.
-(define (emit-runtime-call! st entry-name arg-ops param-types ret-ty
-                            [dst-slot #f]
-                            [flags '(leaf)])
-  (define be (runtime-helper-find entry-name))
-  (unless (boundary-entry? be)
-    (scheme-fail 'scheme-lower
-                 (format "unknown runtime helper: ~a" entry-name)
-                 entry-name #f))
-  (unless (equal? (boundary-entry-args be) param-types)
-    (scheme-fail 'scheme-lower
-                 (format "runtime helper ~a arg ABI ~a disagrees with manifest ~a"
-                         entry-name param-types (boundary-entry-args be))
-                 entry-name #f))
-  (unless (eq? (boundary-entry-ret be) ret-ty)
-    (scheme-fail 'scheme-lower
-                 (format "runtime helper ~a ret ABI ~a disagrees with manifest ~a"
-                         entry-name ret-ty (boundary-entry-ret be))
-                 entry-name #f))
-  (unless (equal? (boundary-entry-flags be) flags)
-    (scheme-fail 'scheme-lower
-                 (format "runtime helper ~a flags ~a disagree with manifest ~a"
-                         entry-name flags (boundary-entry-flags be))
-                 entry-name #f))
-  (emit-runtime-helper-call! st entry-name arg-ops dst-slot))
 
 (define (lower-boundary! ctx env st e arg-slots)
   ;; Compiler-managed scheme -> rt call.  The L2 boundary manifest supplies

@@ -47,7 +47,8 @@
          "lower/expr.rkt"
          "lower/function.rkt"
          "lower/object.rkt"
-         "lower/constant.rkt")
+         "lower/constant.rkt"
+         "lower/boundary.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; module globals and initializer
@@ -160,9 +161,7 @@
    #:boundaries boundaries
    #:emit-table-init
    (lambda (st table-slot)
-     (rt-call! st 'scheme.objects/vector-init 'void
-               (list table-slot
+     (emit-runtime-helper-call! st 'scheme.objects/vector-init (list table-slot
                      (core-i (scheme-tag-fixnum
                               scheme-symbol-intern-table-capacity))
-                     (core-i scheme-imm-false))
-               '(raw fixnum raw)))))
+                     (core-i scheme-imm-false))))))

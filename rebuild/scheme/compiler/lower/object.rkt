@@ -3,7 +3,7 @@
 ;; Lowering for Scheme heap-object primitives and record helpers.
 ;;
 ;; Sections:
-;;   - shared GC-safe runtime-call helpers (`alloc-object!`, `rt-call!`, ...);
+;;   - shared GC-safe runtime-call helpers (`alloc-object!`, ...);
 ;;   - record constructor/predicate/accessor calls;
 ;;   - compile-time UTF-8 string construction;
 ;;   - primitive dispatch for pairs/lists/vectors/strings/bytes/records/box?.
@@ -20,7 +20,7 @@
          lower-record-new-slots!
          lower-record-pred-slot!
          lower-record-ref-slot!
-         raw-binop! raw-fixnum! alloc-object! rt-call!)
+         raw-binop! raw-fixnum! alloc-object!)
 
 (require racket/list
          "../../../rt/compiler/core/api.rkt"
@@ -49,9 +49,6 @@
   (emit-runtime-helper-call! st 'scheme.objects/object-alloc
                              (list size-op)))
 
-(define (rt-call! st entry ret arg-ops param-types [dst #f])
-  (emit-runtime-call! st entry arg-ops param-types ret dst))
-
 (define (size-from-fixnum-slot st slot-or-op scale offset)
   (define n (raw-fixnum! st slot-or-op 'obj-len))
   (define scaled (if (= scale 1)
@@ -68,30 +65,22 @@
 (define (lower-record-new-slots! st type-code field-slots src)
   (define n (length field-slots))
   (define obj (alloc-object! st (core-i (+ record-fields-off (* 8 n)))))
-  (rt-call! st 'scheme.objects/record-init 'void
-            (list obj
+  (emit-runtime-helper-call! st 'scheme.objects/record-init (list obj
                   (core-i type-code)
-                  (core-i (scheme-tag-fixnum n)))
-            '(raw raw fixnum))
+                  (core-i (scheme-tag-fixnum n))))
   (for ([slot (in-list field-slots)] [i (in-naturals)])
-    (rt-call! st 'scheme.objects/record-set 'void
-              (list obj
+    (emit-runtime-helper-call! st 'scheme.objects/record-set (list obj
                     (core-i (scheme-tag-fixnum i))
-                    (core-s slot))
-              '(raw fixnum raw)))
+                    (core-s slot))))
   obj)
 
 (define (lower-record-pred-slot! st type-code slot)
-  (rt-call! st 'scheme.objects/record-type-p 'boolean
-            (list (core-s slot) (core-i type-code))
-            '(raw raw)))
+  (emit-runtime-helper-call! st 'scheme.objects/record-type-p (list (core-s slot) (core-i type-code))))
 
 (define (lower-record-ref-slot! st type-code index slot)
-  (rt-call! st 'scheme.objects/record-type-ref 'raw
-            (list (core-s slot)
+  (emit-runtime-helper-call! st 'scheme.objects/record-type-ref (list (core-s slot)
                   (core-i type-code)
-                  (core-i (scheme-tag-fixnum index)))
-            '(raw raw fixnum)))
+                  (core-i (scheme-tag-fixnum index)))))
 
 ;; ---------------------------------------------------------------------------
 ;; compile-time UTF-8 string constants
@@ -110,9 +99,7 @@
     (when (< off (bytes-length bs))
       (define count (min 7 (- (bytes-length bs) off)))
       (define word (bytes->le-word bs off count))
-      (rt-call! st entry 'void
-                (list obj (core-i off) (core-i word) (core-i count))
-                '(raw raw raw raw))
+      (emit-runtime-helper-call! st entry (list obj (core-i off) (core-i word) (core-i count)))
       (loop (+ off count)))))
 
 ;; Build an immutable UTF-8 string object from compile-time bytes.  The
@@ -122,8 +109,7 @@
   (define bs (string->bytes/utf-8 str))
   (define len (bytes-length bs))
   (define obj (alloc-object! st (core-i (+ string-bytes-off len))))
-  (rt-call! st 'scheme.objects/string-const-init 'void
-            (list obj (core-i len)) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.objects/string-const-init (list obj (core-i len)))
   (emit-const-bytes! st 'scheme.objects/string-const-set-word obj bs)
   obj)
 
@@ -132,8 +118,7 @@
   (define bs (apply bytes byte-list))
   (define len (bytes-length bs))
   (define obj (alloc-object! st (core-i (+ bytevector-data-off len))))
-  (rt-call! st 'scheme.objects/bytes-const-init 'void
-            (list obj (core-i len)) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.objects/bytes-const-init (list obj (core-i len)))
   (emit-const-bytes! st 'scheme.objects/bytes-const-set-word obj bs)
   obj)
 
@@ -168,15 +153,11 @@
 
   (start-block! st body-label)
   (define car-op
-    (rt-call! st 'scheme.objects/pair-car 'raw
-              (list (core-s cur-slot)) '(raw)))
+    (emit-runtime-helper-call! st 'scheme.objects/pair-car (list (core-s cur-slot))))
   (define cdr-op
-    (rt-call! st 'scheme.objects/pair-cdr 'raw
-              (list (core-s cur-slot)) '(raw)))
+    (emit-runtime-helper-call! st 'scheme.objects/pair-cdr (list (core-s cur-slot))))
   (define pair-op (alloc-object! st (core-i pair-size)))
-  (rt-call! st 'scheme.objects/pair-init 'void
-            (list pair-op car-op (core-i scheme-imm-null))
-            '(raw raw raw))
+  (emit-runtime-helper-call! st 'scheme.objects/pair-init (list pair-op car-op (core-i scheme-imm-null)))
   (define head-v (load-slot! st head-slot val-type 'value "append-head-v"))
   (define head-null (new-vreg! st raw-type 'raw "append-head-null"))
   (emit! st 'cmp #f 'eq (core-v head-null) head-v
@@ -189,8 +170,7 @@
   (emit-term! st 'jump #f after-elem-label)
 
   (start-block! st link-label)
-  (rt-call! st 'scheme.objects/pair-set-cdr 'void
-            (list (core-s tail-slot) pair-op) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.objects/pair-set-cdr (list (core-s tail-slot) pair-op))
   (store-slot! st tail-slot pair-op)
   (emit-term! st 'jump #f after-elem-label)
 
@@ -210,8 +190,7 @@
   (emit-term! st 'jump #f finish-label)
 
   (start-block! st nonempty-label)
-  (rt-call! st 'scheme.objects/pair-set-cdr 'void
-            (list (core-s tail-slot) (core-s b-slot)) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.objects/pair-set-cdr (list (core-s tail-slot) (core-s b-slot)))
   (store-slot! st result-slot (core-s head-slot))
   (emit-term! st 'jump #f finish-label)
 
@@ -225,52 +204,39 @@
     [(cons)
      (need 2 (length arg-slots) name)
      (define obj (alloc-object! st (core-i pair-size)))
-     (rt-call! st 'scheme.objects/pair-init 'void
-               (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw raw))
+     (emit-runtime-helper-call! st 'scheme.objects/pair-init (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots))))
      obj]
     [(car)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/pair-car 'raw
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/pair-car (list (core-s (car arg-slots))))]
     [(cdr)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/pair-cdr 'raw
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/pair-cdr (list (core-s (car arg-slots))))]
     [(pair?)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/pair-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/pair-p (list (core-s (car arg-slots))))]
     [(null?)
      (need 1 (length arg-slots) name)
      (define v (load-slot! st (car arg-slots) val-type 'value "null-v"))
      (bool-eq! st v (core-i scheme-imm-null))]
     [(list?)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/list-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/list-p (list (core-s (car arg-slots))))]
     [(length)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/list-length 'fixnum
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/list-length (list (core-s (car arg-slots))))]
     [(list-ref)
      (need 2 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/list-ref 'raw
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw fixnum))]
+     (emit-runtime-helper-call! st 'scheme.objects/list-ref (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [(%append2)
      (need 2 (length arg-slots) name)
      (lower-append2! st (car arg-slots) (cadr arg-slots))]
     [(memq memv member)
      (need 2 (length arg-slots) name)
-     (rt-call! st
-               (case name
+     (emit-runtime-helper-call! st (case name
                  [(memq) 'scheme.objects/memq]
                  [(memv) 'scheme.objects/memv]
-                 [(member) 'scheme.objects/member])
-               'raw
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw))]
+                 [(member) 'scheme.objects/member]) (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
 
     ;; -----------------------------------------------------------------------
     ;; vectors
@@ -278,39 +244,28 @@
      (need 2 (length arg-slots) name)
      (define size (size-from-fixnum-slot st (car arg-slots) 8 vector-data-off))
      (define obj (alloc-object! st size))
-     (rt-call! st 'scheme.objects/vector-init 'void
-               (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw fixnum raw))
+     (emit-runtime-helper-call! st 'scheme.objects/vector-init (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots))))
      obj]
     [(vector?)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/vector-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/vector-p (list (core-s (car arg-slots))))]
     [(vector-length)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/vector-length 'fixnum
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/vector-length (list (core-s (car arg-slots))))]
     [(vector-ref)
      (need 2 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/vector-ref 'raw
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw fixnum))]
+     (emit-runtime-helper-call! st 'scheme.objects/vector-ref (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [(vector-set!)
      (need 3 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/vector-set 'void
-               (list (core-s (car arg-slots))
+     (emit-runtime-helper-call! st 'scheme.objects/vector-set (list (core-s (car arg-slots))
                      (core-s (cadr arg-slots))
-                     (core-s (caddr arg-slots)))
-               '(raw fixnum raw))]
+                     (core-s (caddr arg-slots))))]
     [(list->vector)
      (need 1 (length arg-slots) name)
-     (define len-slot (rt-call! st 'scheme.objects/list-length 'fixnum
-                                (list (core-s (car arg-slots))) '(raw)))
+     (define len-slot (emit-runtime-helper-call! st 'scheme.objects/list-length (list (core-s (car arg-slots)))))
      (define size (size-from-fixnum-slot st len-slot 8 8))
      (define obj (alloc-object! st size))
-     (rt-call! st 'scheme.objects/list-copy-to-vector 'void
-               (list obj (core-s (car arg-slots)) len-slot)
-               '(raw raw fixnum))
+     (emit-runtime-helper-call! st 'scheme.objects/list-copy-to-vector (list obj (core-s (car arg-slots)) len-slot))
      obj]
 
     ;; -----------------------------------------------------------------------
@@ -320,44 +275,32 @@
      ;; Upper bound: 4 bytes per UTF-8 codepoint + 12-byte header.
      (define size (size-from-fixnum-slot st (car arg-slots) 4 string-bytes-off))
      (define obj (alloc-object! st size))
-     (rt-call! st 'scheme.objects/string-fill-init 'void
-               (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw fixnum raw))
+     (emit-runtime-helper-call! st 'scheme.objects/string-fill-init (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots))))
      obj]
     [(string?)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/string-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/string-p (list (core-s (car arg-slots))))]
     [(string-length)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/string-length 'fixnum
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/string-length (list (core-s (car arg-slots))))]
     [(string-ref)
      (need 2 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/string-ref 'raw
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw fixnum))]
+     (emit-runtime-helper-call! st 'scheme.objects/string-ref (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [(string=?)
      (need 2 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/string-eq 'boolean
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/string-eq (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [(string-append)
      (need 2 (length arg-slots) name)
-     (define la-slot (rt-call! st 'scheme.objects/string-byte-length 'fixnum
-                               (list (core-s (car arg-slots))) '(raw)))
-     (define lb-slot (rt-call! st 'scheme.objects/string-byte-length 'fixnum
-                               (list (core-s (cadr arg-slots))) '(raw)))
+     (define la-slot (emit-runtime-helper-call! st 'scheme.objects/string-byte-length (list (core-s (car arg-slots)))))
+     (define lb-slot (emit-runtime-helper-call! st 'scheme.objects/string-byte-length (list (core-s (cadr arg-slots)))))
      (define ra (raw-fixnum! st la-slot 'str-la))
      (define rb (raw-fixnum! st lb-slot 'str-lb))
      (define total (raw-binop! st 'add ra rb 'str-total))
      (define size (raw-binop! st 'add total (core-i string-bytes-off) 'str-size))
      (define obj (alloc-object! st size))
-     (rt-call! st 'scheme.objects/string-append-init 'void
-               (list obj
+     (emit-runtime-helper-call! st 'scheme.objects/string-append-init (list obj
                      (core-s (car arg-slots))
-                     (core-s (cadr arg-slots)))
-               '(raw raw raw))
+                     (core-s (cadr arg-slots))))
      obj]
 
     ;; -----------------------------------------------------------------------
@@ -366,37 +309,28 @@
      (need 2 (length arg-slots) name)
      (define size (size-from-fixnum-slot st (car arg-slots) 1 bytevector-data-off))
      (define obj (alloc-object! st size))
-     (rt-call! st 'scheme.objects/bytes-init 'void
-               (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw fixnum fixnum))
+     (emit-runtime-helper-call! st 'scheme.objects/bytes-init (list obj (core-s (car arg-slots)) (core-s (cadr arg-slots))))
      obj]
     [(bytes?)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/bytes-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/bytes-p (list (core-s (car arg-slots))))]
     [(bytes-length)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/bytes-length 'fixnum
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/bytes-length (list (core-s (car arg-slots))))]
     [(bytes-ref)
      (need 2 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/bytes-ref 'fixnum
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw fixnum))]
+     (emit-runtime-helper-call! st 'scheme.objects/bytes-ref (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [(bytes-set!)
      (need 3 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/bytes-set 'void
-               (list (core-s (car arg-slots))
+     (emit-runtime-helper-call! st 'scheme.objects/bytes-set (list (core-s (car arg-slots))
                      (core-s (cadr arg-slots))
-                     (core-s (caddr arg-slots)))
-               '(raw fixnum fixnum))]
+                     (core-s (caddr arg-slots))))]
 
     ;; -----------------------------------------------------------------------
     ;; box predicate
     [(box?)
      (need 1 (length arg-slots) name)
-     (rt-call! st 'scheme.objects/box-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.objects/box-p (list (core-s (car arg-slots))))]
     [else
      (scheme-fail 'scheme-lower
                   (format "internal: not an object primitive: ~a" name)

@@ -171,15 +171,14 @@ emit 可测试。
    - 语法一致性套件已迁移重写：`rt/tests/syntax/`（正例 QEMU + 负例矩阵）与
      `scheme/tests/syntax/`（reader/macro/core/prelude/record/module/quasiquote +
      mixed-reader/L2 manifest boundary，`qemu-syntax` 组）。
-2. **built-in primitive helper ABI 已收口（过渡调用签名待清理）**：新增
-   `scheme/compiler/boundary/helpers.rkt`，以同一 `scheme-boundary-manifest` /
+2. **built-in primitive helper ABI 单源收口（已完成）**：
+   `scheme/compiler/boundary/helpers.rkt` 以同一 `scheme-boundary-manifest` /
    `boundary-entry` 形状登记 116 个 objects/numbers/hash/symbol helper 的
    `args/ret/state-param/flags`；`emit-runtime-helper-call!` 只消费该表，
    `may-gc?` 的显式 state-param（`object-alloc` = 1，传入 per-process `ctx`）
-   不再由 lowering 推导。
-   `lower/{object,number,hash,symbol}.rkt` 现有 `rt-call!` 调用参数暂时保留为
-   断言，用于交叉校验 manifest（不一致会在 lowering 失败）；迁移 runtime /
-   拆 state 时再移除这层声明参数。
+   不再由 lowering 推导。`lower/{object,number,hash,symbol}.rkt` 调用点不再携带
+   重复的 `ret/param-types/flags` 参数；旧的 `rt-call!` / `emit-runtime-call!`
+   过渡接口已删除。
 3. **状态 lowering/emit 已迁入 scheme/state，runtime 策略拆分已完成**：
    - `scheme/state/compiler/control-lower.rkt` 承载 prompt/winder/mark/
      continuation 状态机 lowering；`scheme/compiler/lower/control.rkt` 只保留

@@ -15,7 +15,8 @@
          "../objects.rkt"
          "../errors.rkt"
          "state.rkt"
-         "object.rkt")
+         "object.rkt"
+         "boundary.rkt")
 
 (define hash-prims
   '(make-hash make-hasheq make-hasheqv
@@ -48,37 +49,34 @@
 
 (define (alloc-hash-handle! st mode-op immutable?)
   (define h (alloc-object! st (core-i hash-handle-size)))
-  (rt-call! st 'scheme.hash/hash-init-handle 'void
-            (list h mode-op (core-i (if immutable? 1 0)))
-            '(raw raw raw))
+  (emit-runtime-helper-call! st 'scheme.hash/hash-init-handle (list h mode-op (core-i (if immutable? 1 0))))
   h)
 
 (define (alloc-hash-storage! st cap-raw)
   (define size (storage-size-op st cap-raw))
   (define s (alloc-object! st size))
-  (rt-call! st 'scheme.hash/hash-storage-init 'void
-            (list s cap-raw) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.hash/hash-storage-init (list s cap-raw))
   s)
 
 (define (init-hash-fixed! st mode cap immutable?)
   (define h (alloc-hash-handle! st (core-i mode) immutable?))
   (define cap-raw (core-i cap))
   (define s (alloc-hash-storage! st cap-raw))
-  (rt-call! st 'scheme.hash/hash-install 'void (list h s) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.hash/hash-install (list h s))
   h)
 
 (define (init-hash-dynamic! st mode immutable? cap-slot)
   (define cap-raw (raw-fixnum! st cap-slot 'hash-cap))
   (define h (alloc-hash-handle! st (core-i mode) immutable?))
   (define s (alloc-hash-storage! st cap-raw))
-  (rt-call! st 'scheme.hash/hash-install 'void (list h s) '(raw raw))
+  (emit-runtime-helper-call! st 'scheme.hash/hash-install (list h s))
   h)
 
 ;; Grow in place if the load threshold is reached.  Returns after continuing
 ;; in a fresh block so callers may emit further instructions.
 (define (emit-grow-if-needed! st h)
   (define need?
-    (rt-call! st 'scheme.hash/hash-needs-grow 'boolean (list h) '(raw)))
+    (emit-runtime-helper-call! st 'scheme.hash/hash-needs-grow (list h)))
   (define need-v (ensure-vreg! st need? val-type 'value "hash-grow-bool"))
   (define flag (new-vreg! st raw-type 'raw "hash-grow-flag"))
   (emit! st 'cmp #f 'ne (core-v flag) need-v (core-i scheme-imm-false))
@@ -87,12 +85,11 @@
   (emit-term! st 'brnz #f (core-v flag) grow-label cont-label)
   (start-block! st grow-label)
   (define cap-slot
-    (rt-call! st 'scheme.hash/hash-capacity 'fixnum (list h) '(raw)))
+    (emit-runtime-helper-call! st 'scheme.hash/hash-capacity (list h)))
   (define cap-raw (raw-fixnum! st cap-slot 'hash-old-cap))
   (define newcap (raw-binop! st 'mul cap-raw (core-i 2) 'hash-new-cap))
   (define ns (alloc-hash-storage! st newcap))
-  (rt-call! st 'scheme.hash/hash-copy-resize 'void
-            (list h ns newcap) '(raw raw raw))
+  (emit-runtime-helper-call! st 'scheme.hash/hash-copy-resize (list h ns newcap))
   (emit-term! st 'jump #f cont-label)
   (start-block! st cont-label))
 
@@ -109,11 +106,9 @@
     [(null? (cdr arg-slots))
      (define assocs (core-s (car arg-slots)))
      (define cap-slot
-       (rt-call! st 'scheme.hash/hash-assoc-capacity 'fixnum
-                 (list assocs) '(raw)))
+       (emit-runtime-helper-call! st 'scheme.hash/hash-assoc-capacity (list assocs)))
      (define h (init-hash-dynamic! st mode immutable? cap-slot))
-     (rt-call! st 'scheme.hash/hash-populate-assocs 'void
-               (list h assocs) '(raw raw))
+     (emit-runtime-helper-call! st 'scheme.hash/hash-populate-assocs (list h assocs))
      h]
     [else
      (scheme-fail 'scheme-lower
@@ -131,10 +126,8 @@
   (define h (init-hash-fixed! st mode cap #t))
   (let loop ([rest arg-slots])
     (unless (null? rest)
-      (rt-call! st 'scheme.hash/hash-put-raw 'void
-                (list h (core-s (car rest)) (core-s (cadr rest))
-                      (core-i 1))
-                '(raw raw raw raw))
+      (emit-runtime-helper-call! st 'scheme.hash/hash-put-raw (list h (core-s (car rest)) (core-s (cadr rest))
+                      (core-i 1)))
       (loop (cddr rest))))
   h)
 
@@ -150,36 +143,28 @@
   (define key (core-s (cadr arg-slots)))
   (define key-mode? (eq? name 'hash-ref-key))
   (if (null? (cddr arg-slots))
-      (rt-call! st
-                (if key-mode?
+      (emit-runtime-helper-call! st (if key-mode?
                     'scheme.hash/hash-get-key-trap
-                    'scheme.hash/hash-get-trap)
-                'raw (list h key) '(raw raw))
-      (rt-call! st
-                (if key-mode?
+                    'scheme.hash/hash-get-trap) (list h key))
+      (emit-runtime-helper-call! st (if key-mode?
                     'scheme.hash/hash-get-key-default
-                    'scheme.hash/hash-get-default)
-                'raw (list h key (core-s (caddr arg-slots)))
-                '(raw raw raw))))
+                    'scheme.hash/hash-get-default) (list h key (core-s (caddr arg-slots))))))
 
 (define (lower-hash-set-immutable! st h key val)
   ;; Functionally copy into a fresh immutable handle/storage and insert.
   (define mode-slot
-    (rt-call! st 'scheme.hash/hash-mode 'fixnum (list h) '(raw)))
+    (emit-runtime-helper-call! st 'scheme.hash/hash-mode (list h)))
   (define mode-raw (raw-fixnum! st mode-slot 'hash-mode))
   (define count-slot
-    (rt-call! st 'scheme.hash/hash-len 'fixnum (list h) '(raw)))
+    (emit-runtime-helper-call! st 'scheme.hash/hash-len (list h)))
   (define count-raw (raw-fixnum! st count-slot 'hash-count))
   (define cap-slot
-    (rt-call! st 'scheme.hash/hash-capacity-for 'fixnum
-              (list count-raw) '(raw)))
+    (emit-runtime-helper-call! st 'scheme.hash/hash-capacity-for (list count-raw)))
   (define cap-raw (raw-fixnum! st cap-slot 'hash-new-capacity))
   (define newh (alloc-hash-handle! st mode-raw #t))
   (define ns (alloc-hash-storage! st cap-raw))
-  (rt-call! st 'scheme.hash/hash-copy-to-handle 'void
-            (list h newh ns cap-raw) '(raw raw raw raw))
-  (rt-call! st 'scheme.hash/hash-put-raw 'void
-            (list newh key val (core-i 1)) '(raw raw raw raw))
+  (emit-runtime-helper-call! st 'scheme.hash/hash-copy-to-handle (list h newh ns cap-raw))
+  (emit-runtime-helper-call! st 'scheme.hash/hash-put-raw (list newh key val (core-i 1)))
   newh)
 
 (define (lower-hash-prim! st name arg-slots src)
@@ -198,36 +183,29 @@
      (lower-hash-ref! st name arg-slots src)]
     [(hash?)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-p (list (core-s (car arg-slots))))]
     [(hash-equal?)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-equal-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-equal-p (list (core-s (car arg-slots))))]
     [(hash-eqv?)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-eqv-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-eqv-p (list (core-s (car arg-slots))))]
     [(hash-eq?)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-eq-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-eq-p (list (core-s (car arg-slots))))]
     [(mutable-hash?)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-mutable-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-mutable-p (list (core-s (car arg-slots))))]
     [(immutable-hash?)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-immutable-p 'boolean
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-immutable-p (list (core-s (car arg-slots))))]
     [(hash-set!)
      (need 3)
      (define h (core-s (car arg-slots)))
      (define key (core-s (cadr arg-slots)))
      (define val (core-s (caddr arg-slots)))
      (emit-grow-if-needed! st h)
-     (rt-call! st 'scheme.hash/hash-put-mut 'void
-               (list h key val) '(raw raw raw))
+     (emit-runtime-helper-call! st 'scheme.hash/hash-put-mut (list h key val))
      (core-i scheme-imm-unspecified)]
     [(hash-set)
      (need 3)
@@ -237,29 +215,22 @@
                                 (core-s (caddr arg-slots)))]
     [(hash-has-key?)
      (need 2)
-     (rt-call! st 'scheme.hash/hash-has-key 'boolean
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-has-key (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))]
     [(hash-remove!)
      (need 2)
-     (rt-call! st 'scheme.hash/hash-remove 'void
-               (list (core-s (car arg-slots)) (core-s (cadr arg-slots)))
-               '(raw raw))
+     (emit-runtime-helper-call! st 'scheme.hash/hash-remove (list (core-s (car arg-slots)) (core-s (cadr arg-slots))))
      (core-i scheme-imm-unspecified)]
     [(hash-clear!)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-clear 'void
-               (list (core-s (car arg-slots))) '(raw))
+     (emit-runtime-helper-call! st 'scheme.hash/hash-clear (list (core-s (car arg-slots))))
      (core-i scheme-imm-unspecified)]
     [(hash-length)
      (need 1)
-     (rt-call! st 'scheme.hash/hash-len 'fixnum
-               (list (core-s (car arg-slots))) '(raw))]
+     (emit-runtime-helper-call! st 'scheme.hash/hash-len (list (core-s (car arg-slots))))]
     [(hash-empty?)
      (need 1)
      (define len-op
-       (rt-call! st 'scheme.hash/hash-len 'fixnum
-                 (list (core-s (car arg-slots))) '(raw)))
+       (emit-runtime-helper-call! st 'scheme.hash/hash-len (list (core-s (car arg-slots)))))
      (bool-eq! st (ensure-vreg! st len-op val-type 'value "hash-empty-len")
                (core-i (scheme-tag-fixnum 0)))]
     [else
