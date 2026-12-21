@@ -1,4 +1,0 @@
-rt
-(require "lib.rt")
-(define (main) s64 (return (inc 1)))
-(provide main)

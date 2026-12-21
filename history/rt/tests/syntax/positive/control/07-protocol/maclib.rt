@@ -1,8 +1,0 @@
-rt
-;; Macro provider.
-
-(define-syntax add41
-  (syntax-rules ()
-    [(_ x) (+ x 41)]))
-
-(provide add41)

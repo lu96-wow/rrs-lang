@@ -2,6 +2,7 @@ compiled/
 *.zo
 *.dep
 *.bin
+backfloder
 
 # local reference checkouts (nested repos)
 /refs/Carp/

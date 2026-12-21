@@ -1,3 +1,0 @@
-rt
-(define (main) void
-  (if 1 (return) (return)))

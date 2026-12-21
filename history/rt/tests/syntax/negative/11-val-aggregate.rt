@@ -1,3 +1,0 @@
-rt
-(struct S ((v val)))
-(define (main) void (return))

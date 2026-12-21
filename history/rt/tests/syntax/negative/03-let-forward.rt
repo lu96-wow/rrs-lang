@@ -1,4 +1,0 @@
-rt
-(define (main) void
-  (let (((s64 a) b) ((s64 b) 1))
-    (return)))

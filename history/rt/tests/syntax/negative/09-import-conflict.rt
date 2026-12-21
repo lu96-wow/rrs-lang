@@ -1,4 +1,0 @@
-rt
-(define (s64 base) 0)
-(require "../positive/control/07-protocol/dup1.rt" "../positive/control/07-protocol/dup2.rt")
-(define (main) void (return))

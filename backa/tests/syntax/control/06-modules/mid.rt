@@ -1,7 +1,0 @@
-rt
-;; Re-export with rename-out / except-out / all-from-out.
-
-(require "lib.rt")
-
-(provide (except-out (all-from-out "lib.rt") inc)
-         (rename-out [inc plus1]))

@@ -1,5 +1,0 @@
-rt
-(define (main) void
-  (let (((val v) (make-foreign (ptr-null))))
-    (let (((s64 x) (+ v 1)))
-      (return))))

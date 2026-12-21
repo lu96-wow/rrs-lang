@@ -1,8 +1,0 @@
-rt
-(define (main) void
-  (asm (bind ((temp u (s64)) (temp ch (b8))))
-       (effects)
-       (li u #x10000000)
-       (li ch 65)
-       (sb 0 u ch))
-  (return))
