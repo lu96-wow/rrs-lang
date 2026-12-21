@@ -1,12 +1,12 @@
 #lang racket/base
 
-;; Minimal driver for the first rt vertical slice.
+;; Driver for the rebuilt rt vertical slice.
 ;;
-;;   source text/file
-;;     -> independent rt reader (default rt syntax module injected)
-;;     -> shared macro frontend (expand-program)
-;;     -> rt frontend (parse-rt-program -> printable AST)
-;;     -> RV64 backend (compile-rt-program -> flat image bytes)
+;; source text/file
+;;   -> frontend reader selector (normalizes module paths / injects defaults)
+;;   -> compiler/macro expand-program (macro expansion, module graph, phase store)
+;;   -> compiler/lang/rt/frontend (typed struct AST)
+;;   -> compiler/backend/rv64/codegen (flat RV64 image)
 
 (provide compile-rt-source
          compile-rt-file
@@ -14,10 +14,10 @@
 
 (require racket/list
          "common/api.rkt"
-         "common/module-path.rkt"
-         "common/error.rkt"
-         "macro/api.rkt"
-         "lang/rt/reader.rkt"
+         "common/diagnostics.rkt"
+         "frontend/reader.rkt"
+         "macro/expand-program.rkt"
+         "macro/model.rkt"
          "lang/rt/frontend.rkt"
          "backend/rv64/codegen.rkt")
 
@@ -25,7 +25,7 @@
   (with-diagnostic-boundary
    (lambda ()
      (define macro-program (expand-program forms))
-     (define modules (map cadr (macro-program-modules macro-program)))
+     (define modules (macro-program-modules macro-program))
      (define rt-program (parse-rt-program modules entry-path))
      (compile-rt-program rt-program))))
 
@@ -37,6 +37,5 @@
   (expand-and-compile forms entry-path))
 
 (define (compile-rt-file path [entry-path #f])
-  (define-values (forms entry-module) (read-program-file path))
-  (define ep (or entry-path (and entry-module (entry-module-path entry-module))))
-  (expand-and-compile forms ep))
+  (define-values (forms entry) (read-program-file path))
+  (expand-and-compile forms (or entry-path entry)))

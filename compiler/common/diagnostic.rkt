@@ -1,59 +1,39 @@
 #lang racket/base
 
-;; Diagnostics are data.  Passes return them; only the driver/CLI boundary
-;; turns a batch into an exception or prints them (see error.rkt).
+;; Structured diagnostics.
 ;;
-;; A diagnostic always records:
-;;
-;;   kind   : stable error category (reader / macro / parse / check / ...)
-;;   who    : concrete error source (pass, checker, emit stage, ...)
-;;   msg    : human-readable detail
-;;   srcloc : #f | (srcloc source start end)   -- user source location
-;;   form   : datum (never a syntax object: diagnostics stay printable)
-;;   site   : #f | (site file line column position span)
-;;            -- compiler source location where the diagnostic was created
-;;
-;; Output has two detail levels:
-;;
-;;   default : <source>:<start>-<end>: error[<kind>]: <msg>
-;;             (error type + user source location)
-;;   debug   : default line + compiler source location/source/form
-;;             (compiler's own source location, for debugging)
-;;
-;; `make-diagnostic` is a macro so it can capture the compiler source location
-;; of its call site at expansion time.  No message text is ever parsed.
-
-(require (for-syntax racket/base "compiler-site.rkt")
-         racket/string
-         "syntax.rkt"
-         "compiler-site.rkt")
+;; A diagnostic is a struct: kind, who, message, user srcloc, form, and
+;; compiler-site.  Printable datum/string views are explicit functions.
 
 (provide (struct-out diagnostic)
          make-diagnostic
          make-diagnostic*
          diagnostic->datum
          diagnostic->full-datum
-         infer-error-kind
          current-diagnostic-detail
          diagnostic->string
          diagnostics->string
-         src->srcloc
-         compiler-site?
-         make-compiler-site
-         compiler-site-source
-         compiler-site-line
-         compiler-site-column
-         compiler-site-position
-         compiler-site-span
-         compiler-site->string)
+         srcloc->datum)
 
-(struct diagnostic (kind who msg srcloc form site) #:transparent)
-;; srcloc : #f | (srcloc source start end)  -- user code
-;; site   : #f | compiler-site              -- compiler code
+(require (for-syntax racket/base racket/path)
+         racket/list
+         racket/string
+         "printable.rkt"
+         "scope-set.rkt"
+         "syntax.rkt"
+         "compiler-site.rkt")
 
-;; Diagnostic output detail:
-;;   'default -> error type + user source location
-;;   'debug   -> default + compiler source location + who/form
+(struct diagnostic (kind who msg srcloc form site)
+  #:property prop:printable
+  (lambda (self)
+    (list 'diagnostic
+          (diagnostic-kind self)
+          (diagnostic-who self)
+          (diagnostic-msg self)
+          (diagnostic-srcloc self)
+          (diagnostic-form self)
+          (diagnostic-site self))))
+
 (define current-diagnostic-detail (make-parameter 'default))
 
 (define (normalize-detail detail)
@@ -62,84 +42,56 @@
     [(debug enhanced compiler full verbose) 'debug]
     [else detail]))
 
-;; Map a concrete `who` (pass/source) to a stable broad error kind.
-;; Only explicit symbol tables are used: error classification never inspects
-;; or parses the text of a message or symbol name.
-(define (infer-error-kind who)
-  (case who
-    [(reader) 'reader]
-    [(rt-declare scheme-declare) 'declare]
-    [(rt-parse scheme-parse) 'parse]
-    [(rt-check) 'typecheck]
-    [(rt-literal) 'literal]
-    [(rt-storage) 'storage]
-    [(rt-lower scheme-lower) 'lower]
-    [(rt-require scheme-require scheme-provide
-      module modules module-graph module-expand
-      topological-order require provide replace protocol)
-     'module]
-    [(core-verify verify-core) 'verify]
-    [(asm-verify) 'asm]
-    [(liveness) 'liveness]
-    [(allocate spill-plan) 'alloc]
-    [(core emit frame image relax cfg backend pipeline flow) 'backend]
-    [(driver cli) 'driver]
-    [(expand head syntax syntax-rules syntax-case quasiquote
-      phase phase-eval phase-expand phase-prims macro-graph
-      macro-binding macro-interface host-module
-      define-syntax with-syntax local-expand module-expand
-      define let let* cond when unless and or case begin begin0 not
-      lambda if set! quote quote-syntax #%app #%top
-      #%define-values #%define-syntaxes #%letrec-values)
-     'macro]
-    [else 'internal]))
+(define (srcloc->datum loc)
+  (and loc
+       (list 'srcloc
+             (srcloc-source loc)
+             (srcloc-start loc)
+             (srcloc-end loc))))
 
-;; Positional implementation used by macros and by the error boundary.
-(define (make-diagnostic* who msg form loc kind site)
-  (diagnostic (or kind (infer-error-kind who))
-              who msg
-              loc
-              form
-              site))
+(define (make-diagnostic* kind who msg srcloc form site)
+  (unless (symbol? kind)
+    (raise-argument-error 'make-diagnostic* "symbol? kind" kind))
+  (diagnostic kind who msg srcloc form site))
 
 (define-syntax (make-diagnostic stx)
-  (define (site-of s) (syntax->compiler-site s))
+  (define (site-expr s)
+    (define src (syntax-source s))
+    (define src-datum (if (path? src) (path->string src) src))
+    #`(make-compiler-site
+       '#,src-datum
+       #,(syntax-line s)
+       #,(syntax-column s)
+       #,(syntax-position s)
+       #,(syntax-span s)))
   (syntax-case stx ()
-    [(_ who msg form)
-     #`(make-diagnostic* who msg form #f #f (quote #,(site-of stx)))]
-    [(_ who msg form #:srcloc loc)
-     #`(make-diagnostic* who msg form loc #f (quote #,(site-of stx)))]
-    [(_ who msg form #:kind kind)
-     #`(make-diagnostic* who msg form #f kind (quote #,(site-of stx)))]
-    [(_ who msg form #:srcloc loc #:kind kind)
-     #`(make-diagnostic* who msg form loc kind (quote #,(site-of stx)))]
-    [(_ who msg form #:kind kind #:srcloc loc)
-     #`(make-diagnostic* who msg form loc kind (quote #,(site-of stx)))]
-    [_ (raise-syntax-error 'make-diagnostic
-                           "expected (make-diagnostic who msg form [#:srcloc loc] [#:kind kind])"
-                           stx)]))
-
-;; Convert rt `(src source start end)` or syntax srcloc to `srcloc`.
-(define (src->srcloc src)
-  (cond
-    [(not src) #f]
-    [(srcloc? src) src]
-    [(and (pair? src) (eq? (car src) 'src) (= 4 (length src)))
-     (srcloc (cadr src) (caddr src) (cadddr src))]
-    [(and (stx? src) (stx-srcloc src)) (stx-srcloc src)]
-    [else #f]))
+    [(_ kind who msg)
+     #`(make-diagnostic* kind who msg #f #f #,(site-expr stx))]
+    [(_ kind who msg #:srcloc loc)
+     #`(make-diagnostic* kind who msg loc #f #,(site-expr stx))]
+    [(_ kind who msg #:form form)
+     #`(make-diagnostic* kind who msg #f form #,(site-expr stx))]
+    [(_ kind who msg #:srcloc loc #:form form)
+     #`(make-diagnostic* kind who msg loc form #,(site-expr stx))]
+    [(_ kind who msg #:form form #:srcloc loc)
+     #`(make-diagnostic* kind who msg loc form #,(site-expr stx))]
+    [_ (raise-syntax-error
+        'make-diagnostic
+        "expected (make-diagnostic kind who msg [#:srcloc loc] [#:form form])"
+        stx)]))
 
 (define (diagnostic->datum d)
-  ;; Unified printable shape from design/module-syntax.md §9.
   (list 'diagnostic
         (diagnostic-kind d)
         (diagnostic-who d)
         (diagnostic-msg d)
-        (diagnostic-srcloc d)
-        (diagnostic-form d)))
+        (srcloc->datum (diagnostic-srcloc d))
+        (printable->datum (diagnostic-form d))))
 
 (define (diagnostic->full-datum d)
-  (append (diagnostic->datum d) (list (diagnostic-site d))))
+  (append (diagnostic->datum d)
+          (list (and (diagnostic-site d)
+                     (printable->datum (diagnostic-site d))))))
 
 (define (diagnostic->string d [detail (current-diagnostic-detail)])
   (define detail* (normalize-detail detail))
@@ -156,12 +108,13 @@
                 (diagnostic-kind d)
                 (diagnostic-msg d))))
   (if (eq? detail* 'debug)
-      (let ([site (diagnostic-site d)])
-        (format "~a\n  compiler-location: ~a\n  compiler-source: ~a\n  compiler-form: ~s"
-                base
-                (if site (compiler-site->string site) "unavailable")
-                (diagnostic-who d)
-                (diagnostic-form d)))
+      (format "~a\n  compiler-location: ~a\n  compiler-source: ~a\n  compiler-form: ~s"
+              base
+              (if (diagnostic-site d)
+                  (compiler-site->string (diagnostic-site d))
+                  "unavailable")
+              (diagnostic-who d)
+              (printable->datum (diagnostic-form d)))
       base))
 
 (define (diagnostics->string ds [detail (current-diagnostic-detail)])

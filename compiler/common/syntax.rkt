@@ -1,102 +1,102 @@
 #lang racket/base
 
-;; Syntax objects, encoded as printable tagged lists.
+;; Syntax objects as structs with an explicit printable view.
 ;;
-;;   (srcloc source start end)
-;;   (stx e scopes srcloc props)
-;;
-;; `props` is a deterministic alist `((key . value) ...)`; hash inputs are
-;; accepted by the constructor for compatibility.  `scopes` is a scope-set
-;; (see scope.rkt).  Only the reader and `datum->syntax` manufacture srclocs.
+;; `e` holds the payload: an atom, a vector of syntax objects, or a pair chain
+;; whose cdr is the next syntax object (ending in a syntax-nil object).  Scopes
+;; are a `scope-set`, `loc` is `#f` or `srcloc`, and properties are an immutable
+;; hash.  Only boundary/dump code calls `printable->datum`/`stx->datum`.
 
 (provide
  srcloc? srcloc srcloc-source srcloc-start srcloc-end
  stx? stx stx-e stx-scopes stx-srcloc stx-props
  identifier?
- syntax-nil?
- syntax-end?
- syntax-pair?
- syntax-null?
- syntax-list?
- syntax-car
- syntax-cdr
- make-syntax-nil
- syntax-list-rebuild
- stx->datum
- stx->list
- syntax-list-elements
- stx-property
- stx-property-set
- stx-track-origin
- stx-map
- syntax-head-symbol)
+ syntax-nil? syntax-end? syntax-pair? syntax-null?
+ syntax-list? syntax-car syntax-cdr
+ make-syntax-nil syntax-list-rebuild make-syntax-list
+ stx->datum stx->list syntax-list-elements
+ syntax-property syntax-property-set
+ stx-map syntax-head-symbol
+ datum->syntax datum->syntax/context)
 
 (require racket/list
-         "sexp.rkt")
+         "printable.rkt"
+         "scope-set.rkt")
 
-(define (srcloc? x) (tagged-list? x 'srcloc))
-(define (srcloc source start end) (list 'srcloc source start end))
-(define (srcloc-source l) (list-ref l 1))
-(define (srcloc-start l) (list-ref l 2))
-(define (srcloc-end l) (list-ref l 3))
+;; ---------------------------------------------------------------------------
+;; source locations
 
-(define (prop-key<? a b)
-  (string<? (if (symbol? a) (symbol->string a) (format "~s" a))
-            (if (symbol? b) (symbol->string b) (format "~s" b))))
+(struct srcloc (source start end)
+  #:property prop:printable
+  (lambda (self)
+    (list 'srcloc
+          (srcloc-source self)
+          (srcloc-start self)
+          (srcloc-end self))))
 
-(define (normalize-props p)
-  (cond
-    [(hash? p)
-     (sort (for/list ([(k v) (in-hash p)]) (cons k v))
-           prop-key<? #:key car)]
-    [(list? p) p]
-    [else '()]))
+;; ---------------------------------------------------------------------------
+;; syntax objects
 
-(define (stx? x) (tagged-list? x 'stx))
-(define (stx e scopes srcloc props)
-  (list 'stx e scopes srcloc (normalize-props props)))
-(define (stx-e x) (list-ref x 1))
-(define (stx-scopes x) (list-ref x 2))
-(define (stx-srcloc x) (list-ref x 3))
-(define (stx-props x) (list-ref x 4))
+(struct syntax (e scopes loc props)
+  #:property prop:printable
+  (lambda (self)
+    (list 'stx
+          (syntax-payload-view self)
+          (syntax-scopes self)
+          (syntax-loc self)
+          (syntax-props self))))
+
+;; Public constructor with defaults.
+(define (stx e [scopes empty-scope-set] [loc #f] [props (hash)])
+  (unless (scope-set? scopes)
+    (raise-argument-error 'stx "scope-set?" scopes))
+  (unless (or (not loc) (srcloc? loc))
+    (raise-argument-error 'stx "(or/c #f srcloc?)" loc))
+  (unless (hash? props)
+    (raise-argument-error 'stx "hash?" props))
+  (syntax e scopes loc props))
+
+(define (stx? x) (syntax? x))
+(define (stx-e x) (syntax-e x))
+(define (stx-scopes x) (syntax-scopes x))
+(define (stx-srcloc x) (syntax-loc x))
+(define (stx-props x) (syntax-props x))
 
 (define (identifier? x)
   (and (stx? x) (symbol? (stx-e x))))
 
-;; Return the leading identifier symbol of a proper syntax list, or #f.
-(define (syntax-head-symbol x)
-  (define elems (stx->list x))
-  (and elems (identifier? (car elems)) (stx-e (car elems))))
+;; ---------------------------------------------------------------------------
+;; datum-syntax list spine
 
-;; The canonical empty list is the host empty list.  Using a symbol (formerly
-;; `nil`) as the sentinel made the datum symbol `nil` indistinguishable from
-;; `()` in quoted data.
 (define (syntax-nil? x)
   (and (stx? x) (null? (stx-e x))))
 
-(define (syntax-end? x)
-  (and (stx? x) (null? (stx-e x))))
-
-(define (make-syntax-nil scopes loc [props '()])
-  (stx '() scopes loc props))
-
-(define (syntax-list-rebuild elems loc scopes [props (hash)])
-  (for/fold ([out (make-syntax-nil scopes loc props)])
-            ([x (in-list (reverse elems))])
-    (stx (cons x out) scopes loc props)))
-
-;; ---------------------------------------------------------------------------
-;; datum-syntax list spine operations
-;;
-;; Our syntax objects are printable datum records, not opaque Racket syntax
-;; structs.  These operations expose the pair/null spine directly so macro code
-;; can walk a syntax list one cell at a time without going through host data.
+(define (syntax-end? x) (syntax-nil? x))
+(define (syntax-null? x) (syntax-nil? x))
 
 (define (syntax-pair? x)
   (and (stx? x) (pair? (stx-e x))))
 
-(define (syntax-null? x)
-  (syntax-end? x))
+(define (make-syntax-nil scopes loc [props (hash)])
+  (stx '() scopes loc props))
+
+(define (make-syntax-list elems scopes loc [props (hash)])
+  (for/fold ([out (make-syntax-nil scopes loc props)])
+            ([x (in-list (reverse elems))])
+    (stx (cons x out) scopes loc props)))
+
+(define (syntax-list-rebuild elems loc scopes [props (hash)])
+  (make-syntax-list elems scopes loc props))
+
+(define (syntax-car x)
+  (unless (syntax-pair? x)
+    (raise-argument-error 'syntax-car "(and/c stx? syntax-pair?)" x))
+  (car (stx-e x)))
+
+(define (syntax-cdr x)
+  (unless (syntax-pair? x)
+    (raise-argument-error 'syntax-cdr "(and/c stx? syntax-pair?)" x))
+  (cdr (stx-e x)))
 
 (define (syntax-list? x)
   (cond
@@ -104,87 +104,101 @@
     [(syntax-pair? x) (syntax-list? (syntax-cdr x))]
     [else #f]))
 
-(define (syntax-car x)
-  (unless (syntax-pair? x)
-    (raise-argument-error 'syntax-car "(and/c syntax? syntax-pair?)" x))
-  (car (stx-e x)))
+(define (stx->list x)
+  (and (stx? x)
+       (let loop ([s x] [acc '()])
+         (cond
+           [(syntax-end? s) (reverse acc)]
+           [(syntax-pair? s)
+            (loop (syntax-cdr s) (cons (syntax-car s) acc))]
+           [else #f]))))
 
-(define (syntax-cdr x)
-  (unless (syntax-pair? x)
-    (raise-argument-error 'syntax-cdr "(and/c syntax? syntax-pair?)" x))
-  (cdr (stx-e x)))
+(define syntax-list-elements stx->list)
+
+(define (syntax-head-symbol x)
+  (define elems (stx->list x))
+  (and elems
+       (pair? elems)
+       (identifier? (car elems))
+       (stx-e (car elems))))
 
 ;; ---------------------------------------------------------------------------
-;; conversion
+;; datum conversion
 
 (define (stx->datum x)
-  (define (nil-terminated? s)
-    (cond
-      [(syntax-end? s) #t]
-      [(and (stx? s) (pair? (stx-e s))) (nil-terminated? (cdr (stx-e s)))]
-      [else #f]))
   (cond
     [(stx? x)
      (define e (stx-e x))
      (cond
        [(null? e) '()]
        [(pair? e)
-        (if (nil-terminated? x)
-            (let loop ([s x] [acc '()])
-              (cond
-                [(syntax-end? s) (reverse acc)]
-                [else (loop (cdr (stx-e s))
-                            (cons (stx->datum (car (stx-e s))) acc))]))
-            (cons (stx->datum (car e)) (stx->datum (cdr e))))]
-       [(vector? e) (for/vector ([y (in-vector e)]) (stx->datum y))]
+        (cons (stx->datum (car e))
+              (stx->datum (cdr e)))]
+       [(vector? e)
+        (for/vector ([v (in-vector e)]) (stx->datum v))]
        [else e])]
+    [(pair? x)
+     (cons (stx->datum (car x)) (stx->datum (cdr x)))]
+    [(vector? x)
+     (for/vector ([v (in-vector x)]) (stx->datum v))]
     [else x]))
-
-(define (stx->list x)
-  (and (stx? x)
-       (let loop ([s x] [acc '()])
-         (cond
-           [(syntax-end? s) (reverse acc)]
-           [(pair? (stx-e s)) (loop (cdr (stx-e s)) (cons (car (stx-e s)) acc))]
-           [else #f]))))
-
-(define syntax-list-elements stx->list)
 
 ;; ---------------------------------------------------------------------------
 ;; properties
 
-(define (props-get p key default)
-  (define hit (assq key p))
-  (if hit (cdr hit) default))
+(define (syntax-property x key [default #f])
+  (unless (stx? x) (raise-argument-error 'syntax-property "stx?" x))
+  (hash-ref (stx-props x) key default))
 
-(define (props-set p key value)
-  (sort (cons (cons key value)
-              (for/list ([kv (in-list p)] #:unless (eq? (car kv) key)) kv))
-        prop-key<? #:key car))
-
-(define (stx-property x key [default #f])
-  (unless (stx? x) (raise-argument-error 'syntax-property "syntax?" x))
-  (props-get (stx-props x) key default))
-
-(define (stx-property-set x key value)
-  (unless (stx? x) (raise-argument-error 'syntax-property-set "syntax?" x))
+(define (syntax-property-set x key value)
+  (unless (stx? x) (raise-argument-error 'syntax-property-set "stx?" x))
   (stx (stx-e x) (stx-scopes x) (stx-srcloc x)
-       (props-set (stx-props x) key value)))
-
-(define (stx-track-origin out origin)
-  (stx-property-set out 'origin origin))
+       (hash-set (stx-props x) key value)))
 
 ;; ---------------------------------------------------------------------------
-;; traversal
+;; traversal and datum->syntax
 
 (define (stx-map f x)
-  (define (walk x)
-    (unless (stx? x) (error 'stx-map "non-syntax node: ~s" x))
-    (define e (stx-e x))
+  (define (walk s)
+    (unless (stx? s)
+      (error 'stx-map "non-syntax node: ~s" s))
+    (define e (stx-e s))
     (define e*
       (cond
         [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
         [(vector? e) (for/vector ([y (in-vector e)]) (walk y))]
         [else e]))
-    (f (stx e* (stx-scopes x) (stx-srcloc x) (stx-props x))))
+    (f (stx e* (stx-scopes s) (stx-srcloc s) (stx-props s))))
   (walk x))
+
+(define (datum->syntax/context ctx d)
+  (define scopes (if (stx? ctx) (stx-scopes ctx) empty-scope-set))
+  (define loc (and (stx? ctx) (stx-srcloc ctx)))
+  (define props (if (stx? ctx) (stx-props ctx) (hash)))
+  (let rebuild ([d d])
+    (cond
+      [(stx? d) d]
+      [(pair? d)
+       (stx (cons (rebuild (car d)) (rebuild (cdr d))) scopes loc props)]
+      [(vector? d)
+       (stx (for/vector ([x (in-vector d)]) (rebuild x)) scopes loc props)]
+      [(null? d) (make-syntax-nil scopes loc props)]
+      [else (stx d scopes loc props)])))
+
+(define (datum->syntax d)
+  (datum->syntax/context #f d))
+
+;; Printable payload view: proper syntax lists become a list of child syntax
+;; objects (which printable->datum renders recursively); improper lists keep
+;; their dotted spine; atoms/vectors keep their payload.
+(define (syntax-payload-view s)
+  (define e (stx-e s))
+  (cond
+    [(null? e) '()]
+    [(pair? e)
+     (if (syntax-list? s)
+         (stx->list s)
+         (cons (syntax-car s) (syntax-cdr s)))]
+    [(vector? e)
+     (for/vector ([x (in-vector e)]) x)]
+    [else e]))

@@ -11,7 +11,7 @@
          racket/match
          "../common/api.rkt"
          "../common/error.rkt"
-         "../common/protocol-path.rkt"
+         "../reader/protocol-path.rkt"
          "expand-basic.rkt"
          "phase-expand.rkt"
          "context.rkt"
@@ -46,9 +46,7 @@
   (unless (and els (>= (length els) 4))
     (raise-syntax-error 'module "expected (module path lang form ...)" module-stx))
   (match-define (list _ path-stx lang-stx body ...) els)
-  (define path (stx->datum path-stx))
-  (unless (module-path? path)
-    (raise-syntax-error 'module "module path must be a symbol or path list" path-stx))
+  (define path (datum->module-path (stx->datum path-stx)))
   (unless (symbol? (stx-e lang-stx))
     (raise-syntax-error 'module "module language must be a symbol" lang-stx))
   (define lang (stx-e lang-stx))
@@ -302,7 +300,7 @@
     ;; value binding or insert a value definition.
     (define rhs* (expand-generic rhs mectx))
     (make-form-syntax '#%define-values (stx-srcloc h) (stx-scopes h)
-                      (list (make-syntax-list ids
+                      (list (syntax-list-rebuild ids
                                               (stx-srcloc (cadr e))
                                               (stx-scopes (cadr e)))
                             rhs*)))

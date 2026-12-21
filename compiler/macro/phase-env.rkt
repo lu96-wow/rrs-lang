@@ -1,7 +1,7 @@
 #lang racket/base
 
-;; Syntax-phase lexical environment.  Values live in boxes so that `set!` and
-;; closures share a location.
+;; Syntax-phase lexical environment.  Values live in boxes so closures and
+;; `set!` share locations; parent links provide lexical chaining.
 
 (provide (struct-out eval-frame)
          make-eval-frame
@@ -10,8 +10,6 @@
          eval-frame-define-box!
          eval-frame-lookup
          eval-frame-lookup-box)
-
-(require "../common/api.rkt")
 
 (struct eval-frame (parent table) #:transparent)
 
@@ -26,15 +24,14 @@
 (define (eval-frame-define! f key value)
   (hash-set! (eval-frame-table f) key (box value)))
 
-;; Share an existing location, used when a phase value is imported from
-;; another module.
 (define (eval-frame-define-box! f key box)
   (hash-set! (eval-frame-table f) key box))
 
 (define (eval-frame-lookup-box f key)
   (cond
     [(hash-ref (eval-frame-table f) key #f)]
-    [(eval-frame-parent f) (eval-frame-lookup-box (eval-frame-parent f) key)]
+    [(eval-frame-parent f)
+     (eval-frame-lookup-box (eval-frame-parent f) key)]
     [else #f]))
 
 (define (eval-frame-lookup f key)

@@ -9,19 +9,21 @@ RISC-V 裸机 Scheme / rt 编译器与运行时。
 
 ## 当前代码
 
-- `compiler/`：Racket 宿主交叉编译器源码。
-  - `common/`、`macro/`、`lang/rt/reader*`、`lang/rt/syntax.rkt` 已从历史 backa 基线恢复；
-  - `lang/scheme/reader*`、`frontend/reader.rkt` 已恢复独立 scheme reader 与多语言 selector；
+- `compiler/`：Racket 宿主交叉编译器源码（struct/vector/hash 内部模型，s-exp 打印通过 `common/printable.rkt` 显式提供）。
   - `abi/`：统一 ABI 常量单一来源；
-  - `lang/rt/frontend.rkt`、`backend/rv64/codegen.rkt`、`driver.rkt`：rt 第一版垂直切片；
-  - `tests/`：基线测试、ABI 常量测试、rt 前端与 QEMU 垂直切片测试。
-- `lang-lib/`：默认语法模块（同样从 backa 基线恢复）。
+  - `common/`：printable、syntax/scope、路径、模块图、诊断；
+  - `reader/`、`frontend/reader.rkt`：rt/scheme reader 与混合语言 selector；
+  - `macro/`：宏展开、phase 求值、模块协议与展开；
+  - `lang/rt/frontend.rkt`、`backend/rv64/codegen.rkt`、`driver.rkt`：rt 垂直切片；
+  - `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试。
+- `lang-lib/`：默认语法模块。
 - `refs/`：本机参考资料（不入库）。
+
+详见 `compiler/README.md`。
 
 ## 测试
 
 ```sh
 racket compiler/tests/run.rkt
 racket compiler/tests/run.rkt --list
-racket compiler/tests/run.rkt -c macro
 ```

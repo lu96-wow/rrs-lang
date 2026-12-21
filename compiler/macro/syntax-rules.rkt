@@ -15,9 +15,10 @@
 
 (require racket/list
          "../common/api.rkt"
+         "../common/diagnostics.rkt"
+         "../common/error.rkt"
          "context.rkt"
          "initial-env.rkt"
-         "../common/error.rkt"
          "syntax-pattern.rkt")
 
 (struct rule (pattern template) #:transparent)
@@ -164,7 +165,7 @@
     [(and (pair? elems) (pair? (cdr elems))
           (ellipsis? (car elems) (current-ellipsis))
           (ellipsis? (cadr elems) (current-ellipsis)))
-     (cons (datum->syntax defctx (current-ellipsis))
+     (cons (datum->syntax/context defctx (current-ellipsis))
            (expand-elements (cddr elems) bindings defctx))]
     [(and (pair? (cdr elems)) (ellipsis? (cadr elems) (current-ellipsis)))
      (define sub (car elems))
@@ -193,8 +194,8 @@
             v)]
        [(eq? sym (current-ellipsis))
         (raise-syntax-error 'syntax-rules "misplaced ellipsis" tmpl)]
-       [else (datum->syntax defctx sym)])]
-    [(syntax-end? tmpl) (datum->syntax defctx '())]
+       [else (datum->syntax/context defctx sym)])]
+    [(syntax-end? tmpl) (datum->syntax/context defctx '())]
     [(pair? (stx-e tmpl))
      (let-values ([(elems tail) (split-syntax-list tmpl)])
        (define expanded (expand-elements elems bindings defctx))
@@ -202,17 +203,17 @@
          (if (syntax-end? tail)
              '()
              (expand-template tail bindings defctx)))
-       (datum->syntax defctx
+       (datum->syntax/context defctx
                       (let build ([xs expanded])
                         (if (null? xs)
                             tail*
                             (cons (car xs) (build (cdr xs)))))))]
     [(vector? (stx-e tmpl))
-     (datum->syntax defctx
+     (datum->syntax/context defctx
                     (list->vector
                      (expand-elements (vector->list (stx-e tmpl))
                                       bindings defctx)))]
-    [else (datum->syntax defctx (stx-e tmpl))]))
+    [else (datum->syntax/context defctx (stx-e tmpl))]))
 
 ;; Full-pattern matching (keyword included), used by syntax-case later.
 (define (current-identifier-comparator ctx)

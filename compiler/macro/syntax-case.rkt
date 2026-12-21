@@ -29,13 +29,13 @@
 (struct clause (pattern pvars fender body) #:transparent)
 
 (define (bindings-id)
-  (datum->syntax #f '#%syntax-case-bindings))
+  (datum->syntax '#%syntax-case-bindings))
 
 ;; ---------------------------------------------------------------------------
 ;; form construction
 
 (define (as-syntax d)
-  (if (stx? d) d (datum->syntax #f d)))
+  (if (stx? d) d (datum->syntax d)))
 
 (define (quote-form d loc)
   (introduced-form 'quote (list (as-syntax d)) loc))
@@ -58,7 +58,7 @@
         loc))
 
 (define (let-form bindings body loc)
-  (introduced-form 'let (cons (datum->syntax #f bindings) body) loc))
+  (introduced-form 'let (cons (datum->syntax bindings) body) loc))
 
 ;; ---------------------------------------------------------------------------
 ;; clause compilation
@@ -82,7 +82,7 @@
     [(null? clauses)
      (introduced-form 'raise-syntax-error
            (list (quote-form 'syntax-case loc)
-                 (datum->syntax #f "no matching syntax-case pattern")
+                 (datum->syntax "no matching syntax-case pattern")
                  tmp)
            loc)]
     [else
@@ -205,12 +205,12 @@
   (define list-expr
     (introduced-form 'datum->syntax
           (list (quote-syntax-form stx loc)
-                (datum->syntax #f (cons 'list exprs*)))
+                (datum->syntax (cons 'list exprs*)))
           loc))
-  (define pat-list (datum->syntax stx pats*))
-  (define clause (datum->syntax stx (cons pat-list (cddr els))))
+  (define pat-list (datum->syntax/context stx pats*))
+  (define clause (datum->syntax/context stx (cons pat-list (cddr els))))
   (introduced-form 'syntax-case
         (list list-expr
-              (datum->syntax #f '())
+              (datum->syntax '())
               clause)
         loc))

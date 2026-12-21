@@ -15,7 +15,7 @@
          "quasiquote.rkt")
 
 (define (id-list ids loc)
-  (make-syntax-list ids loc empty-scope-set))
+  (syntax-list-rebuild ids loc empty-scope-set))
 
 (define (void-form loc)
   (empty-scope-form (make-introduced-id 'void loc) '() loc))
@@ -27,7 +27,7 @@
     [else (empty-scope-form 'begin forms loc)]))
 
 (define (binding->stx b loc)
-  (make-syntax-list b loc empty-scope-set))
+  (syntax-list-rebuild b loc empty-scope-set))
 
 (define (transformer-define stx)
   (define e (syntax-list-elements stx))
@@ -86,7 +86,7 @@
       [(null? bs) (begin-form body loc)]
       [else
        (empty-scope-form (make-introduced-id 'let loc)
-             (list (make-syntax-list (list (binding->stx (car bs) loc))
+             (list (syntax-list-rebuild (list (binding->stx (car bs) loc))
                                      loc empty-scope-set)
                    (loop (cdr bs)))
              loc)])))
@@ -155,8 +155,8 @@
       [else
        (define t (fresh-syntax-symbol 'or-tmp))
        (empty-scope-form (make-introduced-id 'let loc)
-             (list (make-syntax-list
-                    (list (make-syntax-list (list t (car xs)) loc empty-scope-set))
+             (list (syntax-list-rebuild
+                    (list (syntax-list-rebuild (list t (car xs)) loc empty-scope-set))
                     loc empty-scope-set)
                    (empty-scope-form (make-introduced-id 'if loc)
                          (list t t (loop (cdr xs)))
@@ -174,7 +174,7 @@
   (define rest (cddr e))
   (define tmp (fresh-syntax-symbol 'begin0-tmp))
   (empty-scope-form (make-introduced-id 'let loc)
-        (list (make-syntax-list (list (make-syntax-list (list tmp first) loc empty-scope-set))
+        (list (syntax-list-rebuild (list (syntax-list-rebuild (list tmp first) loc empty-scope-set))
                                 loc empty-scope-set)
               (if (null? rest)
                   tmp
@@ -206,7 +206,7 @@
           (unless datums
             (raise-syntax-error 'case "datum list must be proper" (car ce)))
           (define datum-list
-            (datum->syntax #f (map stx->datum datums)))
+            (datum->syntax (map stx->datum datums)))
           (define test
             (empty-scope-form (make-introduced-id 'memv loc)
                   (list tmp (empty-scope-form (make-introduced-id 'quote loc) (list datum-list) loc))
@@ -215,7 +215,7 @@
                 (list test (begin-form body loc) (compile (cdr clauses)))
                 loc)])]))
   (empty-scope-form (make-introduced-id 'let loc)
-        (list (make-syntax-list (list (make-syntax-list (list tmp (cadr e))
+        (list (syntax-list-rebuild (list (syntax-list-rebuild (list tmp (cadr e))
                                                         loc empty-scope-set))
                                 loc empty-scope-set)
               (compile (cddr e)))

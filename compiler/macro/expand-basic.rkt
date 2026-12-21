@@ -63,7 +63,7 @@
   (define props (stx-props orig))
   (cond
     [(not tail)
-     (make-syntax-list elems loc scopes props)]
+     (syntax-list-rebuild elems loc scopes props)]
     [else
      (define new-tail (expand-generic-quasiquote-template tail depth ctx))
      (for/fold ([out new-tail]) ([x (in-list (reverse elems))])
@@ -137,7 +137,7 @@
 (define (expand-generic-quasiquote-form s ctx)
   (define els (syntax-list-elements s))
   (if (and els (= (length els) 2))
-      (make-syntax-list
+      (syntax-list-rebuild
        (list (car els)
              (expand-generic-quasiquote-template (cadr els) 1 ctx))
        (stx-srcloc s) (stx-scopes s) (stx-props s))

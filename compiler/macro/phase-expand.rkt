@@ -191,7 +191,7 @@
                   phase-syntax))
   (define body-expanded (expand-phase-body body* ctx))
   (make-form-syntax 'lambda (stx-srcloc s) (stx-scopes s)
-                    (cons (make-syntax-list formals* (stx-srcloc (cadr els))
+                    (cons (syntax-list-rebuild formals* (stx-srcloc (cadr els))
                                             (stx-scopes (cadr els)))
                           body-expanded)))
 
@@ -245,14 +245,14 @@
        (for/list ([cl (in-list clauses)])
          (define id (car cl))
          (define rhs (cadr cl))
-         (make-syntax-list
-          (list (make-syntax-list (list id) (stx-srcloc id) (stx-scopes id))
+         (syntax-list-rebuild
+          (list (syntax-list-rebuild (list id) (stx-srcloc id) (stx-scopes id))
                 (add-body-scope (expand-phase rhs expr-ctx) body-scope))
           (stx-srcloc id) (stx-scopes id))))
      (define loc (stx-srcloc (car forms*)))
      (define scopes (stx-scopes (car forms*)))
      (list (make-form-syntax '#%letrec-values loc scopes
-                             (cons (make-syntax-list expanded-clauses loc scopes)
+                             (cons (syntax-list-rebuild expanded-clauses loc scopes)
                                    expanded-exprs)))]))
 
 (define (expand-phase-set! s ctx)
@@ -281,5 +281,5 @@
                 (make-binding 'variable (make-key (ectx-world ctx) (stx-e id)))
                 phase-syntax)
   (make-form-syntax '#%define-values (stx-srcloc s) (stx-scopes s)
-                    (list (make-syntax-list (list id) (stx-srcloc id) (stx-scopes id))
+                    (list (syntax-list-rebuild (list id) (stx-srcloc id) (stx-scopes id))
                           (expand-phase (caddr els) (phase-expression-ctx ctx)))))

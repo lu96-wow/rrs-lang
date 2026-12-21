@@ -34,9 +34,7 @@
   (unless (and els (>= (length els) 4))
     (raise-syntax-error 'modules (format "bad module form: ~a" (stx->datum form)) form))
   (define p (stx->datum (cadr els)))
-  (unless (module-path? p)
-    (raise-syntax-error 'modules (format "module path must be a symbol or path list: ~a" p) form))
-  p)
+  (datum->module-path p))
 
 (define (module-form-lang form)
   (define els (syntax-list-elements form))
@@ -55,14 +53,13 @@
   (define mgraph-builder (make-module-graph-builder))
 
   (define (host-module-for path)
-    (or (hash-ref host-modules path #f)
-        (for/first ([pr (in-list (hash->list host-modules))]
-                    #:when (module-path=? (car pr) path))
-          (cdr pr))))
+    (for/first ([pr (in-list (hash->list host-modules))]
+                #:when (module-path=? (car pr) path))
+      (cdr pr)))
 
   (define (register-form! form)
     (define p (module-form-path form))
-    (define key (module-path-canonical p))
+    (define key (module-path-key p))
     (when (hash-has-key? canonical-paths key)
       (raise-syntax-error 'modules (format "duplicate module path: ~a" p) form))
     (when (host-module-for p)
@@ -76,7 +73,7 @@
   (for ([form (in-list forms)]) (register-form! form))
 
   (define (registered-path p)
-    (hash-ref canonical-paths (module-path-canonical p) #f))
+    (hash-ref canonical-paths (module-path-key p) #f))
 
   (define (ensure-module-loaded! dep importer)
     (cond
@@ -104,7 +101,7 @@
   (define (state p) (hash-ref states p 'unstarted))
 
   (define (handle-require! importer req-form replace? store importer-defs)
-    (define origin (if (stx-property req-form 'origin) 'macro 'source))
+    (define origin (if (syntax-property req-form 'origin) 'macro 'source))
     (define form-index (next-require-index! importer))
     (define request
       (parse-macro-require-form req-form phase-runtime origin replace? form-index))
@@ -121,7 +118,8 @@
       (remove-duplicates
        (append*
         (for/list ([item (in-list spec-items)])
-          (require-spec-paths (cdr item))))))
+          (require-spec-paths (require-item-spec item))))
+       #:key module-path-key))
 
     ;; Every require target must have a module-graph node before any edge is
     ;; recorded.  Loading here only reads/registers the form; macro expansion
@@ -143,8 +141,8 @@
     ;; owns; the graph itself is not filtered here.
     (module-graph-builder-add-require-form! mgraph-builder importer req-form)
     (for ([item (in-list spec-items)])
-      (define phase (car item))
-      (define spec (cdr item))
+      (define phase (require-item-phase item))
+      (define spec (require-item-spec item))
       (for ([dep (in-list (require-spec-paths spec))])
         (module-graph-builder-add-require-edge!
          mgraph-builder importer dep req-form spec
@@ -154,8 +152,9 @@
       (remove-duplicates
        (append*
         (for/list ([item (in-list spec-items)]
-                   #:when (require-spec-may-import-macro? (cdr item)))
-          (require-spec-paths (cdr item))))))
+                   #:when (require-spec-may-import-macro? (require-item-spec item)))
+          (require-spec-paths (require-item-spec item))))
+       #:key module-path-key))
 
     (define ifaces (make-hash))
     (for ([dep (in-list relevant-paths)])
@@ -163,12 +162,12 @@
       (cond
         [host
          (set! store (phase-store-merge store (host-module-transformers host)))
-         (hash-set! ifaces dep (host-module-interface host))]
+         (hash-set! ifaces (module-path-key dep) (host-module-interface host))]
         [else
-         (define-values (dep-mod store*)
-           (expand-one! (or (registered-path dep) dep) store))
+         (define dep* (or (registered-path dep) dep))
+         (define-values (dep-mod store*) (expand-one! dep* store))
          (set! store store*)
-         (hash-set! ifaces dep (macro-module-interface dep-mod))]))
+         (hash-set! ifaces (module-path-key dep) (macro-module-interface dep-mod))]))
 
     (define filtered-request
       (macro-require-request (macro-require-request-form request)
@@ -232,9 +231,9 @@
     (for/list ([p (in-list source-order)])
       (list p (hash-ref expanded p))))
 
-  (macro-program source-order (reverse order-rev) modules mgraph
-                 (module-graph->macro-graph mgraph)
-                 store))
+  (make-macro-program source-order (reverse order-rev) modules mgraph
+                      (module-graph->macro-graph mgraph)
+                      store))
 
 (define (program-expand-order program)
   (macro-program-expansion-order program))

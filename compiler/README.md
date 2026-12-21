@@ -1,47 +1,68 @@
-# compiler（Racket 宿主交叉编译器）
+# compiler
 
-## 当前基线
+Racket 宿主 RV64 裸机交叉编译器。内部实现使用 struct / vector / hash，s-exp
+只通过 `common/printable.rkt` 作为显式打印/导出能力出现在边界。
 
-已从仓库历史 `d9b1c98` 的 `backa/compiler/` 恢复宏/scope 基线：
+## 架构
 
-- `common/`：`sexp`、`syntax`、`scope`、`phase`、`module-path`、`protocol-path`、
-  `module-spec`、`module-graph`、`diagnostic`、`error`、`topo`、`compiler-site`、`api`；
-- `macro/`：scope/hygiene 宏展开、`syntax-rules`/`syntax-case`、phase store/求值、
-  module-graph、`require`/`provide` 投影、宏接口/model/accessors；
-- `lang/rt/reader*`、`lang/rt/syntax.rkt`：独立 rt reader 基线；
-- `lang/scheme/reader*`、`frontend/reader.rkt`：独立 scheme reader 与混合前端 selector 基线
-  （模块类型 `scheme` / `rt`，列表路径，按语言注入默认语法模块）；
-- `abi/`：统一 ABI 单一来源常量（RV64 寄存器/扩展 profile、值/对象/帧/段布局）；
-- `lang/rt/frontend.rkt`：rt 前端第一版子集（macro-module → printable `rt-program` AST）；
-- `backend/rv64/codegen.rkt`：RV64 后端第一版（按统一 ABI 生成 flat image）；
-- `driver.rkt`：rt source → reader → macro → frontend → RV64 image 驱动；
-- `tests/`：基线测试、ABI 常量测试、rt 前端与 QEMU 垂直切片测试；
-- `../lang-lib/`：默认语法模块基线。
+```text
+design/ + compiler/abi/           ABI 与语言/模块规范
+        ↓
+compiler/common/                  可打印能力、syntax/scope、路径、模块图、诊断
+        ↓
+compiler/reader/ + frontend/      共享策略 datum reader、rt/scheme 入口、混合 selector
+        ↓
+compiler/macro/                   scope/hygiene、phase 求值、宏展开、模块协议/图
+        ↓
+compiler/lang/rt/frontend.rkt     类型检查后的 struct rt AST
+        ↓
+compiler/backend/rv64/codegen.rkt RV64 flat image
+        ↓
+compiler/driver.rkt               rt source/file → image 驱动
+```
 
-已完成：
+### 分层说明
 
-- 宏/scope、rt/scheme 独立 reader、module selector 基线跑通；
-- `scheme` / `rt` 模块 header 与列表路径由独立 reader 规范化；
-- ABI 常量表与测试建立（`compiler/abi/`）；
-- rt 第一版垂直切片跑通 QEMU virt：
-  - `(module (app) rt ...)` → reader → macro（含默认 `cond` 宏）→ rt AST → RV64 flat image；
-  - let/算术、直接函数调用、if/比较、默认语法模块宏；
-  - 2 字帧头、caller 建帧、参数槽、`SFP[0]` 返回跳转、段头/栈限制检查；
-  - QEMU 通过 SiFive finisher 校验返回值（如 42/7/5/255）。
-
-尚未完成（按 `design/`）：
-
-- rt 完整表面/类型/声明/聚合/lambda-ptr/asm 与多模块 require/provide；
-- scheme 核心 forms/parse/lower/运行时对象/完整定界延续/精确 GC；
-- 分段栈溢出分配、完整 continuation 帧切片、scheme↔rt boundary；
-- 后端 TCO、完整指令/ABI 扩展测试、runtime 与 R7RS 库。
-
-外部依赖：`refs/racket-s-compiler`（本地参考 checkout，用于 RV64 汇编/布局/编码）。
+- `abi/`
+  - `riscv64.rkt`：ISA profile、寄存器表、固定 ABI 角色；
+  - `layout.rkt`：tag/对象头/类型/字段/帧/段布局常量。
+- `common/`
+  - `printable.rkt`：`prop:printable` 能力，`printable->datum` / `printable->string`；
+  - `scope-set.rkt`、`syntax.rkt`、`scope.rkt`：struct syntax、scope-set、scope-world、
+    binding/hname 与卫生解析；
+  - `path.rkt`：`path-value` 模块路径与文件路径边界转换；
+  - `module-spec.rkt`：require/provide spec 的 variant struct；
+  - `module-graph.rkt`、`topo.rkt`：hash 索引模块图与确定性拓扑排序；
+  - `compiler-site.rkt`、`diagnostic.rkt`、`error.rkt`：结构化诊断与异常边界。
+- `reader/`
+  - `policy.rkt`：显式 rt/scheme reader policy；
+  - `datum.rkt`、`syntax.rkt`：共享词法/数据解析，直接构造 struct syntax；
+  - `protocol-path.rkt`、`module.rkt`、`loader.rkt`：路径解析、module 归一化、
+    默认语法模块注入、文件依赖遍历与环检测；
+  - `rt.rkt`、`scheme.rkt`：按语言入口。
+- `frontend/reader.rkt`：混合顶层文件/程序 selector。
+- `macro/`
+  - `model.rkt`、`phase-store.rkt`、`initial-env.rkt`、`context.rkt`；
+  - `bindings` / `interface` / `protocol-projection` / `module-expand`；
+  - `syntax-rules` / `syntax-case` / `quasiquote` / `phase-eval` / `phase-expand`；
+  - `expand-program` / `expand-basic` / `expand` / `graph` / `host-module`。
+- `lang/rt/frontend.rkt`：macro-module → struct `rt-program` AST，含静态类型检查。
+- `backend/rv64/codegen.rkt`：struct AST → RV64 flat image。
+- `driver.rkt`：rt 垂直切片驱动（`compile-rt-source/file/forms`）。
+- `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试。
 
 ## 测试
 
 ```sh
 racket compiler/tests/run.rkt
 racket compiler/tests/run.rkt --list
-racket compiler/tests/run.rkt -c macro
 ```
+
+## 当前范围
+
+- 已打通：rt 模块 source/file → reader → 宏展开（含默认语法模块）→ 类型检查 →
+  RV64 image → QEMU 验证。
+- scheme 目前有 reader、默认语法模块与宏展开；scheme 语言核心/值/GC/continuation
+  尚未实现。
+- 后续按 `design/abi.md` 推进：TCO、分段栈溢出、GC、完整定界延续、scheme↔rt
+  边界与多模块链接。

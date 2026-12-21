@@ -1,13 +1,7 @@
 #lang racket/base
 
-;; Named phases are symbols.
-;;
-;; There is deliberately no global phase order and no implicit `phase+1`.
-;; A phase answers only "which phase does this binding live in?"; transitions
-;; are explicit at the protocol form, e.g. `(for-phase syntax lib)`.
-;;
-;; `known-phases` is a name set, not an ordering.  It exists so that a typo
-;; cannot silently create a new phase.
+;; Named phases are symbols.  There is no implicit integer phase tower or
+;; global ordering; transitions are explicit at protocol forms.
 
 (provide phase-runtime
          phase-syntax

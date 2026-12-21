@@ -53,10 +53,10 @@
       (define space (macro-kind->space kind))
       (define phase (macro-def-req-phase r))
       (define hn (make-module-hname space path phase defined-sym name))
-      (define ev (macro-binding kind phase hn name ids
-                                (macro-def-req-form-index r)
-                                (macro-def-req-origin r)
-                                #f))
+      (define ev (make-macro-binding kind phase hn name ids
+                                     (macro-def-req-form-index r)
+                                     (macro-def-req-origin r)
+                                     #f))
       (values table* (append events (list ev)))))
   (values events table))
 

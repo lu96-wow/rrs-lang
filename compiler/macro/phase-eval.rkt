@@ -7,6 +7,7 @@
 
 (require racket/list
          "../common/api.rkt"
+         "../common/diagnostics.rkt"
          "context.rkt"
          "../common/error.rkt"
          "initial-env.rkt"

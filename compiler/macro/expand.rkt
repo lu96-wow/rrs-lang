@@ -1,17 +1,17 @@
 #lang racket/base
 
-;; Expansion facade: generic macro expansion, phase-language expansion, module
-;; expansion.  The actual implementations live in dedicated files.
+;; Expansion facade: generic expansion + phase-language expansion.
 
 (provide (all-from-out "expand-basic.rkt")
          (all-from-out "phase-expand.rkt")
          (all-from-out "module-expand.rkt")
          expand)
 
-(require "expand-basic.rkt"
+(require "../common/api.rkt"
+         "context.rkt"
+         "expand-basic.rkt"
          "phase-expand.rkt"
-         "module-expand.rkt"
-         "context.rkt")
+         "module-expand.rkt")
 
 (define (expand s ctx)
   (if (phase=? (ectx-phase ctx) phase-syntax)

@@ -28,7 +28,7 @@
   (introduced-form 'append args loc))
 
 (define (symbol-id sym loc)
-  (datum->syntax #f sym))
+  (datum->syntax sym))
 
 (define (qq-error msg form)
   (raise-syntax-error 'quasiquote msg form))
@@ -111,11 +111,11 @@
     [(null? parts)
      (if tail
          (qq-expand tail level loc 'value)
-         (quote-form (datum->syntax #f '()) loc))]
+         (quote-form (datum->syntax '()) loc))]
     [(and (null? (cdr parts)) (not tail))
      (define p (car parts))
      (if (eq? (car p) 'splice)
-         (append-form (list (cadr p) (quote-form (datum->syntax #f '()) loc)) loc)
+         (append-form (list (cadr p) (quote-form (datum->syntax '()) loc)) loc)
          (part-expr p))]
     [else
      (define args
