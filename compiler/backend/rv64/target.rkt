@@ -1,0 +1,61 @@
+#lang racket/base
+
+;; RV64 backend target profile: register aliases, boot memory map, trap output.
+
+(provide R-sfp R-seg R-slim R-lim R-ap R-ctx R-rv R-zero
+         R-t0 R-t1 R-t2 R-t3 R-t4
+         rv64-boot-stack-address
+         rv64-boot-stack-limit
+         rv64-boot-trap-address
+         rv64-boot-trap-magic
+         rv64-boot-first-frame-offset
+         rv64-boot-first-frame-parent-offset
+         rv64-boot-initial-sfp-offset
+         rv64-boot-initial-parent-sfp-offset
+         rv64-image-code-start
+         rv64-image-code-end)
+
+(require "../../abi/api.rkt")
+
+(define (role-register role)
+  (riscv64-abi-name (riscv64-fixed-role-register role)))
+
+(define R-sfp (role-register 'sfp))
+(define R-seg (role-register 'seg))
+(define R-slim (role-register 'slim))
+(define R-lim (role-register 'lim))
+(define R-ap (role-register 'ap))
+(define R-ctx (role-register 'ctx))
+(define R-rv (role-register 'rv))
+(define R-zero (role-register 'zero))
+
+(define R-t0 (riscv64-abi-name 5))
+(define R-t1 (riscv64-abi-name 6))
+(define R-t2 (riscv64-abi-name 7))
+(define R-t3 (riscv64-abi-name 28))
+(define R-t4 (riscv64-abi-name 29))
+
+(define (align-up n align)
+  (let* ([a (max 1 align)]
+         [r (modulo n a)])
+    (if (zero? r) n (+ n (- a r)))))
+
+
+;; Boot image memory map and trap adapter constants.  Values are kept here
+;; rather than inline in codegen so the target profile is easy to audit.
+(define rv64-boot-stack-address #x80100000)
+(define rv64-boot-stack-limit #x10000)
+
+(define rv64-boot-first-frame-offset abi-segment-first-frame-offset)
+(define rv64-boot-first-frame-parent-offset
+  (+ abi-segment-first-frame-offset 8))
+(define rv64-boot-initial-sfp-offset
+  (+ abi-segment-first-frame-offset abi-frame-header-bytes))
+(define rv64-boot-initial-parent-sfp-offset
+  (+ abi-segment-first-frame-offset abi-frame-header-bytes 8))
+
+(define rv64-boot-trap-address #x100000)
+(define rv64-boot-trap-magic #x5555)
+
+(define rv64-image-code-start #x80000000)
+(define rv64-image-code-end #x80100000)

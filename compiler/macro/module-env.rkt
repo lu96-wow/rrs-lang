@@ -2,7 +2,8 @@
 
 ;; Pure helpers for the module macro environment.
 
-(provide macro-binding->macro-def
+(provide (struct-out macro-entry-key)
+         macro-binding->macro-def
          macro-def-key
          macro-binding-key
          kind->phase/space
@@ -21,8 +22,10 @@
                   (macro-binding-form-index b)
                   (macro-binding-origin b)))
 
+(struct macro-entry-key (kind phase name form-index scopes) #:transparent)
+
 (define (entry-key kind phase name form-index scopes)
-  (list kind phase name form-index scopes))
+  (macro-entry-key kind phase name form-index scopes))
 
 (define (macro-def-key d)
   (entry-key (macro-def-kind d) (macro-def-phase d) (macro-def-name d)

@@ -29,21 +29,24 @@
 
 (define (entry-key->string k) (format "~s" k))
 
-(struct phase-store (table keys)
+(struct phase-store (table keys-rev)
   #:property prop:printable
   (lambda (self) (phase-store->datum self)))
 
-(define empty-phase-store (phase-store (hash) #()))
+(define empty-phase-store (phase-store (hash) '()))
+
+(define (phase-store-keys-in-order store)
+  (reverse (phase-store-keys-rev store)))
 
 (define (phase-store-set store hname value)
   (define k (hname-key hname))
   (define table (phase-store-table store))
-  (define keys (phase-store-keys store))
-  (define keys*
+  (define keys-rev (phase-store-keys-rev store))
+  (define keys-rev*
     (if (hash-has-key? table k)
-        keys
-        (vector-append keys (vector k))))
-  (phase-store (hash-set table k (cons hname value)) keys*))
+        keys-rev
+        (cons k keys-rev)))
+  (phase-store (hash-set table k (cons hname value)) keys-rev*))
 
 (define (phase-store-ref store hname)
   (define pr (hash-ref (phase-store-table store) (hname-key hname) #f))
@@ -54,12 +57,12 @@
 
 (define (phase-store-merge a b)
   (for/fold ([out a])
-            ([k (in-vector (phase-store-keys b))])
+            ([k (in-list (phase-store-keys-in-order b))])
     (define pr (hash-ref (phase-store-table b) k))
     (phase-store-set out (car pr) (cdr pr))))
 
 (define (phase-store-values store)
-  (for/list ([k (in-vector (phase-store-keys store))])
+  (for/list ([k (in-list (phase-store-keys-in-order store))])
     (hash-ref (phase-store-table store) k)))
 
 (define (opaque-value->datum v)

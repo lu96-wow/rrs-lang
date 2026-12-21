@@ -2,19 +2,10 @@
 
 ;; Host-backed `syntax-case`, `with-syntax`, and `syntax`.
 ;;
-;; The generated code is ordinary phase code.  Pattern variables are bound
-;; with `let`; the current pattern-variable alist is kept in the phase
-;; global `#%syntax-case-bindings` so that nested `with-syntax` / `syntax`
-;; forms can see outer variables.
-;;
-;; Supported subset:
-;;   - literals, `_`, datum patterns, proper/improper lists, vectors
-;;   - ellipsis repetition, including nested lists via tagged repeat bindings
-;;   - multiple clauses and fenders
-;;   - `(syntax tmpl)` and `(with-syntax ...)` in transformer bodies
-;;
-;; Not yet:
-;;   - quasisyntax
+;; The generated code is ordinary phase code.  Pattern-variable bindings are
+;; ordinary lexical `let` bindings; the visible binding alist is threaded
+;; lexically through the internal `#%syntax-bindings` form instead of a shared
+;; mutable phase global.
 
 (provide transformer-syntax-case
          transformer-with-syntax
@@ -27,9 +18,6 @@
          "syntax-pattern.rkt")
 
 (struct clause (pattern pvars fender body) #:transparent)
-
-(define (bindings-id)
-  (datum->syntax '#%syntax-case-bindings))
 
 ;; ---------------------------------------------------------------------------
 ;; form construction
@@ -59,6 +47,18 @@
 
 (define (let-form bindings body loc)
   (introduced-form 'let (cons (datum->syntax bindings) body) loc))
+
+(define (current-syntax-bindings-id)
+  (define ctx (current-expansion-context))
+  (and ctx (ectx-syntax-bindings-id ctx)))
+
+(define (bindings-expr pvars loc)
+  (define outer (current-syntax-bindings-id))
+  (define own (make-bindings-alist pvars loc))
+  (cond
+    [(null? pvars) (or outer (quote-form '() loc))]
+    [outer (introduced-form 'append (list own outer) loc)]
+    [else own]))
 
 ;; ---------------------------------------------------------------------------
 ;; clause compilation
@@ -97,50 +97,28 @@
      (define body (clause-body cl))
      (define fender (clause-fender cl))
      (define next (compile-clauses (cdr clauses) tmp lits loc))
+     (define pvars (clause-pvars cl))
+     (define body-expr (begin-form body loc))
+     (define checked-expr
+       (if fender
+           ;; Both fender and body are inside the same lexical syntax bindings.
+           (introduced-form 'if (list fender body-expr next) loc)
+           body-expr))
+     (define body-form
+       (introduced-form '#%syntax-bindings
+             (list (bindings-expr pvars loc) checked-expr)
+             loc))
      (define then
-       (if (null? (clause-pvars cl))
-           (if fender
-               (introduced-form 'if (list fender (begin-form body loc) next) loc)
-               (begin-form body loc))
-           (let* ([pvars (clause-pvars cl)]
-                  [pv-bindings
-                   (for/list ([pv (in-list pvars)])
-                     (list pv
-                           (introduced-form 'syntax-case-ref
-                                 (list b (quote-form (stx-e pv) loc))
-                                 loc)))]
-                  [old (fresh-syntax-symbol 'sc-old)]
-                  [result (fresh-syntax-symbol 'sc-result)]
-                  [merged
-                   (introduced-form 'append
-                         (list (make-bindings-alist pvars loc) old)
-                         loc)]
-                  [body-expr (begin-form body loc)]
-                  [restore-next
-                   (introduced-form 'begin
-                         (list (introduced-form 'set! (list (bindings-id) old) loc)
-                               next)
-                         loc)]
-                  [body-result
-                   (let-form
-                    (list (list result body-expr))
-                    (list (introduced-form 'set! (list (bindings-id) old) loc)
-                          result)
-                    loc)]
-                  [after-fender
-                   (if fender
-                       (introduced-form 'if (list fender body-result restore-next) loc)
-                       body-result)])
-             (let-form
-              pv-bindings
-              (list
-               (let-form
-                (list (list old (bindings-id)))
-                (list
-                 (introduced-form 'set! (list (bindings-id) merged) loc)
-                 after-fender)
-                loc))
-              loc))))
+       (if (null? pvars)
+           body-form
+           (let*
+             ([pv-bindings
+               (for/list ([pv (in-list pvars)])
+                 (list pv
+                       (introduced-form 'syntax-case-ref
+                             (list b (quote-form (stx-e pv) loc))
+                             loc)))])
+             (let-form pv-bindings (list body-form) loc))))
      (let-form
       (list (list b match-call))
       (list (introduced-form 'if (list b then next) loc))
@@ -176,9 +154,11 @@
   (unless (and els (= (length els) 2))
     (raise-syntax-error 'syntax "expected (syntax template)" stx))
   (define loc (stx-srcloc stx))
+  (define env-id (current-syntax-bindings-id))
+  (define bindings-expr* (or env-id (quote-form '() loc)))
   (introduced-form 'syntax-case-template
         (list (quote-syntax-form (cadr els) loc)
-              (bindings-id)
+              bindings-expr*
               (quote-syntax-form stx loc))
         loc))
 

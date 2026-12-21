@@ -14,9 +14,9 @@ compiler/reader/ + frontend/      共享策略 datum reader、rt/scheme 入口�
         ↓
 compiler/macro/                   scope/hygiene、phase 求值、宏展开、模块协议/图
         ↓
-compiler/lang/rt/frontend.rkt     类型检查后的 struct rt AST
+compiler/lang/rt/frontend.rkt     AST/parse/check 门面（ast/parse/check）
         ↓
-compiler/backend/rv64/codegen.rkt RV64 flat image
+compiler/backend/rv64/codegen.rkt RV64 flat image（layout/target/asm/image）
         ↓
 compiler/driver.rkt               rt source/file → image 驱动
 ```
@@ -37,8 +37,8 @@ compiler/driver.rkt               rt source/file → image 驱动
 - `reader/`
   - `policy.rkt`：显式 rt/scheme reader policy；
   - `datum.rkt`、`syntax.rkt`：共享词法/数据解析，直接构造 struct syntax；
-  - `protocol-path.rkt`、`module.rkt`、`loader.rkt`：路径解析、module 归一化、
-    默认语法模块注入、文件依赖遍历与环检测；
+  - `module.rkt`、`loader.rkt`：module 归一化、默认语法模块注入、文件依赖遍历与环检测；
+    协议表单路径归一化统一在 `common/module-spec.rkt`；
   - `rt.rkt`、`scheme.rkt`：按语言入口。
 - `frontend/reader.rkt`：混合顶层文件/程序 selector。
 - `macro/`

@@ -33,8 +33,9 @@
 
 (define (read-program-syntax in policy [name '<program>]
                              #:module-path [module-path #f]
-                             #:default-paths [default-paths '()])
-  (define forms (read-datum-forms in name policy))
+                             #:default-paths [default-paths '()]
+                             #:start-offset [start-offset 0])
+  (define forms (read-datum-forms in name policy #:start-offset start-offset))
   (define infos (load-default-module-infos policy default-paths))
   (define-values (modules _deps)
     (normalize-program-forms forms name module-path infos policy))
@@ -48,12 +49,14 @@
 
 (define (read-program-string str policy [name '<program>]
                              #:module-path [module-path #f]
-                             #:default-paths [default-paths '()])
+                             #:default-paths [default-paths '()]
+                             #:start-offset [start-offset 0])
   (read-program-syntax (open-input-string str)
                        policy
                        name
                        #:module-path module-path
-                       #:default-paths default-paths))
+                       #:default-paths default-paths
+                       #:start-offset start-offset))
 
 (define (read-module-file* abs infos policy)
   (define name (path->string abs))

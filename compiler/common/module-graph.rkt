@@ -45,6 +45,7 @@
          "syntax.rkt"
          "path.rkt"
          "phase.rkt"
+         "module-spec.rkt"
          "diagnostic.rkt"
          "error.rkt"
          "topo.rkt")
@@ -52,7 +53,18 @@
 ;; ---------------------------------------------------------------------------
 ;; graph values
 
-(struct require-edge (from to form spec phase origin replace? form-index)
+(define (make-require-edge-key from to form spec phase origin replace? form-index)
+  (list (module-path-key from)
+        (module-path-key to)
+        phase
+        origin
+        replace?
+        form-index
+        (if (stx? form) (stx->datum form) form)
+        (require-spec-key spec)))
+
+(struct require-edge-record
+  (from to form spec phase origin replace? form-index key)
   #:property prop:printable
   (lambda (self)
     (list 'require-edge
@@ -64,6 +76,22 @@
           (require-edge-origin self)
           (require-edge-replace? self)
           (require-edge-form-index self))))
+
+(define (require-edge? x) (require-edge-record? x))
+(define require-edge-from require-edge-record-from)
+(define require-edge-to require-edge-record-to)
+(define require-edge-form require-edge-record-form)
+(define require-edge-spec require-edge-record-spec)
+(define require-edge-phase require-edge-record-phase)
+(define require-edge-origin require-edge-record-origin)
+(define require-edge-replace? require-edge-record-replace?)
+(define require-edge-form-index require-edge-record-form-index)
+(define require-edge-key require-edge-record-key)
+
+(define (require-edge from to form spec phase origin replace? form-index)
+  (require-edge-record from to form spec phase origin replace? form-index
+                       (make-require-edge-key from to form spec phase origin
+                                              replace? form-index)))
 
 (struct module-node (path lang require-forms provide-forms)
   #:property prop:printable
@@ -188,16 +216,7 @@
                     (vector-append edges (vector e)))))
 
 (define (edge=? a b)
-  (and (module-path=? (require-edge-from a) (require-edge-from b))
-       (module-path=? (require-edge-to a) (require-edge-to b))
-       (phase=? (require-edge-phase a) (require-edge-phase b))
-       (eq? (require-edge-origin a) (require-edge-origin b))
-       (eq? (require-edge-replace? a) (require-edge-replace? b))
-       (= (require-edge-form-index a) (require-edge-form-index b))
-       (equal? (stx->datum (require-edge-form a))
-               (stx->datum (require-edge-form b)))
-       (equal? (printable->datum (require-edge-spec a))
-               (printable->datum (require-edge-spec b)))))
+  (equal? (require-edge-key a) (require-edge-key b)))
 
 (define (phase-matches? e phase)
   (or (not phase) (phase=? (require-edge-phase e) phase)))
@@ -343,30 +362,20 @@
   (set-builder-node-provide-forms-rev!
    node (cons form (builder-node-provide-forms-rev node))))
 
-(define (edge-key from to phase origin replace? form-index form spec)
-  (list (module-path-key from)
-        (module-path-key to)
-        phase
-        origin
-        replace?
-        form-index
-        (if (stx? form) (stx->datum form) form)
-        (printable->datum spec)))
-
 (define (module-graph-builder-add-require-edge! b from to form spec phase
                                                origin replace? form-index)
   (define from* (builder-stored-path b from))
   (define to* (builder-stored-path b to))
   (builder-require-node! b from)
   (builder-require-node! b to)
-  (define k (edge-key from* to* phase origin replace? form-index form spec))
+  (define e (require-edge from* to* form spec phase origin
+                          replace? form-index))
+  (define k (require-edge-key e))
   (define edge-set (module-graph-builder-edge-set b))
   (unless (hash-has-key? edge-set k)
     (hash-set! edge-set k #t)
     (set-module-graph-builder-edges-rev!
-     b (cons (require-edge from* to* form spec phase origin
-                           replace? form-index)
-             (module-graph-builder-edges-rev b))))
+     b (cons e (module-graph-builder-edges-rev b))))
   (void))
 
 (define (module-graph-builder->graph b)

@@ -19,7 +19,6 @@
          "policy.rkt"
          "syntax.rkt"
          "datum.rkt"
-         "protocol-path.rkt"
          "error.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -58,7 +57,7 @@
   (case (syntax-head-symbol f)
     [(require provide)
      (define-values (f* ds) (resolve-protocol-form f source-dir))
-     (for ([d (in-list ds)]) (record-dependency! deps-box d))
+     (for ([d (in-list ds)]) (record-protocol-dependency! deps-box d))
      f*]
     [(begin)
      (define els (syntax-list-elements f))
@@ -78,10 +77,6 @@
           (stx-srcloc f) (stx-scopes f) (stx-props f))
          f)]
     [else f]))
-
-(define (record-dependency! box mp)
-  (unless (for/or ([old (in-list (unbox box))]) (module-path=? old mp))
-    (set-box! box (append (unbox box) (list mp)))))
 
 (define (check-module-language! m policy)
   (define lang (module-form-language m))

@@ -1,10 +1,10 @@
 #lang racket/base
 
-;; RV64 backend for the rebuilt rt struct AST.
+;; RV64 backend for the rt struct AST.
 ;;
-;; Uses the unified ABI from compiler/abi: fixed registers, 2-word frame header,
-;; caller-built callee frames, direct jump/return through SFP[0], single
-;; preallocated segment with stack-limit trap.
+;; Frame layout lives in layout.rkt, the asm-item container in asm.rkt, and
+;; flat image assembly in image.rkt.  This module lowers AST expressions to
+;; assembly items; it depends only on the rt AST (not the parser/checker).
 
 (provide compile-rt-program
          compile-rt-program/asm
@@ -15,100 +15,13 @@
          racket/match
          racket/vector
          "../../abi/api.rkt"
-         "../../lang/rt/frontend.rkt"
-         "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
+         "../../lang/rt/ast.rkt"
+         "asm.rkt"
+         "target.rkt"
+         "layout.rkt"
+         "image.rkt")
 
-(struct asm-program (program-items rich-data defined-labels) #:transparent)
-
-;; ---------------------------------------------------------------------------
-;; registers
-
-(define (role-register role)
-  (riscv64-abi-name (riscv64-fixed-role-register role)))
-
-(define R-sfp (role-register 'sfp))
-(define R-seg (role-register 'seg))
-(define R-slim (role-register 'slim))
-(define R-lim (role-register 'lim))
-(define R-ap (role-register 'ap))
-(define R-ctx (role-register 'ctx))
-(define R-rv (role-register 'rv))
-(define R-zero (role-register 'zero))
-
-(define R-t0 (riscv64-abi-name 5))
-(define R-t1 (riscv64-abi-name 6))
-(define R-t2 (riscv64-abi-name 7))
-(define R-t3 (riscv64-abi-name 28))
-(define R-t4 (riscv64-abi-name 29))
-
-(define (align-up n align)
-  (let* ([a (max 1 align)]
-         [r (modulo n a)])
-    (if (zero? r) n (+ n (- a r)))))
-
-(define frame-header-bytes abi-frame-header-bytes)
-(define (slot-offset index) (+ frame-header-bytes (* 8 index)))
 (define (label-ref name) (list name))
-
-;; ---------------------------------------------------------------------------
-;; layout estimation over struct AST
-
-(define (expr-nodes e)
-  (match e
-    [(rt-int _) 1]
-    [(rt-bool _) 1]
-    [(rt-void) 1]
-    [(rt-var _ _) 1]
-    [(rt-prim _ args)
-     (+ 1 (for/sum ([a (in-vector args)]) (expr-nodes a)))]
-    [(rt-call _ args _)
-     (+ 1 (for/sum ([a (in-vector args)]) (expr-nodes a)))]
-    [(rt-if test then alt)
-     (+ 1 (expr-nodes test) (expr-nodes then) (expr-nodes alt))]
-    [(rt-begin exprs)
-     (+ 1 (for/sum ([x (in-vector exprs)]) (expr-nodes x)))]
-    [(rt-let bindings body)
-     (+ 1
-        (for/sum ([b (in-vector bindings)]) (expr-nodes (rt-let-binding-init b)))
-        (for/sum ([x (in-vector body)]) (expr-nodes x))
-        (vector-length bindings))]
-    [(rt-set! _ rhs _) (+ 1 (expr-nodes rhs))]
-    [(rt-return #f) 1]
-    [(rt-return v) (+ 1 (expr-nodes v))]
-    [_ 1]))
-
-(define (let-var-count e)
-  (match e
-    [(rt-prim _ args) (for/sum ([a (in-vector args)]) (let-var-count a))]
-    [(rt-call _ args _) (for/sum ([a (in-vector args)]) (let-var-count a))]
-    [(rt-if test then alt)
-     (+ (let-var-count test) (let-var-count then) (let-var-count alt))]
-    [(rt-begin exprs) (for/sum ([x (in-vector exprs)]) (let-var-count x))]
-    [(rt-let bindings body)
-     (+ (vector-length bindings)
-        (for/sum ([b (in-vector bindings)]) (let-var-count (rt-let-binding-init b)))
-        (for/sum ([x (in-vector body)]) (let-var-count x)))]
-    [(rt-set! _ rhs _) (let-var-count rhs)]
-    [(rt-return v) (if v (let-var-count v) 0)]
-    [_ 0]))
-
-(define (body-nodes body)
-  (for/sum ([e (in-vector body)]) (expr-nodes e)))
-(define (body-let-vars body)
-  (for/sum ([e (in-vector body)]) (let-var-count e)))
-
-(struct fn-layout (nparams capacity frame-size) #:transparent)
-
-(define (function-layout f)
-  (define params (rt-function-params f))
-  (define body (rt-function-body f))
-  (define nparams (vector-length params))
-  (define capacity (+ nparams (body-let-vars body) (body-nodes body) 8))
-  (define frame-size (align-up (+ frame-header-bytes (* 8 capacity)) 16))
-  (fn-layout nparams capacity frame-size))
-
-(define (entry-label name)
-  (string->symbol (format "rt_fn_~a" name)))
 
 ;; ---------------------------------------------------------------------------
 ;; assembly emission
@@ -309,8 +222,8 @@
   (define body-items
     (append* (for/list ([f (in-vector functions)]) (emit-fn f))))
 
-  (define stack-addr #x80100000)
-  (define stack-limit #x10000)
+  (define stack-addr rv64-boot-stack-address)
+  (define stack-limit rv64-boot-stack-limit)
   (define main-name entry-name)
   (define main-f (hash-ref fn-table main-name))
   (when (> (vector-length (rt-function-params main-f)) 0)
@@ -329,24 +242,24 @@
       (sd ,abi-segment-ur-parent-sfp-offset ,R-t0 ,R-zero)
       (sd ,abi-segment-reserved-offset ,R-t0 ,R-zero)
       (la-pcrel ,R-t2 ,(label-ref halt-label))
-      (sd 64 ,R-t0 ,R-t2)
-      (sd 72 ,R-t0 ,R-zero)
-      (sd 80 ,R-t0 ,R-t2)
-      (li ,R-t1 64)
-      (sd 88 ,R-t0 ,R-t1)
+      (sd ,rv64-boot-first-frame-offset ,R-t0 ,R-t2)
+      (sd ,rv64-boot-first-frame-parent-offset ,R-t0 ,R-zero)
+      (sd ,rv64-boot-initial-sfp-offset ,R-t0 ,R-t2)
+      (li ,R-t1 ,rv64-boot-first-frame-offset)
+      (sd ,rv64-boot-initial-parent-sfp-offset ,R-t0 ,R-t1)
       (addi ,R-seg ,R-t0 0)
       (li ,R-t1 ,stack-limit)
       (add ,R-slim ,R-seg ,R-t1)
-      (addi ,R-sfp ,R-t0 80)
+      (addi ,R-sfp ,R-t0 ,rv64-boot-initial-sfp-offset)
       (li ,R-ctx 0)
       (jal ,R-zero ,(label-ref (entry-label main-name)))))
 
   (define halt-items
     `((label ,halt-label)
-      (li ,R-t0 #x100000)
+      (li ,R-t0 ,rv64-boot-trap-address)
       (li ,R-t1 16)
       (sll ,R-t2 ,R-rv ,R-t1)
-      (li ,R-t3 #x5555)
+      (li ,R-t3 ,rv64-boot-trap-magic)
       (or ,R-t2 ,R-t2 ,R-t3)
       (sw 0 ,R-t0 ,R-t2)
       (jal ,R-zero ,(label-ref halt-label))))
@@ -367,37 +280,3 @@
 (define (compile-rt-program program)
   (rv64-image-bytes (compile-rt-program/asm program)))
 
-;; ---------------------------------------------------------------------------
-;; image assembly
-
-(define rv64-target target-rv64-base)
-
-(define (rv64-image-bytes asm)
-  (define program-items (asm-program-program-items asm))
-  (define rich-data (asm-program-rich-data asm))
-  (define labels (asm-program-defined-labels asm))
-  (define code-start #x80000000)
-  (define code-end #x80100000)
-  (define layout-spec
-    `((origin ,code-start)
-      (segments
-       (segment (name c) (kind code)
-                (start ,code-start) (end ,code-end) (align 16)))
-      (place c ,@(map label-ref labels))))
-  (define seeds
-    (list (cons 'program-items program-items)
-          (cons 'rich-data rich-data)
-          (cons 'layout-spec layout-spec)))
-  (define ctx (run-flow rv64-target default-flow seeds))
-  (define build (flow-value ctx 'build))
-  (define seg
-    (for/first ([x (in-list (cdr build))]
-                #:when (and (pair? x)
-                            (eq? (car x) 'segment)
-                            (equal? (cadr (assoc 'name (cdr x))) 'c)))
-      x))
-  (unless seg (error 'rv64-codegen "missing code segment in build"))
-  (define raw-bytes (cadr (assoc 'bytes (cdr seg))))
-  (if (bytes? raw-bytes)
-      raw-bytes
-      (apply bytes raw-bytes)))

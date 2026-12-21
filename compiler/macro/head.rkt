@@ -22,8 +22,7 @@
          "../common/error.rkt"
          "initial-env.rkt")
 
-(define protocol-heads
-  '(require provide replace layout-bind bind-rt-entry))
+(define protocol-heads protocol-form-heads)
 
 (struct head-ref (kind symbol binding tag) #:transparent)
 ;; kind    : protocol | macro | core | variable | primitive | opaque

@@ -21,17 +21,21 @@
 
 (define (read-program-string str [name '<rt>]
                              #:module-path [module-path #f]
-                             #:default-paths [default-paths default-module-file-paths])
+                             #:default-paths [default-paths default-module-file-paths]
+                             #:start-offset [start-offset 0])
   (loader:read-program-string str rt-policy name
                               #:module-path module-path
-                              #:default-paths default-paths))
+                              #:default-paths default-paths
+                              #:start-offset start-offset))
 
 (define (read-program-syntax in [name '<rt>]
                              #:module-path [module-path #f]
-                             #:default-paths [default-paths default-module-file-paths])
+                             #:default-paths [default-paths default-module-file-paths]
+                             #:start-offset [start-offset 0])
   (loader:read-program-syntax in rt-policy name
                               #:module-path module-path
-                              #:default-paths default-paths))
+                              #:default-paths default-paths
+                              #:start-offset start-offset))
 
 (define (read-module-file path
                           #:default-paths [default-paths default-module-file-paths])

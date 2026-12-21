@@ -23,7 +23,8 @@
          "../common/diagnostics.rkt"
          "../common/error.rkt"
          "context.rkt"
-         "phase-prelude.rkt")
+         "phase-prelude.rkt"
+         "language-tables.rkt")
 
 (struct initial-env (table))
 
@@ -38,45 +39,6 @@
 (define (initial-lookup env)
   (lambda (phase space sym)
     (initial-env-ref env phase space sym)))
-
-(define runtime-core-form-tags
-  '(module begin require provide replace
-    #%define-values #%define-syntaxes begin-for-syntax
-    quote quote-syntax #%datum))
-
-(define syntax-core-form-tags
-  '(#%define-values #%app #%datum #%top
-    quote quote-syntax if begin lambda set!
-    #%letrec-values syntax-rules))
-
-(define runtime-primitive-names '())
-
-(define syntax-primitive-names
-  '(new-scope new-interned-scope add-scope flip-scope
-    resolve add-binding!
-    syntax? identifier? syntax-e syntax->datum syntax->list
-    syntax-pair? syntax-null? syntax-list? syntax-nil? syntax-end?
-    syntax-car syntax-cdr syntax-elements
-    syntax-scopes syntax-srcloc syntax-props
-    make-syntax make-syntax-list make-syntax-nil
-    make-form-syntax make-introduced-id make-introduced-form
-    empty-scope-set
-    syntax-property syntax-property-set syntax-track-origin datum->syntax
-    free-identifier=? bound-identifier=?
-    syntax-local-introduce syntax-local-context syntax-local-phase-level
-    syntax-local-value generate-temporaries local-expand raise-syntax-error
-    syntax-case-match syntax-case-ref syntax-case-template
-    pair? null? boolean? number? fixnum? char? string? symbol?
-    vector? bytevector? procedure? box?
-    eq? eqv? equal? memv cons car cdr list list? vector length list-ref
-    list-tail append reverse + - * quotient remainder = < > <= >=
-    zero? negative? positive? abs number->string
-    char->integer integer->char char=? char<? char>? char<=? char>=?
-    string-length string-ref string=? string<? string-append substring
-    string->symbol symbol->string string->number
-    vector-length vector-ref vector-set! vector->list list->vector
-    make-vector bytevector-length bytevector-u8-ref bytevector-u8-set!
-    make-bytevector bytevector=? box unbox set-box! error void))
 
 (define (make-form-with-template head args template)
   (datum->syntax/context template (cons head args)))
@@ -121,8 +83,6 @@
                                              (hname 'macro
                                                     (list 'syntax-prelude name)
                                                     name)))))
-  (set! env (initial-env-add env phase-syntax 'value '#%syntax-case-bindings
-                             (make-binding 'variable '#%syntax-case-bindings)))
   (set! env (initial-env-add env phase-runtime 'macro 'define-syntax
                              (make-binding 'transformer boot-define-syntax
                                            (hname 'macro 'boot-define-syntax 'define-syntax))))

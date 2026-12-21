@@ -63,7 +63,7 @@
 symbol        ; 规范化为 (symbol) 单组件路径（兼容/缩写）
 ```
 
-- `common/module-path.rkt` 定义路径身份；`common/protocol-path.rkt` 负责文件路径互转：
+- `common/module-path.rkt` 定义路径身份；`common/module-spec.rkt` 负责协议表单路径互转：
   - `file-path->module-path`：文件路径 → `(/ ...)`；
   - `module-path->file-path`：逆变换；
   - `module-source-directory`：绝对路径模块的目录，用于解析相对 require；

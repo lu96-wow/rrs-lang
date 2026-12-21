@@ -37,6 +37,7 @@
          ids-proper-subset?)
 
 (require racket/list
+         racket/vector
          "printable.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -71,6 +72,28 @@
 
 (define empty-scope-set (scope-set #() #() 0 0))
 
+(define (scope-set-from-ordered scopes-vec ids-vec)
+  (define count (vector-length scopes-vec))
+  (define code
+    (for/fold ([code 0]) ([sc (in-vector scopes-vec)])
+      (bitwise-xor code (scope-key sc))))
+  (scope-set scopes-vec ids-vec count code))
+
+(define (vector-insert-at v index x)
+  (define n (vector-length v))
+  (define out (make-vector (add1 n)))
+  (vector-copy! out 0 v 0 index)
+  (vector-set! out index x)
+  (vector-copy! out (add1 index) v index n)
+  out)
+
+(define (vector-remove-at v index)
+  (define n (vector-length v))
+  (define out (make-vector (sub1 n)))
+  (vector-copy! out 0 v 0 index)
+  (vector-copy! out index v (add1 index) n)
+  out)
+
 (define (make-scope-set scopes)
   (define unique
     (sort (remove-duplicates (for/list ([s (in-list scopes)]) s)
@@ -80,11 +103,8 @@
   (if (null? unique)
       empty-scope-set
       (let* ([scopes-vec (list->vector unique)]
-             [ids-vec (list->vector (map scope-id unique))]
-             [count (vector-length scopes-vec)]
-             [code (for/fold ([code 0]) ([sc (in-vector scopes-vec)])
-                     (bitwise-xor code (scope-key sc)))])
-        (scope-set scopes-vec ids-vec count code))))
+             [ids-vec (list->vector (map scope-id unique))])
+        (scope-set-from-ordered scopes-vec ids-vec))))
 
 (define (scope-set-empty? s)
   (zero? (scope-set-count s)))
@@ -110,16 +130,44 @@
   (cond
     [(scope-set-member? s sc) s]
     [else
-     (make-scope-set
-      (cons sc (for/list ([x (in-vector (scope-set-scopes s))]) x)))]))
+     (define scopes (scope-set-scopes s))
+     (define ids (scope-set-ids s))
+     (define id (scope-id sc))
+     (define n (vector-length ids))
+     ;; ids/scopes are descending; find the first position whose id is smaller.
+     (define pos
+       (let loop ([i 0])
+         (cond
+           [(= i n) i]
+           [(> (vector-ref ids i) id) (loop (add1 i))]
+           [else i])))
+     (scope-set-from-ordered (vector-insert-at scopes pos sc)
+                             (vector-insert-at ids pos id))]))
 
 (define (scope-set-remove s sc)
-  (if (not (scope-set-member? s sc))
-      s
-      (make-scope-set
-       (for/list ([x (in-vector (scope-set-scopes s))]
-                  #:unless (= (scope-id x) (scope-id sc)))
-         x))))
+  (cond
+    [(not (scope-set-member? s sc)) s]
+    [else
+     (define ids (scope-set-ids s))
+     (define n (vector-length ids))
+     (define target (scope-id sc))
+     (define pos
+       (let loop ([lo 0] [hi n])
+         (cond
+           [(>= lo hi) #f]
+           [else
+            (define mid (quotient (+ lo hi) 2))
+            (define v (vector-ref ids mid))
+            (cond
+              [(= v target) mid]
+              [(> v target) (loop (add1 mid) hi)]
+              [else (loop lo mid)])])))
+     (cond
+       [(not pos) s]
+       [else
+        (scope-set-from-ordered
+         (vector-remove-at (scope-set-scopes s) pos)
+         (vector-remove-at ids pos))])]))
 
 (define (scope-set-flip s sc)
   (if (scope-set-member? s sc)

@@ -180,7 +180,13 @@
 ;; ---------------------------------------------------------------------------
 ;; binding tables
 
-(define (binding-table-for world sc phase space)
+(define (lookup-binding-table world sc phase space)
+  (define tbl (hash-ref (scope-world-tables world) (scope-id sc) #f))
+  (and tbl
+       (let ([phase-tbl (hash-ref tbl phase #f)])
+         (and phase-tbl (hash-ref phase-tbl space #f)))))
+
+(define (ensure-binding-table world sc phase space)
   (define tbl (scope-table world sc))
   (define phase-tbl (hash-ref! tbl phase (lambda () (make-hash))))
   (hash-ref! phase-tbl space (lambda () (make-hash))))
@@ -198,7 +204,7 @@
   (define max-sc (scope-set-max scopes))
   (unless max-sc
     (error 'add-binding! "cannot bind in an empty scope set: ~a" sym))
-  (define space-tbl (binding-table-for world max-sc phase space))
+  (define space-tbl (ensure-binding-table world max-sc phase space))
   (define sym-tbl (hash-ref! space-tbl sym (lambda () (make-hash))))
   (define ids (scope-set-key scopes))
   (cond
@@ -224,8 +230,8 @@
   (define candidates
     (append*
      (for/list ([sc (in-vector (scope-set-scopes id-scopes))])
-       (define space-tbl (binding-table-for world sc phase space))
-       (define sym-tbl (hash-ref space-tbl sym #f))
+       (define space-tbl (lookup-binding-table world sc phase space))
+       (define sym-tbl (and space-tbl (hash-ref space-tbl sym #f)))
        (if sym-tbl
            (for/list ([pr (in-list (hash->list sym-tbl))]
                       #:when (ids-subset? (car pr) id-ids))

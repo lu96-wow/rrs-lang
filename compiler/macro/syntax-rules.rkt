@@ -37,6 +37,13 @@
        (pair? fe)
        (match-list (cdr pe) (cdr fe) lits lit-syms cmp)))
 
+(define (make-form-spine elems tail ctx)
+  (define scopes (stx-scopes ctx))
+  (define loc (stx-srcloc ctx))
+  (define props (stx-props ctx))
+  (for/fold ([out tail]) ([x (in-list (reverse elems))])
+    (stx (cons x out) scopes loc props)))
+
 (define (match-list pats forms lits lit-syms cmp)
   (define pe (stx-e pats))
   (cond
@@ -49,17 +56,36 @@
        [(and (pair? (stx-e prest))
              (ellipsis? (car (stx-e prest)) (current-ellipsis)))
         (define rest (cdr (stx-e prest)))
-        (let loop ([n 0])
+        ;; Walk the input spine once and reuse element/tail vectors while
+        ;; trying repetition lengths, rather than re-traversing a syntax list
+        ;; with take/drop on every attempt.
+        (define-values (form-elems form-tail) (split-syntax-list forms))
+        (define elems-vec (list->vector form-elems))
+        (define total (vector-length elems-vec))
+        (define pvars (pattern-vars-syms p lits (current-ellipsis)))
+        (let loop ([n 0] [prefix-rev '()])
           (cond
-            [(> n (syntax-list-length forms)) #f]
+            [(> n total) #f]
             [else
+             (define prefix (reverse prefix-rev))
              (define b
-               (match-repeated p (syntax-list-take forms n) lits lit-syms cmp))
+               (match-repeated p prefix pvars lits lit-syms cmp))
              (if b
-                 (let ([b2 (match-list rest (syntax-list-drop forms n)
-                                       lits lit-syms cmp)])
-                   (if b2 (append b b2) (loop (add1 n))))
-                 (loop (add1 n)))]))]
+                 (let* ([remaining-elems
+                         (for/list ([i (in-range n total)])
+                           (vector-ref elems-vec i))]
+                        [remaining (make-form-spine remaining-elems form-tail forms)]
+                        [b2 (match-list rest remaining lits lit-syms cmp)])
+                   (if b2
+                       (append b b2)
+                       (loop (add1 n)
+                             (if (< n total)
+                                 (cons (vector-ref elems-vec n) prefix-rev)
+                                 prefix-rev))))
+                 (loop (add1 n)
+                       (if (< n total)
+                           (cons (vector-ref elems-vec n) prefix-rev)
+                           prefix-rev)))]))]
        [else
         (if (pair? (stx-e forms))
             (let ([b1 (match-pattern p (car (stx-e forms)) lits lit-syms cmp)]
@@ -69,25 +95,32 @@
     [else
      (match-pattern pats forms lits lit-syms cmp)]))
 
-;; Repeated pattern bindings are tagged so a syntax object (which is now a
-;; tagged list) is never confused with a list of repeated matches.
-(define repeat-tag 'macro:repeat)
-(define (repeat-value? v) (and (pair? v) (eq? (car v) repeat-tag)))
-(define (repeat-items v) (cdr v))
+;; Repeated pattern bindings use an explicit wrapper so repeated matches can
+;; never be confused with a single syntax value.
+(struct repeat-binding (items) #:transparent)
+(define (repeat-value? v) (repeat-binding? v))
+(define (repeat-items v) (repeat-binding-items v))
 
-(define (match-repeated p forms lits lit-syms cmp)
-  (define vars (pattern-vars-syms p lits (current-ellipsis)))
+(define (match-repeated p forms pvars lits lit-syms cmp)
   (let loop ([fs forms]
-             [acc (for/hash ([v (in-list vars)]) (values v (list repeat-tag)))])
+             [acc (for/hash ([v (in-list pvars)])
+                    (values v (repeat-binding '())))])
     (if (null? fs)
-        (hash->list acc)
+        (for/list ([pr (in-list (hash->list acc))])
+          (define rv (cdr pr))
+          (cons (car pr)
+                (repeat-binding (reverse (repeat-binding-items rv)))))
         (let ([b (match-pattern p (car fs) lits lit-syms cmp)])
           (and b
                (loop (cdr fs)
                      (for/fold ([acc acc]) ([pr (in-list b)])
-                       (hash-update acc (car pr)
-                                    (lambda (old) (append old (list (cdr pr))))
-                                    (list repeat-tag)))))))))
+                       (define key (car pr))
+                       (define value (cdr pr))
+                       (hash-update acc key
+                                    (lambda (old)
+                                      (repeat-binding
+                                       (cons value (repeat-binding-items old))))
+                                    (repeat-binding '())))))))))
 
 (define (match-pattern pat form lits lit-syms cmp)
   (cond
@@ -133,8 +166,7 @@
        (append* (for/list ([e (in-list (vector->list (stx-e t)))]) (loop e '())))]
       [else acc])))
 
-(define (ellipsis-length tmpl bindings)
-  (define vars (template-vars tmpl bindings))
+(define (ellipsis-length tmpl bindings vars)
   (define lens
     (for/list ([v (in-list vars)]
                #:when (repeat-value? (cdr (assq v bindings))))
@@ -150,8 +182,7 @@
                          tmpl)]
     [else (car lens)]))
 
-(define (bindings-at tmpl bindings i)
-  (define vars (template-vars tmpl bindings))
+(define (bindings-at vars bindings i)
   (for/list ([b (in-list bindings)])
     (cond
       [(and (memq (car b) vars) (repeat-value? (cdr b)))
@@ -170,10 +201,11 @@
     [(and (pair? (cdr elems)) (ellipsis? (cadr elems) (current-ellipsis)))
      (define sub (car elems))
      (define rest (cddr elems))
-     (define n (ellipsis-length sub bindings))
+     (define vars (template-vars sub bindings))
+     (define n (ellipsis-length sub bindings vars))
      (append
       (for/list ([i (in-range n)])
-        (expand-template sub (bindings-at sub bindings i) defctx))
+        (expand-template sub (bindings-at vars bindings i) defctx))
       (expand-elements rest bindings defctx))]
     [else
      (cons (expand-template (car elems) bindings defctx)

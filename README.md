@@ -14,7 +14,7 @@ RISC-V 裸机 Scheme / rt 编译器与运行时。
   - `common/`：printable、syntax/scope、路径、模块图、诊断；
   - `reader/`、`frontend/reader.rkt`：rt/scheme reader 与混合语言 selector；
   - `macro/`：宏展开、phase 求值、模块协议与展开；
-  - `lang/rt/frontend.rkt`、`backend/rv64/codegen.rkt`、`driver.rkt`：rt 垂直切片；
+  - `lang/rt/`（ast/parse/check/frontend）、`backend/rv64/`（target/layout/codegen/image）、`driver.rkt`：rt 垂直切片；
   - `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试。
 - `lang-lib/`：默认语法模块。
 - `refs/`：本机参考资料（不入库）。

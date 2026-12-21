@@ -5,7 +5,8 @@
 ;; The policy controls quote syntax and integer range; syntax construction and
 ;; normalization heads are shared.
 
-(provide read-datum read-datum-forms)
+(provide read-datum read-datum-forms
+         source-datum-spans read-leading-datum)
 
 (require racket/list
          racket/port
@@ -17,7 +18,7 @@
 ;; ---------------------------------------------------------------------------
 ;; cursor
 
-(struct rstate (policy src name pos) #:mutable)
+(struct rstate (policy src name pos base) #:mutable)
 
 (define (r-peek st [k 0])
   (define p (+ (rstate-pos st) k))
@@ -31,8 +32,11 @@
 
 (define (r-eof? st) (>= (rstate-pos st) (string-length (rstate-src st))))
 
+(define (r-abs st pos)
+  (+ (rstate-base st) pos))
+
 (define (r-loc st start)
-  (srcloc (rstate-name st) start (rstate-pos st)))
+  (srcloc (rstate-name st) (r-abs st start) (r-abs st (rstate-pos st))))
 
 (define (fail! st start fmt . args)
   (raise-reader-error (apply format fmt args) (r-loc st start)))
@@ -68,8 +72,8 @@
        (when (r-eof? st)
          (raise-reader-error "datum comment at end of input"
                              (srcloc (rstate-name st)
-                                     (- (rstate-pos st) 2)
-                                     (rstate-pos st))))
+                                     (r-abs st (- (rstate-pos st) 2))
+                                     (r-abs st (rstate-pos st)))))
        (void (read-datum st))
        (loop)]
       [else (void)])))
@@ -78,7 +82,7 @@
   (cond
     [(r-eof? st)
      (raise-reader-error "unterminated block comment"
-                         (srcloc (rstate-name st) start (rstate-pos st)))]
+                         (srcloc (rstate-name st) (r-abs st start) (r-abs st (rstate-pos st))))]
     [else
      (define a (r-next! st))
      (define b (r-peek st))
@@ -100,7 +104,7 @@
     (raise-reader-error
      (format "~a does not support quote/quasiquote syntax: ~a"
              (reader-policy-language (rstate-policy st)) c)
-     (srcloc (rstate-name st) start (add1 start))))
+     (srcloc (rstate-name st) (r-abs st start) (r-abs st (add1 start)))))
   (r-next! st)
   (define head
     (case c
@@ -120,7 +124,7 @@
   (define c (r-peek st))
   (cond
     [(not c) (raise-reader-error "unexpected end of input"
-                                 (srcloc (rstate-name st) start start))]
+                                 (srcloc (rstate-name st) (r-abs st start) (r-abs st start)))]
     [(or (eqv? c #\() (eqv? c #\[) (eqv? c #\{))
      (read-list-datum st start)]
     [(or (eqv? c #\)) (eqv? c #\]) (eqv? c #\}))
@@ -329,10 +333,36 @@
                   (<= 0 (stx-e d) 255))
        (fail! st start "bytevector element must be an exact integer in 0..255")))))
 
-(define (read-datum-forms in name policy)
-  (define st (rstate policy (port->string in) name 0))
+(define (read-datum-forms in name policy #:start-offset [start-offset 0])
+  (define st (rstate policy (port->string in) name 0 start-offset))
   (let loop ([acc '()])
     (skip-space! st)
     (if (r-eof? st)
         (reverse acc)
         (loop (cons (read-datum st) acc)))))
+
+;; ---------------------------------------------------------------------------
+;; policy-independent source scanning
+;;
+;; Mixed-language dispatch needs to split/read headers before selecting the
+;; concrete language reader.  These helpers reuse the same lexer/parser rather
+;; than maintaining a second hand-written scanner.
+
+(define scanning-policy (reader-policy 'scan #t 'exact-integer))
+
+(define (source-datum-spans src name)
+  (define st (rstate scanning-policy src name 0 0))
+  (let loop ([acc '()])
+    (skip-space! st)
+    (define start (rstate-pos st))
+    (if (r-eof? st)
+        (reverse acc)
+        (begin
+          (read-datum st)
+          (loop (cons (cons start (rstate-pos st)) acc))))))
+
+(define (read-leading-datum src name [start-offset 0])
+  (define st (rstate scanning-policy src name 0 start-offset))
+  (skip-space! st)
+  (and (not (r-eof? st))
+       (read-datum st)))

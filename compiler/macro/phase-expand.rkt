@@ -69,6 +69,7 @@
     [(#%define-values) (expand-phase-define-values s ctx)]
     [(#%letrec-values)
      (raise-syntax-error '#%letrec-values "internal form is not allowed in source" s)]
+    [(#%syntax-bindings) (expand-phase-syntax-bindings s ctx)]
     [(#%app) (expand-phase-app s ctx)]
     [(#%datum) s]
     [(#%top)
@@ -194,6 +195,44 @@
                     (cons (syntax-list-rebuild formals* (stx-srcloc (cadr els))
                                             (stx-scopes (cadr els)))
                           body-expanded)))
+
+
+;; Expand the internal form that binds the current syntax-case pattern-variable
+;; environment.  It becomes a lexical lambda application; `syntax` templates in
+;; the body receive the lexical binder through `ectx-syntax-bindings-id`.
+(define (expand-phase-syntax-bindings s ctx)
+  (define els (syntax-list-elements s))
+  (unless (and els (>= (length els) 3))
+    (raise-syntax-error '#%syntax-bindings
+                        "expected (#%syntax-bindings bindings-expr body ...)"
+                        s))
+  (define bindings-stx (cadr els))
+  (define body (cddr els))
+  (define loc (stx-srcloc s))
+  (define scopes (stx-scopes s))
+  (define expr-ctx (phase-expression-ctx ctx))
+  (define expanded-bindings (expand-phase bindings-stx expr-ctx))
+  (define local-scope (new-scope (ectx-world ctx) 'local))
+  (define env-sym
+    (string->symbol
+     (format "syntax-env.~a" (alloc-symbol-id! (ectx-world ctx)))))
+  (define env-id
+    (add-syntax-scope (datum->syntax/context s env-sym) local-scope))
+  (add-binding! (ectx-world ctx) (stx-scopes env-id) 'value env-sym
+                (make-binding 'variable (make-key (ectx-world ctx) env-sym))
+                phase-syntax)
+  (define body*
+    (for/list ([b (in-list body)]) (add-syntax-scope b local-scope)))
+  (define body-ctx
+    (struct-copy ectx ctx
+                 [context 'expression]
+                 [syntax-bindings-id env-id]))
+  (define expanded-body (expand-phase-body body* body-ctx))
+  (define formals (syntax-list-rebuild (list env-id) loc scopes))
+  (define lam (make-form-syntax 'lambda loc scopes
+                                (cons formals expanded-body)))
+  (make-form-syntax '#%app loc scopes
+                    (list lam expanded-bindings)))
 
 ;; Expand a phase body with internal definitions.  This follows the shape of
 ;; Racket's expand-body: add an inside-edge scope, partially expand to discover

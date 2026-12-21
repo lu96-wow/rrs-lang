@@ -21,7 +21,7 @@
 (require "../common/api.rkt")
 
 (struct ectx
-  (world phase env context phase-env intro only-immediate?)
+  (world phase env context phase-env intro only-immediate? syntax-bindings-id)
   #:transparent)
 
 (define (make-ectx world env
@@ -29,8 +29,10 @@
                    #:context [context 'expression]
                    #:phase-env [phase-env #f]
                    #:intro [intro '()]
-                   #:only-immediate? [only-immediate? #f])
-  (ectx world phase env context phase-env intro only-immediate?))
+                   #:only-immediate? [only-immediate? #f]
+                   #:syntax-bindings-id [syntax-bindings-id #f])
+  (ectx world phase env context phase-env intro only-immediate?
+        syntax-bindings-id))
 
 (define current-expansion-context (make-parameter #f))
 (define current-introduction-scopes (make-parameter '()))

@@ -11,7 +11,8 @@
          "initial-env.rkt"
          "../common/error.rkt"
          "phase-env.rkt"
-         "syntax-rules.rkt")
+         "syntax-rules.rkt"
+         "language-tables.rkt")
 
 (define-runtime-path expand-path "expand.rkt")
 

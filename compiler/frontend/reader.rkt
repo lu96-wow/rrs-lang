@@ -5,6 +5,10 @@
 ;; Splits top-level source spans, selects the rt/scheme reader by each module
 ;; header, and combines normalized modules.  Duplicate user module paths are
 ;; diagnosed; default syntax modules are deduplicated by canonical path.
+;;
+;; Splitting and header inspection reuse the shared datum reader
+;; (`reader/datum.rkt`); this module only performs language selection and
+;; default-module partitioning.
 
 (provide read-program-string
          read-program-syntax
@@ -17,10 +21,10 @@
          racket/path
          racket/port
          racket/runtime-path
-         racket/string
          "../common/api.rkt"
          "../common/diagnostics.rkt"
          "../reader/error.rkt"
+         "../reader/datum.rkt"
          "../reader/module.rkt"
          (prefix-in rt- (file "../reader/rt.rkt"))
          (prefix-in scheme- (file "../reader/scheme.rkt")))
@@ -36,225 +40,52 @@
 (define (module-path-key-of m)
   (module-path-key (module-form-path m)))
 
-(define (ch-at s i)
-  (and (>= i 0)
-       (< i (string-length s))
-       (string-ref s i)))
-
-(define (scanner-delimiter? c)
-  (or (not (char? c))
-      (char-whitespace? c)
-      (memv c '(#\( #\) #\[ #\] #\{ #\} #\" #\' #\` #\, #\;))))
-
-(define (starts-at? s i sub)
-  (and (<= (+ i (string-length sub)) (string-length s))
-       (string=? (substring s i (+ i (string-length sub))) sub)))
-
-(define (skip-line s i)
-  (cond
-    [(>= i (string-length s)) i]
-    [(char=? (string-ref s i) #\newline) (add1 i)]
-    [else (skip-line s (add1 i))]))
-
-(define (skip-block-comment s i name)
-  (let loop ([j (+ i 2)] [depth 1])
-    (cond
-      [(>= j (string-length s))
-       (selector-fail name i j "unterminated block comment")]
-      [(and (char=? (string-ref s j) #\#)
-            (let ([k (ch-at s (add1 j))])
-              (and k (char=? k #\|))))
-       (loop (+ j 2) (add1 depth))]
-      [(and (char=? (string-ref s j) #\|)
-            (let ([k (ch-at s (add1 j))])
-              (and k (char=? k #\#))))
-       (if (= depth 1)
-           (+ j 2)
-           (loop (+ j 2) (sub1 depth)))]
-      [else (loop (add1 j) depth)])))
-
-(define (skip-string s i name)
-  (let loop ([j (add1 i)])
-    (cond
-      [(>= j (string-length s))
-       (selector-fail name i j "unterminated string")]
-      [(char=? (string-ref s j) #\\)
-       (if (< (add1 j) (string-length s))
-           (loop (+ j 2))
-           (selector-fail name i (string-length s)
-                          "unterminated string escape"))]
-      [(char=? (string-ref s j) #\") (add1 j)]
-      [else (loop (add1 j))])))
-
-(define (skip-escaped-symbol s i name)
-  (let loop ([j (add1 i)])
-    (cond
-      [(>= j (string-length s))
-       (selector-fail name i j "unterminated |symbol|")]
-      [(char=? (string-ref s j) #\\)
-       (if (< (add1 j) (string-length s))
-           (loop (+ j 2))
-           (selector-fail name i (string-length s)
-                          "unterminated |symbol|"))]
-      [(char=? (string-ref s j) #\|) (add1 j)]
-      [else (loop (add1 j))])))
-
-(define (scan-token-end s i)
-  (let loop ([j i])
-    (if (scanner-delimiter? (ch-at s j))
-        j
-        (loop (add1 j)))))
-
-(define (skip-token s i)
-  (scan-token-end s i))
-
-(define (skip-list s i name)
-  (define open (ch-at s i))
-  (define close
-    (case open
-      [(#\() #\)] [(#\[) #\]] [(#\{) #\}] [else #\)]))
-  (let loop ([j (add1 i)])
-    (define k (skip-space-comments s j name))
-    (define c (ch-at s k))
-    (cond
-      [(not c)
-       (selector-fail name i k "unterminated list")]
-      [(char=? c close) (add1 k)]
-      [(memv c '(#\) #\] #\}))
-       (selector-fail name k (add1 k) "mismatched closing bracket")]
-      [else (loop (skip-datum s k name))])))
-
-(define (skip-space-comments s i name)
-  (let loop ([j i])
-    (define c (ch-at s j))
-    (cond
-      [(not c) j]
-      [(char-whitespace? c) (loop (add1 j))]
-      [(char=? c #\;) (loop (skip-line s (add1 j)))]
-      [(and (char=? c #\#)
-            (let ([k (ch-at s (add1 j))])
-              (and k (char=? k #\|))))
-       (loop (skip-block-comment s j name))]
-      [(and (char=? c #\#)
-            (let ([k (ch-at s (add1 j))])
-              (and k (char=? k #\;))))
-       (define next (skip-space-comments s (+ j 2) name))
-       (loop (skip-datum s next name))]
-      [else j])))
-
-(define (skip-datum s i name)
-  (define j (skip-space-comments s i name))
-  (define c (ch-at s j))
-  (cond
-    [(not c) j]
-    [(memv c '(#\( #\[ #\{)) (skip-list s j name)]
-    [(memv c '(#\) #\] #\})) (add1 j)]
-    [(char=? c #\") (skip-string s j name)]
-    [(char=? c #\|) (skip-escaped-symbol s j name)]
-    [(memv c '(#\' #\` #\,))
-     (define k
-       (if (and (char=? c #\,)
-                (let ([d (ch-at s (add1 j))])
-                  (and d (char=? d #\@))))
-           (+ j 2)
-           (add1 j)))
-     (skip-datum s k name)]
-    [(char=? c #\#)
-     (cond
-       [(let ([d (ch-at s (add1 j))])
-          (and d (char=? d #\\)))
-        (define k (+ j 3))
-        (define first (ch-at s (+ j 2)))
-        (cond
-          [(not first) k]
-          [(or (char-whitespace? first)
-               (memv first '(#\( #\) #\[ #\] #\{ #\} #\" #\' #\` #\, #\;)))
-           k]
-          [else (skip-token s (+ j 2))])]
-       [(let ([d (ch-at s (add1 j))])
-          (and d (char=? d #\()))
-        (skip-list s (add1 j) name)]
-       [(starts-at? s j "#u8(") (skip-list s (+ j 3) name)]
-       [(starts-at? s j "#vu8(") (skip-list s (+ j 4) name)]
-       [else (skip-token s j)])]
-    [else (skip-token s j)]))
-
-(define (top-level-spans s name)
-  (let loop ([i (skip-space-comments s 0 name)] [acc '()])
-    (cond
-      [(>= i (string-length s)) (reverse acc)]
-      [else
-       (define j (skip-datum s i name))
-       (if (<= j i)
-           (reverse acc)
-           (loop (skip-space-comments s j name)
-                 (cons (cons i j) acc)))])))
-
 ;; ---------------------------------------------------------------------------
-;; language detection
+;; language detection (shared datum reader)
+
+(define (language-symbol x)
+  (and (memq x '(rt scheme)) x))
+
+(define (leading-language d)
+  (and (identifier? d) (language-symbol (stx-e d))))
+
+(define (module-header-language d)
+  (define els (syntax-list-elements d))
+  (and els
+       (>= (length els) 4)
+       (identifier? (car els))
+       (eq? (stx-e (car els)) 'module)
+       (identifier? (caddr els))
+       (language-symbol (stx-e (caddr els)))))
+
+(define (datum-language d)
+  (or (leading-language d)
+      (module-header-language d)))
+
+(define (source-language str name start end)
+  (define d (read-leading-datum str name))
+  (or (datum-language d)
+      (selector-fail name start end
+                     "cannot determine reader language from source header")))
 
 (define (leading-shorthand s name)
-  (define i (skip-space-comments s 0 name))
-  (define c (ch-at s i))
-  (cond
-    [(not c) #f]
-    [(memv c '(#\( #\[ #\{)) #f]
-    [else
-     (define end (scan-token-end s i))
-     (define tok (substring s i end))
-     (cond
-       [(string=? tok "rt") 'rt]
-       [(string=? tok "scheme") 'scheme]
-       [else #f])]))
+  (define d (read-leading-datum s name))
+  (leading-language d))
 
-(define (detect-module-language chunk name)
-  (define i (skip-space-comments chunk 0 name))
-  (define c (ch-at chunk i))
-  (cond
-    [(not (and c (memv c '(#\( #\[ #\{)))) #f]
-    [else
-     (define head-start (skip-space-comments chunk (add1 i) name))
-     (define head-end (scan-token-end chunk head-start))
-     (define head (substring chunk head-start head-end))
-     (cond
-       [(not (string=? head "module")) #f]
-       [else
-        (define path-start (skip-space-comments chunk head-end name))
-        (define path-end (skip-datum chunk path-start name))
-        (define lang-start (skip-space-comments chunk path-end name))
-        (define lang-end (scan-token-end chunk lang-start))
-        (define lang
-          (and (< lang-start lang-end)
-               (substring chunk lang-start lang-end)))
-        (cond
-          [(equal? lang "rt") 'rt]
-          [(equal? lang "scheme") 'scheme]
-          [else #f])])]))
+(define (detect-module-language chunk name [start-offset 0])
+  (define d (read-leading-datum chunk name start-offset))
+  (module-header-language d))
 
 (define (detect-source-language str name)
-  (define sh (leading-shorthand str name))
-  (cond
-    [sh sh]
-    [else
-     (define spans (top-level-spans str name))
-     (define lang
-       (and (pair? spans)
-            (let ([span (car spans)])
-              (detect-module-language
-               (substring str (car span) (cdr span)) name))))
-     (or lang
-         (selector-fail name 0 (min 1 (string-length str))
-                        "cannot determine reader language from source header"))]))
-
-(define (file-language path)
-  (define abs (absolute-file-path path))
-  (detect-source-language (file->string abs) (path->string abs)))
+  (source-language str name 0 (min 1 (string-length str))))
 
 (define (absolute-file-path path)
   (define p (if (path? path) path (string->path path)))
   (simplify-path (path->complete-path p) #f))
 
-
+(define (file-language path)
+  (define abs (absolute-file-path path))
+  (detect-source-language (file->string abs) (path->string abs)))
 
 ;; ---------------------------------------------------------------------------
 ;; default module partitioning + backend dispatch
@@ -268,14 +99,17 @@
       [(scheme) (set! scheme-rev (cons p scheme-rev))]))
   (hash 'rt (reverse rt-rev) 'scheme (reverse scheme-rev)))
 
-(define (reader-read-program-string lang str name module-path defaults)
+(define (reader-read-program-string lang str name module-path defaults
+                                    [start-offset 0])
   (case lang
     [(rt) (rt-read-program-string str name
                                   #:module-path module-path
-                                  #:default-paths defaults)]
+                                  #:default-paths defaults
+                                  #:start-offset start-offset)]
     [(scheme) (scheme-read-program-string str name
                                           #:module-path module-path
-                                          #:default-paths defaults)]
+                                          #:default-paths defaults
+                                          #:start-offset start-offset)]
     [else (selector-fail name 0 0 (format "unknown reader language: ~a" lang))]))
 
 (define (reader-read-module-file lang abs defaults)
@@ -307,7 +141,7 @@
      (reader-read-program-string sh str name module-path
                                  (hash-ref defaults sh '()))]
     [else
-     (define spans (top-level-spans str name))
+     (define spans (source-datum-spans str name))
      (define default-forms (make-hash))
      (define default-order-rev '())
      (define overridden-defaults (make-hash))
@@ -318,13 +152,14 @@
        (define end (cdr span))
        (define chunk (substring str start end))
        (define lang
-         (or (detect-module-language chunk name)
+         (or (detect-module-language chunk name start)
              (selector-fail name start end
                             "cannot determine reader language from module header")))
-       (define padded (string-append (make-string start #\space) chunk))
+       ;; Pass the chunk start offset instead of building a padded string.
        (define forms
-         (reader-read-program-string lang padded name module-path
-                                     (hash-ref defaults lang '())))
+         (reader-read-program-string lang chunk name module-path
+                                     (hash-ref defaults lang '())
+                                     start))
        (unless (pair? forms)
          (selector-fail name start end "module reader produced no forms"))
        (define user (last forms))
