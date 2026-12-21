@@ -36,16 +36,16 @@ binding-resolved core IR
 ```text
 compiler/backend/rv64/
   target.rkt          ; 平台 profile、内存区布局、寄存器角色
-  frame.rkt           ; slot 分配、slot class、frame-desc
+  frame.rkt           ; frame-builder、slot class、frame-desc
   metadata.rkt        ; code-desc / code-map / frame-desc / descriptor data
-  liveness.rkt        ; rt AST 结构化活跃性分析 / call safepoint live slots
+  mir.rkt             ; （M1）显式 rv64 低层 IR 与 rt AST -> MIR lowering
+  liveness.rkt        ; MIR CFG 活跃性 fixpoint、干涉图、slot 复用/分配、safepoint
   jump.rkt            ; 显式长条件分支/长跳转（外部汇编器不自动 relax）
   runtime-abi.rkt     ; runtime helper 名称与契约
-  layout.rkt          ; rt AST 布局估算（后续被 mir lowering 吸收）
-  codegen.rkt         ; rt 当前 lowering/emit（M0/M1 逐步迁到 mir）
+  layout.rkt          ; 帧大小对齐与函数入口标签工具（无 AST 估算）
+  codegen.rkt         ; MIR -> RV64 asm（frame size 来自 MIR 分配结果）
   asm.rkt             ; asm-program 容器
   image.rkt           ; 多段布局 -> flat bytes
-  mir.rkt             ; （M1）显式 rv64 低层 IR
 ```
 
 ## 2. 内存图
@@ -72,7 +72,10 @@ compiler/backend/rv64/
   - rt 第一版所有 slot 都是 `raw`；
   - scheme 后续按 liveness/类型标注 `ptr/value`；
 - 参数槽固定为 `0 .. n-param-1`，由调用者按 frame-layout 写入；
-- `frame-builder` 显式记录已分配 slot 及 class，生成 `frame-desc`。
+- MIR 虚拟 slot 由活跃性干涉图着色到物理槽：参数虚拟 slot 固定映射到
+  `0 .. n-param-1`，其余槽按 class 只在同 class 且生命周期不重叠时复用；
+- `frame-desc` 由 MIR 分配得到的实际 `used-slots`、slot class 向量和 frame size
+  生成；`frame-builder` 保留为手工/测试构造接口。
 
 ## 4. 描述符元数据
 
@@ -98,8 +101,8 @@ compiler/backend/rv64/
 `param_slots_<fn>`：`(b64 offset)...`，长度 `n-param`。
 `code_map_<fn>`：`(b64 count)` 后跟 `count` 条 `(pc, live-mask-ptr)`；
 每个 `live_mask_<fn>_<i>` 是长度为 `ceil(capacity/64)` 的 `b64` 位图，覆盖任意
-slot 数量（不限于 64）。M1 已在非尾调用返回点填充变量 live slots；M3 扩展为
-完整 slot/temp 级 live-map。
+slot 数量（不限于 64）。M1 已在非尾调用返回点按 MIR 活跃性填充 live slots
+（包含编译器临时槽）；M3 扩展为覆盖 alloc/capture/resume 的完整 safepoint。
 
 ### 4.3 后续描述符
 
@@ -109,15 +112,22 @@ slot 数量（不限于 64）。M1 已在非尾调用返回点填充变量 live 
 
 ## 4.4 活跃性分析
 
-当前 `liveness.rkt` 对 rt AST 做结构化反向活跃性分析：
+`mir.rkt` 把 rt AST lower 为显式虚拟 slot 的三地址 MIR：每个值（变量、调用结果、
+运算中间值）都有唯一虚拟 slot id 与 class，指令显式列出 defs/uses，非尾调用是
+safepoint。`liveness.rkt` 在 MIR 上工作：
 
-- binder key 使用 binder AST 对象（`rt-param` / `rt-let-binding`）的 eq? 身份；
-- 计算每个表达式的 live-before / live-after；
-- `set!` 对旧值 kill，`if` 对分支做 union，`return` 终止路径不继承外层 live-out；
-- codegen 在非尾调用返回点用 live-after 生成 `code-map` 的 live-slot 掩码。
+- 由线性指令流和标签构造逐指令 CFG，对 live-before/live-after 做反向
+  fixpoint（覆盖循环回边与分支汇合）；
+- 以指令点集合（live-before ∪ live-after ∪ defs）建立干涉图，保守保证死存储
+  不会覆盖跨指令活跃值；
+- 参数虚拟 slot 绑定物理槽 `0 .. n-param-1`；其余槽按干涉度贪心着色，只在
+  物理槽 class 相同且无干涉时复用；`used-slots` 即实际帧容量；
+- 在非尾调用 safepoint 记录 `live-after - call-dst` 的活槽（调用结果仍在 `rv`，
+  尚未落入 dst 槽，不能进 live-map；但后续被使用的调用结果临时槽会计入其他
+  safepoint）。
 
-限制：当前只分析变量 binder，不分析 codegen 临时 slot；后续接入 binding-resolved core +
-`rv64-mir` 后，活跃性必须下沉到 slot 级，并覆盖 scheme 的 value/ptr/raw slot class。
+限制：rt 阶段所有 MIR slot 仍为 `raw`；scheme 接入时由 lowering/类型信息产出
+`ptr/value` class，并由 frame-layout 描述符与 GC 消费。
 
 ## 4.5 长跳转/分支策略
 
@@ -158,15 +168,19 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 
 已完成：
 - 显式 `frame-builder` / `frame-desc` 接入 rt lowering；
+- 显式 `rv64-mir`（`mir.rkt`）承接 rt AST lowering，所有变量/临时值都有显式
+  虚拟 slot 与 class；
+- MIR slot 级活跃性 fixpoint + 干涉图 + 同 class slot 复用（`liveness.rkt`），
+  frame capacity/frame-desc 来自实际分配结果；
 - 尾调用 lowering：复用当前帧、参数按递增顺序安全复制、直接跳到 callee entry；
 - 显式长分支/长跳转（`jump.rkt`），不再生成短条件分支与短裸跳转；
-- rt AST 结构化活跃性分析（`liveness.rkt`），非尾调用点写入 code-map live-slot 掩码；
+- 非尾调用 safepoint 写入 code-map live-slot 掩码，包含跨调用存活的临时槽；
 - QEMU 增加尾递归回归 + 非尾递归栈溢出回归；
 - `rt_stack_overflow` helper label 集中到 `runtime-abi.rkt`；
-- 新增 liveness / code-map / long-jump 回归测试。
+- 新增 liveness / 临时槽 live-map / slot 复用 / slot class / 循环 fixpoint /
+  code-map / long-jump 回归测试。
 
 待完成：
-- 引入显式 `rv64-mir`，把活跃性下沉到 slot/temp 级；
 - 标准 underflow/new-segment 路径；
 - data/bss/global 槽与 module init 最小模型；
 - 栈扫描/GC 的精确 slot class 与 live-map 消费。
@@ -203,10 +217,11 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | 组件 | 状态 | 位置 | 说明 |
 |---|---|---|---|
 | 平台 profile / 内存图 | 部分完成 | `target.rkt` | code/rodata/data/bss 地址已定义；镜像目前只物化 code+rodata |
-| frame slot / slot class | 部分完成 | `frame.rkt` | 显式分配与 class 记录已有；rt 全 raw，尚未 slot 复用 |
+| rv64-mir | 已完成 rt 基线 | `mir.rkt` | 显式虚拟 slot/class/def-use/safepoint；rt lowering 已完成 |
+| frame slot / slot class | 已完成 rt 基线 | `frame.rkt`、`liveness.rkt` | MIR 干涉图着色、参数固定槽、同 class 非重叠复用；rt 全 raw |
 | code-desc / code-map | 部分完成 | `metadata.rkt` | 56B header、param slots、pc+mask-ptr、多字 live mask 已有 |
 | frame-layout 二进制描述符 | 未完成 | `metadata.rkt` | 只有 host 侧 `frame-desc` 与 datum；未编码 slot-class windows，也未从 code-desc 链接 |
-| 活跃性分析 | 部分完成 | `liveness.rkt` | 变量 binder 级已做；临时 slot 级未做 |
+| 活跃性分析 | 已完成 rt/MIR 基线 | `liveness.rkt` | CFG fixpoint、slot/temp 级 def-use、safepoint live-map；scheme class 待 M2 |
 | 长分支/长跳转 | 已完成当前范围内 | `jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
 | 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
 | stack overflow | 仅 trap 占位 | `codegen.rkt` | 跳 `rt_stack_overflow` 返回 255；未接新段分配 |
@@ -220,10 +235,9 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 
 以下 ID 在设计、代码注释和后续提交中保持稳定：
 
-- **B-01 `rv64-mir` 与 slot 级活跃性**
-  - 现状：`liveness.rkt` 只跟踪变量 binder key（`rt-param`/`rt-let-binding`），codegen 临时 slot 不参与活跃性；`layout.rkt` 仍按 AST 节点数估算 frame capacity。
-  - 目标设计：显式 `rv64-mir`，把表达式拆成带显式 `dst` slot、slot class、safepoint 的指令/块；所有临时 slot 与变量 slot 统一进入 def/use 活跃性分析；活跃性迭代到 fixpoint（为后续 CFG/循环准备），支持 slot 复用与精确 `frame-desc`。
-  - 验收：临时 slot 计入 live-map；frame capacity 由 mir 实际 slot 数得出；liveness 测试覆盖临时 slot、slot 复用、slot class。
+- **B-01 `rv64-mir` 与 slot 级活跃性（已完成 rt 基线）**
+  - 实现：`mir.rkt` 显式虚拟 slot/class/def-use/safepoint 与 rt AST lowering；`liveness.rkt` CFG fixpoint、干涉图、同 class 复用与参数固定槽；`codegen.rkt` 只消费 MIR/分析结果，frame size/capacity/frame-desc 来自实际分配；`layout.rkt` 移除 AST 估算。
+  - 验收覆盖：`liveness-test.rkt` 覆盖临时槽跨调用计入 live-map、非重叠临时槽复用、不同 class 不复用、循环回边 fixpoint、frame size 来自 MIR used-slots；`backend-meta-test`/`rt-slice-test` 保持通过。
 
 - **B-02 frame-layout 二进制描述符**
   - 现状：`frame-desc` 只在 host 侧/测试 datum 中；`code-desc` 目前没有指向 frame-layout，slot class 也未进入 rodata。
@@ -241,7 +255,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 验收：多模块全局初始化和顺序测试；QEMU 镜像包含 data/bss 地址段。
 
 - **B-05 liveness / code-map 的 safepoint 完整性**
-  - 现状：只对非尾调用返回点写 code-map；live mask 只包含变量 binder；没有分配点/continuation 恢复点 safepoint。
+  - 现状：只对非尾调用返回点写 code-map；MIR 已把临时槽纳入 live mask，但尚无分配点/continuation 恢复点 safepoint。
   - 目标设计：mir 层标注所有 safepoint（call / alloc / capture / resume），code-map 按 PC 排序并记录 live value/ptr slot；raw slot 不追踪但保留在 frame-layout class 中。
   - 验收：GC 在 call/alloc 点扫描不丢根；code-map 与 `frame_layout` 联合测试。
 
@@ -261,15 +275,15 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 验收：长函数/golden asm 测试，超范围前由 layout/check 明确报错，不静默溢出。
 
 - **B-09 活跃性分析的语义边界**
-  - 现状：`rt-let` 按当前 parser/codegen 的连续绑定语义分析；`set!` kill 旧绑定；`return` 不继承外层 live-out；但 `rt-call` 参数临时值不建模为 slot，`rt-begin` 中不可达路径仍做保守分析。
-  - 未来：binding-resolved core IR 用唯一 binding key 取代 AST 对象 eq? 身份；mir 阶段用 slot def/use 做标准数据流；不要依赖 AST 对象身份跨阶段传递。
+  - 现状：MIR 已用虚拟 slot id + 标准 def/use 数据流；rt lowering 仍按名字查变量，`rt` 的连续 `let` 语义与不可达路径保守分析保持不变；调用结果槽在调用点从 live-map 排除。
+  - 未来：binding-resolved core IR 在 lowering 前提供唯一 binding key；MIR 不再依赖 AST 对象身份（现已不依赖）。
 
 - **B-10 测试覆盖缺口**
-  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、非尾栈溢出 trap、frame/metadata/code-map/long-jump/liveness、ABI 常量、宏/scope 测试。
+  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、非尾栈溢出 trap、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、ABI 常量、宏/scope 测试。
   - 待补：长函数/大栈帧、多函数远分支 golden、data/bss/module init、多段栈、GC、continuation、boundary、scheme 最小核心。
 
 ### 8.3 设计约束提醒
 
 - 当前 M1 已完成的部分只对 **rt raw world** 生效；scheme world 的 slot class/live-map/GC 不能直接沿用“全部 raw”的假设。
-- 在 B-01/B-02/B-05 完成前，`code-map` 只能作为 rt/调试基础数据，不能作为 scheme 精确 GC 的唯一依据。
+- 在 B-02/B-05 完成前，`code-map` 只能作为 rt/调试基础数据，不能作为 scheme 精确 GC 的唯一依据。
 - 在 B-03/B-04 完成前，`rt_stack_overflow` 的 255 返回仅用于 QEMU 垂直切片测试，不代表最终 ABI 行为。

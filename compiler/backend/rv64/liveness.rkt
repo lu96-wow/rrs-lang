@@ -1,123 +1,266 @@
 #lang racket/base
 
-;; Structured backward liveness analysis for the current rt AST.
+;; Slot-level backward liveness, interference, and physical slot allocation
+;; over the explicit rv64 MIR.
 ;;
-;; Binding keys are the binder AST nodes themselves (rt-param for parameters,
-;; rt-let-binding for let bindings); the analysis and codegen share the same
-;; AST objects, so keys are compared with eq?.
-;;
-;; The result records live-before/live-after binding-key sets for every
-;; expression node.  Codegen uses live-after at non-tail call nodes to emit
-;; code-map live-slot entries.  Temporary slots introduced by codegen are not
-;; represented here yet; full slot-level liveness belongs to the future
-;; rv64-mir path.
+;; All analyses iterate to a fixpoint over the instruction-level CFG, so loops
+;; and forward/backward branches are handled uniformly.  Liveness keys are
+;; virtual slot ids from mir-function; allocation maps every virtual slot to a
+;; physical frame slot while honoring parameter slots 0 .. nparams-1, slot
+;; classes, and non-overlapping slot reuse.
 
-(provide liveness?
-         analyze-rt-function-liveness
-         liveness-live-before
-         liveness-live-after
-         liveness-entry-live)
+(provide (struct-out mir-safepoint)
+         mir-analysis?
+         analyze-mir-function
+         mir-analysis-live-before
+         mir-analysis-live-after
+         mir-analysis-allocation
+         mir-analysis-physical-slot
+         mir-analysis-slot-classes
+         mir-analysis-used-slots
+         mir-analysis-frame-size
+         mir-analysis-safepoint?
+         mir-analysis-safepoint-live-slots
+         mir-analysis-safepoint-live-vslots)
 
 (require racket/list
          racket/match
-         "../../lang/rt/ast.rkt")
+         racket/set
+         racket/vector
+         "mir.rkt"
+         "layout.rkt")
 
-(struct liveness (before-table after-table entry-live-set)
+(struct mir-safepoint
+  (inst-index live-vslots live-slots)
   #:transparent)
 
-(define (liveness-live-before lr node)
-  (hash-ref (liveness-before-table lr) node '()))
+(struct mir-analysis
+  (function
+   live-before-vec
+   live-after-vec
+   successors
+   label-index
+   interference
+   slot-allocation
+   slot-classes
+   used-slots
+   frame-size
+   safepoints)
+  #:transparent)
 
-(define (liveness-live-after lr node)
-  (hash-ref (liveness-after-table lr) node '()))
-
-(define (liveness-entry-live lr)
-  (liveness-entry-live-set lr))
+(define (sorted-set-list s)
+  (sort (set->list s) <))
 
 ;; ---------------------------------------------------------------------------
-;; small eq?-set helpers
+;; CFG + liveness
 
-(define (live-add s k)
-  (if (memq k s) s (cons k s)))
+(define (instruction-successors body)
+  (define n (vector-length body))
+  (define label-index (make-hash))
+  (for ([inst (in-vector body)] [i (in-naturals)])
+    (when (mir-label? inst)
+      (hash-set! label-index (mir-label-name inst) i)))
+  (define (label-target name)
+    (hash-ref label-index name
+              (lambda ()
+                (error 'analyze-mir-function "unknown MIR label ~a" name))))
+  (define successors (make-vector n '()))
+  (for ([inst (in-vector body)] [i (in-naturals)])
+    (define next (and (< (add1 i) n) (add1 i)))
+    (vector-set!
+     successors i
+     (match inst
+       [(mir-jump target) (list (label-target target))]
+       [(mir-branch _ _ _ target)
+        (define taken (label-target target))
+        (if next
+            (if (= taken next) (list next) (list taken next))
+            (list taken))]
+       [(mir-return _) '()]
+       [(mir-tailcall _ _) '()]
+       [_ (if next (list next) '())])))
+  (values successors label-index))
 
-(define (live-member? s k) (and (memq k s) #t))
+(define (compute-liveness body successors)
+  (define n (vector-length body))
+  (define before (make-vector n (set)))
+  (define after (make-vector n (set)))
+  (let loop ()
+    (define changed? #f)
+    (for ([i (in-range (sub1 n) -1 -1)])
+      (define inst (vector-ref body i))
+      (define out
+        (for/fold ([s (set)]) ([succ (in-list (vector-ref successors i))])
+          (set-union s (vector-ref before succ))))
+      (define in
+        (set-union (mir-inst-uses inst)
+                   (set-subtract out (mir-inst-defs inst))))
+      (unless (set=? out (vector-ref after i))
+        (vector-set! after i out)
+        (set! changed? #t))
+      (unless (set=? in (vector-ref before i))
+        (vector-set! before i in)
+        (set! changed? #t)))
+    (when changed? (loop)))
+  (values before after))
 
-(define (live-remove s k)
-  (cond
-    [(null? s) '()]
-    [(eq? (car s) k) (cdr s)]
-    [else (cons (car s) (live-remove (cdr s) k))]))
+;; ---------------------------------------------------------------------------
+;; interference graph
 
-(define (live-union a b)
-  (for/fold ([out a]) ([k (in-list b)])
-    (live-add out k)))
+(define (compute-interference body before after nslots)
+  (define graph
+    (for/vector ([_ (in-range nslots)]) (set)))
+  (define (add-edge! a b)
+    (unless (= a b)
+      (vector-set! graph a (set-add (vector-ref graph a) b))
+      (vector-set! graph b (set-add (vector-ref graph b) a))))
+  ;; Conservative point set: live-before, live-after, and the instruction's
+  ;; defs all interfere.  Including defs with live-out prevents a dead store
+  ;; from clobbering a value that is live across the instruction.
+  (for ([i (in-range (vector-length body))])
+    (define inst (vector-ref body i))
+    (define point
+      (set-union (vector-ref before i)
+                 (vector-ref after i)
+                 (mir-inst-defs inst)))
+    (define xs (set->list point))
+    (for* ([a (in-list xs)]
+           [b (in-list xs)]
+           #:unless (= a b))
+      (add-edge! a b)))
+  graph)
 
-(define (env-lookup env name form)
-  (define k (hash-ref env name #f))
-  (unless k
-    (error 'rt-liveness "unbound rt variable ~a in ~s" name form))
-  k)
+;; ---------------------------------------------------------------------------
+;; deterministic greedy slot allocation with classes
 
-(define (analyze-rt-function-liveness f)
-  (define before (make-hasheq))
-  (define after (make-hasheq))
-  (define (record! node in out)
-    (hash-set! before node in)
-    (hash-set! after node out)
-    in)
+(define (allocate-slots fn interference)
+  (define nparams (mir-function-nparams fn))
+  (define classes (mir-function-vslot-classes fn))
+  (define nslots (vector-length classes))
+  (when (> nparams nslots)
+    (error 'analyze-mir-function
+           "function ~a has ~a params but only ~a virtual slots"
+           (mir-function-name fn) nparams nslots))
+  (define alloc (make-vector nslots #f))
+  (define physical-class (make-hash))
+  ;; Parameter virtual slots are pinned to their ABI parameter slots.
+  (for ([i (in-range nparams)])
+    (vector-set! alloc i i)
+    (hash-set! physical-class i (vector-ref classes i)))
+  (define used nparams)
+  (define (degree v)
+    (set-count (vector-ref interference v)))
+  (define rest
+    (sort (for/list ([v (in-range nparams nslots)]) v)
+          (lambda (a b)
+            (define da (degree a))
+            (define db (degree b))
+            (cond
+              [(= da db) (< a b)]
+              [else (> da db)]))))
+  (for ([v (in-list rest)])
+    (define vclass (vector-ref classes v))
+    (define occupied
+      (for/set ([nb (in-set (vector-ref interference v))]
+                #:when (vector-ref alloc nb))
+        (vector-ref alloc nb)))
+    (define chosen
+      (let loop ([c nparams])
+        (cond
+          [(set-member? occupied c) (loop (add1 c))]
+          [(< c used)
+           (if (eq? (hash-ref physical-class c) vclass)
+               c
+               (loop (add1 c)))]
+          [else
+           ;; c >= used: open a fresh physical slot of this class.
+           (hash-set! physical-class c vclass)
+           c])))
+    (vector-set! alloc v chosen)
+    (set! used (max used (add1 chosen))))
+  (define physical-classes
+    (for/vector ([i (in-range used)])
+      (hash-ref physical-class i
+                (lambda ()
+                  (error 'analyze-mir-function
+                         "missing class for physical slot ~a" i)))))
+  (values alloc physical-classes used))
 
-  (define (expr-seq exprs env out)
-    (define xs* (if (vector? exprs) (vector->list exprs) exprs))
-    (let loop ([xs (reverse xs*)] [live out])
-      (cond
-        [(null? xs) live]
-        [else (loop (cdr xs) (expr (car xs) env live))])))
+;; ---------------------------------------------------------------------------
+;; safepoints and top-level analysis
 
-  (define (expr-list args env out)
-    (define xs* (if (vector? args) (vector->list args) args))
-    (let loop ([xs (reverse xs*)] [live out])
-      (cond
-        [(null? xs) live]
-        [else (loop (cdr xs) (expr (car xs) env live))])))
+(define (compute-safepoints body after alloc nslots)
+  (define safepoints (make-vector (vector-length body) #f))
+  (for ([inst (in-vector body)] [i (in-naturals)])
+    (when (mir-inst-safepoint? inst)
+      (define dst (mir-call-dst inst))
+      ;; The call result is still in rv at the caller return PC and has not
+      ;; been written into dst yet, so it must not appear in the live map.
+      (define live-vslots (set-remove (vector-ref after i) dst))
+      (for ([v (in-set live-vslots)])
+        (unless (and (integer? v) (>= v 0) (< v nslots))
+          (error 'analyze-mir-function "invalid live virtual slot ~s" v)))
+      (define live-physical
+        (sort
+         (remove-duplicates
+          (for/list ([v (in-set live-vslots)])
+            (vector-ref alloc v)))
+         <))
+      (vector-set! safepoints i
+                   (mir-safepoint i
+                                  (sorted-set-list live-vslots)
+                                  live-physical))))
+  safepoints)
 
-  (define (expr e env out)
-    (define in
-      (match e
-        [(rt-int _) out]
-        [(rt-bool _) out]
-        [(rt-void) out]
-        [(rt-var name _) (live-add out (env-lookup env name e))]
-        [(rt-prim _ args) (expr-list args env out)]
-        [(rt-call _ args _) (expr-list args env out)]
-        [(rt-if test then alt)
-         (define in-then (expr then env out))
-         (define in-alt (expr alt env out))
-         (expr test env (live-union in-then in-alt))]
-        [(rt-begin exprs) (expr-seq exprs env out)]
-        [(rt-let bindings body)
-         ;; rt `let` binds sequentially in both parser and codegen: each init is
-         ;; evaluated before its own binding is visible.
-         (define env-before
-           (for/list ([b (in-vector bindings)])
-             (begin0 env
-               (set! env (hash-set env (rt-let-binding-name b) b)))))
-         (define body-in (expr-seq body env out))
-         (for/fold ([live body-in]) ([b (in-list (reverse (vector->list bindings)))]
-                                     [env-i (in-list (reverse env-before))])
-           (expr (rt-let-binding-init b) env-i (live-remove live b)))]
-        [(rt-set! name rhs _)
-         (define key (env-lookup env name e))
-         (expr rhs env (live-remove out key))]
-        [(rt-return #f) '()]
-        [(rt-return v) (expr v env '())]
-        [_ out]))
-    (record! e in out))
+(define (analyze-mir-function fn)
+  (define body (mir-function-body fn))
+  (define classes (mir-function-vslot-classes fn))
+  (define nslots (vector-length classes))
+  (define-values (successors label-index)
+    (instruction-successors body))
+  (define-values (before after)
+    (compute-liveness body successors))
+  (define interference
+    (compute-interference body before after nslots))
+  (define-values (alloc physical-classes used)
+    (allocate-slots fn interference))
+  (define frame-size (frame-size-for-slots used))
+  (define safepoints
+    (compute-safepoints body after alloc nslots))
+  (mir-analysis fn
+                before
+                after
+                successors
+                label-index
+                interference
+                alloc
+                physical-classes
+                used
+                frame-size
+                safepoints))
 
-  ;; Parameters bind at function entry; body is a sequential expression list.
-  (define env (make-immutable-hasheq))
-  (define params (rt-function-params f))
-  (set! env (for/fold ([e env]) ([p (in-vector params)])
-              (hash-set e (rt-param-name p) p)))
-  (define entry-live
-    (expr-seq (vector->list (rt-function-body f)) env '()))
-  (liveness before after entry-live))
+;; ---------------------------------------------------------------------------
+;; accessors
+
+(define (mir-analysis-live-before analysis inst-index)
+  (sorted-set-list (vector-ref (mir-analysis-live-before-vec analysis) inst-index)))
+
+(define (mir-analysis-live-after analysis inst-index)
+  (sorted-set-list (vector-ref (mir-analysis-live-after-vec analysis) inst-index)))
+
+(define (mir-analysis-allocation analysis)
+  (mir-analysis-slot-allocation analysis))
+
+(define (mir-analysis-physical-slot analysis vslot)
+  (vector-ref (mir-analysis-slot-allocation analysis) vslot))
+
+(define (mir-analysis-safepoint? analysis inst-index)
+  (and (vector-ref (mir-analysis-safepoints analysis) inst-index) #t))
+
+(define (mir-analysis-safepoint-live-slots analysis inst-index)
+  (define sp (vector-ref (mir-analysis-safepoints analysis) inst-index))
+  (and sp (mir-safepoint-live-slots sp)))
+
+(define (mir-analysis-safepoint-live-vslots analysis inst-index)
+  (define sp (vector-ref (mir-analysis-safepoints analysis) inst-index))
+  (and sp (mir-safepoint-live-vslots sp)))

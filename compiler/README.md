@@ -47,7 +47,9 @@ compiler/driver.rkt               rt source/file → image 驱动
   - `syntax-plan` / `syntax-rules` / `syntax-case` / `quasiquote` / `phase-eval` / `phase-expand`；
   - `expand-program` / `expand-basic` / `expand` / `graph` / `host-module`。
 - `lang/rt/frontend.rkt`：macro-module → struct `rt-program` AST，含静态类型检查。
-- `backend/rv64/codegen.rkt`：struct AST → RV64 flat image。
+- `backend/rv64/mir.rkt`、`liveness.rkt`：rt AST → 显式虚拟 slot MIR，CFG 活跃性
+  fixpoint、slot class 与复用分配、call safepoint live slots。
+- `backend/rv64/codegen.rkt`：MIR + 分配结果 → RV64 flat image。
 - `driver.rkt`：rt 垂直切片驱动（`compile-rt-source/file/forms`）。
 - `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、宏前端与 scope 测试。
 
@@ -61,7 +63,7 @@ racket compiler/tests/run.rkt --list
 ## 当前范围
 
 - 已打通：rt 模块 source/file → reader → 宏展开（含默认语法模块）→ 类型检查 →
-  RV64 image → QEMU 验证。
+  MIR/slot 分配 → RV64 image → QEMU 验证。
 - scheme 目前有 reader、默认语法模块与宏展开；scheme 语言核心/值/GC/continuation
   尚未实现。
 - 后续按 `design/abi.md` 推进：TCO、分段栈溢出、GC、完整定界延续、scheme↔rt

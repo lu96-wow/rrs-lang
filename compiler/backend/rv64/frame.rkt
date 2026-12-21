@@ -8,6 +8,7 @@
          frame-slot-offset
          frame-param-offset
          finish-frame-builder
+         frame-desc-from-slot-classes
          frame-desc
          frame-desc?
          frame-desc-size frame-desc-nparams frame-desc-used-slots
@@ -68,3 +69,21 @@
               used
               cap
               classes))
+
+(define (frame-desc-from-slot-classes frame-size nparams slot-classes)
+  (unless (and (exact-nonnegative-integer? frame-size)
+               (exact-nonnegative-integer? nparams)
+               (vector? slot-classes))
+    (raise-argument-error 'frame-desc-from-slot-classes
+                          "frame-size, nparams, slot-classes"
+                          (list frame-size nparams slot-classes)))
+  (define used (vector-length slot-classes))
+  (when (< used nparams)
+    (raise-argument-error 'frame-desc-from-slot-classes
+                          "slot-classes covering all parameter slots"
+                          (list nparams used)))
+  (for ([c (in-vector slot-classes)])
+    (unless (abi-slot-class? c)
+      (raise-argument-error 'frame-desc-from-slot-classes
+                            "abi-slot-class?" c)))
+  (frame-desc frame-size nparams used used (vector-copy slot-classes)))
