@@ -78,13 +78,23 @@
       (provide main))"))
 (exit-code img3 5 "cond macro")
 
-;; stack limit check: non-tail recursion hits stack_fail (255)
+;; tail-call reuse: deep tail recursion uses constant stack
 (define img4
   (compile-rt-source
    "(module (app) rt
-      (define (main) s64 (return (loop 0)))
-      (define (loop (s64 x)) s64 (return (loop (+ x 1))))
+      (define (main) s64 (return (loop 10000)))
+      (define (loop (s64 x)) s64
+        (if (= x 0) (return 42) (return (loop (- x 1)))))
       (provide main loop))"))
-(exit-code img4 255 "stack overflow trap")
+(exit-code img4 42 "tail call")
+
+;; stack limit check: non-tail recursion hits stack_overflow trap (255)
+(define img5
+  (compile-rt-source
+   "(module (app) rt
+      (define (main) s64 (return (loop 0)))
+      (define (loop (s64 x)) s64 (return (+ 1 (loop (+ x 1)))))
+      (provide main loop))"))
+(exit-code img5 255 "stack overflow trap")
 
 (printf "tests/backend/rt-slice: ok\n")

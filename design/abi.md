@@ -226,6 +226,8 @@ code-desc: entry, frame-size, n-param, param-slot offsets, flags, code-map ptr, 
 - 对任意帧 `F`，其 `SFP[0]` 是 `F` 的 caller 中调用点 PC；该 PC 的 live-map 描述 caller 帧在调用点的活槽；
 - 从栈顶 runtime/GC helper 帧或 continuation 记录的 `resume-pc` 开始，可逐帧向下精确扫描；
 - 代码侧维护 PC → code-desc / live-map 的只读索引；
+- `code-desc` / `code-map` / `live-mask` 的精确字段偏移与二进制形状见
+  `design/backend.md §4` 与 `compiler/abi/layout.rkt` 的 ABI 常量（单一来源）；
 - `rt` 函数同样有 code/frame 描述符（frame-size、参数槽、入口、调用描述符），但不需要 live-map。
 
 ---

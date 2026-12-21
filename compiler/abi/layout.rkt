@@ -63,6 +63,21 @@
  abi-segment-flag-frozen abi-segment-flag-bottom
  abi-segment-flags
 
+ ;; code metadata descriptors (design/backend.md §4)
+ abi-code-desc-bytes
+ abi-code-desc-entry-offset
+ abi-code-desc-frame-size-offset
+ abi-code-desc-nparam-offset
+ abi-code-desc-param-slots-offset
+ abi-code-desc-flags-offset
+ abi-code-desc-code-map-offset
+ abi-code-desc-name-offset
+ abi-code-map-count-bytes
+ abi-code-map-entry-bytes
+ abi-code-map-entry-pc-offset
+ abi-code-map-entry-mask-offset
+ abi-code-map-mask-word-bytes
+
  ;; summary
  abi-layout-summary)
 
@@ -274,6 +289,24 @@
         (cons 'bottom abi-segment-flag-bottom)))
 
 ;; ---------------------------------------------------------------------------
+;; code metadata descriptors (design/backend.md §4)
+
+(define abi-code-desc-bytes 56)
+(define abi-code-desc-entry-offset 0)
+(define abi-code-desc-frame-size-offset 8)
+(define abi-code-desc-nparam-offset 16)
+(define abi-code-desc-param-slots-offset 24)
+(define abi-code-desc-flags-offset 32)
+(define abi-code-desc-code-map-offset 40)
+(define abi-code-desc-name-offset 48)
+
+(define abi-code-map-count-bytes 8)
+(define abi-code-map-entry-bytes 16)
+(define abi-code-map-entry-pc-offset 0)
+(define abi-code-map-entry-mask-offset 8)
+(define abi-code-map-mask-word-bytes 8)
+
+;; ---------------------------------------------------------------------------
 ;; printable summary
 
 (define (abi-layout-summary)
@@ -306,4 +339,13 @@
                (cons 'ur-ret-addr abi-segment-ur-ret-addr-offset)
                (cons 'ur-parent-sfp abi-segment-ur-parent-sfp-offset)
                (cons 'reserved abi-segment-reserved-offset)
-               (cons 'first-frame abi-segment-first-frame-offset)))))
+               (cons 'first-frame abi-segment-first-frame-offset)))
+   (cons 'code-desc
+         (list (cons 'bytes abi-code-desc-bytes)
+               (cons 'entry abi-code-desc-entry-offset)
+               (cons 'frame-size abi-code-desc-frame-size-offset)
+               (cons 'nparam abi-code-desc-nparam-offset)
+               (cons 'param-slots abi-code-desc-param-slots-offset)
+               (cons 'flags abi-code-desc-flags-offset)
+               (cons 'code-map abi-code-desc-code-map-offset)
+               (cons 'name abi-code-desc-name-offset)))))

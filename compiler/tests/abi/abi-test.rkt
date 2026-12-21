@@ -167,6 +167,18 @@
                          '(zero rv ctx seg slim lim ap sfp)) #t))
 
 (check-equal? (length (riscv64-abi-summary)) 8)
-(check-equal? (length (abi-layout-summary)) 6)
+(check-equal? (length (abi-layout-summary)) 7)
+
+;; code metadata descriptors
+(check-equal? abi-code-desc-bytes 56)
+(check-equal? abi-code-desc-entry-offset 0)
+(check-equal? abi-code-desc-frame-size-offset 8)
+(check-equal? abi-code-desc-nparam-offset 16)
+(check-equal? abi-code-desc-param-slots-offset 24)
+(check-equal? abi-code-desc-flags-offset 32)
+(check-equal? abi-code-desc-code-map-offset 40)
+(check-equal? abi-code-desc-name-offset 48)
+(check-equal? abi-code-map-entry-bytes 16)
+(check-equal? abi-code-map-mask-word-bytes 8)
 
 (printf "tests/abi/abi: ok\n")

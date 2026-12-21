@@ -1,0 +1,275 @@
+# RV64 后端设计（目标、边界与里程碑）
+
+> 本文把 `design/abi.md` 的机器层规范落到后端实现层。
+> `design/abi.md` 定义必须遵守的 ABI；本文定义后端内部 IR、元数据、镜像布局、
+> runtime 契约与实现顺序。
+
+## 0. 已确定目标
+
+- 平台：RV64GC + Zicsr/Zifencei，裸机单 hart，先跑 QEMU `virt`；
+- 镜像：flat image，固定加载基址 `0x80000000`；
+- 两个 world：`rt` raw 语言与 `scheme` 动态语言，共用固定寄存器角色、帧头、
+  段协议和调用/返回骨架；
+- 后端输入边界：**binding-resolved core IR**，不直接消费模块语法和 symbol 名；
+- 保持 `refs/racket-s-compiler/riscv/riscv-compiler` 作为指令编码/布局/镜像组装依赖，
+  不重写 assembler；
+- 先完成 rt 切片，再逐步接入 scheme 值/GC/分段栈/continuation/boundary。
+
+## 1. 后端分层
+
+```text
+binding-resolved core IR
+  ├─ scheme core IR
+  └─ rt core IR
+        ↓ language-specific lowering
+  rv64-mir
+        ↓
+  asm items + rodata descriptors (code-desc / frame-layout / code-map / type-desc)
+        ↓
+  image layout (text / rodata / data / bss / heap / arenas / stacks)
+        ↓
+  external riscv-compiler encode -> flat bytes
+```
+
+目录规划：
+
+```text
+compiler/backend/rv64/
+  target.rkt          ; 平台 profile、内存区布局、寄存器角色
+  frame.rkt           ; slot 分配、slot class、frame-desc
+  metadata.rkt        ; code-desc / code-map / frame-desc / descriptor data
+  liveness.rkt        ; rt AST 结构化活跃性分析 / call safepoint live slots
+  jump.rkt            ; 显式长条件分支/长跳转（外部汇编器不自动 relax）
+  runtime-abi.rkt     ; runtime helper 名称与契约
+  layout.rkt          ; rt AST 布局估算（后续被 mir lowering 吸收）
+  codegen.rkt         ; rt 当前 lowering/emit（M0/M1 逐步迁到 mir）
+  asm.rkt             ; asm-program 容器
+  image.rkt           ; 多段布局 -> flat bytes
+  mir.rkt             ; （M1）显式 rv64 低层 IR
+```
+
+## 2. 内存图
+
+第一阶段 QEMU `virt` 固定布局（见 `target.rkt`）：
+
+| 区域 | 起始 | 上限 | 用途 |
+|---|---:|---:|---|
+| code | `0x80000000` | `0x80010000` | 代码 |
+| rodata | `0x80010000` | `0x80020000` | descriptor、常量、只读数据 |
+| data | `0x80020000` | `0x80030000` | 已初始化全局/模块槽 |
+| bss | `0x80030000` | `0x80040000` | 零初始化全局/模块槽 |
+| stack reserve | `0x80100000` | +0x10000 | 初始段/栈保留区 |
+
+后续堆、rt arena、segment arena、context/boundary-state 按 `design/abi.md §12`
+继续在该平台 profile 中分配，不在 codegen 里写死地址。
+
+## 3. 帧与 slot
+
+- 帧头固定 16 字节：`SFP[0]` 返回地址，`SFP[1]` 父帧段内偏移；
+- frame 大小按 16 字节对齐；
+- `slot index i` 的字节偏移：`16 + i*8`；
+- 每个 slot 有 class：`raw | ptr | value`；
+  - rt 第一版所有 slot 都是 `raw`；
+  - scheme 后续按 liveness/类型标注 `ptr/value`；
+- 参数槽固定为 `0 .. n-param-1`，由调用者按 frame-layout 写入；
+- `frame-builder` 显式记录已分配 slot 及 class，生成 `frame-desc`。
+
+## 4. 描述符元数据
+
+### 4.1 `frame-desc`
+
+- `size`：帧总字节数（16 对齐）；
+- `nparams`：参数槽个数；
+- `used-slots` / `capacity`；
+- `slot-classes`：按 slot index 的 class 向量。
+
+### 4.2 `code-desc`（rodata，固定 56 字节；常量见 `compiler/abi/layout.rkt`）
+
+```text
++0   entry                 (b64, code address)
++8   frame-size            (b64)
++16  n-param               (b64)
++24  param-slot-offsets    (b64, -> param_slots_<fn>)
++32  flags                 (b64)
++40  code-map              (b64, -> code_map_<fn>)
++48  name                  (b64, -> code_desc_name_<fn>, NUL-terminated UTF-8)
+```
+
+`param_slots_<fn>`：`(b64 offset)...`，长度 `n-param`。
+`code_map_<fn>`：`(b64 count)` 后跟 `count` 条 `(pc, live-mask-ptr)`；
+每个 `live_mask_<fn>_<i>` 是长度为 `ceil(capacity/64)` 的 `b64` 位图，覆盖任意
+slot 数量（不限于 64）。M1 已在非尾调用返回点填充变量 live slots；M3 扩展为
+完整 slot/temp 级 live-map。
+
+### 4.3 后续描述符
+
+- `type-desc`：object header 类型码 -> kind/ptr-off/n-ptr/name；
+- `boundary-manifest`：rt raw entry 签名/frame-layout/参数槽；
+- 模块 global 槽表：初始化顺序、class、名字。
+
+## 4.4 活跃性分析
+
+当前 `liveness.rkt` 对 rt AST 做结构化反向活跃性分析：
+
+- binder key 使用 binder AST 对象（`rt-param` / `rt-let-binding`）的 eq? 身份；
+- 计算每个表达式的 live-before / live-after；
+- `set!` 对旧值 kill，`if` 对分支做 union，`return` 终止路径不继承外层 live-out；
+- codegen 在非尾调用返回点用 live-after 生成 `code-map` 的 live-slot 掩码。
+
+限制：当前只分析变量 binder，不分析 codegen 临时 slot；后续接入 binding-resolved core +
+`rv64-mir` 后，活跃性必须下沉到 slot 级，并覆盖 scheme 的 value/ptr/raw slot class。
+
+## 4.5 长跳转/分支策略
+
+外部 `riscv-compiler` **不做 relaxation**：短分支/短跳转越界会直接报
+`out-of-range`。因此 backend 必须显式选择：
+
+- 条件分支：统一使用 `(branch-jal cond rs1 rs2 target)`（反向短分支 + `jal`，当前
+  code segment 64 KiB 内安全，范围约 ±1 MiB）；
+- 无条件跳转/直接调用/尾调用：统一使用 `(jump-auipc-jalr x0 scratch target)`；
+- 不使用裸 `beqz`/`blt`/`j`/`jal` 作为代码生成控制转移；
+- 间接跳转（后续 closure/返回）使用 `jalr`，由调用协议保证目标与链接寄存器。
+
+## 5. runtime helper 契约
+
+runtime helper 名称集中在 `runtime-abi.rkt`，codegen 不写裸字符串：
+
+```text
+rt_boot / rt_halt
+rt_stack_overflow / rt_stack_underflow
+rt_alloc_slow / rt_gc_collect      ; 后续
+rt_boundary_call                    ; 后续
+```
+
+第一版 boot/trap/underflow 入口由 backend 生成极小 adapter；
+alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 帧）。
+
+## 6. 里程碑
+
+### M0：后端骨架（已完成）
+
+- 显式 `frame-builder` / `frame-desc`；
+- `metadata.rkt` 生成 code-desc/frame-desc 数据并放入 rodata 段；
+- `runtime-abi.rkt` 集中 helper 标签；
+- 镜像支持 code + rodata 多段并拼成 flat bytes；
+- 现有 rt QEMU 切片和 ABI 测试不回退。
+
+### M1：rt 后端基线完成（进行中）
+
+已完成：
+- 显式 `frame-builder` / `frame-desc` 接入 rt lowering；
+- 尾调用 lowering：复用当前帧、参数按递增顺序安全复制、直接跳到 callee entry；
+- 显式长分支/长跳转（`jump.rkt`），不再生成短条件分支与短裸跳转；
+- rt AST 结构化活跃性分析（`liveness.rkt`），非尾调用点写入 code-map live-slot 掩码；
+- QEMU 增加尾递归回归 + 非尾递归栈溢出回归；
+- `rt_stack_overflow` helper label 集中到 `runtime-abi.rkt`；
+- 新增 liveness / code-map / long-jump 回归测试。
+
+待完成：
+- 引入显式 `rv64-mir`，把活跃性下沉到 slot/temp 级；
+- 标准 underflow/new-segment 路径；
+- data/bss/global 槽与 module init 最小模型；
+- 栈扫描/GC 的精确 slot class 与 live-map 消费。
+
+### M2：binding-resolved core + scheme 最小核心
+
+- 后端消费 resolved key，不再按 symbol 名查变量；
+- scheme immediate/fixnum/if/lambda/closure/global；
+- rodata 常量池、type-desc、code-desc 真实接入；
+- bump allocation 先跑通，再进入 M3 GC。
+
+### M3：精确 GC + 分段栈完整协议
+
+- safepoint / code-map live-map；
+- semispace GC + segment arena mark/sweep；
+- stack overflow 建新段、underflow 回父段。
+
+### M4：完整定界延续
+
+### M5：scheme↔rt boundary
+
+## 7. 不变量
+
+- ABI 常量只来自 `compiler/abi` 与 `target.rkt`，codegen 不写魔数；
+- 后端不依赖模块宏语法，只消费 resolved core；
+- rt 帧无 GC 根，scheme 帧必须按 live-map 精确扫描；
+- 镜像输出确定、可打印、可复现；
+- 任何 ABI/描述符变化同步更新 `design/abi.md`、`design/backend.md`、ABI 表与测试。
+
+## 8. 当前实现状态与缺口登记
+
+### 8.1 状态表
+
+| 组件 | 状态 | 位置 | 说明 |
+|---|---|---|---|
+| 平台 profile / 内存图 | 部分完成 | `target.rkt` | code/rodata/data/bss 地址已定义；镜像目前只物化 code+rodata |
+| frame slot / slot class | 部分完成 | `frame.rkt` | 显式分配与 class 记录已有；rt 全 raw，尚未 slot 复用 |
+| code-desc / code-map | 部分完成 | `metadata.rkt` | 56B header、param slots、pc+mask-ptr、多字 live mask 已有 |
+| frame-layout 二进制描述符 | 未完成 | `metadata.rkt` | 只有 host 侧 `frame-desc` 与 datum；未编码 slot-class windows，也未从 code-desc 链接 |
+| 活跃性分析 | 部分完成 | `liveness.rkt` | 变量 binder 级已做；临时 slot 级未做 |
+| 长分支/长跳转 | 已完成当前范围内 | `jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
+| 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
+| stack overflow | 仅 trap 占位 | `codegen.rkt` | 跳 `rt_stack_overflow` 返回 255；未接新段分配 |
+| stack underflow / new segment | 未开始 | — | 只有 boot 初始段头 |
+| data/bss/global/module init | 未开始 | — | 目标地址已留出，镜像/代码生成未使用 |
+| type-desc / boundary manifest | 未开始 | — | scheme/boundary 阶段补 |
+| runtime helpers | 仅 label 契约 | `runtime-abi.rkt` | boot/halt/overflow label；helper 实现未落 |
+| scheme 值/GC/continuation | 未开始 | — | 按 M2–M5 推进 |
+
+### 8.2 缺口清单（Backlog）
+
+以下 ID 在设计、代码注释和后续提交中保持稳定：
+
+- **B-01 `rv64-mir` 与 slot 级活跃性**
+  - 现状：`liveness.rkt` 只跟踪变量 binder key（`rt-param`/`rt-let-binding`），codegen 临时 slot 不参与活跃性；`layout.rkt` 仍按 AST 节点数估算 frame capacity。
+  - 目标设计：显式 `rv64-mir`，把表达式拆成带显式 `dst` slot、slot class、safepoint 的指令/块；所有临时 slot 与变量 slot 统一进入 def/use 活跃性分析；活跃性迭代到 fixpoint（为后续 CFG/循环准备），支持 slot 复用与精确 `frame-desc`。
+  - 验收：临时 slot 计入 live-map；frame capacity 由 mir 实际 slot 数得出；liveness 测试覆盖临时 slot、slot 复用、slot class。
+
+- **B-02 frame-layout 二进制描述符**
+  - 现状：`frame-desc` 只在 host 侧/测试 datum 中；`code-desc` 目前没有指向 frame-layout，slot class 也未进入 rodata。
+  - 目标设计：在 rodata 增加 `frame_layout_<fn>`，记录 `size / ptr-slot-window / raw-slot-window / value-slot-window / n-param / param-slots-ptr`，并在 `code-desc` 的 flags/扩展字段或独立表中关联；ABI 常量进 `abi/layout.rkt`。
+  - 验收：GC 扫描器只靠 rodata descriptor 能重建 slot 分类；`abi-test` 与 `backend-meta-test` 校验字段。
+
+- **B-03 分段栈 overflow/underflow**
+  - 现状：branch 到 `rt_stack_overflow` 后直接返回 255；没有 `rt_stack_underflow` 路径与段分配器。
+  - 目标设计：按 `design/abi.md §8.4/§8.5` 实现 helper：overflow 保留调用点现场 -> 申请新段 -> 初始化 link/ur 字段 -> 建首帧并跳 callee；underflow 用 `ur.parent-sfp`/`ur.ret-addr` 回父段。栈检查仍需在调用/尾调用前完成。
+  - 验收：QEMU 深层非尾递归跨多段运行并正确返回；段冻结/GC 根链测试。
+
+- **B-04 data/bss/global 槽与 module init**
+  - 现状：`target.rkt` 已留 data/bss 地址，`image.rkt` 只物化 `c` 和 `rodata`，没有全局槽、初始化函数、模块入口包装。
+  - 目标设计：生成 global 槽表（slot/class/init/name），`data` 物化初始值，`bss` 作为 hole/零初始化；每个模块生成 init，按 provider-first 拓扑执行；`main` 在 v0 的无参限制由 boot/module-init wrapper 承接。
+  - 验收：多模块全局初始化和顺序测试；QEMU 镜像包含 data/bss 地址段。
+
+- **B-05 liveness / code-map 的 safepoint 完整性**
+  - 现状：只对非尾调用返回点写 code-map；live mask 只包含变量 binder；没有分配点/continuation 恢复点 safepoint。
+  - 目标设计：mir 层标注所有 safepoint（call / alloc / capture / resume），code-map 按 PC 排序并记录 live value/ptr slot；raw slot 不追踪但保留在 frame-layout class 中。
+  - 验收：GC 在 call/alloc 点扫描不丢根；code-map 与 `frame_layout` 联合测试。
+
+- **B-06 运行时 helper 实现**
+  - 现状：`runtime-abi.rkt` 只有 label 表；`rt_stack_overflow` 是内联 trap 语义。
+  - 目标设计：boot/trap/underflow/overflow 少量 asm adapter；alloc/GC/module-init/boundary helper 优先用 rt 语言编译。所有 helper 使用统一 raw 帧协议。
+  - 验收：helper 调用点有 code/frame 描述；边界 wrapper 与 root 保存测试。
+
+- **B-07 type-desc / boundary manifest**
+  - 现状：未实现；scheme 对象类型与 scheme↔rt 边界还没有 rodata 描述符。
+  - 目标设计：按 `design/abi.md §4/§11` 生成 `type-desc`（kind/ptr-off/n-ptr/name）与 `boundary-manifest`（参数类型、frame-layout、raw entry、转换规则）；scheme wrapper 消费 manifest 生成调用序列。
+  - 验收：跨边界 fixnum/bool/addr/void 调用与 GC root 保存。
+
+- **B-08 长跳转的规模边界**
+  - 现状：`branch-jal` 覆盖 ±1MiB，`jump-auipc-jalr` 覆盖 auipc+jalr 范围；当前 code segment 固定 64KiB，所以安全。`jump-form` 默认使用 `R-t0` 作为 scratch。
+  - 后续约束：如果 code segment 上限调整到 >1MiB，条件分支必须改 `branch-auipc-jalr`；所有 `jump-form` 调用点必须保证 scratch 寄存器在跳转点已死；若引入寄存器分配器，必须把这些定义成显式 clobber。
+  - 验收：长函数/golden asm 测试，超范围前由 layout/check 明确报错，不静默溢出。
+
+- **B-09 活跃性分析的语义边界**
+  - 现状：`rt-let` 按当前 parser/codegen 的连续绑定语义分析；`set!` kill 旧绑定；`return` 不继承外层 live-out；但 `rt-call` 参数临时值不建模为 slot，`rt-begin` 中不可达路径仍做保守分析。
+  - 未来：binding-resolved core IR 用唯一 binding key 取代 AST 对象 eq? 身份；mir 阶段用 slot def/use 做标准数据流；不要依赖 AST 对象身份跨阶段传递。
+
+- **B-10 测试覆盖缺口**
+  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、非尾栈溢出 trap、frame/metadata/code-map/long-jump/liveness、ABI 常量、宏/scope 测试。
+  - 待补：长函数/大栈帧、多函数远分支 golden、data/bss/module init、多段栈、GC、continuation、boundary、scheme 最小核心。
+
+### 8.3 设计约束提醒
+
+- 当前 M1 已完成的部分只对 **rt raw world** 生效；scheme world 的 slot class/live-map/GC 不能直接沿用“全部 raw”的假设。
+- 在 B-01/B-02/B-05 完成前，`code-map` 只能作为 rt/调试基础数据，不能作为 scheme 精确 GC 的唯一依据。
+- 在 B-03/B-04 完成前，`rt_stack_overflow` 的 255 返回仅用于 QEMU 垂直切片测试，不代表最终 ABI 行为。

@@ -13,7 +13,13 @@
          rv64-boot-initial-sfp-offset
          rv64-boot-initial-parent-sfp-offset
          rv64-image-code-start
-         rv64-image-code-end)
+         rv64-image-code-end
+         rv64-image-rodata-start
+         rv64-image-rodata-end
+         rv64-image-data-start
+         rv64-image-data-end
+         rv64-image-bss-start
+         rv64-image-bss-end)
 
 (require "../../abi/api.rkt")
 
@@ -57,5 +63,13 @@
 (define rv64-boot-trap-address #x100000)
 (define rv64-boot-trap-magic #x5555)
 
+;; Flat image memory map (design/backend.md §2).  Stack reserve stays at
+;; 0x80100000; code/rodata/data/bss occupy the first 256 KiB.
 (define rv64-image-code-start #x80000000)
-(define rv64-image-code-end #x80100000)
+(define rv64-image-code-end #x80010000)
+(define rv64-image-rodata-start #x80010000)
+(define rv64-image-rodata-end #x80020000)
+(define rv64-image-data-start #x80020000)
+(define rv64-image-data-end #x80030000)
+(define rv64-image-bss-start #x80030000)
+(define rv64-image-bss-end #x80040000)

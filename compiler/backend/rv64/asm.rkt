@@ -4,4 +4,5 @@
 
 (provide (struct-out asm-program))
 
-(struct asm-program (program-items rich-data defined-labels) #:transparent)
+(struct asm-program (program-items rich-data defined-labels rodata-labels)
+  #:transparent)
