@@ -48,7 +48,7 @@
 - 模块级定义按 letrec 语义展开：在展开 RHS/body 前先为全部定义/导入/导出建立名字绑定；
 - 初始化/求值按源码顺序执行；
 - 变量前向引用合法（由模块 letrec 环境/初始化顺序保证）；
-- 宏定义顺序例外：`#%define-syntaxes` 按出现顺序安装，反向使用报未绑定；
+- 宏定义与模块绑定一样按 letrec/前向可见语义处理：源码中先使用后 `define-syntax` 的宏也可展开（先安装占位绑定，强制求值在环境阶段完成）；宏生成的定义/协议表单在环境阶段部分展开时发现；
 - 模块级普通表达式由 `#%module-begin`/模块初始化机制按源码顺序求值，结果丢弃。
 
 ---
@@ -224,11 +224,31 @@ meta-syntax  元展开期
 
 - `for-syntax` 是 `(for-phase syntax ...)` 的糖；
 - `#%define-values` 绑定在当前 `ctx` 的 phase；
-- `#%define-syntaxes` / `define-syntax` 将 transformer 绑定到 `syntax` phase；
+- `#%define-syntaxes` / `define-syntax` 将 transformer 绑定到 `runtime` phase 的 macro space（其 transformer 表达式在 `syntax` phase 求值）；
 - `begin-for-syntax` body 在 `syntax` phase 求值，内部只允许相应 phase 的定义/表达式；
 - `quote-syntax` 只在展开期合法；
 - phase 0 代码不在展开期执行；phase > 0 代码不进入目标镜像；
 - phase 冲突/跨 phase 引用按命名 phase 显式规则处理，不隐式 `phase+1`。
+
+### 5.1 require/provide phase shift 规则
+
+`require` item 的请求 phase 与 provider export binding phase 决定导入结果：
+
+```text
+require item phase | export binding phase | result binding phase
+runtime            | runtime               | runtime
+syntax             | runtime               | syntax
+syntax             | syntax                | syntax
+meta-syntax        | runtime               | meta-syntax
+meta-syntax        | syntax                | meta-syntax
+meta-syntax        | meta-syntax           | meta-syntax
+```
+
+- 只允许向上 shift（`runtime -> syntax -> meta-syntax`）；向下的 phase 请求必须产生诊断，不能静默丢弃；
+- `(require (for-syntax lib))` 把 `lib` 的 runtime 导出导入到 importer 的 `syntax` phase，因此在 phase 1 transformer 代码中可用，而 runtime phase 不可见；
+- `define-syntax` / `begin-for-syntax` 绑定按其自身 space/phase 导出；`(provide (for-syntax x))` 用于导出 syntax-phase 定义；
+- 导入的 binding 在 scope table 中按 `result binding phase` 安装，transformer 值仍由稳定 `hname` 在 phase-store 中查得；
+- 无匹配导出或非法 phase shift 按协议诊断报错，不静默跳过。
 
 ---
 

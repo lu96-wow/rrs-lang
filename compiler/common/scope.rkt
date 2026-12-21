@@ -33,11 +33,12 @@
 ;; ---------------------------------------------------------------------------
 ;; session state
 
-(struct scope-world (tables next-scope-id next-key-id next-symbol-id)
+(struct scope-world (tables next-scope-id next-key-id next-symbol-id
+                     resolve-cache)
   #:mutable)
 
 (define (make-scope-world)
-  (scope-world (make-hash) 0 0 0))
+  (scope-world (make-hash) 0 0 0 (make-hash)))
 
 (define (next-scope-id! world)
   (define id (scope-world-next-scope-id world))
@@ -216,45 +217,62 @@
                 sym phase space
                 (reverse (for/list ([id (in-vector ids)]) id))))]
     [else (hash-set! sym-tbl ids b)])
+  ;; Binding tables are mutable; any update invalidates cached resolutions.
+  (hash-clear! (scope-world-resolve-cache world))
   b)
+
+(define (resolve-world-binding world id phase space)
+  (define id-scopes (stx-scopes id))
+  (define id-ids (scope-set-ids id-scopes))
+  (define sym (stx-e id))
+  (define cache (scope-world-resolve-cache world))
+  (define cache-key (list phase space sym id-ids))
+  (define missing (gensym 'resolve-missing))
+  (define cached (hash-ref cache cache-key missing))
+  (cond
+    [(not (eq? cached missing)) cached]
+    [else
+     (define candidates
+       (append*
+        (for/list ([sc (in-vector (scope-set-scopes id-scopes))])
+          (define space-tbl (lookup-binding-table world sc phase space))
+          (define sym-tbl (and space-tbl (hash-ref space-tbl sym #f)))
+          (if sym-tbl
+              (for/list ([pr (in-list (hash->list sym-tbl))]
+                         #:when (ids-subset? (car pr) id-ids))
+                pr)
+              '()))))
+     (define result
+       (cond
+         [(null? candidates) #f]
+         [else
+          (define maximal
+            (filter
+             (lambda (cand)
+               (not (for/or ([other (in-list candidates)])
+                      (and (not (eq? cand other))
+                           (ids-proper-subset? (car cand) (car other))))))
+             candidates))
+          (define first (car maximal))
+          (cond
+            [(null? (cdr maximal)) (cdr first)]
+            [(andmap (lambda (c) (equal? (car c) (car first))) (cdr maximal))
+             (cdr first)]
+            [else 'ambiguous])]))
+     (hash-set! cache cache-key result)
+     result]))
 
 (define (resolve world id phase space initial-lookup)
   (unless (identifier? id)
     (raise-argument-error 'resolve "identifier?" id))
   (unless (memq space '(value type macro label))
     (raise-argument-error 'resolve "(or/c 'value 'type 'macro 'label)" space))
-  (define id-scopes (stx-scopes id))
-  (define id-ids (scope-set-ids id-scopes))
-  (define sym (stx-e id))
-
-  (define candidates
-    (append*
-     (for/list ([sc (in-vector (scope-set-scopes id-scopes))])
-       (define space-tbl (lookup-binding-table world sc phase space))
-       (define sym-tbl (and space-tbl (hash-ref space-tbl sym #f)))
-       (if sym-tbl
-           (for/list ([pr (in-list (hash->list sym-tbl))]
-                      #:when (ids-subset? (car pr) id-ids))
-             pr)
-           '()))))
-
+  (define cached (resolve-world-binding world id phase space))
   (cond
-    [(null? candidates)
-     (and initial-lookup (initial-lookup phase space sym))]
+    [cached cached]
     [else
-     (define maximal
-       (filter
-        (lambda (cand)
-          (not (for/or ([other (in-list candidates)])
-                 (and (not (eq? cand other))
-                      (ids-proper-subset? (car cand) (car other))))))
-        candidates))
-     (define first (car maximal))
-     (cond
-       [(null? (cdr maximal)) (cdr first)]
-       [(andmap (lambda (c) (equal? (car c) (car first))) (cdr maximal))
-        (cdr first)]
-       [else 'ambiguous])]))
+     (and initial-lookup
+          (initial-lookup phase space (stx-e id)))]))
 
 ;; ---------------------------------------------------------------------------
 ;; identifier equality

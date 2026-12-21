@@ -23,6 +23,10 @@
 (define (context-world)
   (ectx-world (require-context)))
 
+(define (flip-current-intro s)
+  (for/fold ([s s]) ([sc (in-list (current-introduction-scopes))])
+    (flip-syntax-scope s sc)))
+
 (define (make-phase-primitives)
   (define p (make-hash))
   (define (add! name proc) (hash-set! p name proc))
@@ -72,7 +76,11 @@
   (add! 'empty-scope-set empty-scope-set)
   (add! 'syntax-property syntax-property)
   (add! 'syntax-property-set syntax-property-set)
-  (add! 'syntax-track-origin (lambda (s origin) (syntax-property-set s 'origin origin)))
+  (add! 'syntax-track-origin
+        (lambda (new old [id #f])
+          (if id
+              (stx-track-origin new old id)
+              (stx-track-origin new old))))
   (add! 'datum->syntax (lambda (ctx d) (datum->syntax/context ctx d)))
   (add! 'free-identifier=?
         (lambda (a b [phase #f] [space 'all])
@@ -95,46 +103,87 @@
             [(top) 'top-level]
             [else 'expression])))
   (add! 'syntax-local-phase-level
-        (lambda () (ectx-phase (require-context))))
-  (add! 'syntax-local-value
-        (lambda (id [phase #f])
+        (lambda ()
           (define ctx (require-context))
-          (define ph (or phase (ectx-phase ctx)))
-          (define b (resolve (ectx-world ctx) id ph 'macro
+          (case (ectx-phase ctx)
+            [(runtime) 0]
+            [(syntax) 1]
+            [(meta-syntax) 2]
+            [else 0])))
+  (add! 'syntax-local-value
+        (lambda (id [failure-thunk #f] [intdefs #f])
+          (when intdefs
+            (raise-syntax-error 'syntax-local-value
+                                "internal-definition contexts are not supported"
+                                id))
+          (define ctx (require-context))
+          (define id* (flip-current-intro id))
+          (define ph (ectx-phase ctx))
+          (define b (resolve (ectx-world ctx) id* ph 'macro
                              (initial-lookup (ectx-env ctx))))
           (cond
             [(eq? b 'ambiguous)
              (raise-syntax-error 'syntax-local-value "ambiguous identifier" id)]
             [(not b)
-             (raise-syntax-error 'syntax-local-value "unbound identifier" id)]
+             (cond
+               [(not failure-thunk)
+                (raise-syntax-error 'syntax-local-value "unbound identifier" id)]
+               [(procedure? failure-thunk) (failure-thunk)]
+               [else failure-thunk])]
             [(eq? (binding-kind b) 'transformer)
              (define payload (binding-payload b))
              (if (and (pair? payload) (procedure? (cdr payload)))
                  (cdr payload)
                  payload)]
             [else
-             (raise-syntax-error 'syntax-local-value "not a transformer" id)])))
+             (raise-syntax-error 'syntax-local-value
+                                 "identifier is bound but not a syntax transformer"
+                                 id)])))
   (add! 'generate-temporaries
         (lambda (ids)
-          (define lst (stx->list ids))
-          (unless lst
-            (raise-argument-error 'generate-temporaries "list of syntax" ids))
-          (define fresh (new-scope (context-world) 'macro))
+          (define lst
+            (cond
+              [(stx? ids)
+               (or (stx->list ids)
+                   (raise-syntax-error 'generate-temporaries
+                                       "expected a list of identifiers" ids))]
+              [(list? ids) ids]
+              [else
+               (raise-syntax-error 'generate-temporaries
+                                   "expected a list of identifiers"
+                                   (if (stx? ids) ids (datum->syntax ids)))]))
+          (unless (andmap identifier? lst)
+            (raise-syntax-error 'generate-temporaries
+                                "expected identifiers"
+                                (if (stx? ids) ids (datum->syntax ids))))
           (for/list ([id (in-list lst)])
-            (add-syntax-scope (datum->syntax (stx-e id)) fresh))))
+            ;; Each temporary gets an independent scope so even identical
+            ;; input names produce non-bound-identifier=? results.
+            (define fresh (new-scope (context-world) 'macro))
+            (define base (datum->syntax/context id (stx-e id)))
+            (add-syntax-scope base fresh))))
   (add! 'local-expand
-        (lambda (id [ctx* #f])
+        (lambda (id [ctx* 'expression] [stop-ids #f] [intdefs #f])
+          (when intdefs
+            (raise-syntax-error 'local-expand
+                                "internal-definition contexts are not supported"
+                                id))
+          (unless (or (not stop-ids)
+                      (and (list? stop-ids)
+                           (andmap identifier? stop-ids)))
+            (raise-argument-error 'local-expand
+                                  "(or/c (listof identifier?) #f)"
+                                  stop-ids))
           (define expand (dynamic-require expand-path 'local-expand))
           (define base (require-context))
           (define ctx
             (cond
-              [(not ctx*) base]
               [(ectx? ctx*) ctx*]
               [else
                (define context
                  (case ctx*
                    [(expression) 'expression]
-                   [(module) 'module]
+                   [(module module-begin) 'module]
                    [(top-level top) 'top]
                    [else (error 'local-expand "bad context: ~a" ctx*)]))
                (make-ectx (ectx-world base)
@@ -143,19 +192,25 @@
                           #:context context
                           #:phase-env (ectx-phase-env base)
                           #:intro (ectx-intro base)
-                          #:only-immediate? (ectx-only-immediate? base))]))
-          (expand id ctx)))
+                          #:only-immediate? (ectx-only-immediate? base)
+                          #:syntax-pvars (ectx-syntax-pvars base))]))
+          (define input (flip-current-intro id))
+          (define output (expand input ctx stop-ids))
+          (flip-current-intro output)))
   (add! 'raise-syntax-error
         (lambda (who msg form) (raise-syntax-error who msg form)))
 
   ;; Boot helpers for syntax-rules / syntax-case.
   (add! 'syntax-case-match match-syntax)
   (add! 'syntax-case-ref
-        (lambda (bindings sym)
-          (define p (assq sym bindings))
-          (if p
-              (cdr p)
-              (error 'syntax-case-ref "unbound pattern variable: ~a" sym))))
+        (lambda (bindings key)
+          (cond
+            [(vector? bindings) (vector-ref bindings key)]
+            [else
+             (define p (assq key bindings))
+             (if p
+                 (cdr p)
+                 (error 'syntax-case-ref "unbound pattern variable: ~a" key))])))
   (add! 'syntax-case-template expand-template)
 
   ;; ordinary values
@@ -167,9 +222,22 @@
               (cons 'string? string?) (cons 'symbol? symbol?)
               (cons 'vector? vector?) (cons 'bytevector? bytes?)
               (cons 'procedure? procedure?) (cons 'box? box?)
-              (cons 'eq? eq?) (cons 'eqv? eqv?) (cons 'equal? equal?) (cons 'memv memv)
+              (cons 'eq? eq?) (cons 'eqv? eqv?) (cons 'equal? equal?)
+              (cons 'memq memq) (cons 'memv memv) (cons 'member member)
+              (cons 'assq assq) (cons 'assv assv) (cons 'assoc assoc)
               (cons 'cons cons) (cons 'list list) (cons 'vector vector)
               (cons 'car car) (cons 'cdr cdr)
+              (cons 'caar caar) (cons 'cadr cadr)
+              (cons 'cdar cdar) (cons 'cddr cddr)
+              (cons 'caaar caaar) (cons 'caadr caadr)
+              (cons 'cadar cadar) (cons 'caddr caddr)
+              (cons 'cdaar cdaar) (cons 'cdadr cdadr)
+              (cons 'cddar cddar) (cons 'cdddr cdddr)
+              (cons 'cadddr cadddr) (cons 'cddddr cddddr)
+              (cons 'add1 add1) (cons 'sub1 sub1) (cons 'not not)
+              (cons 'map map) (cons 'filter filter) (cons 'apply apply)
+              (cons 'even? even?) (cons 'odd? odd?)
+              (cons 'list* list*) (cons 'append* append*)
               (cons 'list? list?) (cons 'length length)
               (cons 'list-ref list-ref) (cons 'list-tail list-tail)
               (cons 'append append) (cons 'reverse reverse)
@@ -199,4 +267,11 @@
               (cons 'error error) (cons 'void void)))])
     (add! (car pr) (cdr pr)))
 
+  ;; Keep language-tables.rkt and the runtime implementation in lockstep.
+  (define expected (sort syntax-primitive-names symbol<?))
+  (define actual (sort (hash-keys p) symbol<?))
+  (unless (equal? expected actual)
+    (error 'make-phase-primitives
+           "syntax primitive table mismatch: expected ~s, got ~s"
+           expected actual))
   p)

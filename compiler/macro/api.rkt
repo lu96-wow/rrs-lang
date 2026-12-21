@@ -8,6 +8,7 @@
          (all-from-out "initial-env.rkt")
          (all-from-out "context.rkt")
          (all-from-out "syntax-pattern.rkt")
+         (all-from-out "syntax-plan.rkt")
          (all-from-out "syntax-rules.rkt")
          (all-from-out "syntax-case.rkt")
          (all-from-out "quasiquote.rkt")
@@ -37,6 +38,7 @@
          "initial-env.rkt"
          "context.rkt"
          "syntax-pattern.rkt"
+         "syntax-plan.rkt"
          "syntax-rules.rkt"
          "syntax-case.rkt"
          "quasiquote.rkt"

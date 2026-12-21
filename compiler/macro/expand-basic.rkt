@@ -17,6 +17,7 @@
 
 (require racket/list
          racket/match
+         racket/runtime-path
          "../common/api.rkt"
          "context.rkt"
          "../common/error.rkt"
@@ -41,6 +42,14 @@
 
 (define (transformer-procedure t)
   (if (and (pair? t) (procedure? (cdr t))) (cdr t) t))
+
+(define (local-stop-id? id ctx)
+  (define stops (current-local-stop-ids))
+  (and stops
+       (for/or ([sid (in-list stops)])
+         (and (identifier? sid)
+              (free-identifier=? (ectx-world ctx) id sid (ectx-phase ctx) 'all
+                                 (initial-lookup* ctx))))))
 
 ;; ---------------------------------------------------------------------------
 ;; quasiquote template walking
@@ -151,6 +160,9 @@
     (raise-syntax-error 'expand "macro expansion does not terminate" s))
   (define e (stx-e s))
   (cond
+    [(and (pair? e) (identifier? (car e))
+          (local-stop-id? (car e) ctx))
+     s]
     [(symbol? e)
      ;; Macro application is an operator-position operation.  A macro name in
      ;; a binding or argument position is just an identifier; the language
@@ -249,15 +261,11 @@
   (define out* (flip-syntax-scope out intro))
   (stx-track-origin out* s))
 
-(define (local-expand s ctx)
-  (let loop ([s s] [fuel 10000])
-    (when (zero? fuel)
-      (raise-syntax-error 'local-expand "macro expansion does not terminate" s))
-    (define e (stx-e s))
-    (define b
-      (and (pair? e) (identifier? (car e))
-           (resolve-head-binding (car e) ctx)))
-    (if (transformer-binding? b)
-        (loop (apply-transformer (binding-payload b) s ctx) (sub1 fuel))
-        s)))
+(define-runtime-path expand-path "expand.rkt")
+
+(define (local-expand s ctx [stop-ids #f])
+  (parameterize ([current-local-stop-ids stop-ids])
+    ;; Resolve dynamically to avoid a module cycle with phase-expand.rkt.
+    (define full-expand (dynamic-require expand-path 'expand))
+    (full-expand s ctx)))
 

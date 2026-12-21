@@ -14,7 +14,8 @@
          "phase-env.rkt"
          "phase-eval.rkt"
          "phase-prims.rkt"
-         "initial-env.rkt")
+         "initial-env.rkt"
+         "syntax-plan.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; phase expansion
@@ -50,7 +51,17 @@
 (define (expand-phase-form s ctx [fuel 10000])
   (define e (stx-e s))
   (define head (car e))
-  (define b (resolve-head-binding head ctx))
+  (define stops (current-local-stop-ids))
+  (define (stop? id)
+    (and stops
+         (for/or ([sid (in-list stops)])
+           (and (identifier? sid)
+                (free-identifier=? (ectx-world ctx) id sid (ectx-phase ctx) 'all
+                                   (initial-lookup (ectx-env ctx)))))))
+  (cond
+    [(stop? head) s]
+    [else
+     (define b (resolve-head-binding head ctx))
   (cond
     [(eq? b 'ambiguous) (raise-syntax-error 'expand "ambiguous identifier" s)]
     [(not b) (expand-phase-implicit '#%app s ctx)]
@@ -58,10 +69,10 @@
      (if (ectx-only-immediate? ctx)
          s
          (expand-phase-core (binding-payload b) s ctx))]
-    [(transformer-binding? b)
-     (define out (apply-transformer (binding-payload b) s ctx))
-     (if (ectx-only-immediate? ctx) out (expand-phase out (phase-expression-ctx ctx) (sub1 fuel)))]
-    [else (expand-phase-implicit '#%app s ctx)]))
+     [(transformer-binding? b)
+      (define out (apply-transformer (binding-payload b) s ctx))
+      (if (ectx-only-immediate? ctx) out (expand-phase out (phase-expression-ctx ctx) (sub1 fuel)))]
+     [else (expand-phase-implicit '#%app s ctx)])]))
 
 (define (expand-phase-core tag s ctx)
   (case tag
@@ -91,6 +102,7 @@
     [(lambda) (expand-phase-lambda s ctx)]
     [(set!) (expand-phase-set! s ctx)]
     [(syntax-rules) s]
+    [(#%string #%utf8 #%bytes #%vector) s]
     [else (raise-syntax-error 'expand (format "unknown core form: ~a" tag) s)]))
 
 (define (require-arity who s n)
@@ -204,35 +216,44 @@
   (define els (syntax-list-elements s))
   (unless (and els (>= (length els) 3))
     (raise-syntax-error '#%syntax-bindings
-                        "expected (#%syntax-bindings bindings-expr body ...)"
+                        "expected (#%syntax-bindings ((id depth) ...) body ...)"
                         s))
-  (define bindings-stx (cadr els))
+  (define meta-stx (cadr els))
   (define body (cddr els))
   (define loc (stx-srcloc s))
-  (define scopes (stx-scopes s))
-  (define expr-ctx (phase-expression-ctx ctx))
-  (define expanded-bindings (expand-phase bindings-stx expr-ctx))
-  (define local-scope (new-scope (ectx-world ctx) 'local))
-  (define env-sym
-    (string->symbol
-     (format "syntax-env.~a" (alloc-symbol-id! (ectx-world ctx)))))
-  (define env-id
-    (add-syntax-scope (datum->syntax/context s env-sym) local-scope))
-  (add-binding! (ectx-world ctx) (stx-scopes env-id) 'value env-sym
-                (make-binding 'variable (make-key (ectx-world ctx) env-sym))
-                phase-syntax)
-  (define body*
-    (for/list ([b (in-list body)]) (add-syntax-scope b local-scope)))
-  (define body-ctx
-    (struct-copy ectx ctx
-                 [context 'expression]
-                 [syntax-bindings-id env-id]))
-  (define expanded-body (expand-phase-body body* body-ctx))
-  (define formals (syntax-list-rebuild (list env-id) loc scopes))
-  (define lam (make-form-syntax 'lambda loc scopes
-                                (cons formals expanded-body)))
-  (make-form-syntax '#%app loc scopes
-                    (list lam expanded-bindings)))
+  (define spec-list (syntax-list-elements meta-stx))
+  (unless spec-list
+    (raise-syntax-error '#%syntax-bindings
+                        "expected a list of (id depth) bindings"
+                        meta-stx))
+  (define own-pvars
+    (for/list ([spec (in-list spec-list)])
+      (define se (syntax-list-elements spec))
+      (unless (and se (= (length se) 2)
+                   (identifier? (car se))
+                   (exact-nonnegative-integer? (stx-e (cadr se))))
+        (raise-syntax-error '#%syntax-bindings
+                            "expected (id depth)"
+                            spec))
+      (define id (car se))
+      (pvar id (stx-e id) (stx-e (cadr se)))))
+  (define own-names
+    (for/list ([pv (in-list own-pvars)]) (pvar-name pv)))
+  (define outer
+    (for/list ([pv (in-list (ectx-syntax-pvars ctx))]
+               #:unless (memq (pvar-name pv) own-names))
+      pv))
+  (define pvars (append own-pvars outer))
+  (define body-ctx (struct-copy ectx ctx
+                                [context 'expression]
+                                [syntax-pvars pvars]))
+  (define expanded-body (expand-phase-body body body-ctx))
+  (cond
+    [(null? expanded-body)
+     (raise-syntax-error '#%syntax-bindings "missing body expression" s)]
+    [(null? (cdr expanded-body)) (car expanded-body)]
+    [else
+     (make-form-syntax 'begin loc (stx-scopes s) expanded-body)]))
 
 ;; Expand a phase body with internal definitions.  This follows the shape of
 ;; Racket's expand-body: add an inside-edge scope, partially expand to discover

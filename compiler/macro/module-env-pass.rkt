@@ -69,19 +69,23 @@
 (define (force-prepared-phase! st)
   (define phase-mectx (expansion-state-phase-mectx st))
   (for ([item (in-list (reverse (expansion-state-prepared-phase-items st)))])
-    (define rhs (prepared-phase-item-rhs item))
     (define hn (prepared-phase-item-hname item))
-    (define rhs* (expand-phase rhs phase-mectx))
-    (define v (evaluate-phase rhs* phase-mectx))
-    (eval-frame-define! (ectx-phase-env phase-mectx)
-                        (hname-id hn) v)
-    (state-set-phase-store!
-     st
-     (phase-store-set
-      (expansion-state-phase-store st)
-      hn
-      (eval-frame-lookup-box (ectx-phase-env phase-mectx)
-                             (hname-id hn))))))
+    ;; Idempotent: this may be called again when a macro is forced before the
+    ;; end of the environment pass and new phase items were discovered later.
+    (unless (eval-frame-lookup-box (ectx-phase-env phase-mectx)
+                                   (hname-id hn))
+      (define rhs (prepared-phase-item-rhs item))
+      (define rhs* (expand-phase rhs phase-mectx))
+      (define v (evaluate-phase rhs* phase-mectx))
+      (eval-frame-define! (ectx-phase-env phase-mectx)
+                          (hname-id hn) v)
+      (state-set-phase-store!
+       st
+       (phase-store-set
+        (expansion-state-phase-store st)
+        hn
+        (eval-frame-lookup-box (ectx-phase-env phase-mectx)
+                               (hname-id hn)))))))
 
 (define (force-prepared-macro! st rec)
   (define id (prepared-macro-id rec))
@@ -97,6 +101,9 @@
                          id)]
     [else
      (set-box! state 'evaluating)
+     ;; Make already-discovered phase definitions available before expanding
+     ;; the transformer expression.
+     (force-prepared-phase! st)
      (define phase-mectx (expansion-state-phase-mectx st))
      (define rhs* (expand-phase rhs phase-mectx))
      (define proc (evaluate-phase rhs* phase-mectx))
@@ -113,21 +120,27 @@
     (force-prepared-macro! st rec)))
 
 (define (scan-form st f replace? handle-require! record-export!)
-  (define head (syntax-head-symbol f))
+  ;; Partially expand the head before classifying so macro-generated protocol
+  ;; forms and definitions are discovered in the environment pass.  The
+  ;; head-expanded form is stored in the plan so the body pass does not invoke
+  ;; the same macro a second time.
+  (define h (expand-head f (expansion-state-mectx st)))
+  (define head (syntax-head-symbol h))
   (case head
     [(begin)
-     (if (core-head? st f 'begin)
-         (let ([e (syntax-list-elements f)])
+     (if (core-head? st h 'begin)
+         (let ([e (syntax-list-elements h)])
            (plan-begin
-            f
+            h
             (for/list ([x (in-list (cdr e))])
-              (scan-form st x replace? handle-require! record-export!))))
-         (plan-walk f))]
+              (scan-form st (stx-inherit-origin x h) replace?
+                         handle-require! record-export!))))
+         (plan-walk h))]
     [(replace)
-     (define e (syntax-list-elements f))
+     (define e (syntax-list-elements h))
      (unless (and e (= (length e) 2))
-       (raise-syntax-error 'replace "expected (replace form)" f))
-     (define inner0 (cadr e))
+       (raise-syntax-error 'replace "expected (replace form)" h))
+     (define inner0 (stx-inherit-origin (cadr e) h))
      ;; Expand a leading module-level macro (notably `define` ->
      ;; `#%define-values`) before planning the wrapped form.
      (define inner (expand-head inner0 (expansion-state-mectx st)))
@@ -138,30 +151,29 @@
        [(emit)
         ;; Protocol forms and pure definitions have already been normalized;
         ;; keep the replace wrapper around the normalized inner form.
-        (plan-emit (make-replace-form f (form-plan-form inner-plan)))]
-       [else (plan-replace f inner-plan)])]
+        (plan-emit (make-replace-form h (form-plan-form inner-plan)))]
+       [else (plan-replace h inner-plan)])]
     [(define-syntax)
-     (define h (expand-head f (expansion-state-mectx st)))
      (env-prepare-syntaxes! st h replace?)
      (plan-skip)]
     [(#%define-syntaxes)
-     (if (core-head? st f '#%define-syntaxes)
+     (if (core-head? st h '#%define-syntaxes)
          (begin
-           (env-prepare-syntaxes! st f replace?)
+           (env-prepare-syntaxes! st h replace?)
            (plan-skip))
-         (plan-walk f))]
+         (plan-walk h))]
     [(begin-for-syntax)
-     (if (core-head? st f 'begin-for-syntax)
+     (if (core-head? st h 'begin-for-syntax)
          (begin
-           (env-prepare-phase! st f replace?)
+           (env-prepare-phase! st h replace?)
            (plan-skip))
-         (plan-walk f))]
+         (plan-walk h))]
     [(require)
-     (plan-emit (handle-require! f replace?))]
+     (plan-emit (handle-require! h replace?))]
     [(provide)
-     (plan-emit (record-export! f replace?))]
-    [(layout-bind bind-rt-entry) (plan-emit f)]
-    [else (plan-walk f)]))
+     (plan-emit (record-export! h replace?))]
+    [(layout-bind bind-rt-entry) (plan-emit h)]
+    [else (plan-walk h)]))
 
 (define (run-env-pass! st body-forms handle-require! record-export!)
   (define plans

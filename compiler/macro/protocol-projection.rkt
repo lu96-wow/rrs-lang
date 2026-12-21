@@ -45,7 +45,7 @@
          (define hits (find (name-spec-name old) sp))
          (values
           (for/fold ([acc selected-rev]) ([e (in-list hits)])
-            (cons (list new (cadr e) (caddr e) (explicit? sp)) acc))
+            (cons (list new (cadr e) (caddr e) #t) acc))
           (if (and (null? hits) sp)
               (cons old missing-rev)
               missing-rev))))
@@ -66,7 +66,7 @@
          (define hits (find (name-spec-name n) sp))
          (values
           (for/fold ([acc selected-rev]) ([e (in-list hits)])
-            (cons (list (car e) (cadr e) (caddr e) (explicit? sp)) acc))
+            (cons (list (car e) (cadr e) (caddr e) #t) acc))
           (if (and (null? hits) sp)
               (cons n missing-rev)
               missing-rev))))
@@ -98,6 +98,21 @@
      (values (reverse selected-rev) (reverse missing-rev))]
     [else (values '() '())]))
 
+(define (phase-shift-rank p)
+  (case p
+    [(runtime) 0]
+    [(syntax) 1]
+    [(meta-syntax) 2]
+    [else #f]))
+
+;; require item phase -> allowed export binding phases -> result binding phase.
+;; Runtime exports can shift up to syntax/meta-syntax; downward shifts are
+;; rejected with a diagnostic.
+(define (phase-shift-allowed? require-phase export-phase)
+  (define rq (phase-shift-rank require-phase))
+  (define ex (phase-shift-rank export-phase))
+  (and rq ex (<= ex rq)))
+
 (define (macro-require-projection spec exports phase source)
   (define exports* (as-list exports))
   (cond
@@ -120,19 +135,21 @@
        (resolve-require-spec spec entries))
      (define imports
        (for/list ([x (in-list selected)]
-                  #:when (phase=? phase (macro-export-phase (caddr x))))
+                  #:when (phase-shift-allowed? phase
+                                               (macro-export-phase (caddr x))))
          (define e (caddr x))
          (make-macro-import (car x) (macro-export-kind e) (macro-export-hname e)
                             phase source)))
      (define phase-diags
        (for/list ([x (in-list selected)]
                   #:when (and (cadddr x)
-                              (not (phase=? phase (macro-export-phase (caddr x))))))
+                              (not (phase-shift-allowed?
+                                    phase (macro-export-phase (caddr x))))))
          (define e (caddr x))
          (make-diagnostic
           'require 'require
-          (format "phase mismatch for macro ~a: expected ~a, got ~a"
-                  (car x) phase (macro-export-phase e))
+          (format "phase mismatch for macro ~a: cannot import phase ~a binding into phase ~a"
+                  (car x) (macro-export-phase e) phase)
           #:form (macro-export->datum e))))
      (define missing-diags
        (for/list ([n (in-list missing)]

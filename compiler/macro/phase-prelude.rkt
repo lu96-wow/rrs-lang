@@ -29,6 +29,15 @@
 (define (binding->stx b loc)
   (syntax-list-rebuild b loc empty-scope-set))
 
+(define (let-temp-form loc tmp rhs body)
+  (empty-scope-form
+   (make-introduced-id 'let loc)
+   (list (syntax-list-rebuild
+          (list (syntax-list-rebuild (list tmp rhs) loc empty-scope-set))
+          loc empty-scope-set)
+         body)
+   loc))
+
 (define (transformer-define stx)
   (define e (syntax-list-elements stx))
   (unless (and e (>= (length e) 3))
@@ -106,17 +115,204 @@
        (define test (car ce))
        (define body (cdr ce))
        (define else? (and (identifier? test) (eq? (stx-e test) 'else)))
+       (define arrow?
+         (and (pair? body)
+              (identifier? (car body))
+              (eq? (stx-e (car body)) '=>)))
+       (define rest-form (loop (cdr clauses)))
        (cond
          [else?
           (when (pair? (cdr clauses))
             (raise-syntax-error 'cond "else must be last" c))
+          (when arrow?
+            (raise-syntax-error 'cond "else clause cannot use =>" c))
           (begin-form body loc)]
+         [arrow?
+          (unless (and (= (length body) 2))
+            (raise-syntax-error 'cond "expected (test => receiver)" c))
+          (define tmp (fresh-syntax-symbol 'cond-tmp))
+          (let-temp-form
+           loc tmp test
+           (empty-scope-form
+            (make-introduced-id 'if loc)
+            (list tmp
+                  (empty-scope-form (cadr body) (list tmp) loc)
+                  rest-form)
+            loc))]
          [(null? body)
-          (empty-scope-form (make-introduced-id 'if loc) (list test test (loop (cdr clauses))) loc)]
+          (define tmp (fresh-syntax-symbol 'cond-tmp))
+          (let-temp-form
+           loc tmp test
+           (empty-scope-form (make-introduced-id 'if loc)
+                             (list tmp tmp rest-form) loc))]
          [else
           (empty-scope-form (make-introduced-id 'if loc)
-                (list test (begin-form body loc) (loop (cdr clauses)))
+                (list test (begin-form body loc) rest-form)
                 loc)])])))
+
+;; ---------------------------------------------------------------------------
+;; Phase-level for / for-list / andmap / ormap macros.
+
+(define (parse-for-clauses stx loc)
+  (define e (syntax-list-elements stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'for "expected (for ([id seq] ...) body ...)" stx))
+  (define raw-bindings (syntax-list-elements (cadr e)))
+  (unless raw-bindings
+    (raise-syntax-error 'for "expected a binding list" (cadr e)))
+  (define parsed
+    (for/list ([b (in-list raw-bindings)])
+      (define be (syntax-list-elements b))
+      (unless (and be (= (length be) 2) (identifier? (car be)))
+        (raise-syntax-error 'for
+                            "expected simple [id sequence] clause"
+                            b))
+      (list b (car be) (cadr be))))
+  (values parsed (cddr e) loc))
+
+(define (map-lambda-form loc ids body seq)
+  (define lam
+    (empty-scope-form (make-introduced-id 'lambda loc)
+                      (cons (id-list ids loc) body)
+                      loc))
+  (empty-scope-form (make-introduced-id 'map loc)
+                    (list lam seq)
+                    loc))
+
+(define (for-list-expr clauses body loc)
+  (cond
+    [(null? clauses)
+     (empty-scope-form (make-introduced-id 'list loc)
+                       (list (begin-form body loc))
+                       loc)]
+    [else
+     (define first (car clauses))
+     (define id (cadr first))
+     (define seq (caddr first))
+     (define rest (cdr clauses))
+     (define lam-body
+       (if (null? rest)
+           body
+           (list (empty-scope-form
+                  (make-introduced-id 'for/list loc)
+                  (cons (syntax-list-rebuild (map car rest) loc empty-scope-set)
+                        body)
+                  loc))))
+     (define lam
+       (empty-scope-form (make-introduced-id 'lambda loc)
+                         (cons (id-list (list id) loc) lam-body)
+                         loc))
+     (define mapped
+       (empty-scope-form (make-introduced-id 'map loc)
+                         (list lam seq)
+                         loc))
+     (if (null? rest)
+         mapped
+         (empty-scope-form (make-introduced-id 'apply loc)
+                           (list (make-introduced-id 'append loc) mapped)
+                           loc))]))
+
+(define (transformer-for/list stx)
+  (define loc (stx-srcloc stx))
+  (define-values (clauses body _loc) (parse-for-clauses stx loc))
+  (for-list-expr clauses body loc))
+
+(define (transformer-for stx)
+  (define loc (stx-srcloc stx))
+  (define-values (clauses body _loc) (parse-for-clauses stx loc))
+  (cond
+    [(null? clauses)
+     (begin-form body loc)]
+    [else
+     (define first (car clauses))
+     (define id (cadr first))
+     (define seq (caddr first))
+     (define inner-body
+       (if (null? (cdr clauses))
+           body
+           (list (empty-scope-form
+                  (make-introduced-id 'for loc)
+                  (cons (syntax-list-rebuild (map car (cdr clauses))
+                                             loc empty-scope-set)
+                        body)
+                  loc))))
+     (empty-scope-form
+      (make-introduced-id 'begin loc)
+      (list (map-lambda-form loc (list id) inner-body seq)
+            (empty-scope-form (make-introduced-id 'void loc) '() loc))
+      loc)]))
+
+(define (transformer-andmap stx)
+  (define e (syntax-list-elements stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'andmap "expected (andmap proc list ...)" stx))
+  (define loc (stx-srcloc stx))
+  (define proc (cadr e))
+  (define lists (cddr e))
+  (define rs (fresh-syntax-symbol 'andmap-rs))
+  (define list-expr
+    (empty-scope-form (make-introduced-id 'list loc) lists loc))
+  (define map-expr
+    (empty-scope-form (make-introduced-id 'apply loc)
+                      (list (make-introduced-id 'map loc)
+                            proc list-expr)
+                      loc))
+  (let-temp-form
+   loc rs map-expr
+   (empty-scope-form
+    (make-introduced-id 'if loc)
+    (list (empty-scope-form (make-introduced-id 'memq loc)
+                            (list (empty-scope-form (make-introduced-id 'quote loc)
+                                                    (list (make-stx '#f loc)) loc)
+                                  rs)
+                            loc)
+          (make-stx '#f loc)
+          (empty-scope-form
+           (make-introduced-id 'if loc)
+           (list (empty-scope-form (make-introduced-id 'null? loc) (list rs) loc)
+                 (make-stx '#t loc)
+                 (empty-scope-form
+                  (make-introduced-id 'car loc)
+                  (list (empty-scope-form (make-introduced-id 'reverse loc)
+                                          (list rs) loc))
+                  loc))
+           loc))
+    loc)))
+
+(define (transformer-ormap stx)
+  (define e (syntax-list-elements stx))
+  (unless (and e (>= (length e) 3))
+    (raise-syntax-error 'ormap "expected (ormap proc list ...)" stx))
+  (define loc (stx-srcloc stx))
+  (define proc (cadr e))
+  (define lists (cddr e))
+  (define rs (fresh-syntax-symbol 'ormap-rs))
+  (define hit (fresh-syntax-symbol 'ormap-hit))
+  (define list-expr
+    (empty-scope-form (make-introduced-id 'list loc) lists loc))
+  (define map-expr
+    (empty-scope-form (make-introduced-id 'apply loc)
+                      (list (make-introduced-id 'map loc)
+                            proc list-expr)
+                      loc))
+  (let-temp-form
+   loc rs map-expr
+   (let-temp-form
+    loc hit
+    (empty-scope-form
+     (make-introduced-id 'filter loc)
+     (list (empty-scope-form (make-introduced-id 'lambda loc)
+                             (list (id-list (list (make-introduced-id 'v loc)) loc)
+                                   (make-introduced-id 'v loc))
+                             loc)
+           rs)
+     loc)
+    (empty-scope-form
+     (make-introduced-id 'if loc)
+     (list (empty-scope-form (make-introduced-id 'null? loc) (list hit) loc)
+           (make-stx '#f loc)
+           (empty-scope-form (make-introduced-id 'car loc) (list hit) loc))
+     loc))))
 
 (define (transformer-when stx)
   (define e (syntax-list-elements stx))
@@ -244,4 +440,8 @@
         'syntax-case transformer-syntax-case
         'with-syntax transformer-with-syntax
         'syntax transformer-syntax
-        'quasiquote transformer-quasiquote))
+        'quasiquote transformer-quasiquote
+        'for/list transformer-for/list
+        'for transformer-for
+        'andmap transformer-andmap
+        'ormap transformer-ormap))

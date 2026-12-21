@@ -148,7 +148,8 @@
             (collect-emissions
              st
              (lambda ()
-               (for ([f (in-list (cdr ie))]) (walk-unplanned! f #f)))))
+               (for ([f (in-list (cdr ie))])
+                 (walk-unplanned! (stx-inherit-origin f inner) #f)))))
           (unless (null? emitted)
             (define inner*
               (make-form-syntax 'begin (stx-srcloc inner) (stx-scopes inner)
@@ -166,7 +167,8 @@
     (define e (syntax-list-elements h))
     (unless (and e (= (length e) 2))
       (raise-syntax-error 'replace "expected (replace form)" h))
-    (define inner (expand-head (cadr e) mectx))
+    (define inner0 (stx-inherit-origin (cadr e) h))
+    (define inner (expand-head inner0 mectx))
     (handle-replace-inner! h inner))
 
   (define (handle-planned-replace! outer inner-plan)
@@ -214,7 +216,8 @@
        (case (head-ref-tag hr)
          [(begin)
           (define e (syntax-list-elements h))
-          (for ([x (in-list (cdr e))]) (walk-unplanned! x replace?))]
+          (for ([x (in-list (cdr e))])
+            (walk-unplanned! (stx-inherit-origin x h) replace?))]
          [(#%define-values) (expand-define-values! h replace?)]
          [(#%define-syntaxes) (expand-define-syntaxes! h replace?)]
          [(begin-for-syntax) (expand-begin-for-syntax! h)]

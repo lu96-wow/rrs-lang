@@ -19,7 +19,8 @@
 (define syntax-core-form-tags
   '(#%define-values #%app #%datum #%top
     quote quote-syntax if begin lambda set!
-    #%letrec-values #%syntax-bindings syntax-rules))
+    #%letrec-values #%syntax-bindings syntax-rules
+    #%string #%utf8 #%bytes #%vector))
 
 (define runtime-primitive-names '())
 
@@ -40,7 +41,11 @@
     syntax-case-match syntax-case-ref syntax-case-template
     pair? null? boolean? number? fixnum? char? string? symbol?
     vector? bytevector? procedure? box?
-    eq? eqv? equal? memv cons car cdr list list? vector length list-ref
+    eq? eqv? equal? memq memv member assq assv assoc
+    cons car cdr caar cadr cdar cddr
+    caaar caadr cadar caddr cdaar cdadr cddar cdddr cadddr cddddr
+    add1 sub1 not map filter apply even? odd? list* append*
+    list list? vector length list-ref
     list-tail append reverse + - * quotient remainder = < > <= >=
     zero? negative? positive? abs number->string
     char->integer integer->char char=? char<? char>? char<=? char>=?

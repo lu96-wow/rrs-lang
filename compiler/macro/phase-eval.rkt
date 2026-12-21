@@ -50,8 +50,43 @@
        [(#%define-values) (eval-define-values s ctx frame prims)]
        [(#%letrec-values) (eval-letrec-values s ctx frame prims)]
        [(syntax-rules) (make-syntax-rules-transformer s)]
+       [(#%string) (eval-string-literal s)]
+       [(#%utf8) (eval-char-literal s)]
+       [(#%bytes) (eval-bytes-literal s)]
+       [(#%vector) (eval-vector-literal s)]
        [else (error 'phase "cannot evaluate core form at phase 1: ~a" tag)])]
     [else (error 'phase "cannot evaluate datum at phase 1: ~a" (stx->datum s))]))
+
+(define (literal-elements s)
+  (define els (stx->list s))
+  (unless els (raise-syntax-error 'literal "malformed literal" s))
+  (cdr els))
+
+(define (eval-string-literal s)
+  (define bs (apply bytes (map (lambda (a) (stx-e a)) (literal-elements s))))
+  (bytes->string/utf-8 bs))
+
+(define (eval-char-literal s)
+  (define els (literal-elements s))
+  (unless (= (length els) 1)
+    (raise-syntax-error 'char "malformed character literal" s))
+  (define name (stx-e (car els)))
+  (cond
+    [(eq? name 'space) #\space]
+    [(eq? name 'newline) #\newline]
+    [(eq? name 'tab) #\tab]
+    [(symbol? name)
+     (define str (symbol->string name))
+     (if (= (string-length str) 1)
+         (string-ref str 0)
+         (integer->char (string->number str 16)))]
+    [else (raise-syntax-error 'char "bad character literal" s)]))
+
+(define (eval-bytes-literal s)
+  (apply bytes (map (lambda (a) (stx-e a)) (literal-elements s))))
+
+(define (eval-vector-literal s)
+  (list->vector (map stx->datum (literal-elements s))))
 
 (define (resolve-core-tag id ctx)
   (define b (resolve-phase-binding id ctx))

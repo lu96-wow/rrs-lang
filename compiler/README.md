@@ -44,12 +44,12 @@ compiler/driver.rkt               rt source/file → image 驱动
 - `macro/`
   - `model.rkt`、`phase-store.rkt`、`initial-env.rkt`、`context.rkt`；
   - `bindings` / `interface` / `protocol-projection` / `module-expand`；
-  - `syntax-rules` / `syntax-case` / `quasiquote` / `phase-eval` / `phase-expand`；
+  - `syntax-plan` / `syntax-rules` / `syntax-case` / `quasiquote` / `phase-eval` / `phase-expand`；
   - `expand-program` / `expand-basic` / `expand` / `graph` / `host-module`。
 - `lang/rt/frontend.rkt`：macro-module → struct `rt-program` AST，含静态类型检查。
 - `backend/rv64/codegen.rkt`：struct AST → RV64 flat image。
 - `driver.rkt`：rt 垂直切片驱动（`compile-rt-source/file/forms`）。
-- `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试。
+- `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、宏前端与 scope 测试。
 
 ## 测试
 

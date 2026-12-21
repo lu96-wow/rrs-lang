@@ -4,8 +4,6 @@
 
 (provide ellipsis?
          split-syntax-list
-         pattern-vars-syms
-         pattern-var-ids
          syntax-list-length
          syntax-list-take
          syntax-list-drop
@@ -24,46 +22,6 @@
       [(syntax-end? s) (values (reverse acc) s)]
       [(pair? e) (loop (cdr e) (cons (car e) acc))]
       [else (values (reverse acc) s)])))
-
-(define (lit-syms-of lits)
-  (cond
-    [(list? lits) lits]
-    [(stx? lits)
-     (map stx-e (or (stx->list lits) '()))]
-    [else '()]))
-
-(define (pattern-vars-syms pat lits [ellipsis-sym '...])
-  (define lit-syms (lit-syms-of lits))
-  (let loop ([t pat] [acc '()])
-    (cond
-      [(identifier? t)
-       (define s (stx-e t))
-       (if (or (eq? s '_) (memq s lit-syms) (eq? s ellipsis-sym))
-           acc
-           (cons s acc))]
-      [(pair? (stx-e t))
-       (let-values ([(elems tail) (split-syntax-list t)])
-         (append (append* (for/list ([e (in-list elems)]) (loop e '())))
-                 (loop tail '())))]
-      [(vector? (stx-e t))
-       (append* (for/list ([e (in-list (vector->list (stx-e t)))])
-                  (loop e '())))]
-      [else acc])))
-
-(define (pattern-var-ids pat lits [ellipsis-sym '...])
-  (define syms (pattern-vars-syms pat lits ellipsis-sym))
-  (let loop ([t pat] [acc '()])
-    (cond
-      [(identifier? t)
-       (if (memq (stx-e t) syms) (cons t acc) acc)]
-      [(pair? (stx-e t))
-       (let-values ([(elems tail) (split-syntax-list t)])
-         (append (append* (for/list ([e (in-list elems)]) (loop e '())))
-                 (loop tail '())))]
-      [(vector? (stx-e t))
-       (append* (for/list ([e (in-list (vector->list (stx-e t)))])
-                  (loop e '())))]
-      [else acc])))
 
 (define (syntax-list-length s)
   (let loop ([s s] [n 0])

@@ -22,12 +22,13 @@
   (define-values (form* _deps) (resolve-protocol-form form source-dir))
   form*)
 
-(define (install-macro! st local-name hname transformer replace?)
+(define (install-macro! st local-name hname transformer replace?
+                        [phase phase-runtime])
   (add-binding! (expansion-state-world st)
                 (expansion-state-module-scopes st)
                 'macro local-name
                 (make-binding 'transformer (cons hname transformer) hname)
-                phase-runtime replace?)
+                phase replace?)
   (state-set-phase-store!
    st (phase-store-set (expansion-state-phase-store st) hname transformer)))
 
@@ -105,7 +106,8 @@
                              (format "macro ~a from ~a has no implementation"
                                      name (macro-binding-source-path be))
                              req-form))
-       (install-macro! st name hn transformer replace?)]
+       (install-macro! st name hn transformer replace?
+                       (macro-binding-phase be))]
       [(phase-value)
        (unless (phase-store-has? (expansion-state-phase-store st) hn)
          (raise-syntax-error 'require
@@ -116,7 +118,7 @@
                      (expansion-state-module-scopes st)
                      'value name
                      (make-binding 'variable (hname-id hn) hn)
-                     phase-syntax replace?)
+                     (macro-binding-phase be) replace?)
        (eval-frame-define-box! (ectx-phase-env (expansion-state-mectx st))
                                (hname-id hn)
                                (phase-store-ref (expansion-state-phase-store st) hn))]

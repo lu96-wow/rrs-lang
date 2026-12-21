@@ -75,9 +75,9 @@
       [(_ (test => proc) rest ...)
        (let ((v test)) (if v (proc v) (cond rest ...)))]
       [(_ (test))
-       (if test test #f)]
+       (let ((v test)) (if v v #f))]
       [(_ (test) rest ...)
-       (if test test (cond rest ...))]
+       (let ((v test)) (if v v (cond rest ...)))]
       [(_ (test body ...))
        (if test (begin body ...) #f)]
       [(_ (test body ...) rest ...)

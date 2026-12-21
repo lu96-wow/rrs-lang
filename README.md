@@ -6,6 +6,7 @@ RISC-V 裸机 Scheme / rt 编译器与运行时。
 
 - `design/abi.md`：RV64 统一 ABI、值/对象布局、帧/段、精确 GC、完整定界延续、scheme↔rt 边界。
 - `design/module-syntax.md`：`scheme` / `rt` 模块语法、列表路径、Racket 风格 `require`/`provide`、命名 phase、宏/scope 边界。
+- `design/macro-remediation.md`：宏前端对照 Racket 的能力补齐与正确性修复清单。
 
 ## 当前代码
 
