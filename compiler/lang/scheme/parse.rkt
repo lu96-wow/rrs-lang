@@ -359,12 +359,14 @@
   (for ([m (in-list raw-mods)])
     (define p (raw-scm-path m))
     (define name->gid (make-hash))
+    (define def-index 0)
     (define gdefs
-      (for/list ([item (in-list (raw-scm-items m))] [i (in-naturals)])
+      (for/list ([item (in-list (raw-scm-items m))])
         (if (eq? (car item) 'define)
             (let* ([name (cadr item)]
                    [gid (string->symbol
-                         (format "sc_g_~a_~a" module-counter i))])
+                         (format "sc_g_~a_~a" module-counter def-index))])
+              (set! def-index (add1 def-index))
               (hash-set! name->gid name gid)
               (sc-global gid name))
             #f)))

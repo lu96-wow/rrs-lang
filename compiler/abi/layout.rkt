@@ -366,6 +366,8 @@
   '((normal . 0)
     (pair . 1)
     (string . 2)
+    (utf-string . 2)
+    (utf-string-zero . 2)
     (symbol . 3)
     (vector . 4)
     (bytevector . 5)

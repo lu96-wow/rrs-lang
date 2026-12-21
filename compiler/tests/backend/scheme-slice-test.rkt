@@ -110,9 +110,16 @@
 (define img7
   (compile-scheme-source
    "(module (app) scheme
-      (define (main) (if (if (pair? (cons 1 2)) (null? '()) #f) 7 0))
+      (define (f x) x)
+      (define (main)
+        (if (if (pair? (cons 1 2))
+                (if (pair? 5) #f
+                    (if (pair? f) #f
+                        (if (eq? 3 3) (null? '()) #f)))
+                #f)
+            7 0))
       (provide main))"))
-(exit-code img7 (tagged-fixnum-exit 7) "pair?/null?/if")
+(exit-code img7 (tagged-fixnum-exit 7) "pair?/eq?/null?/if")
 
 ;; multi-module require/provide + provider-first module init + cross-module set!
 ;; base=10 -> set! base=11 -> (add base 32)=43

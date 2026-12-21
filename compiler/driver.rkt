@@ -5,8 +5,8 @@
 ;; source text/file
 ;;   -> frontend reader selector (normalizes module paths / injects defaults)
 ;;   -> compiler/macro expand-program (macro expansion, module graph, phase store)
-;;   -> compiler/lang/rt/frontend (typed struct AST)
-;;   -> compiler/backend/rv64/codegen (flat RV64 image)
+;;   -> compiler/lang/{rt,scheme}/frontend (typed / resolved core AST)
+;;   -> compiler/backend/rv64/{codegen,scheme-codegen} (flat RV64 image)
 
 (provide compile-rt-source
          compile-rt-file

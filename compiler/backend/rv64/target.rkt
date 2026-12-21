@@ -48,11 +48,6 @@
 (define R-t5 (riscv64-abi-name 30))
 (define R-t6 (riscv64-abi-name 31))
 
-(define (align-up n align)
-  (let* ([a (max 1 align)]
-         [r (modulo n a)])
-    (if (zero? r) n (+ n (- a r)))))
-
 
 ;; Boot image memory map and trap adapter constants.  Values are kept here
 ;; rather than inline in codegen so the target profile is easy to audit.

@@ -114,13 +114,9 @@
    (for/list ([i (in-range (vector-length (code-desc-code-map cd)))])
      (live-mask-label-name name i))))
 
-(define (addr-expr label-chain)
-  `(b64 ,label-chain))
-
 ;; Returns rich-data items for one code descriptor.  Address fields use label
-;; chains understood by riscv-compiler's rich-data/bind-labels.
-;; TODO(B-02): encode frame-desc slot-class windows into rodata and link them
-;; from code-desc; current code-desc carries only size/nparams/param offsets.
+;; chains understood by riscv-compiler's rich-data/bind-labels.  The descriptor
+;; links to its frame_layout_<fn> and code_map_<fn> rodata records.
 (define (code-desc->rich-data cd)
   (define name (code-desc-name cd))
   (define fd (code-desc-frame cd))
@@ -186,7 +182,6 @@
     (list 'b64 (code-desc-name-label-name name))
     (list 'b64 (frame-layout-label-name name)))))
 
-
 ;; ---------------------------------------------------------------------------
 ;; built-in type-desc descriptors (rodata)
 
@@ -220,8 +215,7 @@
     (define ptr-off (plist-value fields 'ptr-off))
     (define n-ptr (plist-value fields 'n-ptr))
     (list (abi-type-code name)
-          (abi-type-desc-kind-code
-           (if (memq kind '(utf-string utf-string-zero)) 'string kind))
+          (abi-type-desc-kind-code kind)
           (ptr-off-encode ptr-off)
           (nptr-encode n-ptr)
           name)))

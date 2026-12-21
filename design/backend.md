@@ -200,7 +200,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - 镜像支持 code + rodata 多段并拼成 flat bytes；
 - 现有 rt QEMU 切片和 ABI 测试不回退。
 
-### M1：rt 后端基线完成（进行中）
+### M1：rt 后端基线（已完成）
 
 已完成：
 - 显式 `frame-builder` / `frame-desc` 接入 rt lowering；
@@ -224,10 +224,6 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - `rt_stack_overflow` helper label 集中到 `runtime-abi.rkt`；
 - 新增 liveness / 临时槽 live-map / slot 复用 / slot class / 循环 fixpoint /
   code-map / long-jump 回归测试。
-
-待完成：
-- 栈扫描/GC 的精确 slot class 与 live-map 消费；
-- heap/段空间 GC 回收与 alloc helper（M2/M3）。
 
 ### M2：binding-resolved core + scheme 最小核心（首个切片已完成，继续扩展）
 
@@ -256,9 +252,10 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 
 ### M3：精确 GC + 分段栈完整协议
 
-- safepoint / code-map live-map；
+- 栈扫描/GC 的精确 slot class 与 live-map 消费（B-05）；
+- heap/段空间 GC 回收与 alloc helper；
 - semispace GC + segment arena mark/sweep；
-- stack overflow 建新段、underflow 回父段。
+- 段冻结与 continuation 根链。
 
 ### M4：完整定界延续
 
@@ -279,11 +276,11 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | 组件 | 状态 | 位置 | 说明 |
 |---|---|---|---|
 | 平台 profile / 内存图 | 部分完成 | `target.rkt`、`image.rkt` | code/rodata/data 物化；bss 作为 hole 段只入 link；堆/arena 等后续 |
-| rv64-mir | 已完成 rt 基线 | `mir.rkt` | 显式虚拟 slot/class/def-use/safepoint；rt lowering 已完成 |
-| frame slot / slot class | 已完成 rt 基线 | `frame.rkt`、`liveness.rkt` | MIR 干涉图着色、参数固定槽、同 class 非重叠复用；rt 全 raw |
+| rv64-mir | 已完成 rt+scheme 基线 | `mir.rkt`、`scheme-lower.rkt` | 显式虚拟 slot/class/def-use/safepoint；rt 与 scheme lowering 均已接入 |
+| frame slot / slot class | 已完成 rt+scheme 基线 | `frame.rkt`、`liveness.rkt` | MIR 干涉图着色、参数固定槽、同 class 非重叠复用；rt raw / scheme value |
 | code-desc / code-map | 部分完成 | `metadata.rkt` | 64B header（含 frame-layout ptr）、param slots、pc+mask-ptr、多字 live mask 已有 |
 | frame-layout 二进制描述符 | 已完成 rt 基线 | `metadata.rkt` | rodata `frame_layout_<fn>` 88B：size/align/ptr/raw/value 窗口/nparam/param-slots/flags；由 code-desc +56 链接；分配器按 class 分区保证窗口连续 |
-| 活跃性分析 | 已完成 rt/MIR 基线 | `liveness.rkt` | CFG fixpoint、slot/temp 级 def-use、safepoint live-map；scheme class 待 M2 |
+| 活跃性分析 | 已完成 rt+scheme MIR 基线 | `liveness.rkt` | CFG fixpoint、slot/temp 级 def-use、call/closure-call safepoint live-map |
 | 长分支/长跳转 | 已完成当前范围内 | `jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
 | 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
 | stack overflow | 已完成 rt 基线 | `codegen.rkt`、`target.rkt` | per-callsite overflow stub + `rt_stack_overflow` arena 分配器；新段头/首帧/参数复制；arena 耗尽 fatal 255 |

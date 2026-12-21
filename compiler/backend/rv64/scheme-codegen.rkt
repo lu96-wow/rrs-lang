@@ -102,8 +102,12 @@
 
     (define (emit-sc-prim op dst args)
       (define argc (vector-length args))
+      (define (expect-arity n)
+        (unless (= argc n)
+          (error 'rv64-scheme-codegen "~a expects ~a operands, got ~a" op n argc)))
       (case op
         [(cons)
+         (expect-arity 2)
          (define a0 (vector-ref args 0))
          (define a1 (vector-ref args 1))
          (define size abi-pair-size)
@@ -125,6 +129,7 @@
          (emit! (list 'sd (slot-off dst) R-sfp R-t1))
          (emit! (list 'addi R-ap R-t0 0))]
         [(car cdr)
+         (expect-arity 1)
          (define a0 (vector-ref args 0))
          (define offset (if (eq? op 'car)
                             abi-pair-car-offset
@@ -133,6 +138,7 @@
          (emit! (list 'ld R-t0 R-t0 offset))
          (emit-store dst)]
         [(pair?)
+         (expect-arity 1)
          (define a0 (vector-ref args 0))
          (define ptr-l (fresh-label 'pair-ptr))
          (define hit-l (fresh-label 'pair-hit))
@@ -142,22 +148,24 @@
          (emit! (list 'and R-t1 R-t0 R-t2))
          (emit! (branch-form 'beq R-t1 R-zero ptr-l))
          (emit! (list 'li R-t0 abi-immediate-false))
-         (emit! (jump-form end-l))
+         ;; R-t0 carries the result across the jump: use R-t3 as jump scratch.
+         (emit! (jump-form end-l R-t3))
          (emit! (list 'label ptr-l))
          (emit! (list 'ld R-t1 R-t0 0))
          (emit! (list 'li R-t2 abi-object-header-type-shift))
          (emit! (list 'srl R-t1 R-t1 R-t2))
+         (emit! (list 'li R-t2 abi-object-header-type-mask))
+         (emit! (list 'and R-t1 R-t1 R-t2))
          (emit! (list 'li R-t2 (abi-type-code 'pair)))
          (emit! (branch-form 'beq R-t1 R-t2 hit-l))
          (emit! (list 'li R-t0 abi-immediate-false))
-         (emit! (jump-form end-l))
+         (emit! (jump-form end-l R-t3))
          (emit! (list 'label hit-l))
          (emit! (list 'li R-t0 abi-immediate-true))
          (emit! (list 'label end-l))
          (emit-store dst)]
         [(null? eq?)
-         (unless (= argc (if (eq? op 'null?) 1 2))
-           (error 'rv64-scheme-codegen "bad arity for ~a" op))
+         (expect-arity (if (eq? op 'null?) 1 2))
          (define a0 (vector-ref args 0))
          (emit! (list 'ld R-t0 R-sfp (slot-off a0)))
          (if (eq? op 'null?)
@@ -169,6 +177,7 @@
          (emit-bool-from-01!)
          (emit-store dst)]
         [(+ - * = < <= > >=)
+         (expect-arity 2)
          (define a0 (vector-ref args 0))
          (define a1 (vector-ref args 1))
          (emit! (list 'ld R-t0 R-sfp (slot-off a0)))

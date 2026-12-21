@@ -14,11 +14,13 @@ compiler/reader/ + frontend/      共享策略 datum reader、rt/scheme 入口�
         ↓
 compiler/macro/                   scope/hygiene、phase 求值、宏展开、模块协议/图
         ↓
-compiler/lang/rt/frontend.rkt     AST/parse/check 门面（ast/parse/check）
+compiler/lang/rt/ + lang/scheme/  rt/scheme frontend（resolved core AST）
         ↓
-compiler/backend/rv64/codegen.rkt RV64 flat image（layout/target/asm/image）
+compiler/backend/rv64/mir.rkt + liveness.rkt  slot MIR / 活跃性 / 分配
         ↓
-compiler/driver.rkt               rt source/file → image 驱动
+compiler/backend/rv64/codegen.rkt / scheme-codegen.rkt  RV64 flat image
+        ↓
+compiler/driver.rkt               rt/scheme source/file → image 驱动
 ```
 
 ### 分层说明
@@ -54,8 +56,8 @@ compiler/driver.rkt               rt source/file → image 驱动
 - `backend/rv64/codegen.rkt`：rt MIR + 分配结果 → RV64 flat image。
 - `backend/rv64/scheme-lower.rkt`、`scheme-codegen.rkt`：scheme core → MIR →
   value-slot closure/global bump-allocation 镜像（无 GC 基线）。
-- `driver.rkt`：rt 垂直切片驱动（`compile-rt-source/file/forms`）。
-- `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、宏前端与 scope 测试。
+- `driver.rkt`：rt/scheme 垂直切片驱动（`compile-rt-*` / `compile-scheme-*`）。
+- `tests/`：测试 runner、ABI 常量测试、rt/scheme QEMU 垂直切片测试、宏前端与 scope 测试。
 
 ## 测试
 
