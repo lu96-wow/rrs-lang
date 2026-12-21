@@ -78,12 +78,14 @@
   (when (pair? ds)
     (define message (diagnostics->string ds detail))
     (define head (car ds))
+    (define forms (map diagnostic-form ds))
+    (define form (if (null? (cdr forms)) (car forms) forms))
     (raise (syntax-exn message (current-continuation-marks)
                        ds
                        (diagnostic-who head)
                        message
                        (diagnostic-srcloc head)
-                       ds))))
+                       form))))
 
 ;; ---------------------------------------------------------------------------
 ;; exception -> diagnostics
@@ -96,7 +98,8 @@
      ;; internal diagnostics with the original message kept as detail.
      (list (make-diagnostic* 'internal (exn-message e) #f #f 'internal #f))]
     [else
-     (list (make-diagnostic* 'internal (format "~a" (exn-message e)) #f #f 'internal #f))]))
+     (define msg (if (exn? e) (exn-message e) (format "~a" e)))
+     (list (make-diagnostic* 'internal msg #f #f 'internal #f))]))
 
 (define (with-diagnostic-boundary thunk)
   (with-handlers ([diagnostic-exn?

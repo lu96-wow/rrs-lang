@@ -69,6 +69,18 @@
         (list-form (list (quote-form (symbol-id 'quasiquote loc) loc)
                          (qq-expand (cadr e) (add1 level) loc 'value))
                    loc)]
+       ;; The reader flattens `(a . ,x)` into `(a unquote x)`.  Mirror the
+       ;; generic expander by interpreting the second-to-last `unquote` as a
+       ;; dotted unquote at level 1.
+       [(and (= level 1)
+             proper?
+             (>= (length e) 3)
+             (identifier? (list-ref e (- (length e) 2)))
+             (eq? (stx-e (list-ref e (- (length e) 2))) 'unquote))
+        (define n (length e))
+        (define prefix (take e (- n 2)))
+        (define expr (list-ref e (sub1 n)))
+        (append-form (list (qq-list prefix #f level loc) expr) loc)]
        [else (qq-list e (if proper? #f tail) level loc)])]
     [(vector? (stx-e tmpl))
      (define elems (vector->list (stx-e tmpl)))

@@ -5,12 +5,9 @@
 ;; Supported:
 ;;   - literal identifiers, `_`
 ;;   - datum patterns, proper/improper lists, vectors
-;;   - one ellipsis level per pattern/template list
-;;
-;; Not yet:
+;;   - ellipsis repetition, including nested lists via tagged repeat bindings
 ;;   - custom ellipsis identifier
-;;   - nested ellipsis
-;;   - (... ...) escape
+;;   - (... ...) escape in templates
 
 (provide make-syntax-rules-transformer
          match-syntax

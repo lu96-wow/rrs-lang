@@ -89,6 +89,10 @@
   (define (visit file root?)
     (define abs (absolute-file-path file))
     (cond
+      [(eq? (hash-ref seen abs #f) 'visiting)
+       (raise-reader-error
+        (format "module dependency cycle involving ~a" (path->string abs))
+        (srcloc (path->string abs) 0 0))]
       [(hash-has-key? seen abs) (void)]
       [else
        (hash-set! seen abs 'visiting)

@@ -47,6 +47,7 @@
 (require racket/list
          "sexp.rkt"
          "syntax.rkt"
+         "module-path.rkt"
          "module-spec.rkt"
          "phase.rkt"
          "topo.rkt"
@@ -95,23 +96,24 @@
 (define require-edge make-require-edge)
 
 (define (module-graph-node g path)
-  (define p (assoc path (module-graph-nodes g)))
-  (and p (cadr p)))
+  (for/first ([entry (in-list (module-graph-nodes g))]
+              #:when (module-path=? (car entry) path))
+    (cadr entry)))
 
 (define (module-graph-has-node? g path)
-  (and (assoc path (module-graph-nodes g)) #t))
+  (and (module-graph-node g path) #t))
 
 (define (edge-phase-matches? e phase)
   (or (not phase) (phase=? (require-edge-phase e) phase)))
 
 (define (module-graph-require-edges/from g path)
   (for/list ([e (in-list (module-graph-require-edges g))]
-             #:when (equal? (require-edge-from e) path))
+             #:when (module-path=? (require-edge-from e) path))
     e))
 
 (define (module-graph-require-edges/to g path)
   (for/list ([e (in-list (module-graph-require-edges g))]
-             #:when (equal? (require-edge-to e) path))
+             #:when (module-path=? (require-edge-to e) path))
     e))
 
 (define (module-graph-require-edges/phase g phase)
@@ -134,14 +136,19 @@
      (require-edge-from e))))
 
 (define (module-graph-add-node g path lang)
+  (define old (module-graph-node g path))
   (cond
-    [(module-graph-has-node? g path) g]
-    [else
+    [(not old)
      (make-module-graph
       (append (module-graph-source-order g) (list path))
       (append (module-graph-nodes g)
               (list (list path (make-module-node path lang '() '()))))
-      (module-graph-require-edges g))]))
+      (module-graph-require-edges g))]
+    [(eq? (module-node-lang old) lang) g]
+    [else
+     (module-graph-error 'module-graph
+                         "module ~a already exists with language ~a, cannot redefine as ~a"
+                         (module-node-path old) (module-node-lang old) lang)]))
 
 (define (update-node g path f)
   (define old (module-graph-node g path))
@@ -149,8 +156,8 @@
   (make-module-graph
    (module-graph-source-order g)
    (for/list ([entry (in-list (module-graph-nodes g))])
-     (if (equal? (car entry) path)
-         (list path (f (cadr entry)))
+     (if (module-path=? (car entry) path)
+         (list (car entry) (f (cadr entry)))
          entry))
    (module-graph-require-edges g)))
 
@@ -173,11 +180,15 @@
                   (append (module-node-provide-forms n) (list form))))))
 
 (define (module-graph-add-require-edge g from to form spec phase origin replace? form-index)
-  (unless (module-graph-has-node? g from)
+  (define from-node (module-graph-node g from))
+  (define to-node (module-graph-node g to))
+  (unless from-node
     (module-graph-error 'module-graph "unknown module: ~a" from))
-  (unless (module-graph-has-node? g to)
+  (unless to-node
     (module-graph-error 'module-graph "unknown module: ~a" to))
-  (define e (make-require-edge from to form spec phase origin replace? form-index))
+  (define e (make-require-edge (module-node-path from-node)
+                               (module-node-path to-node)
+                               form spec phase origin replace? form-index))
   (if (member e (module-graph-require-edges g))
       g
       (make-module-graph
@@ -191,42 +202,61 @@
 ;; Used by expand-program so graph construction stays linear in the number of
 ;; modules/edges instead of rebuilding the immutable tagged list on each add.
 ;; The frozen result has exactly the same shape as the immutable API.
-(struct module-graph-builder (source-order-rev nodes edges-rev edge-set)
+(struct module-graph-builder (source-order-rev nodes edges-rev edge-set canonical->path)
   #:mutable)
-;; nodes : hash[path -> (list lang require-forms-rev provide-forms-rev)]
+;; nodes : hash[canonical-path -> (list stored-path lang require-forms-rev provide-forms-rev)]
+;; canonical->path : hash[canonical-path -> stored-path]
 
 (define (make-module-graph-builder)
-  (module-graph-builder '() (make-hash) '() (make-hash)))
+  (module-graph-builder '() (make-hash) '() (make-hash) (make-hash)))
+
+(define (builder-stored-path b path)
+  (hash-ref (module-graph-builder-canonical->path b)
+            (module-path-canonical path)
+            #f))
 
 (define (builder-require-node! b path)
-  (define nodes (module-graph-builder-nodes b))
-  (unless (hash-has-key? nodes path)
+  (define stored (builder-stored-path b path))
+  (unless stored
     (module-graph-error 'module-graph "unknown module: ~a" path))
-  (hash-ref nodes path))
+  (hash-ref (module-graph-builder-nodes b) (module-path-canonical stored)))
 
 (define (module-graph-builder-add-node! b path lang)
+  (define canonical (module-path-canonical path))
   (define nodes (module-graph-builder-nodes b))
-  (unless (hash-has-key? nodes path)
-    (hash-set! nodes path (list lang '() '()))
-    (set-module-graph-builder-source-order-rev!
-     b (cons path (module-graph-builder-source-order-rev b))))
+  (cond
+    [(not (hash-has-key? nodes canonical))
+     (hash-set! nodes canonical (list path lang '() '()))
+     (hash-set! (module-graph-builder-canonical->path b) canonical path)
+     (set-module-graph-builder-source-order-rev!
+      b (cons path (module-graph-builder-source-order-rev b)))]
+    [else
+     (define rec (hash-ref nodes canonical))
+     (unless (eq? (cadr rec) lang)
+       (module-graph-error 'module-graph
+                           "module ~a already exists with language ~a, cannot redefine as ~a"
+                           (car rec) (cadr rec) lang))])
   (void))
 
 (define (module-graph-builder-add-require-form! b path form)
+  (define stored (builder-stored-path b path))
   (define rec (builder-require-node! b path))
-  (hash-set! (module-graph-builder-nodes b) path
-             (list (car rec) (cons form (cadr rec)) (caddr rec))))
+  (hash-set! (module-graph-builder-nodes b) (module-path-canonical stored)
+             (list (car rec) (cadr rec) (cons form (caddr rec)) (cadddr rec))))
 
 (define (module-graph-builder-add-provide-form! b path form)
+  (define stored (builder-stored-path b path))
   (define rec (builder-require-node! b path))
-  (hash-set! (module-graph-builder-nodes b) path
-             (list (car rec) (cadr rec) (cons form (caddr rec)))))
+  (hash-set! (module-graph-builder-nodes b) (module-path-canonical stored)
+             (list (car rec) (cadr rec) (caddr rec) (cons form (cadddr rec)))))
 
 (define (module-graph-builder-add-require-edge! b from to form spec phase
                                                origin replace? form-index)
+  (define from* (builder-stored-path b from))
+  (define to* (builder-stored-path b to))
   (builder-require-node! b from)
   (builder-require-node! b to)
-  (define e (make-require-edge from to form spec phase origin replace? form-index))
+  (define e (make-require-edge from* to* form spec phase origin replace? form-index))
   (define edge-set (module-graph-builder-edge-set b))
   (unless (hash-has-key? edge-set e)
     (hash-set! edge-set e #t)
@@ -240,10 +270,10 @@
   (make-module-graph
    paths
    (for/list ([p (in-list paths)])
-     (define rec (hash-ref nodes p))
-     (list p (make-module-node p (car rec)
-                               (reverse (cadr rec))
-                               (reverse (caddr rec)))))
+     (define rec (hash-ref nodes (module-path-canonical p)))
+     (list p (make-module-node p (cadr rec)
+                               (reverse (caddr rec))
+                               (reverse (cadddr rec)))))
    (reverse (module-graph-builder-edges-rev b))))
 
 ;; ---------------------------------------------------------------------------

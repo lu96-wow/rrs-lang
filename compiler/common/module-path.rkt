@@ -9,6 +9,10 @@
 ;;   (a b c)     ; relative path components a/b/c
 ;;   (/ a b c)   ; absolute Linux path /a/b/c (unique file identity)
 ;;
+;; `module-path-canonical` maps the symbol shorthand to a one-element list;
+;; all identity comparisons should use `module-path=?` or canonical keys.  The
+;; original representation is retained in printable data for compatibility.
+;;
 ;; The reader identifies the program's entry module separately from module
 ;; syntax:
 ;;
@@ -19,19 +23,28 @@
 
 (provide module-path?
          module-path-list
+         module-path-canonical
+         module-path=?
          module-path-absolute?
          entry-module? entry-module entry-module-path)
 
 (define (module-path? x)
   (or (symbol? x)
-      (and (pair? x)
+      (and (list? x)
+           (pair? x)
            (andmap symbol? x))))
 
-(define (module-path-list p)
+(define (module-path-canonical p)
   (cond
     [(symbol? p) (list p)]
     [(module-path? p) p]
-    [else (raise-argument-error 'module-path-list "module-path?" p)]))
+    [else (raise-argument-error 'module-path-canonical "module-path?" p)]))
+
+(define (module-path-list p)
+  (module-path-canonical p))
+
+(define (module-path=? a b)
+  (equal? (module-path-canonical a) (module-path-canonical b)))
 
 (define (module-path-absolute? p)
   (define xs (module-path-list p))

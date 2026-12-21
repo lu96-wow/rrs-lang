@@ -130,12 +130,13 @@
           (filter (lambda (e) (not (key-pred (macro-binding-key e))))
                   import-bindings-rev)))
 
-  (define (remove-prepared-name-kind-phase! kind phase name)
+  (define (remove-prepared-name-kind-phase! kind phase name scope-ids)
     (define-values (phase* space) (kind->phase/space kind))
     (define (matches? k)
       (and (eq? (list-ref k 0) phase*)
            (eq? (list-ref k 1) space)
-           (eq? (list-ref k 2) name)))
+           (eq? (list-ref k 2) name)
+           (equal? (list-ref k 3) scope-ids)))
     (for ([k (in-list (hash-keys prepared-macros))] #:when (matches? k))
       (hash-remove! prepared-macros k))
     (for ([k (in-list (hash-keys prepared-phase))] #:when (matches? k))
@@ -149,13 +150,14 @@
                     (not (matches? (id-key phase-syntax 'value (car item)))))
                   prepared-phase-items)))
 
-  (define (remove-name-kind-phase! kind phase name)
+  (define (remove-name-kind-phase! kind phase name scope-ids)
     (remove-definition-data!
      (lambda (k)
        (and (eq? (list-ref k 0) kind)
             (phase=? (list-ref k 1) phase)
-            (eq? (list-ref k 2) name))))
-    (remove-prepared-name-kind-phase! kind phase name))
+            (eq? (list-ref k 2) name)
+            (equal? (list-ref k 4) scope-ids))))
+    (remove-prepared-name-kind-phase! kind phase name scope-ids))
 
   (define (install-macro! local-name hname transformer replace?)
     (add-binding! world module-scopes 'macro local-name
@@ -195,7 +197,8 @@
       (for ([e (in-list removed)])
         (remove-prepared-name-kind-phase! (macro-binding-kind e)
                                           (macro-binding-phase e)
-                                          (macro-binding-name e))))
+                                          (macro-binding-name e)
+                                          (macro-binding-scope-ids e))))
 
     (define new-imports
       (reverse
@@ -322,7 +325,8 @@
        (define proc (evaluate-phase rhs* phase-mectx))
        (when replace?
          (for ([id (in-list ids)])
-           (remove-name-kind-phase! 'transformer phase-runtime (stx-e id))))
+           (remove-name-kind-phase! 'transformer phase-runtime (stx-e id)
+                                    (scope-set-ids (stx-scopes id)))))
        (define events
          (assign-definitions!
           (for/list ([id (in-list ids)])
@@ -393,6 +397,18 @@
         (set! syntax-rev (cons (wrap-language-replace h) syntax-rev))
         (set! syntax-rev (cons (expand-generic h mectx) syntax-rev))))
 
+  ;; Run a walk step while collecting only the forms it emits, in source order.
+  (define (collect-emissions thunk)
+    (define saved syntax-rev)
+    (set! syntax-rev '())
+    (with-handlers ([exn? (lambda (e)
+                            (set! syntax-rev saved)
+                            (raise e))])
+      (thunk)
+      (define emitted (reverse syntax-rev))
+      (set! syntax-rev saved)
+      emitted))
+
   (define (handle-replace! h)
     (define e (syntax-list-elements h))
     (unless (and e (= (length e) 2))
@@ -429,14 +445,12 @@
           ;; definitions were prepared in the environment pass and must not
           ;; leak into the language core.
           (define ie (syntax-list-elements inner))
-          (define before syntax-rev)
           ;; The outer replace wrapper covers every child, so emit the children
           ;; without individual replace wrappers.
-          (for ([f (in-list (cdr ie))]) (walk! f #f))
           (define emitted
-            (reverse (take syntax-rev
-                           (- (length syntax-rev) (length before)))))
-          (set! syntax-rev before)
+            (collect-emissions
+             (lambda ()
+               (for ([f (in-list (cdr ie))]) (walk! f #f)))))
           (unless (null? emitted)
             (define inner*
               (make-form-syntax 'begin (stx-srcloc inner) (stx-scopes inner)
@@ -459,7 +473,8 @@
     (define-values (ids rhs) (define-parts h '#%define-syntaxes))
     (when replace?
       (for ([id (in-list ids)])
-        (remove-name-kind-phase! 'transformer phase-runtime (stx-e id))))
+        (remove-name-kind-phase! 'transformer phase-runtime (stx-e id)
+                                 (scope-set-ids (stx-scopes id)))))
     (define events
       (assign-definitions!
        (for/list ([id (in-list ids)])
@@ -476,8 +491,13 @@
                     (make-binding 'transformer (cons hn placeholder) hn)
                     phase-runtime replace?)))
 
-  (define (env-prepare-phase! h)
+  (define (env-prepare-phase! h replace?)
     (define items (phase-definition-items h phase-mectx))
+    (when replace?
+      (for ([item (in-list items)])
+        (define id (car item))
+        (remove-name-kind-phase! 'phase-value phase-syntax (stx-e id)
+                                 (scope-set-ids (stx-scopes id)))))
     (define events
       (assign-definitions!
        (for/list ([item (in-list items)])
@@ -490,7 +510,7 @@
             (append prepared-phase-items (list (list id (cadr item) hn))))
       (add-binding! world (stx-scopes id) 'value (stx-e id)
                     (make-binding 'variable (hname-id hn) hn)
-                    phase-syntax)))
+                    phase-syntax replace?)))
 
   (define (force-prepared-phase!)
     (for ([item (in-list prepared-phase-items)])
@@ -533,12 +553,23 @@
     (for ([rec (in-list prepared-macro-order)])
       (force-prepared-macro! rec)))
 
+  ;; True only when `f` currently resolves to the named core form.  This keeps
+  ;; a module-level macro that shadows `begin` / `begin-for-syntax` /
+  ;; `#%define-syntaxes` from being treated as the core form by the env pass.
+  (define (core-head? f tag)
+    (define hr (classify-form f 'module-top))
+    (and hr
+         (eq? (head-ref-kind hr) 'core)
+         (eq? (head-ref-tag hr) tag)))
+
   (define (env-handle-form! f replace?)
     (define head (syntax-head-symbol f))
     (case head
       [(begin)
-       (define e (syntax-list-elements f))
-       (for ([x (in-list (cdr e))]) (env-handle-form! x replace?))]
+       (if (core-head? f 'begin)
+           (let ([e (syntax-list-elements f)])
+             (for ([x (in-list (cdr e))]) (env-handle-form! x replace?)))
+           (void))]
       [(replace)
        (define e (syntax-list-elements f))
        (unless (and e (= (length e) 2))
@@ -570,11 +601,17 @@
        (env-prepare-syntaxes! h replace?)
        (mark-handled! f 'skip)]
       [(#%define-syntaxes)
-       (env-prepare-syntaxes! f replace?)
-       (mark-handled! f 'skip)]
+       (if (core-head? f '#%define-syntaxes)
+           (begin
+             (env-prepare-syntaxes! f replace?)
+             (mark-handled! f 'skip))
+           (void))]
       [(begin-for-syntax)
-       (env-prepare-phase! f)
-       (mark-handled! f 'skip)]
+       (if (core-head? f 'begin-for-syntax)
+           (begin
+             (env-prepare-phase! f replace?)
+             (mark-handled! f 'skip))
+           (void))]
       [(require)
        (handle-require-form! f replace?)
        (mark-handled! f 'emit)]

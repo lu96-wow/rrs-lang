@@ -22,10 +22,12 @@
          "backend/rv64/codegen.rkt")
 
 (define (expand-and-compile forms entry-path)
-  (define macro-program (expand-program forms))
-  (define modules (map cadr (macro-program-modules macro-program)))
-  (define rt-program (parse-rt-program modules entry-path))
-  (compile-rt-program rt-program))
+  (with-diagnostic-boundary
+   (lambda ()
+     (define macro-program (expand-program forms))
+     (define modules (map cadr (macro-program-modules macro-program)))
+     (define rt-program (parse-rt-program modules entry-path))
+     (compile-rt-program rt-program))))
 
 (define (compile-rt-forms forms [entry-path #f])
   (expand-and-compile forms entry-path))

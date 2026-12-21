@@ -98,21 +98,19 @@
     [(begin)
      (define els (syntax-list-elements f))
      (if els
-         (list-stx
+         (syntax-list-rebuild
           (cons (car els)
                 (for/list ([x (in-list (cdr els))])
                   (normalize-body-form x source-dir deps-box)))
-          (nil-stx (stx-srcloc f))
-          (stx-srcloc f))
+          (stx-srcloc f) (stx-scopes f) (stx-props f))
          f)]
     [(replace)
      (define els (syntax-list-elements f))
      (if (and els (= (length els) 2))
-         (list-stx
+         (syntax-list-rebuild
           (list (car els)
                 (normalize-body-form (cadr els) source-dir deps-box))
-          (nil-stx (stx-srcloc f))
-          (stx-srcloc f))
+          (stx-srcloc f) (stx-scopes f) (stx-props f))
          f)]
     [else f]))
 
@@ -123,7 +121,8 @@
   (define body*
     (for/list ([f (in-list (drop elems 3))])
       (normalize-body-form f source-dir deps-box)))
-  (list-stx (append header body*) (nil-stx loc) loc))
+  (syntax-list-rebuild (append header body*)
+                       loc (stx-scopes module-stx) (stx-props module-stx)))
 
 (define (inject-default-requires s default-mpaths)
   (cond
@@ -143,7 +142,8 @@
                     (for/list ([m (in-list default-mpaths)])
                       (module-path-stx m loc))
                     loc))
-        (list-stx (append header (list injected) body) (nil-stx loc) loc)])]))
+        (syntax-list-rebuild (append header (list injected) body)
+                           loc (stx-scopes s) (stx-props s))])]))
 
 (define (shorthand-tag? s)
   (and (stx? s) (identifier? s)
@@ -174,13 +174,27 @@
        (normalize-module-stx wrapped (module-source-directory mp) deps-box))
      (values (list module-stx) (unbox deps-box))]
     [else
+     (define seen-paths (make-hash))
      (define modules
        (for/list ([f (in-list forms)])
          (define m (inject-default-requires f default-mpaths))
          (if (module-form-syntax? m)
              (let* ([_ (check-module-language! m)]
-                    [mp (module-form-path-datum m)])
-               (normalize-module-stx m (module-source-directory mp) deps-box))
+                    [mp (module-form-path-datum m)]
+                    [key (module-path-canonical mp)]
+                    ;; A file-mode module usually declares a relative/symbol
+                    ;; path, while relative requires still resolve against the
+                    ;; file's directory supplied as `module-path`.
+                    [source-dir
+                     (or (module-source-directory mp)
+                         (and module-path
+                              (module-source-directory module-path)))])
+               (when (hash-has-key? seen-paths key)
+                 (raise-reader-error
+                  (format "duplicate module path: ~a" mp)
+                  (stx-srcloc m)))
+               (hash-set! seen-paths key #t)
+               (normalize-module-stx m source-dir deps-box))
              m)))
      (values modules (unbox deps-box))]))
 

@@ -40,11 +40,15 @@
 (define (srcloc-start l) (list-ref l 2))
 (define (srcloc-end l) (list-ref l 3))
 
+(define (prop-key<? a b)
+  (string<? (if (symbol? a) (symbol->string a) (format "~s" a))
+            (if (symbol? b) (symbol->string b) (format "~s" b))))
+
 (define (normalize-props p)
   (cond
     [(hash? p)
      (sort (for/list ([(k v) (in-hash p)]) (cons k v))
-           (lambda (a b) (string<? (format "~s" (car a)) (format "~s" (car b)))))]
+           prop-key<? #:key car)]
     [(list? p) p]
     [else '()]))
 
@@ -156,7 +160,7 @@
 (define (props-set p key value)
   (sort (cons (cons key value)
               (for/list ([kv (in-list p)] #:unless (eq? (car kv) key)) kv))
-        (lambda (a b) (string<? (format "~s" (car a)) (format "~s" (car b))))))
+        prop-key<? #:key car))
 
 (define (stx-property x key [default #f])
   (unless (stx? x) (raise-argument-error 'syntax-property "syntax?" x))

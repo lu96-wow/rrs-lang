@@ -105,6 +105,8 @@
 (define (body-let-vars body)
   (for/sum ([e (in-list body)]) (let-var-count e)))
 
+(struct fn-layout (nparams capacity frame-size) #:transparent)
+
 (define (function-layout f)
   (define params (rt-function-params f))
   (define body (rt-function-body f))
@@ -114,7 +116,7 @@
     (+ nparams (body-let-vars body) (body-nodes body) 8))
   (define frame-size
     (align-up (+ frame-header-bytes (* 8 capacity)) 16))
-  (list nparams capacity frame-size))
+  (fn-layout nparams capacity frame-size))
 
 (define (entry-label name)
   (string->symbol (format "rt_fn_~a" name)))
@@ -141,15 +143,15 @@
     (define ret (rt-function-ret f))
     (define body (rt-function-body f))
     (define layout (hash-ref layouts name))
-    (define nparams (list-ref layout 0))
-    (define capacity (list-ref layout 1))
-    (define frame-size (list-ref layout 2))
+    (define nparams (fn-layout-nparams layout))
+    (define capacity (fn-layout-capacity layout))
+    (define frame-size (fn-layout-frame-size layout))
     (define exit-label (string->symbol (format "rt_exit_~a" name)))
     (define (mk-label tag)
       (note-label! (string->symbol (format "rt_~a_~a_~a" tag name (length all-labels)))))
-    (define out '())
+    (define out-rev '())
     (define (emit! . xs)
-      (set! out (append out xs)))
+      (set! out-rev (cons xs out-rev)))
     (define (emit1 x) (emit! x))
     (define next-slot nparams)
     (define (alloc-slot! who)
@@ -257,15 +259,25 @@
         [(let)
          (define bindings (cadr e))
          (define body (caddr e))
+         ;; `let` bindings are sequential (let*-like) in the rt AST.  Save the
+         ;; previous mapping for each shadowed name so the outer lexical
+         ;; environment is restored after the body, even when this let appears
+         ;; in a non-tail expression position.
+         (define saved '())
          (for ([b (in-list bindings)])
            (define nm (car b))
            (define init (caddr b))
            (define slot (alloc-slot! 'let))
            (compile-expr init slot)
+           (set! saved (cons (cons nm (hash-ref env nm #f)) saved))
            (hash-set! env nm slot))
          (for ([x (in-list (drop-right body 1))])
            (compile-expr x #f))
-         (compile-expr (last body) dst)]
+         (compile-expr (last body) dst)
+         (for ([pr (in-list saved)])
+           (if (cdr pr)
+               (hash-set! env (car pr) (cdr pr))
+               (hash-remove! env (car pr))))]
         [(set!)
          (define nm (cadr e))
          (define rhs (caddr e))
@@ -287,7 +299,7 @@
          (define callee (cadr e))
          (define args (caddr e))
          (define callee-layout (hash-ref layouts callee))
-         (define callee-frame-size (list-ref callee-layout 2))
+         (define callee-frame-size (fn-layout-frame-size callee-layout))
          (define arg-slots
            (for/list ([a (in-list args)])
              (define s (alloc-slot! 'call-arg))
@@ -332,7 +344,7 @@
     (emit! (list 'ld R-t1 R-sfp abi-frame-parent-offset))
     (emit! (list 'add R-sfp R-seg R-t1))
     (emit! (list 'jalr R-zero R-t0 0))
-    out)
+    (append* (reverse out-rev)))
 
   ;; program layout: boot, functions, halt, stack_fail
   (define boot-label 'boot)

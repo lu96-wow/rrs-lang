@@ -50,15 +50,24 @@
                        #:load-module [load-module #f]
                        #:scope-world [scope-world (make-scope-world)])
   (define module-forms (make-hash))
+  (define canonical-paths (make-hash))
   (define source-order-rev '())
   (define mgraph-builder (make-module-graph-builder))
 
+  (define (host-module-for path)
+    (or (hash-ref host-modules path #f)
+        (for/first ([pr (in-list (hash->list host-modules))]
+                    #:when (module-path=? (car pr) path))
+          (cdr pr))))
+
   (define (register-form! form)
     (define p (module-form-path form))
-    (when (hash-has-key? module-forms p)
+    (define key (module-path-canonical p))
+    (when (hash-has-key? canonical-paths key)
       (raise-syntax-error 'modules (format "duplicate module path: ~a" p) form))
-    (when (hash-has-key? host-modules p)
+    (when (host-module-for p)
       (raise-syntax-error 'modules (format "module path collides with a host module: ~a" p) form))
+    (hash-set! canonical-paths key p)
     (hash-set! module-forms p form)
     (set! source-order-rev (cons p source-order-rev))
     (module-graph-builder-add-node! mgraph-builder p (module-form-lang form))
@@ -66,15 +75,18 @@
 
   (for ([form (in-list forms)]) (register-form! form))
 
+  (define (registered-path p)
+    (hash-ref canonical-paths (module-path-canonical p) #f))
+
   (define (ensure-module-loaded! dep importer)
     (cond
-      [(hash-has-key? module-forms dep) (void)]
+      [(registered-path dep) (void)]
       [load-module
        (define form (load-module dep))
        (unless (stx? form)
          (raise-syntax-error 'modules (format "module loader returned no module for ~a (required by ~a)" dep importer) dep))
        (define p (module-form-path form))
-       (unless (equal? p dep)
+       (unless (module-path=? p dep)
          (raise-syntax-error 'modules (format "loaded module path ~a does not match required path ~a" p dep) form))
        (register-form! form)]
       [else (void)]))
@@ -115,7 +127,7 @@
     ;; recorded.  Loading here only reads/registers the form; macro expansion
     ;; of the dependency happens below only when the edge may import a macro.
     (for ([dep (in-list all-paths)])
-      (define host (hash-ref host-modules dep #f))
+      (define host (host-module-for dep))
       (cond
         [host
          (module-graph-builder-add-node! mgraph-builder dep
@@ -124,7 +136,7 @@
          (raise-syntax-error 'modules (format "module ~a requires itself" importer) req-form)]
         [else
          (ensure-module-loaded! dep importer)
-         (unless (hash-has-key? module-forms dep)
+         (unless (registered-path dep)
            (raise-syntax-error 'modules (format "module ~a requires unknown module ~a" importer dep) req-form))]))
 
     ;; Record the full require graph.  Projections decide what each consumer
@@ -147,14 +159,14 @@
 
     (define ifaces (make-hash))
     (for ([dep (in-list relevant-paths)])
-      (define host (hash-ref host-modules dep #f))
+      (define host (host-module-for dep))
       (cond
         [host
          (set! store (phase-store-merge store (host-module-transformers host)))
          (hash-set! ifaces dep (host-module-interface host))]
         [else
          (define-values (dep-mod store*)
-           (expand-one! dep store))
+           (expand-one! (or (registered-path dep) dep) store))
          (set! store store*)
          (hash-set! ifaces dep (macro-module-interface dep-mod))]))
 

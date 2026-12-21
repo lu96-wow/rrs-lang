@@ -9,13 +9,11 @@
 ;;
 ;; Supported subset:
 ;;   - literals, `_`, datum patterns, proper/improper lists, vectors
-;;   - one ellipsis level per pattern/template list
-;;   - multiple clauses
-;;   - `(syntax tmpl)` in transformer bodies
+;;   - ellipsis repetition, including nested lists via tagged repeat bindings
+;;   - multiple clauses and fenders
+;;   - `(syntax tmpl)` and `(with-syntax ...)` in transformer bodies
 ;;
 ;; Not yet:
-;;   - fenders
-;;   - nested ellipsis in templates
 ;;   - quasisyntax
 
 (provide transformer-syntax-case

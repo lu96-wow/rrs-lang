@@ -97,7 +97,7 @@
     [else #f]))
 
 (define (record-dependency! box mp)
-  (unless (member mp (unbox box))
+  (unless (for/or ([old (in-list (unbox box))]) (module-path=? old mp))
     (set-box! box (append (unbox box) (list mp)))))
 
 (define (resolve-path-node node source-dir deps-box who [record? #t])

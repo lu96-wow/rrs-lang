@@ -130,17 +130,16 @@
     [else #f]))
 
 (define (diagnostic->datum d)
-  ;; Backward-compatible printable view.
-  (list 'diagnostic (diagnostic-who d) (diagnostic-msg d) (diagnostic-form d)))
-
-(define (diagnostic->full-datum d)
+  ;; Unified printable shape from design/module-syntax.md §9.
   (list 'diagnostic
         (diagnostic-kind d)
         (diagnostic-who d)
         (diagnostic-msg d)
         (diagnostic-srcloc d)
-        (diagnostic-form d)
-        (diagnostic-site d)))
+        (diagnostic-form d)))
+
+(define (diagnostic->full-datum d)
+  (append (diagnostic->datum d) (list (diagnostic-site d))))
 
 (define (diagnostic->string d [detail (current-diagnostic-detail)])
   (define detail* (normalize-detail detail))

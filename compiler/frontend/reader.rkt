@@ -325,19 +325,17 @@
                          (format "unknown reader language: ~a" lang))]))
 
 (define (module-form-key m)
-  (if (module-form-syntax? m)
-      (module-form-path-datum m)
-      m))
+  (and (module-form-syntax? m)
+       (module-path-canonical (module-form-path-datum m))))
 
-(define (dedup-forms forms)
-  (define seen (make-hash))
-  (define out-rev '())
-  (for ([m (in-list forms)])
-    (define k (module-form-key m))
-    (unless (hash-has-key? seen k)
-      (hash-set! seen k #t)
-      (set! out-rev (cons m out-rev))))
-  (reverse out-rev))
+(define (raise-duplicate-module! fallback-name m)
+  (define loc (stx-srcloc m))
+  (define src (and loc (srcloc-source loc)))
+  (selector-fail (or src fallback-name)
+                 (if loc (srcloc-start loc) 0)
+                 (if loc (srcloc-end loc) 0)
+                 (format "duplicate module path: ~a"
+                         (module-form-path-datum m))))
 
 ;; ---------------------------------------------------------------------------
 ;; public reader selector API
@@ -354,7 +352,13 @@
                                  (hash-ref defaults sh '()))]
     [else
      (define spans (top-level-spans str name))
-     (define defaults-rev '())
+     ;; Default syntax modules are identical across chunks of the same language;
+     ;; collect them by canonical path and emit each once.  User modules instead
+     ;; must be unique by canonical path.
+     (define default-forms (make-hash))
+     (define default-order-rev '())
+     (define overridden-defaults (make-hash))
+     (define user-seen (make-hash))
      (define users-rev '())
      (for ([span (in-list spans)])
        (define start (car span))
@@ -373,11 +377,24 @@
        ;; For a single top-level module chunk, the backend reader returns its
        ;; default syntax modules followed by exactly one user module.
        (define user (last forms))
-       (define default-forms (drop-right forms 1))
-       (for ([d (in-list default-forms)])
-         (set! defaults-rev (cons d defaults-rev)))
+       (define chunk-defaults (drop-right forms 1))
+       (for ([d (in-list chunk-defaults)])
+         (define k (module-form-key d))
+         (unless (hash-has-key? default-forms k)
+           (hash-set! default-forms k d)
+           (set! default-order-rev (cons k default-order-rev))))
+       (define uk (module-form-key user))
+       (when (hash-has-key? user-seen uk)
+         (raise-duplicate-module! name user))
+       (hash-set! user-seen uk #t)
+       (when (hash-has-key? default-forms uk)
+         (hash-set! overridden-defaults uk #t))
        (set! users-rev (cons user users-rev)))
-     (dedup-forms (append (reverse defaults-rev) (reverse users-rev)))]))
+     (define defaults-out
+       (for/list ([k (in-list (reverse default-order-rev))]
+                  #:unless (hash-has-key? overridden-defaults k))
+         (hash-ref default-forms k)))
+     (append defaults-out (reverse users-rev))]))
 
 (define (read-program-syntax in [name '<mixed>]
                              #:module-path [module-path #f]
@@ -412,24 +429,32 @@
     (for/hash ([p (in-list default-paths)])
       (define abs (absolute-file-path p))
       (define entry (read-file-entry abs))
-      (values (module-form-path-datum (car entry)) abs)))
+      (values (module-path-canonical (module-form-path-datum (car entry))) abs)))
   (define (dep-file dep)
-    (hash-ref default-file-map dep (lambda () (module-path->file-path dep))))
+    (hash-ref default-file-map
+              (module-path-canonical dep)
+              (lambda () (module-path->file-path dep))))
   (define seen (make-hash))
   (define modules-rev '())
   (define root-entry #f)
   (define (visit file root?)
     (define abs (absolute-file-path file))
-    (unless (hash-has-key? seen abs)
-      (hash-set! seen abs 'visiting)
-      (define entry (read-file-entry abs))
-      (define stx (car entry))
-      (define deps (cadr entry))
-      (define entry-mod (caddr entry))
-      (when root? (set! root-entry entry-mod))
-      (for ([dep (in-list deps)])
-        (visit (dep-file dep) #f))
-      (hash-set! seen abs 'done)
-      (set! modules-rev (cons stx modules-rev))))
+    (cond
+      [(eq? (hash-ref seen abs #f) 'visiting)
+       (selector-fail (path->string abs) 0 0
+                      (format "module dependency cycle involving ~a"
+                              (path->string abs)))]
+      [(hash-has-key? seen abs) (void)]
+      [else
+       (hash-set! seen abs 'visiting)
+       (define entry (read-file-entry abs))
+       (define stx (car entry))
+       (define deps (cadr entry))
+       (define entry-mod (caddr entry))
+       (when root? (set! root-entry entry-mod))
+       (for ([dep (in-list deps)])
+         (visit (dep-file dep) #f))
+       (hash-set! seen abs 'done)
+       (set! modules-rev (cons stx modules-rev))]))
   (visit path #t)
   (values (reverse modules-rev) root-entry))
