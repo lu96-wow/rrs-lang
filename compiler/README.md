@@ -47,9 +47,13 @@ compiler/driver.rkt               rt source/file → image 驱动
   - `syntax-plan` / `syntax-rules` / `syntax-case` / `quasiquote` / `phase-eval` / `phase-expand`；
   - `expand-program` / `expand-basic` / `expand` / `graph` / `host-module`。
 - `lang/rt/frontend.rkt`：macro-module → struct `rt-program` AST，含静态类型检查。
+- `lang/scheme/`：scheme minimal core（macro-module → binding-resolved `sc-program`，
+  lambda 提升、自由变量传播）。
 - `backend/rv64/mir.rkt`、`liveness.rkt`：rt AST → 显式虚拟 slot MIR，CFG 活跃性
   fixpoint、slot class 与复用分配、call safepoint live slots。
-- `backend/rv64/codegen.rkt`：MIR + 分配结果 → RV64 flat image。
+- `backend/rv64/codegen.rkt`：rt MIR + 分配结果 → RV64 flat image。
+- `backend/rv64/scheme-lower.rkt`、`scheme-codegen.rkt`：scheme core → MIR →
+  value-slot closure/global bump-allocation 镜像（无 GC 基线）。
 - `driver.rkt`：rt 垂直切片驱动（`compile-rt-source/file/forms`）。
 - `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、宏前端与 scope 测试。
 
@@ -64,7 +68,8 @@ racket compiler/tests/run.rkt --list
 
 - 已打通：rt 模块 source/file → reader → 宏展开（含默认语法模块）→ 类型检查 →
   MIR/slot 分配 → RV64 image → QEMU 验证。
-- scheme 目前有 reader、默认语法模块与宏展开；scheme 语言核心/值/GC/continuation
-  尚未实现。
+- scheme 已打通首个最小核心纵向切片：宏展开 → resolved core → MIR →
+  fixnum/immediate/if/lambda/closure/global → bump 分配 → QEMU 验证；完整值/
+  常量池/多模块/GC/continuation 仍待推进。
 - 后续按 `design/abi.md` 推进：TCO、分段栈溢出、GC、完整定界延续、scheme↔rt
   边界与多模块链接。

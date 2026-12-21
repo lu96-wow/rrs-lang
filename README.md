@@ -11,6 +11,7 @@ RISC-V 裸机 Scheme / rt 编译器与运行时。
 ## 当前代码
 
 - `compiler/`：Racket 宿主交叉编译器源码（struct/vector/hash 内部模型，s-exp 打印通过 `common/printable.rkt` 显式提供）。
+  - `lang/scheme/`、`backend/rv64/scheme-*.rkt`：scheme 最小核心纵向切片（binding-resolved core、closure、global、bump 分配）；
   - `abi/`：统一 ABI 常量单一来源；
   - `common/`：printable、syntax/scope、路径、模块图、诊断；
   - `reader/`、`frontend/reader.rkt`：rt/scheme reader 与混合语言 selector；

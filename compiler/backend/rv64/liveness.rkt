@@ -216,7 +216,7 @@
   (define safepoints (make-vector (vector-length body) #f))
   (for ([inst (in-vector body)] [i (in-naturals)])
     (when (mir-inst-safepoint? inst)
-      (define dst (mir-call-dst inst))
+      (define dst (mir-safepoint-dst inst))
       ;; The call result is still in rv at the caller return PC and has not
       ;; been written into dst yet, so it must not appear in the live map.
       (define live-vslots (set-remove (vector-ref after i) dst))

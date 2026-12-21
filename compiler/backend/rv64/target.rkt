@@ -3,7 +3,7 @@
 ;; RV64 backend target profile: register aliases, boot memory map, trap output.
 
 (provide R-sfp R-seg R-slim R-lim R-ap R-ctx R-rv R-zero
-         R-t0 R-t1 R-t2 R-t3 R-t4
+         R-t0 R-t1 R-t2 R-t3 R-t4 R-t5 R-t6
          rv64-boot-stack-address
          rv64-boot-stack-limit
          rv64-segment-size
@@ -22,7 +22,9 @@
          rv64-image-data-start
          rv64-image-data-end
          rv64-image-bss-start
-         rv64-image-bss-end)
+         rv64-image-bss-end
+         rv64-scheme-heap-start
+         rv64-scheme-heap-end)
 
 (require "../../abi/api.rkt")
 
@@ -43,6 +45,8 @@
 (define R-t2 (riscv64-abi-name 7))
 (define R-t3 (riscv64-abi-name 28))
 (define R-t4 (riscv64-abi-name 29))
+(define R-t5 (riscv64-abi-name 30))
+(define R-t6 (riscv64-abi-name 31))
 
 (define (align-up n align)
   (let* ([a (max 1 align)]
@@ -82,3 +86,7 @@
 (define rv64-image-data-end #x80030000)
 (define rv64-image-bss-start #x80030000)
 (define rv64-image-bss-end #x80040000)
+
+;; scheme bump-allocation heap region (no GC yet in M2 baseline).
+(define rv64-scheme-heap-start #x80040000)
+(define rv64-scheme-heap-end #x800f0000)

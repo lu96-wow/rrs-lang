@@ -38,6 +38,7 @@
  abi-type-name
  abi-type-descriptors
  abi-type-descriptor
+ abi-type-desc-kind-code
  abi-builtin-type-max
 
  ;; field offsets / sizes
@@ -91,6 +92,20 @@
  abi-code-map-entry-pc-offset
  abi-code-map-entry-mask-offset
  abi-code-map-mask-word-bytes
+ abi-type-desc-bytes
+ abi-type-desc-type-offset
+ abi-type-desc-kind-offset
+ abi-type-desc-ptr-off-offset
+ abi-type-desc-n-ptr-offset
+ abi-type-desc-name-offset
+ abi-type-desc-kinds
+ abi-type-desc-kind?
+ abi-type-desc-kind-code
+ abi-type-desc-nptr-dynamic
+ abi-type-desc-nptr-nfree
+ abi-type-desc-nptr-fields
+ abi-type-desc-nptr-explicit
+ abi-type-desc-ptr-explicit
 
  ;; summary
  abi-layout-summary)
@@ -338,6 +353,41 @@
 (define abi-code-map-entry-mask-offset 8)
 (define abi-code-map-mask-word-bytes 8)
 
+;; type-desc descriptor (design/abi.md §4.1, design/backend.md §4.4)
+(define abi-type-desc-bytes 40)
+(define abi-type-desc-type-offset 0)
+(define abi-type-desc-kind-offset 8)
+(define abi-type-desc-ptr-off-offset 16)
+(define abi-type-desc-n-ptr-offset 24)
+(define abi-type-desc-name-offset 32)
+
+;; kind encodings
+(define abi-type-desc-kinds
+  '((normal . 0)
+    (pair . 1)
+    (string . 2)
+    (symbol . 3)
+    (vector . 4)
+    (bytevector . 5)
+    (closure . 6)
+    (box . 7)
+    (continuation . 8)
+    (prompt . 9)
+    (segment . 10)
+    (record . 11)))
+(define (abi-type-desc-kind? x) (and (assq x abi-type-desc-kinds) #t))
+(define (abi-type-desc-kind-code name)
+  (define hit (assq name abi-type-desc-kinds))
+  (unless hit (raise-argument-error 'abi-type-desc-kind-code "type-desc kind" name))
+  (cdr hit))
+
+;; dynamic n-ptr / explicit encodings
+(define abi-type-desc-nptr-dynamic -1)
+(define abi-type-desc-nptr-nfree -2)
+(define abi-type-desc-nptr-fields -3)
+(define abi-type-desc-nptr-explicit -4)
+(define abi-type-desc-ptr-explicit -1)
+
 ;; ---------------------------------------------------------------------------
 ;; printable summary
 
@@ -395,4 +445,11 @@
                (cons 'value-count abi-frame-layout-value-count-offset)
                (cons 'nparam abi-frame-layout-nparam-offset)
                (cons 'param-slots abi-frame-layout-param-slots-offset)
-               (cons 'flags abi-frame-layout-flags-offset)))))
+               (cons 'flags abi-frame-layout-flags-offset)))
+   (cons 'type-desc
+         (list (cons 'bytes abi-type-desc-bytes)
+               (cons 'type abi-type-desc-type-offset)
+               (cons 'kind abi-type-desc-kind-offset)
+               (cons 'ptr-off abi-type-desc-ptr-off-offset)
+               (cons 'n-ptr abi-type-desc-n-ptr-offset)
+               (cons 'name abi-type-desc-name-offset)))))

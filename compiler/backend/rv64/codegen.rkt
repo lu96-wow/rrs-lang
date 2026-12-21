@@ -349,9 +349,13 @@
   (define code-descs
     (for/list ([e (in-list fn-emits)]) (cadr e)))
   (define rodata-items
-    (append* (for/list ([cd (in-list code-descs)]) (code-desc->rich-data cd))))
+    (append
+     (append* (for/list ([cd (in-list code-descs)]) (code-desc->rich-data cd)))
+     (builtin-type-desc->rich-data)))
   (define rodata-labels
-    (append* (for/list ([cd (in-list code-descs)]) (code-desc->labels cd))))
+    (append
+     (append* (for/list ([cd (in-list code-descs)]) (code-desc->labels cd)))
+     (builtin-type-desc-labels)))
 
   (define global-defs (rt-program-globals program))
   (define data-rich-rev '())

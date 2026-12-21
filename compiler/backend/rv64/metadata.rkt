@@ -13,7 +13,13 @@
          code-map-entry->datum
          code-desc->datum
          code-desc->rich-data
-         code-desc->labels)
+         code-desc->labels
+         type-desc-label-name
+         type-desc-name-label-name
+         type-desc-table-label
+         builtin-type-desc-entries
+         builtin-type-desc->rich-data
+         builtin-type-desc-labels)
 
 (require racket/list
          racket/vector
@@ -179,6 +185,80 @@
     (list 'b64 (code-map-label-name name))
     (list 'b64 (code-desc-name-label-name name))
     (list 'b64 (frame-layout-label-name name)))))
+
+
+;; ---------------------------------------------------------------------------
+;; built-in type-desc descriptors (rodata)
+
+(define (type-desc-label-name name) (list 'type_desc name))
+(define (type-desc-name-label-name name) (list 'type_desc_name name))
+(define (type-desc-table-label) (list 'type_desc_table))
+
+(define (plist-value xs key)
+  (cond
+    [(null? xs) #f]
+    [(eq? (car xs) key) (cadr xs)]
+    [else (plist-value (cddr xs) key)]))
+
+(define (nptr-encode v)
+  (case v
+    [(dynamic) abi-type-desc-nptr-dynamic]
+    [(n-free) abi-type-desc-nptr-nfree]
+    [(fields) abi-type-desc-nptr-fields]
+    [(explicit) abi-type-desc-nptr-explicit]
+    [else v]))
+
+(define (ptr-off-encode v)
+  (if (eq? v 'explicit) abi-type-desc-ptr-explicit v))
+
+;; entries: (list type-code kind-code ptr-off n-ptr type-name)
+(define (builtin-type-desc-entries)
+  (for/list ([d (in-list abi-type-descriptors)])
+    (define name (car d))
+    (define fields (cdr d))
+    (define kind (plist-value fields 'kind))
+    (define ptr-off (plist-value fields 'ptr-off))
+    (define n-ptr (plist-value fields 'n-ptr))
+    (list (abi-type-code name)
+          (abi-type-desc-kind-code
+           (if (memq kind '(utf-string utf-string-zero)) 'string kind))
+          (ptr-off-encode ptr-off)
+          (nptr-encode n-ptr)
+          name)))
+
+(define (builtin-type-desc-labels)
+  (append
+   (append*
+    (for/list ([e (in-list (builtin-type-desc-entries))])
+      (define name (list-ref e 4))
+      (list (type-desc-name-label-name name)
+            (type-desc-label-name name))))
+   (list (type-desc-table-label))))
+
+(define (builtin-type-desc->rich-data)
+  (define entries (builtin-type-desc-entries))
+  (append
+   (append*
+    (for/list ([e (in-list entries)])
+      (define-values (code kind ptr-off n-ptr name)
+        (apply values e))
+      (list
+       (list 'align 8)
+       (cons 'label (type-desc-name-label-name name))
+       (list 'utf-stringz (symbol->string name))
+       (list 'align 8)
+       (cons 'label (type-desc-label-name name))
+       (list 'b64 code)
+       (list 'b64 kind)
+       (list 'b64 ptr-off)
+       (list 'b64 n-ptr)
+       (list 'b64 (type-desc-name-label-name name)))))
+   (list
+    (list 'align 8)
+    (cons 'label (type-desc-table-label))
+    (list 'b64 (length entries)))
+   (for/list ([e (in-list entries)])
+     (list 'b64 (type-desc-label-name (list-ref e 4))))))
 
 (define (live-slot-mask-words slots capacity)
   (define nwords (max 1 (quotient (+ capacity 63) 64)))

@@ -154,6 +154,23 @@
 (check-not-false (member '(b64 10) (asm-program-data-rich-data global-asm)))
 (check-not-false (member '(label rt_global g1)
                          (asm-program-data-rich-data global-asm)))
+
+;; built-in type-desc table in rodata
+(check-not-false (member '(type_desc_table)
+                         (asm-program-rodata-labels asm)))
+(check-not-false (member '(type_desc pair)
+                         (asm-program-rodata-labels asm)))
+(check-not-false (member '(type_desc_name closure)
+                         (asm-program-rodata-labels asm)))
+(check-not-false (member '(label type_desc_table)
+                         (asm-program-rich-data asm)))
+(check-not-false (member '(b64 (type_desc pair))
+                         (asm-program-rich-data asm)))
+(define closure-td
+  (for/first ([e (in-list (builtin-type-desc-entries))]
+              #:when (eq? (list-ref e 4) 'closure))
+    e))
+(check-equal? closure-td '(7 6 1 -2 closure))
 (check-not-false (member '(label rt_global g2)
                          (asm-program-bss-items global-asm)))
 (check-not-false (member '(reserve 8) (asm-program-bss-items global-asm)))

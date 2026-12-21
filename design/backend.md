@@ -128,11 +128,23 @@ slot 数量（不限于 64）。M1 已在非尾调用返回点按 MIR 活跃性�
 - GC 扫描器只需 `frame-layout_<fn>` + live-map 即可重建每帧的 raw/ptr/value
   槽分类，不依赖 host 侧 `frame-desc`。
 
-### 4.4 后续描述符
+### 4.4 `type-desc`（rodata，固定 40 字节；常量见 `compiler/abi/layout.rkt`）
 
-- `type-desc`：object header 类型码 -> kind/ptr-off/n-ptr/name；
-- `boundary-manifest`：rt raw entry 签名/frame-layout/参数槽；
-- 模块 global 槽表：初始化顺序、class、名字。
+```text
++0   type                  (b64, object header type code)
++8   kind                  (b64, abi-type-desc-kinds: normal/pair/string/...)
++16  ptr-off               (b64, object-relative word offset or -1 explicit)
++24  n-ptr                 (b64, count or negative dynamic rule)
++32  name                  (b64, -> type_desc_name_<type>, NUL-terminated UTF-8)
+```
+
+- 动态 n-ptr 编码：`-1` 由对象 size 推导，`-2` closure n-free，`-3` record fields，
+  `-4` 特殊显式扫描类型；
+- `type_desc_table`：`(b64 count)` 后跟每个内置类型 `type_desc_<type>` 指针；
+- 当前发射 `abi-type-descriptors` 中的内置类型表（pair/string/symbol/vector/
+  bytevector/closure/box/continuation/prompt/segment/record），每次镜像确定性生成；
+- 后续描述符：`boundary-manifest`（rt raw entry 签名/frame-layout/参数槽）；
+  模块 global 槽表（初始化顺序、class、名字）。
 
 ## 4.5 活跃性分析
 
@@ -217,12 +229,27 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - 栈扫描/GC 的精确 slot class 与 live-map 消费；
 - heap/段空间 GC 回收与 alloc helper（M2/M3）。
 
-### M2：binding-resolved core + scheme 最小核心
+### M2：binding-resolved core + scheme 最小核心（首个切片已完成，继续扩展）
 
-- 后端消费 resolved key，不再按 symbol 名查变量；
-- scheme immediate/fixnum/if/lambda/closure/global；
-- rodata 常量池、type-desc、code-desc 真实接入；
-- bump allocation 先跑通，再进入 M3 GC。
+已完成的第一个 scheme 纵向切片：
+- `lang/scheme/ast.rkt` + `parse.rkt`：宏展开后 scheme core 解析为 binding-resolved
+  AST（词法变量为唯一整数 binding id；全局为唯一 id symbol；lambda 提升为
+  `sc-function` 并携带 free-var 列表）；
+- `backend/rv64/scheme-lower.rkt` + `scheme-codegen.rkt`：immediate/fixnum、
+  `if`/`begin`/`set!`、lambda/closure、间接 closure 调用、模块全局/module init；
+- closure 表示按 ABI：type=closure、header+code-desc ptr+free vars；bump 分配使用
+  `R-ap/R-lim` 固定 heap 区（无 GC，耗尽 fatal 255）；
+- scheme 帧全部使用 `value` 槽，复用 MIR/liveness/frame-layout/code-desc/
+  segmented-stack 基础设施；
+- `type-desc` 内置类型表进入 rodata；
+- `scheme-slice-test` QEMU 覆盖 fixnum/算术/if/closure 捕获/嵌套捕获/全局 set!。
+
+待继续：
+- 多模块 scheme require/provide 与模块库合并；
+- 常量池（非 immediate 常量/tagged 对象常量）；
+- 完整核心值（char/pair/list/symbol/string/vector/box/record）与运行时原语；
+- scheme 尾调用、alloc safepoint、bump 失败 GC 钩子（B-05/M3）；
+- boundary manifest（B-07）。
 
 ### M3：精确 GC + 分段栈完整协议
 
@@ -251,17 +278,18 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | 平台 profile / 内存图 | 部分完成 | `target.rkt`、`image.rkt` | code/rodata/data 物化；bss 作为 hole 段只入 link；堆/arena 等后续 |
 | rv64-mir | 已完成 rt 基线 | `mir.rkt` | 显式虚拟 slot/class/def-use/safepoint；rt lowering 已完成 |
 | frame slot / slot class | 已完成 rt 基线 | `frame.rkt`、`liveness.rkt` | MIR 干涉图着色、参数固定槽、同 class 非重叠复用；rt 全 raw |
-| code-desc / code-map | 部分完成 | `metadata.rkt` | 56B header、param slots、pc+mask-ptr、多字 live mask 已有 |
+| code-desc / code-map | 部分完成 | `metadata.rkt` | 64B header（含 frame-layout ptr）、param slots、pc+mask-ptr、多字 live mask 已有 |
 | frame-layout 二进制描述符 | 已完成 rt 基线 | `metadata.rkt` | rodata `frame_layout_<fn>` 88B：size/align/ptr/raw/value 窗口/nparam/param-slots/flags；由 code-desc +56 链接；分配器按 class 分区保证窗口连续 |
 | 活跃性分析 | 已完成 rt/MIR 基线 | `liveness.rkt` | CFG fixpoint、slot/temp 级 def-use、safepoint live-map；scheme class 待 M2 |
 | 长分支/长跳转 | 已完成当前范围内 | `jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
 | 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
 | stack overflow | 已完成 rt 基线 | `codegen.rkt`、`target.rkt` | per-callsite overflow stub + `rt_stack_overflow` arena 分配器；新段头/首帧/参数复制；arena 耗尽 fatal 255 |
 | stack underflow / new segment | 已完成 rt 基线 | `codegen.rkt` | 返回 parent=0 经 `rt_stack_underflow` 按 ur.ret-addr/ur.parent-sfp 回父段；非尾递归跨多段 QEMU 回归 |
-| data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`codegen.rkt`、`image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper |
-| type-desc / boundary manifest | 未开始 | — | scheme/boundary 阶段补 |
+| data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`codegen.rkt`、`image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper；scheme 全局 data(undefined)+init |
+| binding-resolved scheme core | 部分完成（首个切片） | `lang/scheme/`、`scheme-lower.rkt`、`scheme-codegen.rkt` | fixnum/immediate、if/begin/set!、lambda/closure、全局；单模块，无 pair/string/vector 等 |
+| type-desc / boundary manifest | 部分完成 | `metadata.rkt`、`abi/layout.rkt` | 内置类型 type-desc 40B + type_desc_table 进 rodata；boundary manifest 未开始 |
 | runtime helpers | 部分完成 | `runtime-abi.rkt`、`codegen.rkt` | boot/halt/stack overflow/underflow adapter 已落；alloc/GC/boundary 后续 |
-| scheme 值/GC/continuation | 未开始 | — | 按 M2–M5 推进 |
+| scheme 值/GC/continuation | 部分完成（无 GC） | `scheme-codegen.rkt` | immediate/fixnum/closure bump 分配已通；GC/常量/其余核心值/continuation 后续 |
 
 ### 8.2 缺口清单（Backlog）
 
@@ -293,10 +321,9 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 目标设计：boot/trap/underflow/overflow 少量 asm adapter；alloc/GC/module-init/boundary helper 优先用 rt 语言编译。所有 helper 使用统一 raw 帧协议。
   - 验收：helper 调用点有 code/frame 描述；边界 wrapper 与 root 保存测试。
 
-- **B-07 type-desc / boundary manifest**
-  - 现状：未实现；scheme 对象类型与 scheme↔rt 边界还没有 rodata 描述符。
-  - 目标设计：按 `design/abi.md §4/§11` 生成 `type-desc`（kind/ptr-off/n-ptr/name）与 `boundary-manifest`（参数类型、frame-layout、raw entry、转换规则）；scheme wrapper 消费 manifest 生成调用序列。
-  - 验收：跨边界 fixnum/bool/addr/void 调用与 GC root 保存。
+- **B-07 type-desc / boundary manifest（type-desc 已完成内置基线，boundary 未开始）**
+  - 实现：`abi-type-desc-bytes=40` 与 kind/dynamic-nptr 常量进 ABI；`metadata.rkt` 生成每个内置类型的 `type_desc_name_<t>` / `type_desc_<t>` 与 `type_desc_table`，rt/scheme 镜像均确定性发射；`abi-test`/`backend-meta-test` 校验字段与 rodata 链接。
+  - 后续：`boundary-manifest`（rt raw entry 签名/frame-layout/参数槽、转换规则）；scheme wrapper 消费 manifest；跨边界 fixnum/bool/addr/void 与 GC root 保存。
 
 - **B-08 长跳转的规模边界**
   - 现状：`branch-jal` 覆盖 ±1MiB，`jump-auipc-jalr` 覆盖 auipc+jalr 范围；当前 code segment 固定 64KiB，所以安全。`jump-form` 默认使用 `R-t0` 作为 scratch。
@@ -304,17 +331,18 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 验收：长函数/golden asm 测试，超范围前由 layout/check 明确报错，不静默溢出。
 
 - **B-09 活跃性分析的语义边界**
-  - 现状：MIR 已用虚拟 slot id + 标准 def/use 数据流；rt lowering 仍按名字查变量，`rt` 的连续 `let` 语义与不可达路径保守分析保持不变；调用结果槽在调用点从 live-map 排除。
-  - 未来：binding-resolved core IR 在 lowering 前提供唯一 binding key；MIR 不再依赖 AST 对象身份（现已不依赖）。
+  - 现状：MIR 已用虚拟 slot id + 标准 def/use 数据流；scheme core AST 已 binding-resolved（整数 binding id / 全局 id symbol），scheme lowering 不再按名字查变量；rt lowering 仍按名字查变量；调用结果槽在调用点从 live-map 排除。
+  - 未来：rt frontend 也改为共享 resolved key；scheme 增加 alloc/safepoint 语义并让 live-map 按 value/ptr class 消费。
 
 - **B-10 测试覆盖缺口**
-  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、跨多段深层非尾递归/underflow、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、ABI 常量、宏/scope 测试。
-  - 待补：长函数/大栈帧、多函数远分支 golden、段冻结/GC、continuation、boundary、scheme 最小核心。
+  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、跨多段深层非尾递归/underflow、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、scheme fixnum/算术/if/closure/嵌套捕获/全局 set!、type-desc rodata、ABI 常量、宏/scope 测试。
+  - 待补：长函数/大栈帧、多函数远分支 golden、段冻结/GC、scheme 常量池/其余核心值/多模块/尾调用、continuation、boundary。
 
 ### 8.3 设计约束提醒
 
-- 当前 M1 已完成的部分只对 **rt raw world** 生效；scheme world 的 slot class/live-map/GC 不能直接沿用“全部 raw”的假设。
-- `frame-layout` 已能描述 raw/ptr/value class 窗口，但 scheme world 尚未产出非 raw
-  槽；在 B-05 完成前，`code-map` 的 safepoint 覆盖仍不完整，不能作为
-  scheme 精确 GC 的唯一依据。
+- scheme 首个切片已使用 `value` 槽与 frame-layout value 窗口，但尚无 GC；
+  closure/heap 分配是纯 bump，没有 safepoint/alloc root 保存，不能当作 scheme
+  精确 GC 完成态。
+- 在 B-05 完成前，scheme `code-map` 只覆盖普通/间接调用返回点，不包含 alloc
+  等 safepoint，不能作为 scheme 精确 GC 的唯一依据。
 - 当前分段栈已在固定 arena 上 bump 分配且不做 GC 回收；arena 耗尽会 fatal 返回 255，最终需接入段空间 GC/allocator（M3）。

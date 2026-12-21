@@ -130,6 +130,8 @@ fixnum 0    =  1     fixnum 1    =  9
 - 对象大小包含 8 字节头，按 8 字节对齐；24 位 size 上限约 16 MiB，超大对象/分段大对象策略如需要再显式扩展；
 - 类型码 `1..31` 为内置类型；`32` 起按确定性声明顺序分配用户 `define-struct` 类型；
 - 每个类型码对应 rodata 的 `type-desc`：`kind`、`ptr-off`、`n-ptr`（动态长度规则）、调试名；
+  二进制描述符固定 40 字节，精确字段与动态 n-ptr 编码见 `design/backend.md §4.4`
+  与 `compiler/abi/layout.rkt` 的 ABI 常量；
 - GC 对普通对象按 `ptr-off/n-ptr` 窗口扫描：窗口内逐字读 tag，仅 `000` 按堆指针追踪；`ptr` 槽无条件追踪；raw 数据跳过。
 
 ### 4.2 内置类型（第一版基线）

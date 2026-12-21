@@ -18,12 +18,17 @@
          (struct-out mir-tailcall)
          (struct-out mir-global-load)
          (struct-out mir-global-store)
+         (struct-out mir-closure-alloc)
+         (struct-out mir-call-indirect)
+         (struct-out mir-object-load)
+         (struct-out mir-sc-prim)
          (struct-out mir-branch)
          (struct-out mir-jump)
          (struct-out mir-return)
          lower-rt-program
          lower-rt-function
          mir-inst-safepoint?
+         mir-safepoint-dst
          mir-inst-defs
          mir-inst-uses
          mir-inst-terminator?)
@@ -49,6 +54,14 @@
 (struct mir-tailcall (callee args) #:transparent)
 (struct mir-global-load (dst name) #:transparent)
 (struct mir-global-store (name src) #:transparent)
+;; scheme closure allocation: dst = closure heap object with code-desc of fn-name
+(struct mir-closure-alloc (dst fn-name free-slots) #:transparent)
+;; scheme closure call: dst = call result, callee = closure value slot
+(struct mir-call-indirect (dst callee args) #:transparent)
+;; load a field from an object pointer in a slot
+(struct mir-object-load (dst base offset) #:transparent)
+;; scheme fixnum/primitive op over value slots
+(struct mir-sc-prim (op dst args) #:transparent)
 ;; Operands a/b are virtual slot ids or the symbol 'zero.
 (struct mir-branch (cond a b target) #:transparent)
 (struct mir-jump (target) #:transparent)
@@ -59,7 +72,14 @@
 ;; instruction classification (shared by liveness and codegen)
 
 (define (mir-inst-safepoint? inst)
-  (mir-call? inst))
+  (or (mir-call? inst)
+      (mir-call-indirect? inst)))
+
+(define (mir-safepoint-dst inst)
+  (cond
+    [(mir-call? inst) (mir-call-dst inst)]
+    [(mir-call-indirect? inst) (mir-call-indirect-dst inst)]
+    [else #f]))
 
 (define (mir-inst-terminator? inst)
   (or (mir-return? inst)
@@ -74,6 +94,10 @@
     [(mir-binop? inst) (set (mir-binop-dst inst))]
     [(mir-call? inst) (set (mir-call-dst inst))]
     [(mir-global-load? inst) (set (mir-global-load-dst inst))]
+    [(mir-closure-alloc? inst) (set (mir-closure-alloc-dst inst))]
+    [(mir-call-indirect? inst) (set (mir-call-indirect-dst inst))]
+    [(mir-object-load? inst) (set (mir-object-load-dst inst))]
+    [(mir-sc-prim? inst) (set (mir-sc-prim-dst inst))]
     [else (set)]))
 
 (define (mir-inst-uses inst)
@@ -88,6 +112,17 @@
      (for/fold ([s (set)]) ([v (in-vector (mir-tailcall-args inst))])
        (set-add s v))]
     [(mir-global-store? inst) (set (mir-global-store-src inst))]
+    [(mir-closure-alloc? inst)
+     (for/fold ([s (set)]) ([v (in-vector (mir-closure-alloc-free-slots inst))])
+       (set-add s v))]
+    [(mir-call-indirect? inst)
+     (for/fold ([s (set-add (set) (mir-call-indirect-callee inst))])
+               ([v (in-vector (mir-call-indirect-args inst))])
+       (set-add s v))]
+    [(mir-object-load? inst) (set (mir-object-load-base inst))]
+    [(mir-sc-prim? inst)
+     (for/fold ([s (set)]) ([v (in-vector (mir-sc-prim-args inst))])
+       (set-add s v))]
     [(mir-branch? inst)
      (for/fold ([s (set)])
                ([v (in-list (list (mir-branch-a inst) (mir-branch-b inst)))]

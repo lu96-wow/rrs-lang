@@ -167,7 +167,7 @@
                          '(zero rv ctx seg slim lim ap sfp)) #t))
 
 (check-equal? (length (riscv64-abi-summary)) 8)
-(check-equal? (length (abi-layout-summary)) 8)
+(check-equal? (length (abi-layout-summary)) 9)
 
 ;; code metadata descriptors
 (check-equal? abi-frame-alignment 16)
@@ -192,6 +192,15 @@
 (check-equal? abi-frame-layout-nparam-offset 64)
 (check-equal? abi-frame-layout-param-slots-offset 72)
 (check-equal? abi-frame-layout-flags-offset 80)
+(check-equal? abi-type-desc-bytes 40)
+(check-equal? abi-type-desc-type-offset 0)
+(check-equal? abi-type-desc-kind-offset 8)
+(check-equal? abi-type-desc-ptr-off-offset 16)
+(check-equal? abi-type-desc-n-ptr-offset 24)
+(check-equal? abi-type-desc-name-offset 32)
+(check-equal? (abi-type-desc-kind-code 'closure) 6)
+(check-equal? abi-type-desc-nptr-dynamic -1)
+(check-equal? abi-type-desc-nptr-nfree -2)
 (check-equal? abi-code-map-entry-bytes 16)
 (check-equal? abi-code-map-mask-word-bytes 8)
 
