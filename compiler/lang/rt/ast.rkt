@@ -4,6 +4,8 @@
 
 (provide
  (struct-out rt-program)
+ (struct-out rt-module)
+ (struct-out rt-global)
  (struct-out rt-function)
  (struct-out rt-param)
  (struct-out rt-int)
@@ -18,14 +20,23 @@
  (struct-out rt-let-binding)
  (struct-out rt-set!)
  (struct-out rt-return)
- rt-program->datum rt-function->datum rt-expr->datum)
+ (struct-out rt-global-ref)
+ (struct-out rt-global-set!)
+ rt-program->datum rt-module->datum rt-global->datum
+ rt-function->datum rt-expr->datum)
 
 (require racket/vector
          "../../common/api.rkt")
 
-(struct rt-program (entry functions)
+(struct rt-program (entry functions globals modules)
   #:property prop:printable
   (lambda (self) (rt-program->datum self)))
+(struct rt-module (path init-name globals)
+  #:property prop:printable
+  (lambda (self) (rt-module->datum self)))
+(struct rt-global (name type init)
+  #:property prop:printable
+  (lambda (self) (rt-global->datum self)))
 (struct rt-function (name params ret body)
   #:property prop:printable
   (lambda (self) (rt-function->datum self)))
@@ -66,6 +77,12 @@
 (struct rt-set! (name rhs type)
   #:property prop:printable
   (lambda (self) (rt-expr->datum self)))
+(struct rt-global-ref (name type)
+  #:property prop:printable
+  (lambda (self) (rt-expr->datum self)))
+(struct rt-global-set! (name rhs type)
+  #:property prop:printable
+  (lambda (self) (rt-expr->datum self)))
 (struct rt-return (value)
   #:property prop:printable
   (lambda (self) (rt-expr->datum self)))
@@ -103,9 +120,28 @@
     [(rt-set!? e) (list 'set! (rt-set!-name e)
                         (rt-expr->datum (rt-set!-rhs e))
                         (rt-set!-type e))]
+    [(rt-global-ref? e) (list 'global-ref (rt-global-ref-name e)
+                              (rt-global-ref-type e))]
+    [(rt-global-set!? e) (list 'global-set! (rt-global-set!-name e)
+                               (rt-expr->datum (rt-global-set!-rhs e))
+                               (rt-global-set!-type e))]
     [(rt-return? e)
      (list 'return (and (rt-return-value e) (rt-expr->datum (rt-return-value e))))]
     [else (printable->datum e)]))
+
+(define (rt-global->datum g)
+  (list 'rt-global
+        (list 'name (rt-global-name g))
+        (list 'type (rt-global-type g))
+        (list 'init (rt-expr->datum (rt-global-init g)))))
+
+(define (rt-module->datum m)
+  (list 'rt-module
+        (list 'path (rt-module-path m))
+        (list 'init-name (rt-module-init-name m))
+        (list 'globals
+              (for/list ([g (in-vector (rt-module-globals m))])
+                (rt-global->datum g)))))
 
 (define (rt-function->datum f)
   (list 'rt-function
@@ -120,4 +156,10 @@
         (list 'entry (rt-program-entry p))
         (list 'functions
               (for/list ([f (in-vector (rt-program-functions p))])
-                (rt-function->datum f)))))
+                (rt-function->datum f)))
+        (list 'globals
+              (for/list ([g (in-vector (rt-program-globals p))])
+                (rt-global->datum g)))
+        (list 'modules
+              (for/list ([m (in-vector (rt-program-modules p))])
+                (rt-module->datum m)))))

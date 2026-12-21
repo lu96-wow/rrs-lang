@@ -44,7 +44,7 @@
                 (rt-return
                  (rt-int 0)))))
 (define prog
-  (rt-program 'main (vector main-fn worker-fn helper-fn)))
+  (rt-program 'main (vector main-fn worker-fn helper-fn) #() #()))
 (define mir-prog (lower-rt-program prog))
 (define mir-worker
   (for/first ([f (in-vector (mir-program-functions mir-prog))]
@@ -87,7 +87,7 @@
                 (rt-return (rt-prim '+ (vector first-result-call
                                                second-result-call))))))
 (define temp-prog
-  (rt-program 'main (vector temp-main helper-fn)))
+  (rt-program 'main (vector temp-main helper-fn) #() #()))
 (define temp-mir-prog (lower-rt-program temp-prog))
 (define temp-mir-main (vector-ref (mir-program-functions temp-mir-prog) 0))
 (define temp-analysis (analyze-mir-function temp-mir-main))
@@ -196,7 +196,7 @@
   (rt-function 'main #() 's64
                (vector
                 (rt-return (rt-prim '+ (vector (rt-int 1) (rt-int 2)))))))
-(define simple-prog (rt-program 'main (vector simple-main)))
+(define simple-prog (rt-program 'main (vector simple-main) #() #()))
 (define simple-mir-prog (lower-rt-program simple-prog))
 (define simple-mir-main (vector-ref (mir-program-functions simple-mir-prog) 0))
 (define simple-analysis (analyze-mir-function simple-mir-main))

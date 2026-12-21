@@ -97,4 +97,23 @@
       (provide main loop))"))
 (exit-code img5 255 "stack overflow trap")
 
+;; multi-module globals + module init order (data/bss/global set!):
+;; g1=10 (data), gzero=0 (bss), g2=g1+5 (init), g3=g2+1 (init),
+;; counter=5 (data), bump increments counter -> 6; main = 10+15+16+6 = 47.
+(define img6
+  (compile-rt-source
+   "(module (base) rt
+      (define (s64 g1) 10)
+      (define (s64 gzero) 0)
+      (define (s64 g2) (+ g1 5))
+      (define (s64 counter) 5)
+      (define (bump) s64 (begin (set! counter (+ counter 1)) (return counter)))
+      (provide g1 gzero g2 counter bump))
+    (module (app) rt
+      (require (base))
+      (define (s64 g3) (+ g2 1))
+      (define (main) s64 (return (+ (+ (+ g1 g2) g3) (bump))))
+      (provide g3 main))"))
+(exit-code img6 47 "multi-module globals/module init")
+
 (printf "tests/backend/rt-slice: ok\n")

@@ -355,8 +355,9 @@ define-struct struct
 - `require`/`provide` 使用同样的 Racket 风格规范形式与 space 选择器；
 - rt 模块不能 require scheme；
 - rt 默认语法模块（如 backa 的 `#%rt-default-syntax`）也是普通 rt 模块，reader 注入机制同 scheme；
+- 模块级值定义语法：`(define (type name) init)`（全局 raw 槽，可被读/`set!`）；
 - rt 模块导出给 scheme 的 raw entry 必须带签名/frame-layout/boundary metadata；
-- rt 内部多模块按 provider-first 拓扑分析并合并 core。
+- rt 内部多模块按 provider-first 拓扑分析并合并 core；各模块生成 init，按拓扑顺序在 entry 前执行。
 
 ### 7.4 inline asm
 

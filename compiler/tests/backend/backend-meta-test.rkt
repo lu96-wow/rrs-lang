@@ -93,7 +93,8 @@
   (rt-program 'main
               (vector
                (rt-function 'main #() 's64
-                            (vector (rt-return (rt-int 7)))))))
+                            (vector (rt-return (rt-int 7)))))
+              #() #()))
 (define asm (compile-rt-program/asm prog))
 (check-true (asm-program? asm))
 (check-true (ormap (lambda (x)
@@ -118,11 +119,48 @@
                             (vector
                              (rt-if (rt-bool #t)
                                     (rt-return (rt-int 1))
-                                    (rt-return (rt-int 2))))))))
+                                    (rt-return (rt-int 2))))))
+              #() #()))
 (define asm-if (compile-rt-program/asm prog-if))
 (define items-if (asm-program-program-items asm-if))
 (check-not-false (ormap (lambda (x) (and (pair? x) (eq? (car x) 'branch-jal))) items-if))
 (check-not-false (ormap (lambda (x) (and (pair? x) (eq? (car x) 'jump-auipc-jalr))) items-if))
 (check-false (ormap (lambda (x) (and (pair? x) (memq (car x) '(beqz blt j)))) items-if))
+
+;; data/bss global segments, module init functions, and start wrapper
+(define g1 (rt-global 'g1 's64 (rt-int 10)))
+(define g0 (rt-global 'g0 's64 (rt-int 0)))
+(define g2 (rt-global 'g2 's64
+                      (rt-prim '+ (vector (rt-global-ref 'g1 's64)
+                                          (rt-int 5)))))
+(define lib-module (rt-module '(lib) 'rt_module_init_lib (vector g1 g0 g2)))
+(define global-main
+  (rt-function 'main #() 's64
+               (vector (rt-return (rt-global-ref 'g1 's64)))))
+(define global-prog
+  (rt-program 'main
+              (vector global-main)
+              (vector g1 g0 g2)
+              (vector lib-module)))
+(define global-asm (compile-rt-program/asm global-prog))
+(check-not-false (member '(rt_global g1) (asm-program-data-labels global-asm)))
+(check-not-false (member '(rt_global g0) (asm-program-bss-labels global-asm)))
+(check-not-false (member '(rt_global g2) (asm-program-bss-labels global-asm)))
+(check-not-false (member '(b64 10) (asm-program-data-rich-data global-asm)))
+(check-not-false (member '(label rt_global g1)
+                         (asm-program-data-rich-data global-asm)))
+(check-not-false (member '(label rt_global g2)
+                         (asm-program-bss-items global-asm)))
+(check-not-false (member '(reserve 8) (asm-program-bss-items global-asm)))
+(check-not-false (member '(code_desc rt_module_init_lib)
+                         (asm-program-rodata-labels global-asm)))
+(check-not-false (member '(code_desc %rt-start)
+                         (asm-program-rodata-labels global-asm)))
+(define global-img (rv64-image-bytes global-asm))
+(define data-off (- rv64-image-data-start rv64-image-code-start))
+(check-true (>= (bytes-length global-img) (+ data-off 8)))
+;; little-endian b64 value 10 at data start
+(check-equal? (bytes-ref global-img data-off) 10)
+(check-equal? (bytes-ref global-img (+ data-off 1)) 0)
 
 (printf "tests/backend/backend-meta: ok\n")

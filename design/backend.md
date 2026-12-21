@@ -200,14 +200,16 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - 尾调用 lowering：复用当前帧、参数按递增顺序安全复制、直接跳到 callee entry；
 - 显式长分支/长跳转（`jump.rkt`），不再生成短条件分支与短裸跳转；
 - 非尾调用 safepoint 写入 code-map live-slot 掩码，包含跨调用存活的临时槽；
-- QEMU 增加尾递归回归 + 非尾递归栈溢出回归；
+- rt 全局槽与 module init 最小模型：字面量非零全局写入 data，零/运行期初始化
+  全局放入 hole bss；每模块生成 `rt_module_init_*`，由 `%rt-start` wrapper 按
+  provider-first 拓扑执行后再调用 entry；
+- QEMU 增加尾递归回归 + 非尾递归栈溢出回归 + 多模块全局初始化/set! 回归；
 - `rt_stack_overflow` helper label 集中到 `runtime-abi.rkt`；
 - 新增 liveness / 临时槽 live-map / slot 复用 / slot class / 循环 fixpoint /
   code-map / long-jump 回归测试。
 
 待完成：
 - 标准 underflow/new-segment 路径；
-- data/bss/global 槽与 module init 最小模型；
 - 栈扫描/GC 的精确 slot class 与 live-map 消费。
 
 ### M2：binding-resolved core + scheme 最小核心
@@ -241,7 +243,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 
 | 组件 | 状态 | 位置 | 说明 |
 |---|---|---|---|
-| 平台 profile / 内存图 | 部分完成 | `target.rkt` | code/rodata/data/bss 地址已定义；镜像目前只物化 code+rodata |
+| 平台 profile / 内存图 | 部分完成 | `target.rkt`、`image.rkt` | code/rodata/data 物化；bss 作为 hole 段只入 link；堆/arena 等后续 |
 | rv64-mir | 已完成 rt 基线 | `mir.rkt` | 显式虚拟 slot/class/def-use/safepoint；rt lowering 已完成 |
 | frame slot / slot class | 已完成 rt 基线 | `frame.rkt`、`liveness.rkt` | MIR 干涉图着色、参数固定槽、同 class 非重叠复用；rt 全 raw |
 | code-desc / code-map | 部分完成 | `metadata.rkt` | 56B header、param slots、pc+mask-ptr、多字 live mask 已有 |
@@ -251,7 +253,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
 | stack overflow | 仅 trap 占位 | `codegen.rkt` | 跳 `rt_stack_overflow` 返回 255；未接新段分配 |
 | stack underflow / new segment | 未开始 | — | 只有 boot 初始段头 |
-| data/bss/global/module init | 未开始 | — | 目标地址已留出，镜像/代码生成未使用 |
+| data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`codegen.rkt`、`image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper |
 | type-desc / boundary manifest | 未开始 | — | scheme/boundary 阶段补 |
 | runtime helpers | 仅 label 契约 | `runtime-abi.rkt` | boot/halt/overflow label；helper 实现未落 |
 | scheme 值/GC/continuation | 未开始 | — | 按 M2–M5 推进 |
@@ -273,10 +275,9 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 目标设计：按 `design/abi.md §8.4/§8.5` 实现 helper：overflow 保留调用点现场 -> 申请新段 -> 初始化 link/ur 字段 -> 建首帧并跳 callee；underflow 用 `ur.parent-sfp`/`ur.ret-addr` 回父段。栈检查仍需在调用/尾调用前完成。
   - 验收：QEMU 深层非尾递归跨多段运行并正确返回；段冻结/GC 根链测试。
 
-- **B-04 data/bss/global 槽与 module init**
-  - 现状：`target.rkt` 已留 data/bss 地址，`image.rkt` 只物化 `c` 和 `rodata`，没有全局槽、初始化函数、模块入口包装。
-  - 目标设计：生成 global 槽表（slot/class/init/name），`data` 物化初始值，`bss` 作为 hole/零初始化；每个模块生成 init，按 provider-first 拓扑执行；`main` 在 v0 的无参限制由 boot/module-init wrapper 承接。
-  - 验收：多模块全局初始化和顺序测试；QEMU 镜像包含 data/bss 地址段。
+- **B-04 data/bss/global 槽与 module init（已完成 rt 基线）**
+  - 实现：rt 支持 `(define (type name) init)` 全局定义、全局读/写（`rt-global-ref` / `rt-global-set!`）、模块 `require`/`provide` 与 provider-first 拓扑合并；MIR 增加 global load/store；codegen 生成 data 字面量初始化、bss hole + reserve、每模块 `rt_module_init_*` 运行期初始化，以及调用全部 init 后进入 entry 的 `%rt-start` wrapper；image 通过 riscv-compiler 多段布局物化 c/rodata/data 并保留 bss hole。
+  - 验收覆盖：`rt-slice-test` 多模块全局初始化顺序 + data/bss 读写 + 全局 `set!`（QEMU 退出码 47）；`backend-meta-test` 校验 data/bss label、rich items、模块 init code-desc 与 flat image data 字节。
 
 - **B-05 liveness / code-map 的 safepoint 完整性**
   - 现状：只对非尾调用返回点写 code-map；MIR 已把临时槽纳入 live mask，但尚无分配点/continuation 恢复点 safepoint。
@@ -303,8 +304,8 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 未来：binding-resolved core IR 在 lowering 前提供唯一 binding key；MIR 不再依赖 AST 对象身份（现已不依赖）。
 
 - **B-10 测试覆盖缺口**
-  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、非尾栈溢出 trap、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、ABI 常量、宏/scope 测试。
-  - 待补：长函数/大栈帧、多函数远分支 golden、data/bss/module init、多段栈、GC、continuation、boundary、scheme 最小核心。
+  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、非尾栈溢出 trap、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、ABI 常量、宏/scope 测试。
+  - 待补：长函数/大栈帧、多函数远分支 golden、多段栈、GC、continuation、boundary、scheme 最小核心。
 
 ### 8.3 设计约束提醒
 
@@ -312,4 +313,4 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - `frame-layout` 已能描述 raw/ptr/value class 窗口，但 scheme world 尚未产出非 raw
   槽；在 B-05 完成前，`code-map` 的 safepoint 覆盖仍不完整，不能作为
   scheme 精确 GC 的唯一依据。
-- 在 B-03/B-04 完成前，`rt_stack_overflow` 的 255 返回仅用于 QEMU 垂直切片测试，不代表最终 ABI 行为。
+- 在 B-03 完成前，`rt_stack_overflow` 的 255 返回仅用于 QEMU 垂直切片测试，不代表最终 ABI 行为。

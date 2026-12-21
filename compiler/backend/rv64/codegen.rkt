@@ -28,14 +28,66 @@
          "image.rkt")
 
 (define (label-ref name) (list name))
+(define (global-chain name) (list 'rt_global name))
+
+(define (global-literal g)
+  (define init (rt-global-init g))
+  (cond
+    [(rt-int? init) (cons #t (rt-int-value init))]
+    [(rt-bool? init) (cons #t (if (rt-bool-value init) 1 0))]
+    [(rt-void? init) (cons #t 0)]
+    [else (cons #f 0)]))
+
+(define (make-module-init-fn m)
+  (define gs (rt-module-globals m))
+  (define body
+    (vector-append
+     (for/vector ([g (in-vector gs)]
+                  #:unless (car (global-literal g)))
+       (rt-global-set! (rt-global-name g)
+                       (rt-global-init g)
+                       (rt-global-type g)))
+     (vector (rt-return #f))))
+  (rt-function (rt-module-init-name m) #() 'void body))
 
 ;; ---------------------------------------------------------------------------
 ;; assembly emission from MIR
 
 (define (compile-rt-program/asm program)
-  (define mir (lower-rt-program program))
+  (define user-functions (rt-program-functions program))
+  (define entry-name (rt-program-entry program))
+  (define entry-fn
+    (for/first ([f (in-vector user-functions)]
+                #:when (eq? (rt-function-name f) entry-name))
+      f))
+  (unless entry-fn
+    (error 'rv64-codegen "entry function ~a not found" entry-name))
+  (when (> (vector-length (rt-function-params entry-fn)) 0)
+    (error 'rv64-codegen "entry function ~a must not take parameters in v0"
+           entry-name))
+  (define entry-ret (rt-function-ret entry-fn))
+  (define modules (rt-program-modules program))
+  (define init-functions
+    (for/vector ([m (in-vector modules)]) (make-module-init-fn m)))
+  (define start-name '%rt-start)
+  (define init-calls
+    (for/vector ([m (in-vector modules)])
+      (rt-call (rt-module-init-name m) #() 'void)))
+  (define entry-call (rt-call entry-name #() entry-ret))
+  (define wrapper-body
+    (if (eq? entry-ret 'void)
+        (vector-append init-calls (vector entry-call (rt-return #f)))
+        (vector-append init-calls (vector (rt-return entry-call)))))
+  (define wrapper-fn (rt-function start-name #() entry-ret wrapper-body))
+  (define lowered-program
+    (rt-program entry-name
+                (vector-append user-functions
+                               init-functions
+                               (vector wrapper-fn))
+                (rt-program-globals program)
+                modules))
+  (define mir (lower-rt-program lowered-program))
   (define functions (mir-program-functions mir))
-  (define entry-name (mir-program-entry mir))
   (define analyses
     (for/hash ([f (in-vector functions)])
       (values (mir-function-name f) (analyze-mir-function f))))
@@ -127,6 +179,14 @@
          (emit-load R-t1 b)
          (emit-op op)
          (emit-store dst)]
+        [(mir-global-load dst name)
+         (emit! (list 'la-pcrel R-t0 (global-chain name)))
+         (emit! (list 'ld R-t0 R-t0 0))
+         (emit-store dst)]
+        [(mir-global-store name src)
+         (emit-load R-t0 src)
+         (emit! (list 'la-pcrel R-t1 (global-chain name)))
+         (emit! (list 'sd 0 R-t1 R-t0))]
         [(mir-branch cond a b target)
          (define ra (operand-register R-t0 a))
          (define rb (operand-register R-t1 b))
@@ -201,17 +261,32 @@
   (define rodata-labels
     (append* (for/list ([cd (in-list code-descs)]) (code-desc->labels cd))))
 
+  (define global-defs (rt-program-globals program))
+  (define data-rich-rev '())
+  (define data-label-rev '())
+  (define bss-item-rev '())
+  (define bss-label-rev '())
+  (for ([g (in-vector global-defs)])
+    (define lit (global-literal g))
+    (define chain (global-chain (rt-global-name g)))
+    (if (and (car lit) (not (zero? (cdr lit))))
+        (begin
+          (set! data-label-rev (cons chain data-label-rev))
+          (set! data-rich-rev
+                (cons (list 'b64 (cdr lit))
+                      (cons (cons 'label chain)
+                            (cons (list 'align 8) data-rich-rev)))))
+        (begin
+          (set! bss-label-rev (cons chain bss-label-rev))
+          (set! bss-item-rev
+                (cons (list 'reserve 8)
+                      (cons (cons 'label chain) bss-item-rev))))))
+  (define data-rich-data (reverse data-rich-rev))
+  (define data-labels (reverse data-label-rev))
+  (define bss-items (reverse bss-item-rev))
+  (define bss-labels (reverse bss-label-rev))
   (define stack-addr rv64-boot-stack-address)
   (define stack-limit rv64-boot-stack-limit)
-  (define main-f
-    (for/first ([f (in-vector functions)]
-                #:when (eq? (mir-function-name f) entry-name))
-      f))
-  (unless main-f
-    (error 'rv64-codegen "entry function ~a not found" entry-name))
-  (when (> (mir-function-nparams main-f) 0)
-    (error 'rv64-codegen "entry function ~a must not take parameters in v0"
-           entry-name))
   (define boot-items
     `((label ,boot-label)
       (li ,R-t0 ,stack-addr)
@@ -236,7 +311,7 @@
       (add ,R-slim ,R-seg ,R-t1)
       (addi ,R-sfp ,R-t0 ,rv64-boot-initial-sfp-offset)
       (li ,R-ctx 0)
-      ,(jump-form (entry-label entry-name))))
+      ,(jump-form (entry-label start-name))))
 
   (define halt-items
     `((label ,halt-label)
@@ -259,7 +334,8 @@
     (for/list ([item (in-list program-items)]
                #:when (and (pair? item) (eq? (car item) 'label)))
       (cadr item)))
-  (asm-program program-items rodata-items defined-labels rodata-labels))
+  (asm-program program-items rodata-items defined-labels rodata-labels
+                data-rich-data data-labels bss-items bss-labels))
 
 (define (compile-rt-program program)
   (rv64-image-bytes (compile-rt-program/asm program)))

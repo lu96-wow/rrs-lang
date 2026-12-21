@@ -436,6 +436,7 @@ GC 根必须精确且封闭：
 
 - 每个模块的值绑定分配全局槽：scheme 全局为 `value`（初始为 `undefined` immediate）；rt 全局为 raw，按类型/布局分配；
 - 模块初始化按 provider-first 拓扑顺序执行；scheme 模块隐藏 `#%module-init` 初始化非字面量全局与顶层表达式；
+- 当前 rt 实现：非零字面量全局物化到 `data`，零字面量与运行期初始化全局放入 `bss`（hole 段，文件不占字节、加载后为零）；每模块生成 `rt_module_init_*`，由 `%rt-start` wrapper 在进入 entry 前按 provider-first 拓扑调用；
 - `quote`/常量在 rodata 或初始化期构造，常量对象置 `immutable`；常量池是 GC 根；
 - 镜像 section 至少区分：boot、scheme/rt text、rodata（code-desc/code-map/type-desc/boundary manifest）、data、bss、scheme heap、rt arena、scheme stack segments 空间、rt stack、context/boundary-state；
 - 所有镜像内地址引用由 linker 解析为标签/相对偏移（或固定加载基址下的绝对地址）；生成结果确定、可打印、可复现；

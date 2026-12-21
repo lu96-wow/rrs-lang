@@ -16,6 +16,8 @@
          (struct-out mir-binop)
          (struct-out mir-call)
          (struct-out mir-tailcall)
+         (struct-out mir-global-load)
+         (struct-out mir-global-store)
          (struct-out mir-branch)
          (struct-out mir-jump)
          (struct-out mir-return)
@@ -45,6 +47,8 @@
 (struct mir-binop (op dst a b) #:transparent)
 (struct mir-call (dst callee args) #:transparent)
 (struct mir-tailcall (callee args) #:transparent)
+(struct mir-global-load (dst name) #:transparent)
+(struct mir-global-store (name src) #:transparent)
 ;; Operands a/b are virtual slot ids or the symbol 'zero.
 (struct mir-branch (cond a b target) #:transparent)
 (struct mir-jump (target) #:transparent)
@@ -69,6 +73,7 @@
     [(mir-unop? inst) (set (mir-unop-dst inst))]
     [(mir-binop? inst) (set (mir-binop-dst inst))]
     [(mir-call? inst) (set (mir-call-dst inst))]
+    [(mir-global-load? inst) (set (mir-global-load-dst inst))]
     [else (set)]))
 
 (define (mir-inst-uses inst)
@@ -82,6 +87,7 @@
     [(mir-tailcall? inst)
      (for/fold ([s (set)]) ([v (in-vector (mir-tailcall-args inst))])
        (set-add s v))]
+    [(mir-global-store? inst) (set (mir-global-store-src inst))]
     [(mir-branch? inst)
      (for/fold ([s (set)])
                ([v (in-list (list (mir-branch-a inst) (mir-branch-b inst)))]
@@ -201,6 +207,13 @@
        (lower-expr rhs tmp env)
        (emit! (mir-copy var-slot tmp))
        ;; set! evaluates to void/0 in the rt subset.
+       (emit! (mir-const dst 0))]
+      [(rt-global-ref name* _)
+       (emit! (mir-global-load dst name*))]
+      [(rt-global-set! name* rhs _)
+       (define tmp (fresh-slot 'raw))
+       (lower-expr rhs tmp env)
+       (emit! (mir-global-store name* tmp))
        (emit! (mir-const dst 0))]
       [(rt-return #f)
        (emit! (mir-return #f))]

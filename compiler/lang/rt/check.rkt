@@ -50,7 +50,7 @@
      (rt-type-error (format "if branches have incompatible types: ~a and ~a" a b)
                     expr)]))
 
-(define (check-rt-expr e env ret sigs)
+(define (check-rt-expr e env ret sigs globals)
   (match e
     [(rt-int n) 'int-literal]
     [(rt-bool b) 'bool]
@@ -60,9 +60,16 @@
      (unless (eq? bound ty)
        (rt-type-error (format "variable ~a has type ~a, expected ~a" name bound ty) e))
      ty]
+    [(rt-global-ref name ty)
+     (define bound (hash-ref globals name #f))
+     (unless bound
+       (rt-type-error (format "unbound rt global: ~a" name) e))
+     (unless (eq? bound ty)
+       (rt-type-error (format "global ~a has type ~a, expected ~a" name bound ty) e))
+     ty]
     [(rt-prim op args)
      (define arg-types
-       (for/list ([a (in-vector args)]) (check-rt-expr a env ret sigs)))
+       (for/list ([a (in-vector args)]) (check-rt-expr a env ret sigs globals)))
      (define (expect n)
        (unless (= (length arg-types) n)
          (rt-type-error (format "primitive ~a expects ~a arguments" op n) e)))
@@ -101,7 +108,7 @@
        (rt-type-error (format "function ~a expects ~a arguments, got ~a"
                               name (length params) (vector-length args)) e))
      (for ([a (in-vector args)] [expected (in-list params)])
-       (define actual (check-rt-expr a env ret sigs))
+       (define actual (check-rt-expr a env ret sigs globals))
        (unless (rt-type-compatible? actual expected)
          (rt-type-error (format "argument to ~a has type ~a, expected ~a"
                                 name actual expected) e)))
@@ -109,44 +116,55 @@
        (rt-type-error (format "call result metadata for ~a is inconsistent" name) e))
      (cdr sig)]
     [(rt-if test then alt)
-     (rt-require-bool 'if (check-rt-expr test env ret sigs) test)
-     (rt-unify-branch (check-rt-expr then env ret sigs)
-                      (check-rt-expr alt env ret sigs) e)]
+     (rt-require-bool 'if (check-rt-expr test env ret sigs globals) test)
+     (rt-unify-branch (check-rt-expr then env ret sigs globals)
+                      (check-rt-expr alt env ret sigs globals) e)]
     [(rt-begin exprs)
      (define types
-       (for/list ([x (in-vector exprs)]) (check-rt-expr x env ret sigs)))
+       (for/list ([x (in-vector exprs)]) (check-rt-expr x env ret sigs globals)))
      (if (null? types) 'void (last types))]
     [(rt-let bindings body)
      (define env* (hash-copy env))
      (for ([b (in-vector bindings)])
        (define ty (rt-let-binding-type b))
        (define init (rt-let-binding-init b))
-       (define actual (check-rt-expr init env* ret sigs))
+       (define actual (check-rt-expr init env* ret sigs globals))
        (unless (rt-type-compatible? actual ty)
          (rt-type-error (format "let binding ~a has type ~a, initializer is ~a"
                                 (rt-let-binding-name b) ty actual) b))
        (hash-set! env* (rt-let-binding-name b) ty))
      (define types
-       (for/list ([x (in-vector body)]) (check-rt-expr x env* ret sigs)))
+       (for/list ([x (in-vector body)]) (check-rt-expr x env* ret sigs globals)))
      (if (null? types) 'void (last types))]
     [(rt-set! name rhs ty)
-     (define actual (check-rt-expr rhs env ret sigs))
+     (define actual (check-rt-expr rhs env ret sigs globals))
      (unless (rt-type-compatible? actual ty)
        (rt-type-error (format "set! of ~a expects ~a, got ~a" name ty actual) e))
+     'void]
+    [(rt-global-set! name rhs ty)
+     (define bound (hash-ref globals name #f))
+     (unless bound
+       (rt-type-error (format "set! of unbound global: ~a" name) e))
+     (unless (eq? bound ty)
+       (rt-type-error (format "global ~a has type ~a, expected ~a" name bound ty) e))
+     (define actual (check-rt-expr rhs env ret sigs globals))
+     (unless (rt-type-compatible? actual ty)
+       (rt-type-error (format "set! of global ~a expects ~a, got ~a"
+                              name ty actual) e))
      'void]
     [(rt-return #f)
      (unless (eq? ret 'void)
        (rt-type-error (format "(return) requires void return type, got ~a" ret) e))
      'never]
     [(rt-return value)
-     (define actual (check-rt-expr value env ret sigs))
+     (define actual (check-rt-expr value env ret sigs globals))
      (unless (rt-type-compatible? actual ret)
        (rt-type-error (format "return has type ~a, expected ~a" actual ret) e))
      'never]
     [_
      (rt-type-error (format "unsupported rt AST expression: ~s" e) e)]))
 
-(define (check-rt-function f sigs)
+(define (check-rt-function f sigs [globals (hash)])
   (define name (rt-function-name f))
   (define ret (rt-function-ret f))
   (define env (make-hash))
@@ -154,7 +172,7 @@
     (hash-set! env (rt-param-name p) (rt-param-type p)))
   (define body (rt-function-body f))
   (define types
-    (for/list ([e (in-vector body)]) (check-rt-expr e env ret sigs)))
+    (for/list ([e (in-vector body)]) (check-rt-expr e env ret sigs globals)))
   (define last-type (and (pair? types) (last types)))
   (unless (or (eq? last-type 'never)
               (rt-type-compatible? last-type ret))
@@ -172,7 +190,24 @@
 
 (define (check-rt-program program)
   (define functions (rt-program-functions program))
+  (define global-defs (rt-program-globals program))
+  (define globals (make-hash))
+  (for ([g (in-vector global-defs)])
+    (define name (rt-global-name g))
+    (when (hash-has-key? globals name)
+      (rt-type-error (format "duplicate rt global: ~a" name) g))
+    (hash-set! globals name (rt-global-type g)))
   (define sigs (check-rt-function-sigs functions))
+  ;; Globals may forward-reference each other (module letrec env), so check
+  ;; initializers with the complete global type table.
+  (define empty-env (make-hash))
+  (for ([g (in-vector global-defs)])
+    (define ty (rt-global-type g))
+    (define init (rt-global-init g))
+    (define actual (check-rt-expr init empty-env ty sigs globals))
+    (unless (rt-type-compatible? actual ty)
+      (rt-type-error (format "global ~a has type ~a, initializer is ~a"
+                             (rt-global-name g) ty actual) g)))
   (for ([f (in-vector functions)])
-    (check-rt-function f sigs))
+    (check-rt-function f sigs globals))
   program)
