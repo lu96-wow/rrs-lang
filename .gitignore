@@ -5,4 +5,4 @@ compiled/
 backfloder
 
 # local reference checkouts (nested repos)
-/refs/Carp/
+/refs/*
