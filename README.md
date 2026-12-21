@@ -11,7 +11,10 @@ RISC-V 裸机 Scheme / rt 编译器与运行时。
 
 - `compiler/`：Racket 宿主交叉编译器源码。
   - `common/`、`macro/`、`lang/rt/reader*`、`lang/rt/syntax.rkt` 已从历史 backa 基线恢复；
-  - `tests/`：当前基线测试。
+  - `lang/scheme/reader*`、`frontend/reader.rkt` 已恢复独立 scheme reader 与多语言 selector；
+  - `abi/`：统一 ABI 常量单一来源；
+  - `lang/rt/frontend.rkt`、`backend/rv64/codegen.rkt`、`driver.rkt`：rt 第一版垂直切片；
+  - `tests/`：基线测试、ABI 常量测试、rt 前端与 QEMU 垂直切片测试。
 - `lang-lib/`：默认语法模块（同样从 backa 基线恢复）。
 - `refs/`：本机参考资料（不入库）。
 
