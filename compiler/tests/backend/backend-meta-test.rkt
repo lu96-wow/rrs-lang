@@ -85,6 +85,7 @@
 (check-equal? (runtime-label 'boot) 'rt_boot)
 (check-equal? (runtime-label 'halt) 'rt_halt)
 (check-equal? (runtime-label 'stack-overflow) 'rt_stack_overflow)
+(check-equal? (runtime-label 'stack-underflow) 'rt_stack_underflow)
 (check-true (runtime-label? 'stack-overflow))
 (check-false (runtime-label? 'unknown-helper))
 
@@ -106,6 +107,10 @@
                          (asm-program-rodata-labels asm)))
 (check-not-false (member '(code_desc main)
                          (asm-program-rodata-labels asm)))
+(check-not-false (member 'rt_stack_overflow
+                         (asm-program-defined-labels asm)))
+(check-not-false (member 'rt_stack_underflow
+                         (asm-program-defined-labels asm)))
 (define img (rv64-image-bytes asm))
 (check-true (>= (bytes-length img)
                 (- rv64-image-rodata-start rv64-image-code-start)))

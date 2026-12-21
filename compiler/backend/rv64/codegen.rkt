@@ -29,6 +29,7 @@
 
 (define (label-ref name) (list name))
 (define (global-chain name) (list 'rt_global name))
+(define (segment-cursor-chain) (list 'rt_runtime 'segment_cursor))
 
 (define (global-literal g)
   (define init (rt-global-init g))
@@ -95,6 +96,13 @@
     (for/hash ([f (in-vector functions)])
       (define name (mir-function-name f))
       (values name (mir-analysis-frame-size (hash-ref analyses name)))))
+  (define max-segment-frame
+    (- rv64-segment-size abi-segment-first-frame-offset))
+  (for ([(fname fsize) (in-hash frame-sizes)])
+    (when (> fsize max-segment-frame)
+      (error 'rv64-codegen
+             "function ~a frame size ~a exceeds segment capacity ~a"
+             fname fsize max-segment-frame)))
 
   (define (emit-fn f)
     (define name (mir-function-name f))
@@ -109,10 +117,14 @@
     (define (emit! . xs) (set! out-rev (cons xs out-rev)))
     (define code-map-rev '())
     (define ret-counter 0)
-    (define (fresh-ret-label!)
-      (define l (string->symbol (format "rt_~a_ret_~a" name ret-counter)))
+    (define deferred-stubs-rev '())
+    (define (fresh-label tag)
+      (define l (string->symbol (format "rt_~a_~a_~a" name tag ret-counter)))
       (set! ret-counter (add1 ret-counter))
       l)
+    (define (fresh-ret-label!) (fresh-label 'ret))
+    (define (defer-stub! thunk)
+      (set! deferred-stubs-rev (cons thunk deferred-stubs-rev)))
     (define (slot-off v)
       (frame-slot-offset (vector-ref alloc v)))
     (define (emit-load reg operand)
@@ -200,23 +212,70 @@
          (emit! (jump-form exit-label))]
         [(mir-tailcall callee args)
          (define callee-frame-size (hash-ref frame-sizes callee))
+         (define overflow-l (fresh-label 'ovf))
+         (define cont-l (fresh-label 'ovfc))
+         (define edge-l (fresh-label 'ovfe))
+         (define join-l (fresh-label 'ovfj))
          (emit! (list 'li R-t3 callee-frame-size))
          (emit! (list 'add R-t4 R-sfp R-t3))
-         (emit! (branch-form 'blt R-slim R-t4
-                             (runtime-label 'stack-overflow)))
+         (emit! (branch-form 'blt R-slim R-t4 overflow-l))
          (for ([arg (in-vector args)] [i (in-naturals)])
            (emit! (list 'ld R-t0 R-sfp (slot-off arg)))
            (emit! (list 'sd (frame-param-offset i) R-sfp R-t0)))
-         (emit! (jump-form (entry-label callee)))]
+         (emit! (jump-form (entry-label callee)))
+         (defer-stub!
+          (lambda ()
+            (emit! (list 'label overflow-l))
+            (emit! (list 'la-pcrel R-t4 (label-ref cont-l)))
+            (emit! (jump-form (runtime-label 'stack-overflow)))
+            (emit! (list 'label cont-l))
+            ;; R-t1 = new segment base from leaf allocator
+            (emit! (list 'addi R-t2 R-t1 0))
+            ;; effective continuation of a tail call:
+            ;; normal frame uses SFP[0]/SFP[1]; first frame of a non-bottom
+            ;; segment (parent offset 0) inherits segment underflow record.
+            (emit! (list 'ld R-t0 R-sfp abi-frame-parent-offset))
+            (emit! (branch-form 'beq R-t0 R-zero edge-l))
+            (emit! (list 'addi R-t4 R-seg 0))
+            (emit! (list 'ld R-t3 R-sfp abi-frame-return-offset))
+            (emit! (jump-form join-l))
+            (emit! (list 'label edge-l))
+            (emit! (list 'ld R-t4 R-seg abi-segment-link-offset))
+            (emit! (list 'ld R-t3 R-seg abi-segment-ur-ret-addr-offset))
+            (emit! (list 'ld R-t0 R-seg abi-segment-ur-parent-sfp-offset))
+            (emit! (list 'label join-l))
+            ;; t2=newseg, t3=return addr, t0=parent-sfp, t4=parent-seg
+            (emit! (list 'sd abi-segment-link-offset R-t2 R-t4))
+            (emit! (list 'sd abi-segment-owner-offset R-t2 R-zero))
+            (emit! (list 'li R-t1 rv64-segment-size))
+            (emit! (list 'sd abi-segment-limit-offset R-t2 R-t1))
+            (emit! (list 'sd abi-segment-used-offset R-t2 R-zero))
+            (emit! (list 'sd abi-segment-flags-offset R-t2 R-zero))
+            (emit! (list 'sd abi-segment-ur-ret-addr-offset R-t2 R-t3))
+            (emit! (list 'sd abi-segment-ur-parent-sfp-offset R-t2 R-t0))
+            (emit! (list 'sd abi-segment-reserved-offset R-t2 R-zero))
+            (emit! (list 'addi R-seg R-t2 0))
+            (emit! (list 'li R-t1 rv64-segment-size))
+            (emit! (list 'add R-slim R-t2 R-t1))
+            (emit! (list 'li R-t1 abi-segment-first-frame-offset))
+            (emit! (list 'add R-t1 R-t2 R-t1))
+            (emit! (list 'sd abi-frame-return-offset R-t1 R-t3))
+            (emit! (list 'sd abi-frame-parent-offset R-t1 R-zero))
+            (for ([arg (in-vector args)] [i (in-naturals)])
+              (emit! (list 'ld R-t0 R-sfp (slot-off arg)))
+              (emit! (list 'sd (frame-param-offset i) R-t1 R-t0)))
+            (emit! (list 'addi R-sfp R-t1 0))
+            (emit! (jump-form (entry-label callee)))))]
         [(mir-call dst callee args)
          (define callee-frame-size (hash-ref frame-sizes callee))
          (define ret-l (fresh-ret-label!))
+         (define overflow-l (fresh-label 'ovf))
+         (define cont-l (fresh-label 'ovfc))
          (emit! (list 'li R-t3 frame-size))
          (emit! (list 'add R-t2 R-sfp R-t3))
          (emit! (list 'li R-t3 callee-frame-size))
          (emit! (list 'add R-t4 R-t2 R-t3))
-         (emit! (branch-form 'blt R-slim R-t4
-                             (runtime-label 'stack-overflow)))
+         (emit! (branch-form 'blt R-slim R-t4 overflow-l))
          (emit! (list 'la-pcrel R-t0 (label-ref ret-l)))
          (emit! (list 'sd abi-frame-return-offset R-t2 R-t0))
          (emit! (list 'sub R-t1 R-sfp R-seg))
@@ -232,11 +291,46 @@
                       ret-l
                       (or (mir-analysis-safepoint-live-slots analysis idx) '()))
                      code-map-rev))
-         (emit! (list 'sd (slot-off dst) R-sfp R-rv))]))
+         (emit! (list 'sd (slot-off dst) R-sfp R-rv))
+         (defer-stub!
+          (lambda ()
+            (emit! (list 'label overflow-l))
+            (emit! (list 'la-pcrel R-t4 (label-ref cont-l)))
+            (emit! (jump-form (runtime-label 'stack-overflow)))
+            (emit! (list 'label cont-l))
+            ;; R-t1 = new segment base; R-sfp/R-seg still point at caller.
+            (emit! (list 'addi R-t2 R-t1 0))
+            (emit! (list 'sd abi-segment-link-offset R-t2 R-seg))
+            (emit! (list 'sd abi-segment-owner-offset R-t2 R-zero))
+            (emit! (list 'li R-t0 rv64-segment-size))
+            (emit! (list 'sd abi-segment-limit-offset R-t2 R-t0))
+            (emit! (list 'sd abi-segment-used-offset R-t2 R-zero))
+            (emit! (list 'sd abi-segment-flags-offset R-t2 R-zero))
+            (emit! (list 'la-pcrel R-t0 (label-ref ret-l)))
+            (emit! (list 'sd abi-segment-ur-ret-addr-offset R-t2 R-t0))
+            (emit! (list 'sub R-t0 R-sfp R-seg))
+            (emit! (list 'sd abi-segment-ur-parent-sfp-offset R-t2 R-t0))
+            (emit! (list 'sd abi-segment-reserved-offset R-t2 R-zero))
+            (emit! (list 'addi R-seg R-t2 0))
+            (emit! (list 'li R-t0 rv64-segment-size))
+            (emit! (list 'add R-slim R-t2 R-t0))
+            (emit! (list 'li R-t3 abi-segment-first-frame-offset))
+            (emit! (list 'add R-t3 R-t2 R-t3))
+            (emit! (list 'la-pcrel R-t0 (label-ref ret-l)))
+            (emit! (list 'sd abi-frame-return-offset R-t3 R-t0))
+            (emit! (list 'sd abi-frame-parent-offset R-t3 R-zero))
+            (for ([arg (in-vector args)] [i (in-naturals)])
+              (emit! (list 'ld R-t0 R-sfp (slot-off arg)))
+              (emit! (list 'sd (frame-param-offset i) R-t3 R-t0)))
+            (emit! (list 'addi R-sfp R-t3 0))
+            (emit! (jump-form (entry-label callee)))))]))
 
+    (for ([thunk (in-list (reverse deferred-stubs-rev))])
+      (thunk))
     (emit! (list 'label exit-label))
     (emit! (list 'ld R-t0 R-sfp abi-frame-return-offset))
     (emit! (list 'ld R-t1 R-sfp abi-frame-parent-offset))
+    (emit! (branch-form 'beq R-t1 R-zero (runtime-label 'stack-underflow)))
     (emit! (list 'add R-sfp R-seg R-t1))
     (emit! (list 'jalr R-zero R-t0 0))
     (define fd (frame-desc-from-slot-classes frame-size nparams slot-classes))
@@ -246,8 +340,6 @@
 
   (define boot-label (runtime-label 'boot))
   (define halt-label (runtime-label 'halt))
-  ;; TODO(B-03): current overflow path traps to 255; M1 will replace it with
-  ;; the segmented-stack overflow helper.
   (define stack-fail-label (runtime-label 'stack-overflow))
   (define fn-emits
     (for/list ([f (in-vector functions)])
@@ -281,6 +373,12 @@
           (set! bss-item-rev
                 (cons (list 'reserve 8)
                       (cons (cons 'label chain) bss-item-rev))))))
+  ;; runtime-owned bss slot: segment arena bump cursor
+  (define cursor-chain (segment-cursor-chain))
+  (set! bss-label-rev (cons cursor-chain bss-label-rev))
+  (set! bss-item-rev
+        (cons (list 'reserve 8)
+              (cons (cons 'label cursor-chain) bss-item-rev)))
   (define data-rich-data (reverse data-rich-rev))
   (define data-labels (reverse data-label-rev))
   (define bss-items (reverse bss-item-rev))
@@ -311,6 +409,9 @@
       (add ,R-slim ,R-seg ,R-t1)
       (addi ,R-sfp ,R-t0 ,rv64-boot-initial-sfp-offset)
       (li ,R-ctx 0)
+      (li ,R-t0 ,rv64-segment-arena-start)
+      (la-pcrel ,R-t1 (rt_runtime segment_cursor))
+      (sd 0 ,R-t1 ,R-t0)
       ,(jump-form (entry-label start-name))))
 
   (define halt-items
@@ -323,13 +424,41 @@
       (sw 0 ,R-t0 ,R-t2)
       ,(jump-form halt-label)))
 
-  (define stack-fail-items
+  (define overflow-ok-l 'rt_stack_overflow_ok)
+  (define underflow-label (runtime-label 'stack-underflow))
+  ;; Leaf allocator adapter: allocates one segment from the fixed arena and
+  ;; returns its base in R-t1, returning to caller via R-t4.  Segment header
+  ;; ur fields are filled by each call-site continuation.
+  (define overflow-helper-items
     `((label ,stack-fail-label)
+      (la-pcrel ,R-t0 (rt_runtime segment_cursor))
+      (ld ,R-t0 ,R-t0 0)
+      (li ,R-t2 ,rv64-segment-size)
+      (add ,R-t3 ,R-t0 ,R-t2)
+      (li ,R-t1 ,rv64-segment-arena-end)
+      ,(branch-form 'bgeu R-t1 R-t3 overflow-ok-l)
       (li ,R-rv 255)
-      ,(jump-form halt-label)))
+      ,(jump-form halt-label)
+      (label ,overflow-ok-l)
+      (la-pcrel ,R-t1 (rt_runtime segment_cursor))
+      (sd 0 ,R-t1 ,R-t3)
+      (addi ,R-t1 ,R-t0 0)
+      (jalr ,R-zero ,R-t4 0)))
+
+  (define underflow-helper-items
+    `((label ,underflow-label)
+      (ld ,R-t0 ,R-seg ,abi-segment-link-offset)
+      (ld ,R-t2 ,R-seg ,abi-segment-ur-ret-addr-offset)
+      (ld ,R-t3 ,R-seg ,abi-segment-ur-parent-sfp-offset)
+      (addi ,R-seg ,R-t0 0)
+      (ld ,R-t4 ,R-seg ,abi-segment-limit-offset)
+      (add ,R-slim ,R-seg ,R-t4)
+      (add ,R-sfp ,R-t0 ,R-t3)
+      (jalr ,R-zero ,R-t2 0)))
 
   (define program-items
-    (append boot-items body-items halt-items stack-fail-items))
+    (append boot-items body-items halt-items
+            overflow-helper-items underflow-helper-items))
   (define defined-labels
     (for/list ([item (in-list program-items)]
                #:when (and (pair? item) (eq? (car item) 'label)))

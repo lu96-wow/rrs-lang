@@ -59,6 +59,7 @@ compiler/backend/rv64/
 | data | `0x80020000` | `0x80030000` | 已初始化全局/模块槽 |
 | bss | `0x80030000` | `0x80040000` | 零初始化全局/模块槽 |
 | stack reserve | `0x80100000` | +0x10000 | 初始段/栈保留区 |
+| segment arena | `0x80200000` | `0x80600000` | overflow 新段分配（固定 64KiB/段，bump） |
 
 后续堆、rt arena、segment arena、context/boundary-state 按 `design/abi.md §12`
 继续在该平台 profile 中分配，不在 codegen 里写死地址。
@@ -203,14 +204,18 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - rt 全局槽与 module init 最小模型：字面量非零全局写入 data，零/运行期初始化
   全局放入 hole bss；每模块生成 `rt_module_init_*`，由 `%rt-start` wrapper 按
   provider-first 拓扑执行后再调用 entry；
-- QEMU 增加尾递归回归 + 非尾递归栈溢出回归 + 多模块全局初始化/set! 回归；
+- 分段栈 overflow/underflow：调用/尾调用栈检查失败进入 per-callsite stub，
+  `rt_stack_overflow` 叶子分配器从固定 segment arena 申请新段，初始化
+  link/limit/owner/ur 字段并建首帧；返回时 parent=0 经 `rt_stack_underflow`
+  按 ur 记录回父段；arena 耗尽的 fatal 路径返回 255；
+- QEMU 增加尾递归回归 + 跨多段深层非尾递归回归 + 多模块全局初始化/set! 回归；
 - `rt_stack_overflow` helper label 集中到 `runtime-abi.rkt`；
 - 新增 liveness / 临时槽 live-map / slot 复用 / slot class / 循环 fixpoint /
   code-map / long-jump 回归测试。
 
 待完成：
-- 标准 underflow/new-segment 路径；
-- 栈扫描/GC 的精确 slot class 与 live-map 消费。
+- 栈扫描/GC 的精确 slot class 与 live-map 消费；
+- heap/段空间 GC 回收与 alloc helper（M2/M3）。
 
 ### M2：binding-resolved core + scheme 最小核心
 
@@ -251,11 +256,11 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | 活跃性分析 | 已完成 rt/MIR 基线 | `liveness.rkt` | CFG fixpoint、slot/temp 级 def-use、safepoint live-map；scheme class 待 M2 |
 | 长分支/长跳转 | 已完成当前范围内 | `jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
 | 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
-| stack overflow | 仅 trap 占位 | `codegen.rkt` | 跳 `rt_stack_overflow` 返回 255；未接新段分配 |
-| stack underflow / new segment | 未开始 | — | 只有 boot 初始段头 |
+| stack overflow | 已完成 rt 基线 | `codegen.rkt`、`target.rkt` | per-callsite overflow stub + `rt_stack_overflow` arena 分配器；新段头/首帧/参数复制；arena 耗尽 fatal 255 |
+| stack underflow / new segment | 已完成 rt 基线 | `codegen.rkt` | 返回 parent=0 经 `rt_stack_underflow` 按 ur.ret-addr/ur.parent-sfp 回父段；非尾递归跨多段 QEMU 回归 |
 | data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`codegen.rkt`、`image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper |
 | type-desc / boundary manifest | 未开始 | — | scheme/boundary 阶段补 |
-| runtime helpers | 仅 label 契约 | `runtime-abi.rkt` | boot/halt/overflow label；helper 实现未落 |
+| runtime helpers | 部分完成 | `runtime-abi.rkt`、`codegen.rkt` | boot/halt/stack overflow/underflow adapter 已落；alloc/GC/boundary 后续 |
 | scheme 值/GC/continuation | 未开始 | — | 按 M2–M5 推进 |
 
 ### 8.2 缺口清单（Backlog）
@@ -270,10 +275,9 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 实现：`code-desc` 扩展为 64B，+56 指向 `frame_layout_<fn>`；`frame_layout_<fn>` 为 88B，记录 size/align/ptr/raw/value 窗口/nparam/param-slots/flags；ABI 常量集中在 `abi/layout.rkt`；MIR 分配器按 class 分区并拒绝非连续窗口/混合参数 class。
   - 验收覆盖：`abi-test` 校验描述符偏移与大小；`backend-meta-test` 校验 rodata label、code-desc 链接字段、class 窗口和非连续 class 报错；GC 扫描器可直接消费该描述符。
 
-- **B-03 分段栈 overflow/underflow**
-  - 现状：branch 到 `rt_stack_overflow` 后直接返回 255；没有 `rt_stack_underflow` 路径与段分配器。
-  - 目标设计：按 `design/abi.md §8.4/§8.5` 实现 helper：overflow 保留调用点现场 -> 申请新段 -> 初始化 link/ur 字段 -> 建首帧并跳 callee；underflow 用 `ur.parent-sfp`/`ur.ret-addr` 回父段。栈检查仍需在调用/尾调用前完成。
-  - 验收：QEMU 深层非尾递归跨多段运行并正确返回；段冻结/GC 根链测试。
+- **B-03 分段栈 overflow/underflow（已完成 rt 基线）**
+  - 实现：非尾/尾调用栈检查失败跳到 per-callsite stub；`rt_stack_overflow` 叶子分配器从 `0x80200000..0x80600000` 固定 64KiB 段 arena bump 分配（游标在 bss runtime 槽，boot 初始化），stub 填段头 link/limit/owner/ur.ret-addr/ur.parent-sfp、建新段首帧并复制参数；函数返回 parent=0 时跳 `rt_stack_underflow` 按 ur 记录恢复父段 seg/slim/sfp 并跳到 ur.ret-addr；尾调用从某段首帧溢出时继承段头 ur 链并直接链接父段。arena 耗尽 fatal 返回 255。
+  - 验收覆盖：`rt-slice-test` 深度 10000 的非尾递归跨多段运行并返回 42；`backend-meta-test` 校验 overflow/underflow helper label 与定义。段冻结/GC 根链留待 M3。
 
 - **B-04 data/bss/global 槽与 module init（已完成 rt 基线）**
   - 实现：rt 支持 `(define (type name) init)` 全局定义、全局读/写（`rt-global-ref` / `rt-global-set!`）、模块 `require`/`provide` 与 provider-first 拓扑合并；MIR 增加 global load/store；codegen 生成 data 字面量初始化、bss hole + reserve、每模块 `rt_module_init_*` 运行期初始化，以及调用全部 init 后进入 entry 的 `%rt-start` wrapper；image 通过 riscv-compiler 多段布局物化 c/rodata/data 并保留 bss hole。
@@ -285,7 +289,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 验收：GC 在 call/alloc 点扫描不丢根；code-map 与 `frame_layout` 联合测试。
 
 - **B-06 运行时 helper 实现**
-  - 现状：`runtime-abi.rkt` 只有 label 表；`rt_stack_overflow` 是内联 trap 语义。
+  - 现状：`runtime-abi.rkt` 有 label 表；B-03 已实现 stack overflow/underflow asm adapter；alloc/GC/boundary 仍未实现。
   - 目标设计：boot/trap/underflow/overflow 少量 asm adapter；alloc/GC/module-init/boundary helper 优先用 rt 语言编译。所有 helper 使用统一 raw 帧协议。
   - 验收：helper 调用点有 code/frame 描述；边界 wrapper 与 root 保存测试。
 
@@ -304,8 +308,8 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 未来：binding-resolved core IR 在 lowering 前提供唯一 binding key；MIR 不再依赖 AST 对象身份（现已不依赖）。
 
 - **B-10 测试覆盖缺口**
-  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、非尾栈溢出 trap、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、ABI 常量、宏/scope 测试。
-  - 待补：长函数/大栈帧、多函数远分支 golden、多段栈、GC、continuation、boundary、scheme 最小核心。
+  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、跨多段深层非尾递归/underflow、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、ABI 常量、宏/scope 测试。
+  - 待补：长函数/大栈帧、多函数远分支 golden、段冻结/GC、continuation、boundary、scheme 最小核心。
 
 ### 8.3 设计约束提醒
 
@@ -313,4 +317,4 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - `frame-layout` 已能描述 raw/ptr/value class 窗口，但 scheme world 尚未产出非 raw
   槽；在 B-05 完成前，`code-map` 的 safepoint 覆盖仍不完整，不能作为
   scheme 精确 GC 的唯一依据。
-- 在 B-03 完成前，`rt_stack_overflow` 的 255 返回仅用于 QEMU 垂直切片测试，不代表最终 ABI 行为。
+- 当前分段栈已在固定 arena 上 bump 分配且不做 GC 回收；arena 耗尽会 fatal 返回 255，最终需接入段空间 GC/allocator（M3）。

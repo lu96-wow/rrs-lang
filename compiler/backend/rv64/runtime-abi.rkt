@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; Runtime helper label/name contract.  Codegen must not hardcode helper names.
-;; TODO(B-06): only overflow currently has a trap path; underflow/new-segment,
+;; B-03 implements stack-overflow/underflow adapters in codegen; TODO(B-06):
 ;; alloc/GC and boundary helpers still need implementations.
 
 (provide runtime-label

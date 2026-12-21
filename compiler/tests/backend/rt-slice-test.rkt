@@ -88,14 +88,15 @@
       (provide main loop))"))
 (exit-code img4 42 "tail call")
 
-;; stack limit check: non-tail recursion hits stack_overflow trap (255)
+;; deep non-tail recursion crosses multiple stack segments and returns
 (define img5
   (compile-rt-source
    "(module (app) rt
-      (define (main) s64 (return (loop 0)))
-      (define (loop (s64 x)) s64 (return (+ 1 (loop (+ x 1)))))
+      (define (main) s64 (return (loop 10000)))
+      (define (loop (s64 x)) s64
+        (if (= x 0) (return 42) (return (+ 0 (loop (- x 1))))))
       (provide main loop))"))
-(exit-code img5 255 "stack overflow trap")
+(exit-code img5 42 "segmented stack recursion")
 
 ;; multi-module globals + module init order (data/bss/global set!):
 ;; g1=10 (data), gzero=0 (bss), g2=g1+5 (init), g3=g2+1 (init),

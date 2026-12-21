@@ -6,6 +6,9 @@
          R-t0 R-t1 R-t2 R-t3 R-t4
          rv64-boot-stack-address
          rv64-boot-stack-limit
+         rv64-segment-size
+         rv64-segment-arena-start
+         rv64-segment-arena-end
          rv64-boot-trap-address
          rv64-boot-trap-magic
          rv64-boot-first-frame-offset
@@ -51,6 +54,12 @@
 ;; rather than inline in codegen so the target profile is easy to audit.
 (define rv64-boot-stack-address #x80100000)
 (define rv64-boot-stack-limit #x10000)
+
+;; Segmented stack arena (design/abi.md §7-§8).  Initial stack segment lives at
+;; boot-stack-address; overflow allocates fixed-size segments from this arena.
+(define rv64-segment-size #x10000)
+(define rv64-segment-arena-start #x80200000)
+(define rv64-segment-arena-end #x80600000)
 
 (define rv64-boot-first-frame-offset abi-segment-first-frame-offset)
 (define rv64-boot-first-frame-parent-offset
