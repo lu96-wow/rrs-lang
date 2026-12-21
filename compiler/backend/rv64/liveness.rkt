@@ -27,6 +27,7 @@
          racket/match
          racket/set
          racket/vector
+         "../../abi/api.rkt"
          "mir.rkt"
          "layout.rkt")
 
@@ -141,43 +142,65 @@
     (error 'analyze-mir-function
            "function ~a has ~a params but only ~a virtual slots"
            (mir-function-name fn) nparams nslots))
+  ;; All parameter slots must share one class so per-class slot windows stay
+  ;; contiguous in the physical frame.
+  (define param-class (and (> nparams 0) (vector-ref classes 0)))
+  (for ([i (in-range nparams)])
+    (unless (eq? (vector-ref classes i) param-class)
+      (error 'analyze-mir-function
+             "function ~a mixes parameter slot classes (~a vs ~a)"
+             (mir-function-name fn)
+             param-class
+             (vector-ref classes i))))
+  (define class-order
+    (if param-class
+        (cons param-class
+              (filter (lambda (c) (not (eq? c param-class)))
+                      abi-slot-classes))
+        abi-slot-classes))
   (define alloc (make-vector nslots #f))
   (define physical-class (make-hash))
   ;; Parameter virtual slots are pinned to their ABI parameter slots.
   (for ([i (in-range nparams)])
     (vector-set! alloc i i)
-    (hash-set! physical-class i (vector-ref classes i)))
-  (define used nparams)
-  (define (degree v)
-    (set-count (vector-ref interference v)))
-  (define rest
-    (sort (for/list ([v (in-range nparams nslots)]) v)
-          (lambda (a b)
-            (define da (degree a))
-            (define db (degree b))
-            (cond
-              [(= da db) (< a b)]
-              [else (> da db)]))))
-  (for ([v (in-list rest)])
-    (define vclass (vector-ref classes v))
-    (define occupied
-      (for/set ([nb (in-set (vector-ref interference v))]
-                #:when (vector-ref alloc nb))
-        (vector-ref alloc nb)))
-    (define chosen
-      (let loop ([c nparams])
-        (cond
-          [(set-member? occupied c) (loop (add1 c))]
-          [(< c used)
-           (if (eq? (hash-ref physical-class c) vclass)
-               c
-               (loop (add1 c)))]
-          [else
-           ;; c >= used: open a fresh physical slot of this class.
-           (hash-set! physical-class c vclass)
-           c])))
-    (vector-set! alloc v chosen)
-    (set! used (max used (add1 chosen))))
+    (hash-set! physical-class i param-class))
+  (define offset nparams)
+  (for ([cls (in-list class-order)])
+    ;; Non-parameter slots of each class form their own contiguous window.
+    (define group
+      (for/list ([v (in-range nparams nslots)]
+                 #:when (eq? (vector-ref classes v) cls))
+        v))
+    (define group-set (for/set ([v (in-list group)]) v))
+    (define local-color (make-hash))
+    (define (degree v)
+      (set-count (vector-ref interference v)))
+    (define ordered
+      (sort group
+            (lambda (a b)
+              (define da (degree a))
+              (define db (degree b))
+              (cond
+                [(= da db) (< a b)]
+                [else (> da db)]))))
+    (define local-count 0)
+    (for ([v (in-list ordered)])
+      (define occupied
+        (for/set ([nb (in-set (vector-ref interference v))]
+                  #:when (set-member? group-set nb)
+                  #:when (hash-has-key? local-color nb))
+          (hash-ref local-color nb)))
+      (define chosen
+        (let loop ([c 0])
+          (if (set-member? occupied c) (loop (add1 c)) c)))
+      (hash-set! local-color v chosen)
+      (set! local-count (max local-count (add1 chosen))))
+    (for ([v (in-list group)])
+      (define global (+ offset (hash-ref local-color v)))
+      (vector-set! alloc v global)
+      (hash-set! physical-class global cls))
+    (set! offset (+ offset local-count)))
+  (define used offset)
   (define physical-classes
     (for/vector ([i (in-range used)])
       (hash-ref physical-class i

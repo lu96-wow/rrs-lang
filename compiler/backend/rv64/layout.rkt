@@ -27,7 +27,7 @@
   (unless (and (exact-nonnegative-integer? slot-count))
     (raise-argument-error 'frame-size-for-slots
                           "exact-nonnegative-integer?" slot-count))
-  (align-up (slot-offset slot-count) 16))
+  (align-up (slot-offset slot-count) abi-frame-alignment))
 
 (define (entry-label name)
   (string->symbol (format "rt_fn_~a" name)))

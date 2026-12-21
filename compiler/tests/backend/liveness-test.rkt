@@ -153,7 +153,7 @@
 ;; s1 (value) and s3 (ptr) do not overlap but differ in class: no reuse.
 (check-not-equal? (vector-ref class-alloc 1) (vector-ref class-alloc 3))
 (check-equal? (mir-analysis-slot-classes class-analysis)
-              #(raw raw value ptr))
+              #(raw raw ptr value))
 (define class-fd
   (frame-desc-from-slot-classes
    (mir-analysis-frame-size class-analysis)
@@ -162,7 +162,7 @@
 (check-equal? (frame-desc-used-slots class-fd) 4)
 (check-equal? (frame-desc-capacity class-fd) 4)
 (check-equal? (vector->list (frame-desc-slot-classes class-fd))
-              '(raw raw value ptr))
+              '(raw raw ptr value))
 (check-equal? (frame-desc-size class-fd)
               (frame-size-for-slots 4))
 

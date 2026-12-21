@@ -8,6 +8,8 @@
          make-code-map-entry
          make-code-desc
          frame-desc->datum
+         frame-desc-class-windows
+         frame-layout-label-name
          code-map-entry->datum
          code-desc->datum
          code-desc->rich-data
@@ -36,6 +38,34 @@
     (raise-argument-error 'make-code-desc "frame-desc?" frame))
   (code-desc name entry-label frame flags (list->vector code-map)))
 
+(define (class-window slot-classes cls)
+  (define indices
+    (for/list ([c (in-vector slot-classes)]
+               [i (in-naturals)]
+               #:when (eq? c cls))
+      i))
+  (cond
+    [(null? indices) (cons 0 0)]
+    [else
+     (define base (car indices))
+     (define count (length indices))
+     (unless (for/and ([i (in-range base (+ base count))])
+               (eq? (vector-ref slot-classes i) cls))
+       (error 'frame-desc-class-windows
+              "slot class ~a is not contiguous in ~a"
+              cls (vector->list slot-classes)))
+     (cons base count)]))
+
+;; Returns (values raw-window ptr-window value-window), where each window is
+;; (cons base-slot-index count).  An empty window is (cons 0 0).
+(define (frame-desc-class-windows fd)
+  (unless (frame-desc? fd)
+    (raise-argument-error 'frame-desc-class-windows "frame-desc?" fd))
+  (define classes (frame-desc-slot-classes fd))
+  (values (class-window classes 'raw)
+          (class-window classes 'ptr)
+          (class-window classes 'value)))
+
 (define (frame-desc->datum fd)
   (list 'frame-desc
         (list 'size (frame-desc-size fd))
@@ -59,6 +89,7 @@
                           (code-map-entry->datum e)))))
 
 (define (param-slots-label-name name) (list 'param_slots name))
+(define (frame-layout-label-name name) (list 'frame_layout name))
 (define (code-map-label-name name) (list 'code_map name))
 (define (code-desc-name-label-name name) (list 'code_desc_name name))
 (define (code-desc-label-name name) (list 'code_desc name))
@@ -72,6 +103,7 @@
    (list (param-slots-label-name name)
          (code-map-label-name name)
          (code-desc-name-label-name name)
+         (frame-layout-label-name name)
          (code-desc-label-name name))
    (for/list ([i (in-range (vector-length (code-desc-code-map cd)))])
      (live-mask-label-name name i))))
@@ -86,6 +118,8 @@
 (define (code-desc->rich-data cd)
   (define name (code-desc-name cd))
   (define fd (code-desc-frame cd))
+  (define-values (raw-window ptr-window value-window)
+    (frame-desc-class-windows fd))
   (define nparams (frame-desc-nparams fd))
   (define param-offsets
     (for/list ([i (in-range nparams)])
@@ -123,6 +157,19 @@
     (cons 'label (code-desc-name-label-name name))
     (list 'utf-stringz (symbol->string name))
     (list 'align 8)
+    (cons 'label (frame-layout-label-name name))
+    (list 'b64 (frame-desc-size fd))
+    (list 'b64 abi-frame-alignment)
+    (list 'b64 (car ptr-window))
+    (list 'b64 (cdr ptr-window))
+    (list 'b64 (car raw-window))
+    (list 'b64 (cdr raw-window))
+    (list 'b64 (car value-window))
+    (list 'b64 (cdr value-window))
+    (list 'b64 nparams)
+    (list 'b64 (param-slots-label-name name))
+    (list 'b64 (code-desc-flags cd))
+    (list 'align 8)
     (cons 'label (code-desc-label-name name))
     (list 'b64 (list (code-desc-entry-label cd)))
     (list 'b64 (frame-desc-size fd))
@@ -130,7 +177,8 @@
     (list 'b64 (param-slots-label-name name))
     (list 'b64 (code-desc-flags cd))
     (list 'b64 (code-map-label-name name))
-    (list 'b64 (code-desc-name-label-name name)))))
+    (list 'b64 (code-desc-name-label-name name))
+    (list 'b64 (frame-layout-label-name name)))))
 
 (define (live-slot-mask-words slots capacity)
   (define nwords (max 1 (quotient (+ capacity 63) 64)))

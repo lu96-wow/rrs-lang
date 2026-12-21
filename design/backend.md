@@ -86,7 +86,7 @@ compiler/backend/rv64/
 - `used-slots` / `capacity`；
 - `slot-classes`：按 slot index 的 class 向量。
 
-### 4.2 `code-desc`（rodata，固定 56 字节；常量见 `compiler/abi/layout.rkt`）
+### 4.2 `code-desc`（rodata，固定 64 字节；常量见 `compiler/abi/layout.rkt`）
 
 ```text
 +0   entry                 (b64, code address)
@@ -96,6 +96,7 @@ compiler/backend/rv64/
 +32  flags                 (b64)
 +40  code-map              (b64, -> code_map_<fn>)
 +48  name                  (b64, -> code_desc_name_<fn>, NUL-terminated UTF-8)
++56  frame-layout          (b64, -> frame_layout_<fn>)
 ```
 
 `param_slots_<fn>`：`(b64 offset)...`，长度 `n-param`。
@@ -104,13 +105,35 @@ compiler/backend/rv64/
 slot 数量（不限于 64）。M1 已在非尾调用返回点按 MIR 活跃性填充 live slots
 （包含编译器临时槽）；M3 扩展为覆盖 alloc/capture/resume 的完整 safepoint。
 
-### 4.3 后续描述符
+### 4.3 `frame-layout`（rodata，固定 88 字节；常量见 `compiler/abi/layout.rkt`）
+
+```text
++0   size                  (b64, frame-size)
++8   align                 (b64, abi-frame-alignment = 16)
++16  ptr-base              (b64, slot index)
++24  ptr-count             (b64)
++32  raw-base              (b64, slot index)
++40  raw-count             (b64)
++48  value-base            (b64, slot index)
++56  value-count           (b64)
++64  n-param               (b64)
++72  param-slots           (b64, -> param_slots_<fn>)
++80  flags                 (b64)
+```
+
+- slot class 按类分区：MIR 分配器把同 class 的非参数槽放入连续窗口，
+  参数槽固定 `0 .. n-param-1` 且要求同 class（混合 class 明确报错）；
+- 空窗口编码为 `base=0, count=0`；非连续 class 向量在编码前报错；
+- GC 扫描器只需 `frame-layout_<fn>` + live-map 即可重建每帧的 raw/ptr/value
+  槽分类，不依赖 host 侧 `frame-desc`。
+
+### 4.4 后续描述符
 
 - `type-desc`：object header 类型码 -> kind/ptr-off/n-ptr/name；
 - `boundary-manifest`：rt raw entry 签名/frame-layout/参数槽；
 - 模块 global 槽表：初始化顺序、class、名字。
 
-## 4.4 活跃性分析
+## 4.5 活跃性分析
 
 `mir.rkt` 把 rt AST lower 为显式虚拟 slot 的三地址 MIR：每个值（变量、调用结果、
 运算中间值）都有唯一虚拟 slot id 与 class，指令显式列出 defs/uses，非尾调用是
@@ -129,7 +152,7 @@ safepoint。`liveness.rkt` 在 MIR 上工作：
 限制：rt 阶段所有 MIR slot 仍为 `raw`；scheme 接入时由 lowering/类型信息产出
 `ptr/value` class，并由 frame-layout 描述符与 GC 消费。
 
-## 4.5 长跳转/分支策略
+## 4.6 长跳转/分支策略
 
 外部 `riscv-compiler` **不做 relaxation**：短分支/短跳转越界会直接报
 `out-of-range`。因此 backend 必须显式选择：
@@ -170,6 +193,8 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - 显式 `frame-builder` / `frame-desc` 接入 rt lowering；
 - 显式 `rv64-mir`（`mir.rkt`）承接 rt AST lowering，所有变量/临时值都有显式
   虚拟 slot 与 class；
+- `frame-layout_<fn>` 二进制描述符（class 窗口 / align / param slots）进入 rodata，
+  并由 `code-desc +56` 链接；`code-desc` 扩展为 64 字节；
 - MIR slot 级活跃性 fixpoint + 干涉图 + 同 class slot 复用（`liveness.rkt`），
   frame capacity/frame-desc 来自实际分配结果；
 - 尾调用 lowering：复用当前帧、参数按递增顺序安全复制、直接跳到 callee entry；
@@ -220,7 +245,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | rv64-mir | 已完成 rt 基线 | `mir.rkt` | 显式虚拟 slot/class/def-use/safepoint；rt lowering 已完成 |
 | frame slot / slot class | 已完成 rt 基线 | `frame.rkt`、`liveness.rkt` | MIR 干涉图着色、参数固定槽、同 class 非重叠复用；rt 全 raw |
 | code-desc / code-map | 部分完成 | `metadata.rkt` | 56B header、param slots、pc+mask-ptr、多字 live mask 已有 |
-| frame-layout 二进制描述符 | 未完成 | `metadata.rkt` | 只有 host 侧 `frame-desc` 与 datum；未编码 slot-class windows，也未从 code-desc 链接 |
+| frame-layout 二进制描述符 | 已完成 rt 基线 | `metadata.rkt` | rodata `frame_layout_<fn>` 88B：size/align/ptr/raw/value 窗口/nparam/param-slots/flags；由 code-desc +56 链接；分配器按 class 分区保证窗口连续 |
 | 活跃性分析 | 已完成 rt/MIR 基线 | `liveness.rkt` | CFG fixpoint、slot/temp 级 def-use、safepoint live-map；scheme class 待 M2 |
 | 长分支/长跳转 | 已完成当前范围内 | `jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
 | 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
@@ -239,10 +264,9 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 实现：`mir.rkt` 显式虚拟 slot/class/def-use/safepoint 与 rt AST lowering；`liveness.rkt` CFG fixpoint、干涉图、同 class 复用与参数固定槽；`codegen.rkt` 只消费 MIR/分析结果，frame size/capacity/frame-desc 来自实际分配；`layout.rkt` 移除 AST 估算。
   - 验收覆盖：`liveness-test.rkt` 覆盖临时槽跨调用计入 live-map、非重叠临时槽复用、不同 class 不复用、循环回边 fixpoint、frame size 来自 MIR used-slots；`backend-meta-test`/`rt-slice-test` 保持通过。
 
-- **B-02 frame-layout 二进制描述符**
-  - 现状：`frame-desc` 只在 host 侧/测试 datum 中；`code-desc` 目前没有指向 frame-layout，slot class 也未进入 rodata。
-  - 目标设计：在 rodata 增加 `frame_layout_<fn>`，记录 `size / ptr-slot-window / raw-slot-window / value-slot-window / n-param / param-slots-ptr`，并在 `code-desc` 的 flags/扩展字段或独立表中关联；ABI 常量进 `abi/layout.rkt`。
-  - 验收：GC 扫描器只靠 rodata descriptor 能重建 slot 分类；`abi-test` 与 `backend-meta-test` 校验字段。
+- **B-02 frame-layout 二进制描述符（已完成 rt 基线）**
+  - 实现：`code-desc` 扩展为 64B，+56 指向 `frame_layout_<fn>`；`frame_layout_<fn>` 为 88B，记录 size/align/ptr/raw/value 窗口/nparam/param-slots/flags；ABI 常量集中在 `abi/layout.rkt`；MIR 分配器按 class 分区并拒绝非连续窗口/混合参数 class。
+  - 验收覆盖：`abi-test` 校验描述符偏移与大小；`backend-meta-test` 校验 rodata label、code-desc 链接字段、class 窗口和非连续 class 报错；GC 扫描器可直接消费该描述符。
 
 - **B-03 分段栈 overflow/underflow**
   - 现状：branch 到 `rt_stack_overflow` 后直接返回 255；没有 `rt_stack_underflow` 路径与段分配器。
@@ -285,5 +309,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 ### 8.3 设计约束提醒
 
 - 当前 M1 已完成的部分只对 **rt raw world** 生效；scheme world 的 slot class/live-map/GC 不能直接沿用“全部 raw”的假设。
-- 在 B-02/B-05 完成前，`code-map` 只能作为 rt/调试基础数据，不能作为 scheme 精确 GC 的唯一依据。
+- `frame-layout` 已能描述 raw/ptr/value class 窗口，但 scheme world 尚未产出非 raw
+  槽；在 B-05 完成前，`code-map` 的 safepoint 覆盖仍不完整，不能作为
+  scheme 精确 GC 的唯一依据。
 - 在 B-03/B-04 完成前，`rt_stack_overflow` 的 255 返回仅用于 QEMU 垂直切片测试，不代表最终 ABI 行为。

@@ -54,7 +54,8 @@
  abi-slot-classes abi-slot-class?
 
  ;; frame / segment
- abi-frame-header-bytes abi-frame-return-offset abi-frame-parent-offset
+ abi-frame-header-bytes abi-frame-alignment
+ abi-frame-return-offset abi-frame-parent-offset
  abi-segment-header-bytes
  abi-segment-link-offset abi-segment-owner-offset
  abi-segment-limit-offset abi-segment-used-offset abi-segment-flags-offset
@@ -72,6 +73,19 @@
  abi-code-desc-flags-offset
  abi-code-desc-code-map-offset
  abi-code-desc-name-offset
+ abi-code-desc-frame-layout-offset
+ abi-frame-layout-bytes
+ abi-frame-layout-size-offset
+ abi-frame-layout-align-offset
+ abi-frame-layout-ptr-base-offset
+ abi-frame-layout-ptr-count-offset
+ abi-frame-layout-raw-base-offset
+ abi-frame-layout-raw-count-offset
+ abi-frame-layout-value-base-offset
+ abi-frame-layout-value-count-offset
+ abi-frame-layout-nparam-offset
+ abi-frame-layout-param-slots-offset
+ abi-frame-layout-flags-offset
  abi-code-map-count-bytes
  abi-code-map-entry-bytes
  abi-code-map-entry-pc-offset
@@ -268,6 +282,7 @@
 ;; frame and segment layout (design/abi.md §6, §7)
 
 (define abi-frame-header-bytes 16)
+(define abi-frame-alignment 16)
 (define abi-frame-return-offset 0)
 (define abi-frame-parent-offset 8)
 
@@ -291,7 +306,7 @@
 ;; ---------------------------------------------------------------------------
 ;; code metadata descriptors (design/backend.md §4)
 
-(define abi-code-desc-bytes 56)
+(define abi-code-desc-bytes 64)
 (define abi-code-desc-entry-offset 0)
 (define abi-code-desc-frame-size-offset 8)
 (define abi-code-desc-nparam-offset 16)
@@ -299,6 +314,23 @@
 (define abi-code-desc-flags-offset 32)
 (define abi-code-desc-code-map-offset 40)
 (define abi-code-desc-name-offset 48)
+(define abi-code-desc-frame-layout-offset 56)
+
+;; frame-layout descriptor (design/abi.md §6.1, design/backend.md §4.3)
+;; +0 size, +8 align, +16 ptr-base, +24 ptr-n, +32 raw-base, +40 raw-n,
+;; +48 value-base, +56 value-n, +64 n-param, +72 param-slots ptr, +80 flags
+(define abi-frame-layout-bytes 88)
+(define abi-frame-layout-size-offset 0)
+(define abi-frame-layout-align-offset 8)
+(define abi-frame-layout-ptr-base-offset 16)
+(define abi-frame-layout-ptr-count-offset 24)
+(define abi-frame-layout-raw-base-offset 32)
+(define abi-frame-layout-raw-count-offset 40)
+(define abi-frame-layout-value-base-offset 48)
+(define abi-frame-layout-value-count-offset 56)
+(define abi-frame-layout-nparam-offset 64)
+(define abi-frame-layout-param-slots-offset 72)
+(define abi-frame-layout-flags-offset 80)
 
 (define abi-code-map-count-bytes 8)
 (define abi-code-map-entry-bytes 16)
@@ -327,6 +359,7 @@
    (cons 'types abi-type-codes)
    (cons 'frame-header
          (list (cons 'bytes abi-frame-header-bytes)
+               (cons 'alignment abi-frame-alignment)
                (cons 'return-offset abi-frame-return-offset)
                (cons 'parent-offset abi-frame-parent-offset)))
    (cons 'segment-header
@@ -348,4 +381,18 @@
                (cons 'param-slots abi-code-desc-param-slots-offset)
                (cons 'flags abi-code-desc-flags-offset)
                (cons 'code-map abi-code-desc-code-map-offset)
-               (cons 'name abi-code-desc-name-offset)))))
+               (cons 'name abi-code-desc-name-offset)
+               (cons 'frame-layout abi-code-desc-frame-layout-offset)))
+   (cons 'frame-layout
+         (list (cons 'bytes abi-frame-layout-bytes)
+               (cons 'size abi-frame-layout-size-offset)
+               (cons 'align abi-frame-layout-align-offset)
+               (cons 'ptr-base abi-frame-layout-ptr-base-offset)
+               (cons 'ptr-count abi-frame-layout-ptr-count-offset)
+               (cons 'raw-base abi-frame-layout-raw-base-offset)
+               (cons 'raw-count abi-frame-layout-raw-count-offset)
+               (cons 'value-base abi-frame-layout-value-base-offset)
+               (cons 'value-count abi-frame-layout-value-count-offset)
+               (cons 'nparam abi-frame-layout-nparam-offset)
+               (cons 'param-slots abi-frame-layout-param-slots-offset)
+               (cons 'flags abi-frame-layout-flags-offset)))))

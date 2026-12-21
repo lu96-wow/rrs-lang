@@ -44,6 +44,7 @@
 (check-not-false (member '(param_slots add) labels))
 (check-not-false (member '(code_map add) labels))
 (check-not-false (member '(code_desc_name add) labels))
+(check-not-false (member '(frame_layout add) labels))
 (check-not-false (member '(code_desc add) labels))
 (check-true (ormap (lambda (x) (and (pair? x)
                                     (eq? (car x) 'label)
@@ -52,6 +53,33 @@
 (check-not-false (member '(b64 (rt_fn_add)) rich))
 (check-not-false (member '(b64 128) rich))
 (check-not-false (member '(utf-stringz "add") rich))
+(check-not-false (member '(label frame_layout add) rich))
+(check-not-false (member '(b64 (frame_layout add)) rich))
+
+;; frame-layout slot-class windows
+(define-values (raw-win ptr-win value-win) (frame-desc-class-windows fd))
+(check-equal? raw-win '(0 . 2))
+(check-equal? ptr-win '(3 . 1))
+(check-equal? value-win '(2 . 1))
+;; non-contiguous class vectors are rejected rather than silently encoded
+(check-true
+ (with-handlers ([exn? (lambda (e)
+                         (regexp-match? #rx"not contiguous" (exn-message e)))])
+   (frame-desc-class-windows
+    (frame-desc 64 0 3 3 #(raw ptr raw)))))
+
+;; linked code-desc points at its frame-layout descriptor
+(define code-desc-label-pos
+  (for/first ([x (in-list rich)]
+              [i (in-naturals)]
+              #:when (equal? x '(label code_desc add)))
+    i))
+(check-not-false code-desc-label-pos)
+;; code-desc header is 8 words: entry, frame-size, nparam, param-slots,
+;; flags, code-map, name, frame-layout.
+(check-equal? (length (drop rich (+ code-desc-label-pos 1))) 8)
+(check-equal? (last (drop rich (+ code-desc-label-pos 1)))
+              '(b64 (frame_layout add)))
 
 ;; runtime helper labels are centralized
 (check-equal? (runtime-label 'boot) 'rt_boot)
@@ -73,6 +101,8 @@
                           (eq? (car x) 'label)
                           (equal? (cdr x) '(code_desc main))))
                    (asm-program-rich-data asm)))
+(check-not-false (member '(frame_layout main)
+                         (asm-program-rodata-labels asm)))
 (check-not-false (member '(code_desc main)
                          (asm-program-rodata-labels asm)))
 (define img (rv64-image-bytes asm))

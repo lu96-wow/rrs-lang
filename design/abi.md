@@ -204,7 +204,9 @@ SFP[2..] 帧槽
 
 - 帧总大小按 16 字节对齐；调用者建帧，callee 不在入口调整 `sfp`；
 - 帧槽可包含 raw / ptr / value 区；具体偏移、类别、参数槽偏移、frame-size 在代码侧 rodata 描述；
-- `frame-layout`：`size`、`align`、`ptr-base/ptr-n`、`raw-base/raw-n`、`val-base/val-n`、`n-param`、`param-slot[i]`、`flags`；
+- `frame-layout`：固定 88 字节，字段固定序为 `size`、`align`、`ptr-base/ptr-n`、`raw-base/raw-n`、`val-base/val-n`、`n-param`、`param-slots-ptr`、`flags`；
+  三种 class 槽各自形成连续窗口，空窗口为 `(base=0,count=0)`；精确偏移见
+  `design/backend.md §4.3` 与 `compiler/abi/layout.rkt` 的 ABI 常量；
 - 所有帧间引用使用**段内偏移**；continuation 复制整段时帧偏移不变，恢复时零帧内重定位。
 
 ### 6.2 精确 live-map / code-map
@@ -212,8 +214,11 @@ SFP[2..] 帧槽
 每个函数有一份 code 描述符（rodata）：
 
 ```text
-code-desc: entry, frame-size, n-param, param-slot offsets, flags, code-map ptr, name
+code-desc: entry, frame-size, n-param, param-slot offsets, flags, code-map ptr, name, frame-layout ptr
 ```
+
+`code-desc` 固定 64 字节，`+56` 的 `frame-layout ptr` 指向本函数的 rodata
+`frame_layout_<fn>`；字段偏移以 `compiler/abi/layout.rkt` 为单一来源。
 
 `code-map` 按函数内 **返回点 PC 偏移 / safepoint 点** 排序，提供：
 
