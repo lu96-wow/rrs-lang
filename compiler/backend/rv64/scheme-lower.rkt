@@ -21,12 +21,14 @@
   (define sc-fns (sc-program-functions prog))
   (define user-fns
     (for/list ([f (in-vector sc-fns)]) (lower-sc-function f)))
-  (define module (vector-ref (sc-program-modules prog) 0))
-  (define init-fn (lower-module-init module))
-  (define start-fn (lower-start (sc-program-entry prog)
-                                (sc-module-init-name module)))
+  (define modules (sc-program-modules prog))
+  (define init-fns
+    (for/list ([m (in-vector modules)]) (lower-module-init m)))
+  (define init-names
+    (for/list ([m (in-vector modules)]) (sc-module-init-name m)))
+  (define start-fn (lower-start (sc-program-entry prog) init-names))
   (mir-program start-name
-               (list->vector (append user-fns (list init-fn start-fn)))))
+               (list->vector (append user-fns init-fns (list start-fn)))))
 
 (define (lower-sc-function f)
   (define param-ids (sc-function-param-ids f))
@@ -224,10 +226,13 @@
   (mir-function (sc-module-init-name module) 0 'value
                 vslot-classes (list->vector (reverse insts-rev))))
 
-(define (lower-start entry-gid init-name)
+(define (lower-start entry-gid init-names)
+  (define init-insts
+    (for/list ([init-name (in-list init-names)])
+      (mir-call 0 init-name #())))
   (mir-function start-name 0 'value #(value value value)
-                (vector
-                 (mir-call 0 init-name #())
-                 (mir-global-load 1 entry-gid)
-                 (mir-call-indirect 2 1 #())
-                 (mir-return 2))))
+                (list->vector
+                 (append init-insts
+                         (list (mir-global-load 1 entry-gid)
+                               (mir-call-indirect 2 1 #())
+                               (mir-return 2))))))

@@ -93,39 +93,111 @@
       (emit! (list 'sd abi-segment-ur-parent-sfp-offset newseg-reg R-t0))
       (emit! (list 'sd abi-segment-reserved-offset newseg-reg R-zero)))
 
-    (define (emit-sc-prim op dst args)
-      (define a0 (vector-ref args 0))
-      (define a1 (vector-ref args 1))
-      (emit! (list 'ld R-t0 R-sfp (slot-off a0)))
-      (emit! (list 'ld R-t1 R-sfp (slot-off a1)))
+    (define (emit-bool-from-01!)
+      ;; t0 holds 0/1 -> scheme immediate false/true: (b << 3) + 3
       (emit! (list 'li R-t2 abi-tag-bits))
-      (emit! (list 'sra R-t0 R-t0 R-t2))
-      (emit! (list 'sra R-t1 R-t1 R-t2))
+      (emit! (list 'sll R-t0 R-t0 R-t2))
+      (emit! (list 'li R-t3 abi-immediate-false))
+      (emit! (list 'add R-t0 R-t0 R-t3)))
+
+    (define (emit-sc-prim op dst args)
+      (define argc (vector-length args))
       (case op
-        [(+ - *)
-         (emit! (list (case op [(+) 'add] [(-) 'sub] [(*) 'mul])
-                      R-t0 R-t0 R-t1))
+        [(cons)
+         (define a0 (vector-ref args 0))
+         (define a1 (vector-ref args 1))
+         (define size abi-pair-size)
+         (define header
+           (abi-make-object-header size (abi-type-code 'pair) 0 0))
+         (define ok-l (fresh-label 'cons-ok))
+         (emit! (list 'li R-t1 size))
+         (emit! (list 'add R-t0 R-ap R-t1))
+         (emit! (branch-form 'bgeu R-lim R-t0 ok-l))
+         (emit-size-check-fail!)
+         (emit! (list 'label ok-l))
+         (emit! (list 'li R-t1 header))
+         (emit! (list 'sd 0 R-ap R-t1))
+         (emit! (list 'ld R-t1 R-sfp (slot-off a0)))
+         (emit! (list 'sd abi-pair-car-offset R-ap R-t1))
+         (emit! (list 'ld R-t1 R-sfp (slot-off a1)))
+         (emit! (list 'sd abi-pair-cdr-offset R-ap R-t1))
+         (emit! (list 'addi R-t1 R-ap 0))
+         (emit! (list 'sd (slot-off dst) R-sfp R-t1))
+         (emit! (list 'addi R-ap R-t0 0))]
+        [(car cdr)
+         (define a0 (vector-ref args 0))
+         (define offset (if (eq? op 'car)
+                            abi-pair-car-offset
+                            abi-pair-cdr-offset))
+         (emit! (list 'ld R-t0 R-sfp (slot-off a0)))
+         (emit! (list 'ld R-t0 R-t0 offset))
+         (emit-store dst)]
+        [(pair?)
+         (define a0 (vector-ref args 0))
+         (define ptr-l (fresh-label 'pair-ptr))
+         (define hit-l (fresh-label 'pair-hit))
+         (define end-l (fresh-label 'pair-end))
+         (emit! (list 'ld R-t0 R-sfp (slot-off a0)))
+         (emit! (list 'li R-t2 abi-tag-mask))
+         (emit! (list 'and R-t1 R-t0 R-t2))
+         (emit! (branch-form 'beq R-t1 R-zero ptr-l))
+         (emit! (list 'li R-t0 abi-immediate-false))
+         (emit! (jump-form end-l))
+         (emit! (list 'label ptr-l))
+         (emit! (list 'ld R-t1 R-t0 0))
+         (emit! (list 'li R-t2 abi-object-header-type-shift))
+         (emit! (list 'srl R-t1 R-t1 R-t2))
+         (emit! (list 'li R-t2 (abi-type-code 'pair)))
+         (emit! (branch-form 'beq R-t1 R-t2 hit-l))
+         (emit! (list 'li R-t0 abi-immediate-false))
+         (emit! (jump-form end-l))
+         (emit! (list 'label hit-l))
+         (emit! (list 'li R-t0 abi-immediate-true))
+         (emit! (list 'label end-l))
+         (emit-store dst)]
+        [(null? eq?)
+         (unless (= argc (if (eq? op 'null?) 1 2))
+           (error 'rv64-scheme-codegen "bad arity for ~a" op))
+         (define a0 (vector-ref args 0))
+         (emit! (list 'ld R-t0 R-sfp (slot-off a0)))
+         (if (eq? op 'null?)
+             (emit! (list 'li R-t1 abi-immediate-null))
+             (begin
+               (emit! (list 'ld R-t1 R-sfp (slot-off (vector-ref args 1))))))
+         (emit! (list 'sub R-t0 R-t0 R-t1))
+         (emit! (list 'sltiu R-t0 R-t0 1))
+         (emit-bool-from-01!)
+         (emit-store dst)]
+        [(+ - * = < <= > >=)
+         (define a0 (vector-ref args 0))
+         (define a1 (vector-ref args 1))
+         (emit! (list 'ld R-t0 R-sfp (slot-off a0)))
+         (emit! (list 'ld R-t1 R-sfp (slot-off a1)))
          (emit! (list 'li R-t2 abi-tag-bits))
-         (emit! (list 'sll R-t0 R-t0 R-t2))
-         (emit! (list 'li R-t3 abi-tag-fixnum))
-         (emit! (list 'or R-t0 R-t0 R-t3))]
+         (emit! (list 'sra R-t0 R-t0 R-t2))
+         (emit! (list 'sra R-t1 R-t1 R-t2))
+         (cond
+           [(memq op '(+ - *))
+            (emit! (list (case op [(+) 'add] [(-) 'sub] [(*) 'mul])
+                         R-t0 R-t0 R-t1))
+            (emit! (list 'li R-t2 abi-tag-bits))
+            (emit! (list 'sll R-t0 R-t0 R-t2))
+            (emit! (list 'li R-t3 abi-tag-fixnum))
+            (emit! (list 'or R-t0 R-t0 R-t3))]
+           [else
+            (case op
+              [(=) (emit! (list 'sub R-t0 R-t0 R-t1))
+                   (emit! (list 'sltiu R-t0 R-t0 1))]
+              [(<) (emit! (list 'slt R-t0 R-t0 R-t1))]
+              [(<=) (emit! (list 'slt R-t2 R-t1 R-t0))
+                    (emit! (list 'xori R-t0 R-t2 1))]
+              [(>) (emit! (list 'slt R-t0 R-t1 R-t0))]
+              [(>=) (emit! (list 'slt R-t2 R-t0 R-t1))
+                    (emit! (list 'xori R-t0 R-t2 1))])
+            (emit-bool-from-01!)])
+         (emit-store dst)]
         [else
-         (case op
-           [(=) (emit! (list 'sub R-t0 R-t0 R-t1))
-                (emit! (list 'sltiu R-t0 R-t0 1))]
-           [(<) (emit! (list 'slt R-t0 R-t0 R-t1))]
-           [(<=) (emit! (list 'slt R-t2 R-t1 R-t0))
-                 (emit! (list 'xori R-t0 R-t2 1))]
-           [(>) (emit! (list 'slt R-t0 R-t1 R-t0))]
-           [(>=) (emit! (list 'slt R-t2 R-t0 R-t1))
-                 (emit! (list 'xori R-t0 R-t2 1))]
-           [else (error 'rv64-scheme-codegen "unsupported scheme primitive ~a" op)])
-         ;; 0/1 -> immediate false/true: (b << 3) + 3
-         (emit! (list 'li R-t2 abi-tag-bits))
-         (emit! (list 'sll R-t0 R-t0 R-t2))
-         (emit! (list 'li R-t3 abi-immediate-false))
-         (emit! (list 'add R-t0 R-t0 R-t3))])
-      (emit-store dst))
+         (error 'rv64-scheme-codegen "unsupported scheme primitive ~a" op)]))
 
     (emit! (list 'label (entry-label name)))
     (for ([inst (in-vector body)]

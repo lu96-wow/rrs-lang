@@ -12,6 +12,7 @@
          racket/vector
          "../../abi/api.rkt"
          "../../common/api.rkt"
+         "../../common/topo.rkt"
          "../../macro/model.rkt"
          "ast.rkt")
 
@@ -24,7 +25,9 @@
 
 (define primitive-arities
   '((+ . 2) (- . 2) (* . 2)
-    (= . 2) (< . 2) (<= . 2) (> . 2) (>= . 2)))
+    (= . 2) (< . 2) (<= . 2) (> . 2) (>= . 2)
+    (cons . 2) (car . 1) (cdr . 1)
+    (pair? . 1) (null? . 1) (eq? . 2)))
 
 (define (primitive-arity name)
   (define hit (assq name primitive-arities))
@@ -219,7 +222,9 @@
   (sc-closure fn-id free-ids))
 
 ;; ---------------------------------------------------------------------------
-;; module parsing
+;; module parsing (provider-first multi-module merge)
+
+(struct raw-scm (path requires provides items) #:transparent)
 
 (define (module-form-head? f sym)
   (eq? (syntax-head-symbol f) sym))
@@ -231,24 +236,55 @@
          (flatten-top-forms (cdr (stx-elems 'scheme-parse f)))
          (list f)))))
 
-(define (parse-module-forms module entry-path)
+(define (normalize-path-datum d)
+  (cond
+    [(module-path? d) (normalize-path-datum (module-path->datum d))]
+    [(list? d) d]
+    [else (list d)]))
+
+(define (parse-require-form who form)
+  (define els (stx-elems who form))
+  (append*
+   (for/list ([spec (in-list (cdr els))])
+     (define d (stx->datum spec))
+     (cond
+       [(symbol? d) (list (list d))]
+       [(and (pair? d) (andmap symbol? d)) (list d)]
+       [else '()]))))
+
+(define (parse-provide-form who form)
+  (define els (stx-elems who form))
+  (for/list ([spec (in-list (cdr els))])
+    (define d (stx->datum spec))
+    (cond
+      [(symbol? d) d]
+      [(and (pair? d) (= (length d) 3) (eq? (car d) 'rename)
+            (symbol? (caddr d)))
+       (caddr d)]
+      [else
+       (parse-error who (format "unsupported scheme provide spec: ~s" d) spec)])))
+
+(define (parse-raw-module module)
   (define who 'scheme-parse)
   (unless (macro-module? module)
     (error who "expected macro-module, got ~s" module))
   (unless (eq? (macro-module-lang module) 'scheme)
     (parse-error who (format "expected scheme module, got ~a" (macro-module-lang module))
                  (macro-module-source-form module)))
-  (define path (module-path->datum (macro-module-path module)))
+  (define path
+    (normalize-path-datum (module-path->datum (macro-module-path module))))
   (define forms (flatten-top-forms (vector->list (macro-module-syntax module))))
-  (define raw-defs-rev '())
-  (define raw-items-rev '())
-  (define seen-names (make-hash))
+  (define requires-rev '())
+  (define provides-rev '())
+  (define items-rev '())
+  (define defined (make-hash))
   (for ([f (in-list forms)])
     (define h (syntax-head-symbol f))
     (cond
-      [(memq h '(require provide))
-       ;; default syntax require is already consumed; single-module baseline
-       (void)]
+      [(eq? h 'require)
+       (set! requires-rev (append (parse-require-form who f) requires-rev))]
+      [(eq? h 'provide)
+       (set! provides-rev (append (parse-provide-form who f) provides-rev))]
       [(eq? h '#%define-values)
        (define els (stx-elems who f))
        (unless (= (length els) 3)
@@ -261,45 +297,137 @@
        (unless (and id-elems (= (length id-elems) 1) (identifier? (car id-elems)))
          (parse-error who "only single-value #%define-values (name) is supported" f))
        (define name (stx-e (car id-elems)))
-       (when (hash-has-key? seen-names name)
+       (when (hash-has-key? defined name)
          (parse-error who (format "duplicate scheme definition: ~a" name) f))
-       (hash-set! seen-names name #t)
-       (set! raw-defs-rev (cons (list name (caddr els)) raw-defs-rev))
-       (set! raw-items-rev (cons (list 'define name (caddr els)) raw-items-rev))]
+       (hash-set! defined name #t)
+       (set! items-rev (cons (list 'define name (caddr els)) items-rev))]
       [else
-       (set! raw-items-rev (cons (list 'expr f) raw-items-rev))]))
-  (define raw-defs (reverse raw-defs-rev))
-  (define globals-map (make-hash))
-  (define global-defs
-    (for/list ([d (in-list raw-defs)] [i (in-naturals)])
-      (define gid (string->symbol (format "sc_g_~a" i)))
-      (hash-set! globals-map (car d) gid)
-      (sc-global gid (car d))))
+       (set! items-rev (cons (list 'expr f) items-rev))]))
+  (raw-scm path
+           (remove-duplicates (reverse requires-rev))
+           (remove-duplicates (reverse provides-rev))
+           (reverse items-rev)))
+
+(define (module-init-name path-datum)
+  (define parts
+    (for/list ([p (in-list path-datum)])
+      (if (symbol? p) (symbol->string p) (format "~a" p))))
+  (string->symbol (string-append "sc_module_init_"
+                                 (apply string-append
+                                        (for/list ([p (in-list parts)])
+                                          (string-append p "_"))))))
+
+(define (parse-raw-program raw-mods entry-key)
+  (define who 'scheme-parse)
+  (define default-key (list '#%scheme-default-syntax))
+  (define by-path (make-hash))
+  (for ([m (in-list raw-mods)])
+    (define p (raw-scm-path m))
+    (when (hash-has-key? by-path p)
+      (parse-error who (format "duplicate scheme module: ~a" p) #f))
+    (hash-set! by-path p m))
+  ;; resolve require edges to user scheme modules
+  (define deps-by-path (make-hash))
+  (for ([m (in-list raw-mods)])
+    (define p (raw-scm-path m))
+    (define deps
+      (for/list ([r (in-list (raw-scm-requires m))]
+                 #:unless (equal? r default-key))
+        (cond
+          [(hash-has-key? by-path r)
+           (unless (equal? r p) r)]
+          [else
+           (parse-error who
+                        (format "module ~a requires unknown scheme module ~a" p r)
+                        #f)])))
+    (hash-set! deps-by-path p (remove-duplicates deps)))
+  (define ordered-paths
+    (topological-order
+     (map raw-scm-path raw-mods)
+     (append*
+      (for/list ([m (in-list raw-mods)])
+        (define p (raw-scm-path m))
+        (for/list ([d (in-list (hash-ref deps-by-path p))])
+          (cons p d))))
+     #:error-name 'scheme-parse
+     #:error-kind 'module
+     #:cycle-label "scheme module require"))
+  ;; assign globally unique global ids to each module's definitions
+  (define defs-by-path (make-hash)) ; path -> hash name->gid
+  (define globals-by-path (make-hash)) ; path -> vector sc-global
+  (define module-counter 0)
+  (for ([m (in-list raw-mods)])
+    (define p (raw-scm-path m))
+    (define name->gid (make-hash))
+    (define gdefs
+      (for/list ([item (in-list (raw-scm-items m))] [i (in-naturals)])
+        (if (eq? (car item) 'define)
+            (let* ([name (cadr item)]
+                   [gid (string->symbol
+                         (format "sc_g_~a_~a" module-counter i))])
+              (hash-set! name->gid name gid)
+              (sc-global gid name))
+            #f)))
+    (hash-set! defs-by-path p name->gid)
+    (hash-set! globals-by-path p
+               (list->vector (filter (lambda (x) x) gdefs)))
+    (set! module-counter (add1 module-counter)))
+  ;; build per-module visible global environment (own + direct provides)
+  (define global-env-by-path (make-hash))
+  (for ([m (in-list raw-mods)])
+    (define p (raw-scm-path m))
+    (define visible (make-hash))
+    (for ([(name gid) (in-hash (hash-ref defs-by-path p))])
+      (hash-set! visible name gid))
+    (for ([dep (in-list (hash-ref deps-by-path p))])
+      (define dep-m (hash-ref by-path dep))
+      (for ([export (in-list (raw-scm-provides dep-m))])
+        (define gid (hash-ref (hash-ref defs-by-path dep) export #f))
+        (unless gid
+          (parse-error who
+                       (format "module ~a provides undefined binding ~a" dep export)
+                       #f))
+        (define old (hash-ref visible export #f))
+        (when (and old (not (equal? old gid)))
+          (parse-error who (format "binding ~a conflicts in module ~a" export p) #f))
+        (hash-set! visible export gid)))
+    (hash-set! global-env-by-path p visible))
+  ;; parse module items in provider-first order with shared state
   (define state (parse-state '() 0 0))
-  (define items
-    (for/vector ([item (in-list (reverse raw-items-rev))])
-      (cond
-        [(eq? (car item) 'define)
-         (define name (cadr item))
-         (define gid (hash-ref globals-map name))
-         (sc-define gid (parse-expr who (caddr item) #f globals-map state))]
-        [else
-         (parse-expr who (cadr item) #f globals-map state)])))
-  (define main-gid (hash-ref globals-map 'main #f))
-  (unless main-gid
+  (define parsed-modules
+    (for/hash ([p (in-list ordered-paths)])
+      (define m (hash-ref by-path p))
+      (define gmap (hash-ref global-env-by-path p))
+      (define defs-map (hash-ref defs-by-path p))
+      (define items
+        (for/vector ([item (in-list (raw-scm-items m))])
+          (cond
+            [(eq? (car item) 'define)
+             (define name (cadr item))
+             (define gid (hash-ref defs-map name))
+             (sc-define gid (parse-expr who (caddr item) #f gmap state))]
+            [else
+             (parse-expr who (cadr item) #f gmap state)])))
+      (values p (sc-module p (module-init-name p)
+                           (hash-ref globals-by-path p)
+                           items))))
+  (define modules (for/vector ([p (in-list ordered-paths)]) (hash-ref parsed-modules p)))
+  (define globals
+    (list->vector
+     (append* (for/list ([p (in-list ordered-paths)])
+                (vector->list (hash-ref globals-by-path p))))))
+  (define entry-gid
+    (hash-ref (hash-ref defs-by-path entry-key) 'main #f))
+  (unless entry-gid
     (parse-error who "entry scheme module must define main" #f))
-  (define init-name (string->symbol (format "sc_module_init_~a"
-                                            (if (list? path)
-                                                (apply string-append
-                                                       (map (lambda (p) (format "~a_" p)) path))
-                                                (format "~a" path)))))
-  (define module-unit
-    (sc-module path init-name (list->vector global-defs) items))
-  (define functions (list->vector (reverse (parse-state-functions-rev state))))
-  (sc-program main-gid functions (list->vector global-defs) (vector module-unit)))
+  (sc-program entry-gid
+              (list->vector (reverse (parse-state-functions-rev state)))
+              globals
+              modules))
 
 (define (parse-scheme-module module)
-  (parse-module-forms module #f))
+  (define raw (parse-raw-module module))
+  (parse-raw-program (list raw) (raw-scm-path raw)))
 
 (define (parse-scheme-program modules entry-path)
   (define who 'scheme-parse)
@@ -312,16 +440,17 @@
             scheme-mods))
   (unless (pair? user-modules)
     (error who "no scheme module to compile"))
-  (define entry-mod
+  (define raw-mods (map parse-raw-module user-modules))
+  (define entry-key
     (cond
       [entry-path
-       (define ep (module-path->datum
+       (define ep (normalize-path-datum
                    (if (module-path? entry-path)
-                       entry-path
-                       (datum->module-path entry-path))))
-       (or (for/first ([m (in-list user-modules)]
-                       #:when (equal? (module-path->datum (macro-module-path m)) ep))
-             m)
-           (error who "entry scheme module not found: ~a" ep))]
-      [else (car (reverse user-modules))]))
-  (parse-module-forms entry-mod entry-path))
+                       (module-path->datum entry-path)
+                       (module-path->datum (datum->module-path entry-path)))))
+       (unless (for/or ([m (in-list raw-mods)])
+                 (equal? (raw-scm-path m) ep))
+         (error who "entry scheme module not found: ~a" ep))
+       ep]
+      [else (raw-scm-path (car (reverse raw-mods)))]))
+  (parse-raw-program raw-mods entry-key))

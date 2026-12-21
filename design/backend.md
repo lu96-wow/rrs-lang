@@ -236,18 +236,21 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   AST（词法变量为唯一整数 binding id；全局为唯一 id symbol；lambda 提升为
   `sc-function` 并携带 free-var 列表）；
 - `backend/rv64/scheme-lower.rkt` + `scheme-codegen.rkt`：immediate/fixnum、
-  `if`/`begin`/`set!`、lambda/closure、间接 closure 调用、模块全局/module init；
-- closure 表示按 ABI：type=closure、header+code-desc ptr+free vars；bump 分配使用
+  `if`/`begin`/`set!`、lambda/closure、间接 closure 调用、pair/cons/car/cdr/
+  pair?/null?/eq?、模块全局/module init；
+- 多模块 scheme require/provide：provider-first 拓扑合并，导入绑定解析到
+  provider global id，start wrapper 按拓扑依次执行各模块 init；
+- closure/pair 表示按 ABI：type=closure/pair、header+字段；bump 分配使用
   `R-ap/R-lim` 固定 heap 区（无 GC，耗尽 fatal 255）；
 - scheme 帧全部使用 `value` 槽，复用 MIR/liveness/frame-layout/code-desc/
   segmented-stack 基础设施；
 - `type-desc` 内置类型表进入 rodata；
-- `scheme-slice-test` QEMU 覆盖 fixnum/算术/if/closure 捕获/嵌套捕获/全局 set!。
+- `scheme-slice-test` QEMU 覆盖 fixnum/算术/if/closure 捕获/嵌套捕获/全局 set!、
+  pair/cons/car/cdr/pair?/null?、多模块 require/provide 与跨模块 set!。
 
 待继续：
-- 多模块 scheme require/provide 与模块库合并；
 - 常量池（非 immediate 常量/tagged 对象常量）；
-- 完整核心值（char/pair/list/symbol/string/vector/box/record）与运行时原语；
+- 其余核心值（char/list 库/symbol/string/vector/box/record）与运行时原语；
 - scheme 尾调用、alloc safepoint、bump 失败 GC 钩子（B-05/M3）；
 - boundary manifest（B-07）。
 
@@ -286,10 +289,10 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | stack overflow | 已完成 rt 基线 | `codegen.rkt`、`target.rkt` | per-callsite overflow stub + `rt_stack_overflow` arena 分配器；新段头/首帧/参数复制；arena 耗尽 fatal 255 |
 | stack underflow / new segment | 已完成 rt 基线 | `codegen.rkt` | 返回 parent=0 经 `rt_stack_underflow` 按 ur.ret-addr/ur.parent-sfp 回父段；非尾递归跨多段 QEMU 回归 |
 | data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`codegen.rkt`、`image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper；scheme 全局 data(undefined)+init |
-| binding-resolved scheme core | 部分完成（首个切片） | `lang/scheme/`、`scheme-lower.rkt`、`scheme-codegen.rkt` | fixnum/immediate、if/begin/set!、lambda/closure、全局；单模块，无 pair/string/vector 等 |
+| binding-resolved scheme core | 部分完成（多模块+pair 基线） | `lang/scheme/`、`scheme-lower.rkt`、`scheme-codegen.rkt` | fixnum/immediate、if/begin/set!、lambda/closure、pair/list 基础原语、多模块 require/provide/模块 init；无 string/vector/box/record 等 |
 | type-desc / boundary manifest | 部分完成 | `metadata.rkt`、`abi/layout.rkt` | 内置类型 type-desc 40B + type_desc_table 进 rodata；boundary manifest 未开始 |
 | runtime helpers | 部分完成 | `runtime-abi.rkt`、`codegen.rkt` | boot/halt/stack overflow/underflow adapter 已落；alloc/GC/boundary 后续 |
-| scheme 值/GC/continuation | 部分完成（无 GC） | `scheme-codegen.rkt` | immediate/fixnum/closure bump 分配已通；GC/常量/其余核心值/continuation 后续 |
+| scheme 值/GC/continuation | 部分完成（无 GC） | `scheme-codegen.rkt` | immediate/fixnum/pair/closure bump 分配已通；GC/常量/其余核心值/continuation 后续 |
 
 ### 8.2 缺口清单（Backlog）
 
@@ -335,8 +338,8 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 未来：rt frontend 也改为共享 resolved key；scheme 增加 alloc/safepoint 语义并让 live-map 按 value/ptr class 消费。
 
 - **B-10 测试覆盖缺口**
-  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、跨多段深层非尾递归/underflow、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、scheme fixnum/算术/if/closure/嵌套捕获/全局 set!、type-desc rodata、ABI 常量、宏/scope 测试。
-  - 待补：长函数/大栈帧、多函数远分支 golden、段冻结/GC、scheme 常量池/其余核心值/多模块/尾调用、continuation、boundary。
+  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、跨多段深层非尾递归/underflow、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、scheme fixnum/算术/if/pair/closure/嵌套捕获/全局 set!/多模块 require/provide、type-desc rodata、ABI 常量、宏/scope 测试。
+  - 待补：长函数/大栈帧、多函数远分支 golden、段冻结/GC、scheme 常量池/其余核心值/尾调用、continuation、boundary。
 
 ### 8.3 设计约束提醒
 

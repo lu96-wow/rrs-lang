@@ -99,4 +99,33 @@
       (provide main))"))
 (exit-code img5 (tagged-fixnum-exit 2) "global set!/module init")
 
+;; pair/list basics via bump allocation + core primitives: car/cdr/cons/pair?/null?
+(define img6
+  (compile-scheme-source
+   "(module (app) scheme
+      (define (main) (car (cdr (cons 1 (cons 2 '())))))
+      (provide main))"))
+(exit-code img6 (tagged-fixnum-exit 2) "pair cons/car/cdr")
+
+(define img7
+  (compile-scheme-source
+   "(module (app) scheme
+      (define (main) (if (if (pair? (cons 1 2)) (null? '()) #f) 7 0))
+      (provide main))"))
+(exit-code img7 (tagged-fixnum-exit 7) "pair?/null?/if")
+
+;; multi-module require/provide + provider-first module init + cross-module set!
+;; base=10 -> set! base=11 -> (add base 32)=43
+(define img8
+  (compile-scheme-source
+   "(module (lib) scheme
+      (define (add x y) (+ x y))
+      (define base 10)
+      (provide add base))
+    (module (app) scheme
+      (require (lib))
+      (define (main) (begin (set! base (+ base 1)) (add base 32)))
+      (provide main))"))
+(exit-code img8 (tagged-fixnum-exit 43) "multi-module require/provide")
+
 (printf "tests/backend/scheme-slice: ok\n")
