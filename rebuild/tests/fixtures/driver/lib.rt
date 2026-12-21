@@ -1,0 +1,4 @@
+rt
+(define (s64 base) 5)
+(define (inc (s64 x)) s64 (return (+ x base)))
+(provide base inc)

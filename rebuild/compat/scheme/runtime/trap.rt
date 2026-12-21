@@ -1,0 +1,15 @@
+(module scheme.trap rt
+  ;; Fatal scheme-runtime diagnostic: print "TRAP\n" on the virt UART and spin.
+  ;; Used by the rt GC for invalid metadata/forwarding and semispace overflow.
+  ;; This is a raw runtime path, not a scheme error/continuation handler.
+
+  (require rt)
+  (provide scheme-runtime-trap)
+
+  (define (scheme-runtime-trap) never
+    (put-char #x10000000 84)        ; T
+    (put-char #x10000000 82)        ; R
+    (put-char #x10000000 65)        ; A
+    (put-char #x10000000 80)        ; P
+    (put-char #x10000000 10)        ; newline
+    (while #t 0)))

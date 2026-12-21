@@ -1,0 +1,46 @@
+(module scheme.boundary rt
+  ;; Per-process boundary/state publication helpers.
+  ;;
+  ;; The per-call boundary-state slot itself lives in the movable scheme caller
+  ;; frame; these raw helpers keep the stable per-process world-context copy
+  ;; and the relocated boundary-state fields in sync across GC stack flips and
+  ;; heap semispace flips.
+
+  (require scheme.state.abi scheme.trap)
+  (provide boundary-publish-stack boundary-publish-heap)
+
+  ;; Publish a relocated active scheme stack block.  The caller frame (and the
+  ;; boundary-state slot inside it) has already been copied to the new block;
+  ;; this updates the per-process context and the moved slot's scheme fields.
+  (define (boundary-publish-stack (b64 ctx)
+                                  (b64 new-base)
+                                  (b64 new-slim)
+                                  (b64 new-sfp)
+                                  (b64 new-bstate)) void
+    (when (lor (= ctx 0) (= new-base 0) (= new-bstate 0))
+      (scheme-runtime-trap)
+      (return))
+    (store b64 ctx (wc-scheme-seg) new-base)
+    (store b64 ctx (wc-scheme-slim) new-slim)
+    (store b64 ctx (wc-scheme-sfp) new-sfp)
+    (store b64 ctx (wc-boundary-state) new-bstate)
+    (store b64 new-bstate (bs-scheme-seg) new-base)
+    (store b64 new-bstate (bs-scheme-slim) new-slim)
+    (store b64 new-bstate (bs-scheme-sfp) new-sfp)
+    (return))
+
+  ;; Publish the current scheme heap bump interval into the per-process context
+  ;; and (when present) the active boundary-state slot.
+  (define (boundary-publish-heap (b64 ctx)
+                                 (b64 heap-lim)
+                                 (b64 heap-ap)) void
+    (when (= ctx 0)
+      (scheme-runtime-trap)
+      (return))
+    (store b64 ctx (wc-scheme-heap-lim) heap-lim)
+    (store b64 ctx (wc-scheme-heap-ap) heap-ap)
+    (let (((b64 bstate) (load b64 ctx (wc-boundary-state))))
+      (when (!= bstate 0)
+        (store b64 bstate (bs-scheme-heap-lim) heap-lim)
+        (store b64 bstate (bs-scheme-heap-ap) heap-ap)))
+    (return)))

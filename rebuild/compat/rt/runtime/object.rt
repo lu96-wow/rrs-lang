@@ -1,0 +1,30 @@
+(module rt.object rt
+  ;; Generic raw object-header codec.
+  ;;
+  ;; The rt runtime owns only the raw header bit-field layout:
+  ;;   [63:40] size  [39:16] type  [15:8] gc  [7:3] flags  [2:0] 000
+  ;; Type-code tables and object scanning policies belong to the consuming
+  ;; runtime/profile, not to the rt layer.
+
+  (provide object-header object-size object-type object-gc object-flags object-tag)
+
+  (define (object-header (b64 size) (b64 type) (b64 gc) (b64 flags)) b64
+    (return (bor (shl (band size 16777215) 40)
+                 (bor (shl (band type 16777215) 16)
+                      (bor (shl (band gc 255) 8)
+                           (shl (band flags 31) 3))))))
+
+  (define (object-size (b64 h)) b64
+    (return (band (shr h 40) 16777215)))
+
+  (define (object-type (b64 h)) b64
+    (return (band (shr h 16) 16777215)))
+
+  (define (object-gc (b64 h)) b64
+    (return (band (shr h 8) 255)))
+
+  (define (object-flags (b64 h)) b64
+    (return (band (shr h 3) 31)))
+
+  (define (object-tag (b64 h)) b64
+    (return (band h 7))))
