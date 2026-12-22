@@ -88,7 +88,14 @@
     不折叠有副作用/除零/越界移位/未知 offsetof；常量 `if` 在 lower 变
     `jump` 并 prune 死块。
 
-### 1.3 后端核心（目标架构）
+### 1.3 后端核心（参考设计 / 目标架构）
+
+> **本项目当前修订**：参考项目在“无 callee-saved scratch”前提下采用
+> `call-live ⇒ forced-spill`；本项目保持 ABI 无 callee-saved，但当前实现改为
+> **caller-save around calls + slot coloring**：跨 call live vreg 保持寄存器
+> home，`assign` 分配复用的 caller-save 槽，`emit` 在调用前后 save/reload；
+> spilled vreg 通过干涉图 slot coloring 复用槽。以下 4~6 条保留参考设计原貌，
+> 实际落地契约以 `design/rt-backend.md` 与 `design/abi.md` 为准。
 
 1. **Core IR 记录**：`core-module-index / core-function / core-global /
    core-vreg / core-slot / core-block / core-instr / core-term`；
@@ -99,19 +106,22 @@
 3. **块级 liveness + bitset**：dense block id、扁平 pos；`live-info` 只存
    块级 `live-in/out`、`call-live`、`barrier-sites`（call/tailcall/asm）、
    `dead-pure`、`nvregs`；逐位置 live-before/after 是反向 fold 派生视图。
-4. **无 callee-saved scratch 的核心结论**：
-   `call-live(v) ⇒ forced-spill(v)`；跨调用仍活的 vreg 必须落 raw home 槽；
-   不插入 save/restore；`live-in(entry)=∅`、每个 vreg 至少一个 def。
+4. **无 callee-saved scratch（本项目已修订）**：
+   参考结论 `call-live(v) ⇒ forced-spill(v)` 不再采用；当前实现保留无
+   callee-saved ABI，但由 caller 在 call 点 save/reload 寄存器 home 的
+   call-live 值；`live-in(entry)=∅`、每个 vreg 至少一个 def。
 5. **干涉与分配分离**：
    - 干涉边仅 `defs × (live-after ∪ defs)`（允许 dst 复用最后读取的源）；
    - 输出 `ra-problem`（k/candidates/adj/fixed/forbidden/forced/spillable/
      unspillable/cost/moves），分配器只消费 `ra-problem`；
    - Chaitin simplify/select；固定预着色/asm clique；
-   - call/tailcall clobber 全候选寄存器，跨 call 活值直接 forced spill。
+   - 参考设计里 call/tailcall clobber 全候选寄存器、跨 call 活值直接
+     forced spill；本项目当前改为 call 点 caller-save 槽。
 6. **spill/materialize**：
    - `spill-map` 分配 home 槽（同 size/align 非干涉复用、参数槽 home、
-     唯一 def 纯 const 可 remat）；
-   - `spill-plan` 在 barrier 之间安排寄存器缓存段；
+     唯一 def 纯 const 可 remat）；当前实现直接做 slot coloring，caller-save
+     槽跨调用复用；
+   - `spill-plan` 在 barrier 之间安排寄存器缓存段（后续目标，当前未做）；
    - materialize 只做局部重写，不产生新 vreg、不重算 liveness；插入指令继承
      origin；final IR 无 vreg；
    - frame layout 在 materialize 后一次定稿。
@@ -209,7 +219,7 @@
 | 语法名 | `truncate/zext/sext/bitcast`、`ptr-add/...`、`load/store` 带立即数 off | 采用为核心形式/primitive 设计名；本项目当前 RW-0 子集（`cast` 概念、`+` 等）逐步迁移，旧名可作为兼容层。 |
 | 类型/模块身份 | 卫生 hname/scope + 稳定 ID + 结构化 label chain | 采用。当前实现用 `path__name` scoped symbol 作为过渡，完整实现迁移到稳定 ID/label chain，显示名不参与身份。 |
 | AST 标注 | raw/typed 分离、typed AST 不可变收口 | 采用；当前已拆为 raw-ast.rkt / ast.rkt，check 返回新的 immutable typed AST。 |
-| 后端实现 | Core IR + op-schema + 寄存器分配/spill/plan | 采用为完整目标架构；本项目当前 RW-0 是“虚拟槽→帧槽”的简化基线，后续按里程碑接入共享 Core IR/RA/spill；不把简化基线的分析数据形状当最终契约。 |
+| 后端实现 | Core IR + op-schema + 寄存器分配/spill/plan | 采用为完整目标架构；当前 rt 实现是单 LIR 链（analyzer/liveness/regalloc/assign/emit），已含 caller-save + slot coloring，无 callee-saved；后续按里程碑接入共享 Core IR/ra-problem/materialize。 |
 
 ---
 
@@ -220,5 +230,5 @@
   24B rt header）作为**设计参考**；本项目若引入 L3 冻结块，必须按本项目
   `design/abi.md` 单一来源重新定版并加 ABI golden 测试；
 - 参考的 `core/ir.rkt`/`backend` 算法只提取数据结构与不变量（op-schema、
-  liveness 块级 bitset、ra-problem、forced spill、spill-plan），实现按本项目
+  liveness 块级 bitset、ra-problem、caller-save、slot coloring、spill-plan），实现按本项目
   Racket 代码结构与风格重写。

@@ -303,7 +303,10 @@ jr r
 
 - 单值返回在 `rv`（`x10`）；
 - 多值/多返回值协议目前保留（后续扩展需修订本文）；第一版子集按单值处理；
-- 调用者不需要恢复 scratch 寄存器；callee 不保存 callee-saved（不存在）。
+- 本 ABI 没有 callee-saved scratch：callee 不保存/恢复任何可分配寄存器；
+- 跨调用仍存活的值由 caller 负责保活。当前 rt 实现为：值为寄存器 home，
+  在 call 点由 assign 分配复用 caller-save 帧槽，emit 在调用前后 save/reload
+  （见 `design/rt-backend.md §5.2`）；
 
 ### 8.3 尾调用
 

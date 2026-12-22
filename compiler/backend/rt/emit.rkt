@@ -530,7 +530,7 @@
 ;; ---------------------------------------------------------------------------
 ;; program / image assembly
 
-(define (validate-located-program! functions frame-sizes)
+(define (validate-located-program! functions)
   (define nparams-by-name
     (for/hash ([lf (in-vector functions)])
       (values (lir-function-name (located-function-function lf))
@@ -562,8 +562,7 @@
       (when (lir-tailcall? term)
         (check-callee! (lir-tailcall-callee term)
                        (vector-length (lir-tailcall-args term))
-                       fname))))
-  frame-sizes)
+                       fname)))))
 
 (define (emit-located-program program)
   (unless (located-program? program)
@@ -581,7 +580,7 @@
       (error 'emit
              "function ~a frame size ~a exceeds segment capacity ~a"
              fname fsize max-segment-frame)))
-  (validate-located-program! functions frame-sizes)
+  (validate-located-program! functions)
   (define fn-emits
     (for/list ([lf (in-vector functions)])
       (call-with-values (lambda () (emit-function lf frame-sizes)) list)))

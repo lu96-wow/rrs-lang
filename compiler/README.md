@@ -61,7 +61,7 @@ compiler/driver.rkt              rt source/file → flat RV64 image 驱动
   - `analyzer.rkt` + `asm-analysis.rkt`：唯一 use/def/effects/clobbers/asm 分析源；
   - `liveness.rkt`：CFG 块级整数 bitset fixpoint + 逐指令 live 边界；
   - `regalloc.rkt`：干涉图、fixed 预着色、spill cost/move hint、Chaitin simplify/select；跨 call 值由 assign caller-save；
-  - `assign.rkt`：vreg→preg/slot、帧布局、call-live slot map；
+  - `assign.rkt`：vreg→preg/slot、spill slot coloring、跨调用复用的 caller-save 槽、帧布局、call-live/call-save map；
   - `optimize.rkt`：局部常量折叠/传播、常量分支、死块/死纯 def 删除；
   - `lower.rkt`：typed rt AST → 基本块 LIR；
   - `emit.rkt`：located LIR → RV64 asm items/metadata；
@@ -85,6 +85,8 @@ racket compiler/tests/run.rkt --list
   类型检查（无隐式转换、prim 类型标注）→ LIR → optimize → liveness/图着色分配 →
   RV64 image → QEMU 验证。
 - 保留 rt 标量/控制流/尾调用/分段栈/多模块 init/全局 data-bss 基线；
-  inline asm 已进入统一 analyzer/liveness/regalloc 分析路径（raw emit 当前要求绑定落在寄存器 home）。
+  ABI 无 callee-saved scratch，跨调用 live 值由 caller-save 槽保存/恢复，
+  spill 槽按干涉图复用；inline asm 已进入统一 analyzer/liveness/regalloc
+  分析路径（raw emit 当前要求绑定落在寄存器 home）。
 - 后续按 `design/rt-backend.md` 与 `design/rt-world.md` 推进：load/store/aggregate/sret、
   literal 物化、asm spilled 绑定 materialization、更多 runtime helper 与 world/boundary。

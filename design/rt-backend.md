@@ -1,6 +1,9 @@
 # rt-only 精简后端设计（参考 Loko / Chez 的低层 IR 思路）
 
 > 状态：rt-only 后端设计基线（已按本实现落地；不含 scheme/GC/continuation）。
+> 当前分配策略：ABI 无 callee-saved scratch；跨调用 live 值保持寄存器 home，
+> 由 `assign` 在 call 点分配跨调用复用的 caller-save 槽，`emit` 做 save/reload；
+> spilled vreg 通过干涉图 slot coloring 复用帧槽。
 > 当前代码在 `compiler/backend/rt/`，rv64 基础设施在 `compiler/backend/rv64/`。
 > 机器 ABI/布局见 `design/abi.md`，rt 语言/类型/内存语义见 `design/rt-world.md`。
 >
@@ -241,9 +244,11 @@ asm(
 
 1. 扫描 raw instr，按 asm-name 追踪 read/write：
    - 非 temp 名称：写前读 -> external use；被写 -> external def；
-   - temp：写前读报错；局部 vreg 不进入函数外部 live-in/out；
-   - `in` 被写、`out` 写前读、`inout` 非法方向等 -> 诊断；
-   - fixed temp 允许读物理入口状态（不算 external use）；
+   - temp：非 fixed temp 写前读报错；fixed temp 允许读物理入口状态
+     （不算 external use）；局部 vreg 不进入函数外部 live-in/out；
+   - `in` 被写、`out` 写前读、`inout` 缺读或缺写等 -> 诊断；
+   - binding 名称不得重名/遮蔽物理寄存器，同一 vreg 不得出现在多个 binding；
+   - fixed-reg 只能指向 temp，且禁止钉 ABI 固定角色寄存器/x0；
 2. 校验 `effects` 覆盖 raw 指令实际 memory/CSR/trap；
 3. 生成 `inst-info`：
    - `uses` = external uses；
@@ -251,7 +256,7 @@ asm(
    - `all-vregs` = 所有绑定 vreg + temp vreg；
    - `clique? = #t`；
    - `fixed-map` = fixed temp -> preg；
-   - `clobbers` = fixed 占用的 preg（v1 不隐式 clobber 未命名寄存器）；
+   - `clobbers` = fixed 占用的 preg（当前不隐式 clobber 未命名寄存器）；
    - `effects` 标记为 asm barrier/相应读写效果。
 
 活跃性/分配只通过 `inst-info` 看 asm：
@@ -288,7 +293,7 @@ call/asm（有 effects）是优化边界：不跨它们传播 load/store/call/as
 
 - `emit.rkt` 只消费 located LIR（preg/slot/imm/global/label）；
 - 指令选择直接模板化（每个 LIR op 一段明确 RV64 序列）；
-- 保留少量 emitter scratch（如 R-t0..R-t3）执行 load/store/比较/调用序列；scratch 不参与分配；
+- 保留少量 emitter scratch（当前 `t0..t4`）执行 load/store/比较/调用/overflow 序列；scratch 不参与分配；
 - 函数帧：
   - 16B 帧头；
   - 参数槽 `0..nparams-1`；
@@ -312,7 +317,7 @@ compiler/backend/rt/
   optimize.rkt       小型 LIR 优化
   liveness.rkt       CFG + bitset live-in/out + 指令边界
   regalloc.rkt       干涉 / fixed / spill cost / move hint / 图着色 -> allocation
-  assign.rkt         vreg -> preg/slot + 帧布局 + call-live slot map -> located LIR
+  assign.rkt         vreg -> preg/slot + slot coloring/caller-save + 帧布局 -> located LIR
   emit.rkt           located LIR -> RV64 asm items
   compile.rkt        compile-rt-program facade
 ```

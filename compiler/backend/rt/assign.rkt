@@ -35,8 +35,6 @@
   (entry functions globals) ; functions: vector of located-function
   #:transparent)
 
-(define (sorted-unique xs) (sort (remove-duplicates xs) <))
-
 (define (rewrite-operand o home nvregs)
   (cond
     [(vreg? o)
@@ -134,7 +132,7 @@
                    (rewrite-args (lir-tailcall-args term) home nvregs))]
     [else (error 'assign "not a LIR terminator: ~s" term)]))
 
-(define (slot-color-spilled fn liveness alloc nparams)
+(define (slot-color-spilled fn alloc nparams)
   (define nvregs (lir-function-nvregs fn))
   (define spilled-mask (allocation-spilled alloc))
   (define graph (allocation-interference alloc))
@@ -220,7 +218,7 @@
   ;; colored onto reusable slots after the parameter area.  Register-resident
   ;; call-live values get reusable caller-save slots after the spill area.
   (define-values (slot-of spill-slot-count)
-    (slot-color-spilled fn liveness alloc nparams))
+    (slot-color-spilled fn alloc nparams))
   (define-values (call-live-map call-save-map max-save-count)
     (collect-call-maps fn liveness colors slot-of nparams spill-slot-count))
   (define home (make-vector nvregs #f))

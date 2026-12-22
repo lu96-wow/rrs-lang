@@ -76,7 +76,9 @@ rt world     : 静态类型 raw 语言、raw 帧、无 GC/continuation/apply
 - 在 rt world 下，`lim/ap` 作为分段栈/rt arena 的分配上限与 bump 指针；
   `seg/slim/sfp` 是当前 rt 段/帧；
 - 其余 GPR 是 caller-clobbered scratch，无 callee-saved scratch；跨调用仍活的
-  raw 标量值由调用者按活跃性 spill 到 raw 帧槽；
+  raw 标量值仍可保持寄存器 home，由 call 点 caller-save 槽临时保存/恢复
+  （当前实现见 `design/rt-backend.md §5.2`），真正寄存器压力 spill 的 vreg
+  按干涉图 slot coloring 复用 raw 帧槽；
 - 机器 `sp/ra` 不属于语言调用 ABI，只用于 boot/trap/adapter。
 
 ### 1.2 rt 栈与帧
@@ -652,12 +654,14 @@ inline asm 是**分析边界不是分配边界**：
 
 1. lower 对 bind 完成 vreg 复用/创建/fixed 标注；
 2. `asm-analysis` 从 raw instr 计算 reads/writes/effects，校验方向/覆盖/
-   temp 先定义后读/out-inout 被写/无物理寄存器（x0 例外）；
+   非 fixed temp 先定义后读、fixed temp 可读物理入口状态、inout 既读又写、
+   binding 不重名/不共享 vreg、无物理寄存器（x0 例外）；
 3. liveness 直接用 reads/writes；不与 in/out mode 混用；
 4. interference 额外对所有 asm vregs（bind ∪ fixed）建 clique，并与
-   live-after 连边；fixed vreg 进入 ra-problem.fixed，预着色/unspillable；
-5. materialize：asm-name -> preg；spilled vreg 用 scratch 在 asm 前后
-   load/store；fixed 不可 spill；raw instr 中不得残留 vreg/asm-name；
+   live-after 连边；fixed vreg 进入 `inst-info.fixed-map`，预着色/unspillable；
+5. materialize：asm-name -> preg；当前 emit 要求 binding 位于寄存器 home，
+   spilled asm 绑定在 asm 前后的 scratch materialization 留待后续；
+   fixed 不可 spill；raw instr 中不得残留 vreg/asm-name；
 6. final IR 只保留 effects/instrs，emit raw item；不在 asm 前后生成隐式
    mov/load/store 复制 in/out。
 
@@ -892,7 +896,7 @@ source text/files
   -> rt lower（四上下文 continuation lowering -> 共享 Core IR）
   -> backend engine（rt profile）
        verify -> dce -> cfg -> liveness -> weights -> interference
-         -> allocate -> spill-map -> spill-plan -> materialize
+         -> allocate -> slot-coloring/caller-save -> materialize
          -> frame -> emit -> relax
   -> world/link/image（L1 artifacts + L2 manifest + L3 image plan）
   -> flat image
@@ -991,7 +995,7 @@ emit 共用，不各写一份 case。
 
 ```text
 verify -> dce -> cfg -> liveness -> weights -> interference
-  -> allocate -> spill-map -> spill-plan -> materialize -> frame
+  -> allocate -> slot-coloring/caller-save -> materialize -> frame
   -> emit (per-module/data/metadata) -> relax -> link/image
 ```
 
@@ -1002,24 +1006,24 @@ verify -> dce -> cfg -> liveness -> weights -> interference
   `live-info` 只存块级 `live-in/out`、`call-live`（barrier live-after−defs
   并集）、`barrier-sites`（call/tailcall/asm 逐位置）、`dead-pure`、`nvregs`；
   逐位置 live-before/after 由反向 fold 派生；
-- **call/tailcall/asm barrier**：本 ABI 无 callee-saved scratch，故
-  `call-live(v) ⇒ forced-spill(v)`；跨 call 活值必须落 home 槽；不生成
-  save/restore pass；
+- **call/tailcall/asm barrier**：本 ABI 无 callee-saved scratch；
+  call/tailcall clobber 全部可分配寄存器。参考设计中的
+  `call-live(v) ⇒ forced-spill(v)` 已被本项目当前实现修订为：
+  跨 call live vreg 正常参与寄存器着色；`assign` 在 call 点分配跨调用复用的
+  caller-save 槽，`emit` 在调用前后 save/reload；永久 slot-home 的 call-live
+  值直接使用其 home 槽并进入 call-live map；
 - **interference**：边仅 `defs × (live-after ∪ defs)`；同一指令 defs 互相
   干涉；asm 额外 all-asm-vregs clique（fixed 与 asm 后 live 值干涉）；
-  输出 `ra-problem`（nvregs/k/candidates/adj/fixed/forbidden/forced/
-  spillable/unspillable/cost/moves）；
-- **allocate**：只消费 `ra-problem`；Chaitin simplify/select（乐观）+
-  fixed precolor + move hint + 确定 tie-break；forced 不进图；无可选颜色则
-  spillable 节点离图；fixed/unspillable 无颜色报诊断；
-- **spill-map**：为 spilled vreg 分配 raw home 槽（同 size/align 非干涉
-  复用、参数槽 home、唯一 def 纯 const 可 remat）；槽追加到 function slots；
-- **spill-plan**：在 barrier（call/tailcall/asm）之间安排寄存器缓存段
-  （含有限跨线性 block）；不能跨 barrier/占用 busy/fixed 寄存器；不适用时
-  退回逐次 scratch；
-- **materialize**：按 op-schema 与 plan 做纯重写，vreg -> preg/slot/remat；
-  不产生新 vreg、不重算活集；插入 load/store 继承原指令 origin；
-  最终 IR 无 vreg，仅 preg/slot/imm/global/code；
+  固定着色/fixed-map、clobber、uses/defs 由 analyzer 统一提供；
+- **allocate**：Chaitin simplify/select（乐观）+ fixed precolor + spill cost +
+  move hint + 确定 tie-break；无可选颜色则节点离图成为 spilled；
+  fixed/unspillable 无颜色报诊断；
+- **slot coloring**：为 spilled vreg 分配 raw home 槽，按干涉图复用槽；
+  参数槽 `0..nparams-1` 保留；call-save 区域位于 spill 区之后并按调用点复用；
+  remat/spill-plan 作为后续目标待 join；
+- **materialize**：当前单 LIR 实现直接由 `assign` 把 vreg 重写为
+  preg/slot/imm/global，最终 IR 无 vreg；scratch 展开在 emit 模板中完成；
+  未来完整目标架构可将 op-schema/materialize 纯重写独立成 pass；
 - **frame**：materialize 后一次定稿：header、参数槽（含 hidden sret）、
   其余 slot 按自然对齐顺序排布；frame-layout/code-abi 从此派生；
 - **emit**：ABI 只在 emit 展开：call/tailcall（栈检查/建帧/参数复制/
@@ -1064,7 +1068,7 @@ compiler/lang/rt/
   reader/ + literal.rkt            rt reader/literal 求值/默认模块
 compiler/backend/rv64/ + core/     共享 Core IR、backend engine、profiles
   ir/schema/verify/cfg/liveness/weights/interference/allocate/
-  spill-map/spill-plan/materialize/frame/emit/relax/meta/image
+  slot-coloring/caller-save/materialize/frame/emit/relax/meta/image
 compiler/link/                      L1 world-artifact、L2 boundary manifest 校验、
                                     L3 image-plan/linker
 lang-lib/
@@ -1119,9 +1123,9 @@ tests/                              lang 前端/类型/模块/布局；backend/A
 ### RW-3：共享后端引擎与寄存器分配
 
 - 采用参考设计核心：dense id/bitset cfg/liveness（块级 live-info、
-  call-live、barrier-sites）、interference/ra-problem、Chaitin simplify/
-  select（forced/fixed/move hint）、spill-map/remat、spill-plan、
-  materialize、frame、emit、relax；
+  call-live、barrier-sites）、interference、Chaitin simplify/select
+  （fixed/move hint/spill cost）、caller-save + slot coloring；remat/
+  spill-plan/materialize 拆分作为后续目标，不改变无 callee-saved 的 ABI；
 - rt profile 与 scheme profile 分离，共享 engine 不按语言名分支；
 - 验收：每个 pass 确定性 golden/性质测试、spill/物化/frame/emit QEMU。
 
