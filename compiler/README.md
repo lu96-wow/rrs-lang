@@ -23,6 +23,8 @@ compiler/backend/rv64/codegen.rkt / scheme-codegen.rkt  RV64 flat image
 compiler/driver.rkt               rt/scheme source/file → image 驱动
 ```
 
+完整 rt 世界设计见 `design/rt-world.md`；当前 rt 实现为其中 RW-0 基线。
+
 ### 分层说明
 
 - `abi/`
@@ -48,7 +50,10 @@ compiler/driver.rkt               rt/scheme source/file → image 驱动
   - `bindings` / `interface` / `protocol-projection` / `module-expand`；
   - `syntax-plan` / `syntax-rules` / `syntax-case` / `quasiquote` / `phase-eval` / `phase-expand`；
   - `expand-program` / `expand-basic` / `expand` / `graph` / `host-module`。
-- `lang/rt/frontend.rkt`：macro-module → struct `rt-program` AST，含静态类型检查。
+- `lang/rt/`：`declare.rkt`（模块/绑定 id、require/provide 投影、签名与入口）、
+  `raw-ast.rkt`（raw AST）、`parse.rkt`（expression → raw AST，函数内 dense local-id）、
+  `types.rkt`（类型与整数字面量 ivar 统一）、`check.rkt`（raw → immutable typed AST）、
+  `frontend.rkt`（facade）。
 - `lang/scheme/`：scheme minimal core（macro-module → binding-resolved `sc-program`，
   lambda 提升、自由变量传播、多模块 require/provide 合并）。
 - `backend/rv64/mir.rkt`、`liveness.rkt`：rt AST → 显式虚拟 slot MIR，CFG 活跃性
@@ -57,7 +62,7 @@ compiler/driver.rkt               rt/scheme source/file → image 驱动
 - `backend/rv64/scheme-lower.rkt`、`scheme-codegen.rkt`：scheme core → MIR →
   value-slot closure/global bump-allocation 镜像（无 GC 基线）。
 - `driver.rkt`：rt/scheme 垂直切片驱动（`compile-rt-*` / `compile-scheme-*`）。
-- `tests/`：测试 runner、ABI 常量测试、rt/scheme QEMU 垂直切片测试、宏前端与 scope 测试。
+- `tests/`：测试 runner、ABI 常量测试、rt/scheme QEMU 垂直切片测试、rt 前端类型/模块测试、宏前端与 scope 测试。
 
 ## 测试
 
@@ -68,8 +73,8 @@ racket compiler/tests/run.rkt --list
 
 ## 当前范围
 
-- 已打通：rt 模块 source/file → reader → 宏展开（含默认语法模块）→ 类型检查 →
-  MIR/slot 分配 → RV64 image → QEMU 验证。
+- 已打通：rt 模块 source/file → reader → 宏展开（含默认语法模块）→ 模块作用域绑定解析 →
+  类型检查（无隐式转换、prim 类型标注）→ typed MIR/slot 分配 → RV64 image → QEMU 验证。
 - scheme 已打通最小核心纵向切片：宏展开 → resolved core → MIR →
   fixnum/immediate/if/lambda/closure/pair/global/多模块 → bump 分配 → QEMU 验证；
   常量池/其余核心值/GC/continuation 仍待推进。

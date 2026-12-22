@@ -23,26 +23,26 @@
 ;; ---------------------------------------------------------------------------
 ;; rt lowering -> MIR: liveness keeps live variables at a call safepoint
 
-(define px (rt-param 's64 'x))
-(define py (rt-param 's64 'y))
-(define let-z (rt-let-binding 'z 's64 (rt-int 1)))
+(define px (rt-param 's64 0 'x))
+(define py (rt-param 's64 1 'y))
+(define let-z (rt-let-binding 2 'z 's64 (rt-int 1 's64)))
 (define call-node
-  (rt-call 'helper (vector (rt-var 'x 's64)) 's64))
+  (rt-call 'helper (vector (rt-var 0 'x 's64)) 's64))
 (define ret-node
-  (rt-return (rt-prim '+ (vector (rt-var 'x 's64)
-                                 (rt-var 'z 's64)))))
+  (rt-return (rt-prim '+ 's64 (vector (rt-var 0 'x 's64)
+                                 (rt-var 2 'z 's64)))))
 (define worker-fn
   (rt-function 'worker (vector px py) 's64
                (vector (rt-let (vector let-z)
                                (vector call-node ret-node)))))
 (define helper-fn
   (rt-function 'helper (vector px) 's64
-               (vector (rt-return (rt-var 'x 's64)))))
+               (vector (rt-return (rt-var 0 'x 's64)))))
 (define main-fn
   (rt-function 'main #() 's64
                (vector
                 (rt-return
-                 (rt-int 0)))))
+                 (rt-int 0 's64)))))
 (define prog
   (rt-program 'main (vector main-fn worker-fn helper-fn) #() #()))
 (define mir-prog (lower-rt-program prog))
@@ -78,13 +78,13 @@
 ;; MIR temporary slot that must stay live across the second call.
 
 (define first-result-call
-  (rt-call 'helper (vector (rt-int 10)) 's64))
+  (rt-call 'helper (vector (rt-int 10 's64)) 's64))
 (define second-result-call
-  (rt-call 'helper (vector (rt-int 20)) 's64))
+  (rt-call 'helper (vector (rt-int 20 's64)) 's64))
 (define temp-main
   (rt-function 'main #() 's64
                (vector
-                (rt-return (rt-prim '+ (vector first-result-call
+                (rt-return (rt-prim '+ 's64 (vector first-result-call
                                                second-result-call))))))
 (define temp-prog
   (rt-program 'main (vector temp-main helper-fn) #() #()))
@@ -123,9 +123,9 @@
 (define reuse-body
   (vector
    (mir-const 1 10)             ; const s1 = 10
-   (mir-binop '+ 2 0 1)         ; s2 = s0 + s1 (s1 dies)
+   (mir-binop '+ 's64 2 0 1)         ; s2 = s0 + s1 (s1 dies)
    (mir-const 3 20)             ; s3 = 20
-   (mir-binop '* 4 2 3)         ; s4 = s2 * s3
+   (mir-binop '* 's64 4 2 3)         ; s4 = s2 * s3
    (mir-return 4)))
 (define reuse-fn
   (mir-function 'reuse 1 's64 #(raw raw raw raw raw) reuse-body))
@@ -143,8 +143,8 @@
 (define class-body
   (vector
    (mir-const 1 1)              ; s1 (value) = 1
-   (mir-binop '+ 2 0 1)         ; s2 (raw)   = s0 + s1, s1 dies
-   (mir-binop '+ 3 2 0)         ; s3 (ptr)   = s2 + s0
+   (mir-binop '+ 's64 2 0 1)         ; s2 (raw)   = s0 + s1, s1 dies
+   (mir-binop '+ 's64 3 2 0)         ; s3 (ptr)   = s2 + s0
    (mir-return 3)))
 (define class-fn
   (mir-function 'classy 1 's64 #(raw value raw ptr) class-body))
@@ -173,7 +173,7 @@
   (vector
    (mir-label 'loop)
    (mir-const 1 1)              ; s1 = 1
-   (mir-binop '- 2 0 1)         ; s2 = x - 1
+   (mir-binop '- 's64 2 0 1)         ; s2 = x - 1
    (mir-branch 'beq 2 'zero 'exit)
    (mir-copy 0 2)               ; x = x - 1
    (mir-jump 'loop)
@@ -195,7 +195,7 @@
 (define simple-main
   (rt-function 'main #() 's64
                (vector
-                (rt-return (rt-prim '+ (vector (rt-int 1) (rt-int 2)))))))
+                (rt-return (rt-prim '+ 's64 (vector (rt-int 1 's64) (rt-int 2 's64)))))))
 (define simple-prog (rt-program 'main (vector simple-main) #() #()))
 (define simple-mir-prog (lower-rt-program simple-prog))
 (define simple-mir-main (vector-ref (mir-program-functions simple-mir-prog) 0))

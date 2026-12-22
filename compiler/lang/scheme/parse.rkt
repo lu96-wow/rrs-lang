@@ -225,6 +225,10 @@
 ;; module parsing (provider-first multi-module merge)
 
 (struct raw-scm (path requires provides items) #:transparent)
+;; Module items are variant structs; no tagged-list `(define ...)`/`(expr ...)`
+;; records pass between scheme parse stages.
+(struct raw-scm-define (name expr-stx) #:transparent)
+(struct raw-scm-expr (expr-stx) #:transparent)
 
 (define (module-form-head? f sym)
   (eq? (syntax-head-symbol f) sym))
@@ -236,21 +240,21 @@
          (flatten-top-forms (cdr (stx-elems 'scheme-parse f)))
          (list f)))))
 
-(define (normalize-path-datum d)
+(define (normalize-module-path d)
   (cond
-    [(module-path? d) (normalize-path-datum (module-path->datum d))]
-    [(list? d) d]
-    [else (list d)]))
+    [(module-path? d) d]
+    [(or (symbol? d) (list? d)) (datum->module-path d)]
+    [else (raise-argument-error 'normalize-module-path "module path" d)]))
 
 (define (parse-require-form who form)
   (define els (stx-elems who form))
-  (append*
-   (for/list ([spec (in-list (cdr els))])
-     (define d (stx->datum spec))
-     (cond
-       [(symbol? d) (list (list d))]
-       [(and (pair? d) (andmap symbol? d)) (list d)]
-       [else '()]))))
+  (for/list ([spec (in-list (cdr els))])
+    (define d (stx->datum spec))
+    (cond
+      [(symbol? d) (datum->module-path (list d))]
+      [(and (pair? d) (andmap symbol? d)) (datum->module-path d)]
+      [else
+       (parse-error who (format "unsupported scheme require spec: ~s" d) spec)])))
 
 (define (parse-provide-form who form)
   (define els (stx-elems who form))
@@ -271,8 +275,7 @@
   (unless (eq? (macro-module-lang module) 'scheme)
     (parse-error who (format "expected scheme module, got ~a" (macro-module-lang module))
                  (macro-module-source-form module)))
-  (define path
-    (normalize-path-datum (module-path->datum (macro-module-path module))))
+  (define path (normalize-module-path (macro-module-path module)))
   (define forms (flatten-top-forms (vector->list (macro-module-syntax module))))
   (define requires-rev '())
   (define provides-rev '())
@@ -300,17 +303,17 @@
        (when (hash-has-key? defined name)
          (parse-error who (format "duplicate scheme definition: ~a" name) f))
        (hash-set! defined name #t)
-       (set! items-rev (cons (list 'define name (caddr els)) items-rev))]
+       (set! items-rev (cons (raw-scm-define name (caddr els)) items-rev))]
       [else
-       (set! items-rev (cons (list 'expr f) items-rev))]))
+       (set! items-rev (cons (raw-scm-expr f) items-rev))]))
   (raw-scm path
            (remove-duplicates (reverse requires-rev))
            (remove-duplicates (reverse provides-rev))
            (reverse items-rev)))
 
-(define (module-init-name path-datum)
+(define (module-init-name path)
   (define parts
-    (for/list ([p (in-list path-datum)])
+    (for/list ([p (in-list (module-path->datum path))])
       (if (symbol? p) (symbol->string p) (format "~a" p))))
   (string->symbol (string-append "sc_module_init_"
                                  (apply string-append
@@ -319,7 +322,7 @@
 
 (define (parse-raw-program raw-mods entry-key)
   (define who 'scheme-parse)
-  (define default-key (list '#%scheme-default-syntax))
+  (define default-key (datum->module-path '#%scheme-default-syntax))
   (define by-path (make-hash))
   (for ([m (in-list raw-mods)])
     (define p (raw-scm-path m))
@@ -332,7 +335,7 @@
     (define p (raw-scm-path m))
     (define deps
       (for/list ([r (in-list (raw-scm-requires m))]
-                 #:unless (equal? r default-key))
+                 #:unless (module-path=? r default-key))
         (cond
           [(hash-has-key? by-path r)
            (unless (equal? r p) r)]
@@ -362,8 +365,8 @@
     (define def-index 0)
     (define gdefs
       (for/list ([item (in-list (raw-scm-items m))])
-        (if (eq? (car item) 'define)
-            (let* ([name (cadr item)]
+        (if (raw-scm-define? item)
+            (let* ([name (raw-scm-define-name item)]
                    [gid (string->symbol
                          (format "sc_g_~a_~a" module-counter def-index))])
               (set! def-index (add1 def-index))
@@ -404,12 +407,15 @@
       (define items
         (for/vector ([item (in-list (raw-scm-items m))])
           (cond
-            [(eq? (car item) 'define)
-             (define name (cadr item))
+            [(raw-scm-define? item)
+             (define name (raw-scm-define-name item))
              (define gid (hash-ref defs-map name))
-             (sc-define gid (parse-expr who (caddr item) #f gmap state))]
+             (sc-define gid
+                        (parse-expr who (raw-scm-define-expr-stx item)
+                                    #f gmap state))]
             [else
-             (parse-expr who (cadr item) #f gmap state)])))
+             (parse-expr who (raw-scm-expr-expr-stx item)
+                         #f gmap state)])))
       (values p (sc-module p (module-init-name p)
                            (hash-ref globals-by-path p)
                            items))))
@@ -446,13 +452,11 @@
   (define entry-key
     (cond
       [entry-path
-       (define ep (normalize-path-datum
-                   (if (module-path? entry-path)
-                       (module-path->datum entry-path)
-                       (module-path->datum (datum->module-path entry-path)))))
+       (define ep (normalize-module-path entry-path))
        (unless (for/or ([m (in-list raw-mods)])
-                 (equal? (raw-scm-path m) ep))
-         (error who "entry scheme module not found: ~a" ep))
+                 (module-path=? (raw-scm-path m) ep))
+         (error who "entry scheme module not found: ~a"
+                (module-path->datum ep)))
        ep]
       [else (raw-scm-path (car (reverse raw-mods)))]))
   (parse-raw-program raw-mods entry-key))

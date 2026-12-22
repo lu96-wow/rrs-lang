@@ -221,36 +221,13 @@
      (for/or ([inner (in-list (req-for-phase-specs s))])
        (require-spec-may-import-macro? inner))]))
 
-(define (name-spec-key n)
-  (list (name-spec-space n) (name-spec-name n)))
-
-;; Structural key used for graph edge equality/deduplication.  Unlike the
-;; printable datum view this is an explicit graph key, not a formatting API.
+;; Structural key used for graph edge equality/deduplication.  Require specs are
+;; immutable variant structs (with path-value paths), so the spec value itself
+;; is the deterministic key; no tagged-list/datum projection is involved.
 (define (require-spec-key spec)
-  (cond
-    [(req-path? spec) (list 'path (module-path-key (req-path-path spec)))]
-    [(req-rename? spec)
-     (list 'rename-in
-           (module-path-key (req-rename-path spec))
-           (for/list ([pr (in-list (req-rename-pairs spec))])
-             (list (name-spec-key (car pr)) (cadr pr))))]
-    [(req-prefix? spec)
-     (list 'prefix-in
-           (req-prefix-prefix spec)
-           (require-spec-key (req-prefix-inner spec)))]
-    [(req-only? spec)
-     (list 'only-in
-           (module-path-key (req-only-path spec))
-           (map name-spec-key (req-only-names spec)))]
-    [(req-except? spec)
-     (list 'except-in
-           (module-path-key (req-except-path spec))
-           (map name-spec-key (req-except-names spec)))]
-    [(req-for-phase? spec)
-     (list 'for-phase
-           (req-for-phase-phase spec)
-           (map require-spec-key (req-for-phase-specs spec)))]
-    [else (raise-argument-error 'require-spec-key "require-spec?" spec)]))
+  (unless (require-spec? spec)
+    (raise-argument-error 'require-spec-key "require-spec?" spec))
+  spec)
 
 (define (require-spec->datum spec)
   (cond

@@ -48,8 +48,8 @@
 (struct mir-label (name) #:transparent)
 (struct mir-const (dst value) #:transparent)
 (struct mir-copy (dst src) #:transparent)
-(struct mir-unop (op dst src) #:transparent)
-(struct mir-binop (op dst a b) #:transparent)
+(struct mir-unop (op type dst src) #:transparent)
+(struct mir-binop (op type dst a b) #:transparent)
 (struct mir-call (dst callee args) #:transparent)
 (struct mir-tailcall (callee args) #:transparent)
 (struct mir-global-load (dst name) #:transparent)
@@ -174,10 +174,10 @@
     (set! label-counter (add1 label-counter))
     l)
 
-  (define (lookup env name* form)
-    (hash-ref env name*
+  (define (lookup env id form)
+    (hash-ref env id
               (lambda ()
-                (error 'lower-rt-function "unbound rt variable ~a in ~a" name* form))))
+                (error 'lower-rt-function "unbound rt local id ~a in ~a" id form))))
 
   (define (lower-args args env)
     (for/vector ([a (in-vector args)])
@@ -187,29 +187,33 @@
 
   (define (lower-expr e dst env)
     (match e
-      [(rt-int v)
+      [(rt-int v _type)
        (emit! (mir-const dst v))]
       [(rt-bool v)
        (emit! (mir-const dst (if v 1 0)))]
       [(rt-void)
        (emit! (mir-const dst 0))]
-      [(rt-var name* _)
-       (define src (lookup env name* e))
+      [(rt-var id _name _)
+       (define src (lookup env id e))
        (unless (= src dst)
          (emit! (mir-copy dst src)))]
-      [(rt-prim op args)
+      [(rt-prim op type args)
        (define argc (vector-length args))
+       (define op-type
+         (or type
+             (error 'lower-rt-function
+                    "rt-prim ~a was not type-annotated by check-rt-program" op)))
        (cond
          [(= argc 1)
           (define s0 (fresh-slot 'raw))
           (lower-expr (vector-ref args 0) s0 env)
-          (emit! (mir-unop op dst s0))]
+          (emit! (mir-unop op op-type dst s0))]
          [(= argc 2)
           (define s0 (fresh-slot 'raw))
           (define s1 (fresh-slot 'raw))
           (lower-expr (vector-ref args 0) s0 env)
           (lower-expr (vector-ref args 1) s1 env)
-          (emit! (mir-binop op dst s0 s1))]
+          (emit! (mir-binop op op-type dst s0 s1))]
          [else
           (error 'lower-rt-function "unsupported primitive arity ~a" op)])]
       [(rt-call callee args _)
@@ -226,6 +230,25 @@
        (emit! (mir-label else-l))
        (lower-expr alt dst env)
        (emit! (mir-label end-l))]
+      [(rt-when test body)
+       (define test-slot (fresh-slot 'raw))
+       (lower-expr test test-slot env)
+       (define end-l (fresh-label 'when-end))
+       (emit! (mir-branch 'beq test-slot 'zero end-l))
+       (lower-discard-sequence body env)
+       (emit! (mir-label end-l))
+       (emit! (mir-const dst 0))]
+      [(rt-while test body)
+       (define head-l (fresh-label 'while-head))
+       (define end-l (fresh-label 'while-end))
+       (emit! (mir-label head-l))
+       (define test-slot (fresh-slot 'raw))
+       (lower-expr test test-slot env)
+       (emit! (mir-branch 'beq test-slot 'zero end-l))
+       (lower-discard-sequence body env)
+       (emit! (mir-jump head-l))
+       (emit! (mir-label end-l))
+       (emit! (mir-const dst 0))]
       [(rt-begin exprs)
        (lower-sequence exprs dst env)]
       [(rt-let bindings body)
@@ -234,10 +257,10 @@
          (for/fold ([env env]) ([b (in-vector bindings)])
            (define var-slot (fresh-slot 'raw))
            (lower-expr (rt-let-binding-init b) var-slot env)
-           (hash-set env (rt-let-binding-name b) var-slot)))
+           (hash-set env (rt-let-binding-id b) var-slot)))
        (lower-sequence body dst env*)]
-      [(rt-set! name* rhs _)
-       (define var-slot (lookup env name* e))
+      [(rt-set! id _name rhs _)
+       (define var-slot (lookup env id e))
        (define tmp (fresh-slot 'raw))
        (lower-expr rhs tmp env)
        (emit! (mir-copy var-slot tmp))
@@ -264,6 +287,11 @@
       [_
        (error 'lower-rt-function "unsupported rt AST expression ~s" e)]))
 
+  (define (lower-discard-sequence exprs env)
+    (for ([e (in-vector exprs)])
+      (define tmp (fresh-slot 'raw))
+      (lower-expr e tmp env)))
+
   (define (lower-sequence exprs dst env)
     (define n (vector-length exprs))
     (cond
@@ -277,7 +305,7 @@
 
   (define env
     (for/hash ([p (in-vector params)] [i (in-naturals)])
-      (values (rt-param-name p) i)))
+      (values (rt-param-id p) i)))
 
   (define body (rt-function-body f))
   (for ([i (in-range (vector-length body))])

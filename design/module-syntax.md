@@ -164,19 +164,27 @@ label
 - 宏前端只拥有 transformer / phase-language value，不解释 value/type/label 语义；
 - 语言核心（scheme/rt）负责自己的 value/type/label 环境、接口和运行时依赖。
 
-### 4.2 语法对象与 srcloc
+### 4.2 语法对象、数据表示与打印能力
 
-沿用 backa 的可打印 s-exp 语法对象：
+语法对象本身是数据结构（`compiler/common/syntax.rkt` 的 `stx` / scope-set / srcloc / props）。
+以下 `(srcloc ...)` / `(stx ...)` 只是可打印视图（`printable->datum` / `stx->datum`），
+不是层间数据格式：
 
 ```scheme
-(srcloc source start end)
-(stx e scopes srcloc props)
+(srcloc source start end)      ; 打印视图
+(stx e scopes srcloc props)    ; 打印视图；实际为 struct
 ```
 
 - `scopes` 是 scope-set；`props` 是确定性 alist；
 - 每个 reader 节点带 srcloc；宏生成节点尽量继承触发 form 的 srcloc，origin/provenance 记录在 props；
-- `datum->syntax` 只在明确 API 边界构造 srcloc；
-- 编译各阶段之间只传递可打印 s-exp 数据；不把宿主 Racket 对象（除纯算法内部状态）当作阶段契约。
+- **层间只传数据结构**：编译器各层之间的契约（declare / raw AST / typed AST / Core IR /
+  分析数据等）必须是 struct / variant / vector / hash / path-value / ID 等确定数据结构；
+  不得把 `(tag ...)` tagged list、`printable->datum` 结果或打印文本当作下一层输入；
+- printable / `->datum` / `->string` 是单向的展示/导出/诊断/测试能力：只能由数据结构生成，
+  不得把打印结果反解析回核心层作为语义数据；
+- 只有 reader 消费源文本、外部 assembler/image 边界消费其自身格式（如 asm items/rich-data）
+  属于显式外部表示边界；这些边界由独立适配器转换，不把外部格式扩散进前端/IR/数据模型；
+- `datum->syntax` 只在明确 API 边界构造源语法（如 reader/诊断/宏接口），不用 datum 传递语义数据。
 
 ### 4.3 scope-set 与绑定解析
 
@@ -318,6 +326,9 @@ define-struct struct
 
 ## 7. `rt` 语言规范
 
+> 完整 rt 语言/类型/布局/ABI/运行时/边界设计见 `design/rt-world.md`；
+> 本节只保留模块表面语法摘要。
+
 ### 7.1 定位
 
 `rt` 是静态强类型、显式内存/布局的 raw 低层语言，作为 runtime kernel 与 scheme 的底层支撑：
@@ -400,7 +411,7 @@ define-struct struct
 - 错误只在 driver/CLI 边界转成异常；
 - reader/宏/语言核心/后端不通过打印文本或行列号反推位置；
 - 集合/模块/依赖/导出/诊断输出必须显式排序或保持源码顺序；
-- 跨阶段数据全部可打印、可 diff、确定性。
+- 跨阶段数据全部是确定性数据结构（struct/variant/vector/hash），并提供可打印视图用于展示/诊断/diff。
 
 ---
 

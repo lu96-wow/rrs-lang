@@ -117,4 +117,79 @@
       (provide g3 main))"))
 (exit-code img6 47 "multi-module globals/module init")
 
+
+;; b64 operations are unsigned: high-bit value compares above 0, divu/remu.
+(define img7
+  (compile-rt-source
+   "(module (app) rt
+      (define (main) s64
+        (let (((b64 x) (neg 1)))
+          (if (< x 0)
+              (return 1)
+              (if (> (/ x 2) 100)
+                  (if (= (rem x 10) 5) (return 3) (return 4))
+                  (return 5)))))
+      (provide main))"))
+(exit-code img7 3 "b64 unsigned ops")
+
+;; s64 operations remain signed.
+(define img8
+  (compile-rt-source
+   "(module (app) rt
+      (define (main) s64
+        (let (((s64 x) (neg 1)))
+          (if (< x 0) (return 1) (return 2))))
+      (provide main))"))
+(exit-code img8 1 "s64 signed ops")
+
+;; module-scoped private names + rename-out + require projections:
+;; a.helper(10)=11 via (rename-out [fa f-a]); bb.helper(10)=110 via prefix-in;
+;; main = 11 + 110 = 121.
+(define img9
+  (compile-rt-source
+   "(module (a) rt
+      (define (helper (s64 x)) s64 (return (+ x 1)))
+      (define (fa) s64 (return (helper 10)))
+      (provide (rename-out [fa f-a])))
+    (module (bb) rt
+      (define (helper (s64 x)) s64 (return (+ x 100)))
+      (define (fb) s64 (return (helper 10)))
+      (provide fb))
+    (module (app) rt
+      (require (rename-in (a) [f-a fa]) (prefix-in b- (bb)))
+      (define (main) s64 (return (+ (fa) (b-fb))))
+      (provide main))"))
+(exit-code img9 121 "module scoped names + require/provide projections")
+
+
+;; core when/while forms + unless macro desugaring to when/lnot:
+;; i loops 0..4 summing 10; when true adds 1 -> 11; unless false does nothing.
+(define img10
+  (compile-rt-source
+   "(module (app) rt
+      (define (main) s64
+        (let (((s64 i) 0) ((s64 sum) 0))
+          (begin
+            (while (< i 5)
+              (set! sum (+ sum i))
+              (set! i (+ i 1)))
+            (unless (= sum 10) (set! sum 0))
+            (when (= sum 10) (set! sum (+ sum 1)))
+            (return sum))))
+      (provide main))"))
+(exit-code img10 11 "core when/while + unless")
+
+
+;; narrow signed/unsigned integer wrapping: s8 127+1 -> -128; b8 255+1 -> 0
+(define img11
+  (compile-rt-source
+   "(module (app) rt
+      (define (main) s64
+        (let (((s8 a) 127) ((b8 b) 255))
+          (if (if (< (+ a 1) 0) (= (+ b 1) 0) #f)
+              (return 1)
+              (return 2))))
+      (provide main))"))
+(exit-code img11 1 "narrow int wrapping")
+
 (printf "tests/backend/rt-slice: ok\n")

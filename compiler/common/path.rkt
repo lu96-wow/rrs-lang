@@ -93,8 +93,10 @@
     [else
      (raise-argument-error 'datum->module-path "module path datum" d)]))
 
+;; Canonical module identity key: the immutable path-value struct itself, not
+;; its printable datum list.  Hash/table keys and graph identity use this value.
 (define (module-path-key p)
-  (module-path->datum p))
+  (datum->module-path p))
 
 (define (module-path=? a b)
   (define pa (datum->module-path a))

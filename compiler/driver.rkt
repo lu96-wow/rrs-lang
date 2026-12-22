@@ -31,7 +31,9 @@
    (lambda ()
      (define macro-program (expand-program forms))
      (define modules (macro-program-modules macro-program))
-     (define rt-program (parse-rt-program modules entry-path))
+     (define-values (rt-program diags)
+       (parse-rt-program/diags modules entry-path))
+     (when (pair? diags) (raise-diagnostics! diags))
      (compile-rt-program rt-program))))
 
 (define (compile-rt-forms forms [entry-path #f])

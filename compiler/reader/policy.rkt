@@ -14,7 +14,7 @@
 (struct reader-policy (language allow-quote? integer-mode))
 
 (define rt-policy
-  (reader-policy 'rt #f 'fixnum))
+  (reader-policy 'rt #f 'exact-integer))
 
 (define scheme-policy
   (reader-policy 'scheme #t 'exact-integer))

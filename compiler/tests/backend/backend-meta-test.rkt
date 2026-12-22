@@ -94,7 +94,7 @@
   (rt-program 'main
               (vector
                (rt-function 'main #() 's64
-                            (vector (rt-return (rt-int 7)))))
+                            (vector (rt-return (rt-int 7 's64)))))
               #() #()))
 (define asm (compile-rt-program/asm prog))
 (check-true (asm-program? asm))
@@ -123,8 +123,8 @@
                (rt-function 'main #() 's64
                             (vector
                              (rt-if (rt-bool #t)
-                                    (rt-return (rt-int 1))
-                                    (rt-return (rt-int 2))))))
+                                    (rt-return (rt-int 1 's64))
+                                    (rt-return (rt-int 2 's64))))))
               #() #()))
 (define asm-if (compile-rt-program/asm prog-if))
 (define items-if (asm-program-program-items asm-if))
@@ -133,11 +133,11 @@
 (check-false (ormap (lambda (x) (and (pair? x) (memq (car x) '(beqz blt j)))) items-if))
 
 ;; data/bss global segments, module init functions, and start wrapper
-(define g1 (rt-global 'g1 's64 (rt-int 10)))
-(define g0 (rt-global 'g0 's64 (rt-int 0)))
+(define g1 (rt-global 'g1 's64 (rt-int 10 's64)))
+(define g0 (rt-global 'g0 's64 (rt-int 0 's64)))
 (define g2 (rt-global 'g2 's64
-                      (rt-prim '+ (vector (rt-global-ref 'g1 's64)
-                                          (rt-int 5)))))
+                      (rt-prim '+ 's64 (vector (rt-global-ref 'g1 's64)
+                                          (rt-int 5 's64)))))
 (define lib-module (rt-module '(lib) 'rt_module_init_lib (vector g1 g0 g2)))
 (define global-main
   (rt-function 'main #() 's64

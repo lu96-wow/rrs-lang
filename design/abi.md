@@ -422,6 +422,9 @@ GC 根必须精确且封闭：
 
 ## 11. scheme ↔ rt 边界
 
+> rt 类型/显式内存/聚合 ABI、runtime helper 与 boundary manifest 完整设计见
+> `design/rt-world.md`；本节给出机器层硬约束。
+
 - 方向严格单向：`scheme -> rt`；rt 模块不得 `require` scheme，也不得回调 scheme 闭包；
 - 边界调用由 scheme 编译器按 rt `frame-layout`/raw ABI 生成 wrapper：
   - 保存 scheme 活动栈现场与跨世界固定寄存器状态（放入 per-call boundary-state / ctx）；

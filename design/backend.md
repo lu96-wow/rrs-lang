@@ -13,7 +13,12 @@
 - 后端输入边界：**binding-resolved core IR**，不直接消费模块语法和 symbol 名；
 - 保持 `refs/racket-s-compiler/riscv/riscv-compiler` 作为指令编码/布局/镜像组装依赖，
   不重写 assembler；
-- 先完成 rt 切片，再逐步接入 scheme 值/GC/分段栈/continuation/boundary。
+- 先完成 rt 切片，再逐步接入 scheme 值/GC/分段栈/continuation/boundary；
+- 层间数据表示：backend IR / analysis / ra-problem / frame-desc / metadata 等均为
+  struct/variant/vector/hash；pass 之间不使用 tagged list / s-exp / 打印文本。
+  `printable->datum` 仅用于 dump、golden 测试和诊断；唯一的外部格式边界是
+  `riscv-compiler` 要求的 asm items / rich-data / layout-spec，由 `image.rkt` 适配，
+  不进入 MIR/liveness/分配器数据模型。
 
 ## 1. 后端分层
 
@@ -287,6 +292,8 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | stack underflow / new segment | 已完成 rt 基线 | `codegen.rkt` | 返回 parent=0 经 `rt_stack_underflow` 按 ur.ret-addr/ur.parent-sfp 回父段；非尾递归跨多段 QEMU 回归 |
 | data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`codegen.rkt`、`image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper；scheme 全局 data(undefined)+init |
 | binding-resolved scheme core | 部分完成（多模块+pair 基线） | `lang/scheme/`、`scheme-lower.rkt`、`scheme-codegen.rkt` | fixnum/immediate、if/begin/set!、lambda/closure、pair/list 基础原语、多模块 require/provide/模块 init；无 string/vector/box/record 等 |
+| rt 模块绑定身份 / require/provide | 已完成 value 投影基线 | `lang/rt/parse.rkt`、`common/module-spec.rkt` | 模块作用域唯一 id（`path__name`）；provider-first 拓扑；require/provide 投影（rename/prefix/only/except/all-defined/all-from）；入口/函数/全局 AST 均为 scoped id |
+| rt 静态类型 / typed MIR 运算 | 已完成 s64/b64/bool 基线 | `lang/rt/check.rkt`、`mir.rkt`、`codegen.rkt` | 具体类型禁止隐式转换；字面量按上下文定型；`rt-prim` 标注操作类型；`mir-unop`/`mir-binop` 携带 type；b64 使用 divu/remu/sltu |
 | type-desc / boundary manifest | 部分完成 | `metadata.rkt`、`abi/layout.rkt` | 内置类型 type-desc 40B + type_desc_table 进 rodata；boundary manifest 未开始 |
 | runtime helpers | 部分完成 | `runtime-abi.rkt`、`codegen.rkt` | boot/halt/stack overflow/underflow adapter 已落；alloc/GC/boundary 后续 |
 | scheme 值/GC/continuation | 部分完成（无 GC） | `scheme-codegen.rkt` | immediate/fixnum/pair/closure bump 分配已通；GC/常量/其余核心值/continuation 后续 |
@@ -331,12 +338,24 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
   - 验收：长函数/golden asm 测试，超范围前由 layout/check 明确报错，不静默溢出。
 
 - **B-09 活跃性分析的语义边界**
-  - 现状：MIR 已用虚拟 slot id + 标准 def/use 数据流；scheme core AST 已 binding-resolved（整数 binding id / 全局 id symbol），scheme lowering 不再按名字查变量；rt lowering 仍按名字查变量；调用结果槽在调用点从 live-map 排除。
-  - 未来：rt frontend 也改为共享 resolved key；scheme 增加 alloc/safepoint 语义并让 live-map 按 value/ptr class 消费。
+  - 现状：MIR 已用虚拟 slot id + 标准 def/use 数据流；scheme core AST 已 binding-resolved（整数 binding id / 全局 id symbol），scheme lowering 不再按名字查变量；rt 模块级函数/全局已使用模块作用域唯一 id，局部变量仍按名字查；调用结果槽在调用点从 live-map 排除。
+  - 未来：rt local binding 也改为共享 resolved key；scheme 增加 alloc/safepoint 语义并让 live-map 按 value/ptr class 消费。
 
 - **B-10 测试覆盖缺口**
-  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、跨多段深层非尾递归/underflow、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、scheme fixnum/算术/if/pair/closure/嵌套捕获/全局 set!/多模块 require/provide、type-desc rodata、ABI 常量、宏/scope 测试。
+  - 当前覆盖：rt 算术/let/call/if/cond、尾调用、跨多段深层非尾递归/underflow、MIR/临时槽 live-map/slot 复用/class/循环 fixpoint、frame/metadata/code-map/long-jump/liveness、rt 多模块全局/data/bss/module init、rt 类型拒绝/prim 类型标注/模块作用域 id/require-provide 投影、b64 无符号与 s64 有符号 QEMU、模块私有同名隔离、scheme fixnum/算术/if/pair/closure/嵌套捕获/全局 set!/多模块 require/provide、type-desc rodata、ABI 常量、宏/scope 测试。
   - 待补：长函数/大栈帧、多函数远分支 golden、段冻结/GC、scheme 常量池/其余核心值/尾调用、continuation、boundary。
+
+- **B-11 rt 类型化 MIR 运算（已完成 s64/b64/bool 基线）**
+  - 设计：`rt-prim` 在 check 阶段写入操作类型；`mir-unop`/`mir-binop` 带 `type`；codegen 按 type 选择 signed/unsigned 指令；具体类型禁止隐式转换，整数常量按上下文定型；详见 `design/rt-frontend.md`。
+  - 验收：`tests/lang/rt-frontend-test.rkt` 覆盖类型拒绝、prim 类型标注、前向名称与重复参数诊断；`tests/backend/rt-slice-test.rkt` QEMU 覆盖 b64 无符号比较/除/余与 s64 有符号比较。
+
+- **B-12 rt 模块绑定身份与协议投影（已完成 value 基线）**
+  - 设计：parse 阶段按模块路径生成 `path__name` scoped id；provider-first 拓扑；require/provide 使用 `common/module-spec.rkt` variant struct 投影到 value/function 绑定；不支持的 spec 明确报错。
+  - 验收：`rt-frontend-test` 覆盖私有同名隔离、rename-out、rename-in/only-in/prefix-in、all-defined-out/prefix-out；`rt-slice-test` QEMU 覆盖跨模块投影运行结果。
+
+- **B-13 rt 语言类型/内存表面扩展（待开始）**
+  - 现状：仅 `s64/b64/bool/void`，无地址/指针/load-store/窄整数/char/string/bytes/聚合/lambda-ptr/inline asm。
+  - 目标：按 `design/module-syntax.md §7.2` 与 `design/rt-frontend.md §5` 逐步接入 typed load/store、显式类型转换 primitive（不做隐式 cast）、`lambda-ptr`、聚合与 inline asm；同步扩展 MIR type 字段与测试。
 
 ### 8.3 设计约束提醒
 

@@ -15,16 +15,18 @@
          racket/vector
          "../common/api.rkt")
 
+(struct module-hname-key (path phase defined-sym) #:transparent)
+(struct local-hname-key (name id) #:transparent)
+
 (define (hname-key h)
   (define id (hname-id h))
   (cond
     [(module-id? id)
-     (list 'module
-           (module-path-key (module-id-path id))
-           (module-id-phase id)
-           (module-id-defined-sym id))]
+     (module-hname-key (module-path-key (module-id-path id))
+                       (module-id-phase id)
+                       (module-id-defined-sym id))]
     [(key? id)
-     (list 'local (key-name id) (key-id id))]
+     (local-hname-key (key-name id) (key-id id))]
     [else id]))
 
 (define (entry-key->string k) (format "~s" k))

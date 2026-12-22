@@ -16,6 +16,7 @@
          racket/vector
          "../../abi/api.rkt"
          "../../lang/rt/ast.rkt"
+         "../../lang/rt/types.rkt"
          "asm.rkt"
          "target.rkt"
          "layout.rkt"
@@ -139,16 +140,52 @@
             reg)))
     (define (emit-store dst)
       (emit! (list 'sd (slot-off dst) R-sfp R-t0)))
-    (define (emit-op op)
+    (define (normalize-int-result! type)
+      (case type
+        [(s8)
+         (emit! (list 'slli R-t0 R-t0 56))
+         (emit! (list 'srai R-t0 R-t0 56))]
+        [(s16)
+         (emit! (list 'slli R-t0 R-t0 48))
+         (emit! (list 'srai R-t0 R-t0 48))]
+        [(s32)
+         (emit! (list 'slli R-t0 R-t0 32))
+         (emit! (list 'srai R-t0 R-t0 32))]
+        [(b8)
+         (emit! (list 'slli R-t0 R-t0 56))
+         (emit! (list 'srli R-t0 R-t0 56))]
+        [(b16)
+         (emit! (list 'slli R-t0 R-t0 48))
+         (emit! (list 'srli R-t0 R-t0 48))]
+        [(b32)
+         (emit! (list 'slli R-t0 R-t0 32))
+         (emit! (list 'srli R-t0 R-t0 32))]
+        [else (void)]))
+
+    (define (normalize-shift-count! type)
+      (define w (rt-int-width type))
+      (when (and w (< w 64))
+        (emit! (list 'li R-t3 (sub1 w)))
+        (emit! (list 'and R-t1 R-t1 R-t3))))
+
+    (define (emit-unop op type)
       (case op
-        [(neg) (emit! (list 'sub R-t0 R-zero R-t0))]
+        [(neg) (emit! (list 'sub R-t0 R-zero R-t0))
+               (normalize-int-result! type)]
         [(lnot) (emit! (list 'xori R-t0 R-t0 1))]
-        [(bnot) (emit! (list 'xori R-t0 R-t0 -1))]
+        [(bnot) (emit! (list 'xori R-t0 R-t0 -1))
+                (normalize-int-result! type)]
+        [else (error 'rv64-codegen "unsupported unary primitive ~a" op)]))
+    (define (emit-binop op type)
+      (define unsigned? (rt-unsigned-int-type? type))
+      (when (memq op '(shl shr sar))
+        (normalize-shift-count! type))
+      (case op
         [(+) (emit! (list 'add R-t0 R-t0 R-t1))]
         [(-) (emit! (list 'sub R-t0 R-t0 R-t1))]
         [(*) (emit! (list 'mul R-t0 R-t0 R-t1))]
-        [(/) (emit! (list 'div R-t0 R-t0 R-t1))]
-        [(rem) (emit! (list 'rem R-t0 R-t0 R-t1))]
+        [(/) (emit! (list (if unsigned? 'divu 'div) R-t0 R-t0 R-t1))]
+        [(rem) (emit! (list (if unsigned? 'remu 'rem) R-t0 R-t0 R-t1))]
         [(band land) (emit! (list 'and R-t0 R-t0 R-t1))]
         [(bor lor) (emit! (list 'or R-t0 R-t0 R-t1))]
         [(bxor) (emit! (list 'xor R-t0 R-t0 R-t1))]
@@ -156,16 +193,18 @@
              (emit! (list 'sltiu R-t0 R-t0 1))]
         [(!=) (emit! (list 'sub R-t0 R-t0 R-t1))
               (emit! (list 'sltu R-t0 R-zero R-t0))]
-        [(<) (emit! (list 'slt R-t0 R-t0 R-t1))]
-        [(<=) (emit! (list 'slt R-t2 R-t1 R-t0))
+        [(<) (emit! (list (if unsigned? 'sltu 'slt) R-t0 R-t0 R-t1))]
+        [(<=) (emit! (list (if unsigned? 'sltu 'slt) R-t2 R-t1 R-t0))
               (emit! (list 'xori R-t0 R-t2 1))]
-        [(>) (emit! (list 'slt R-t0 R-t1 R-t0))]
-        [(>=) (emit! (list 'slt R-t2 R-t0 R-t1))
+        [(>) (emit! (list (if unsigned? 'sltu 'slt) R-t0 R-t1 R-t0))]
+        [(>=) (emit! (list (if unsigned? 'sltu 'slt) R-t2 R-t0 R-t1))
               (emit! (list 'xori R-t0 R-t2 1))]
         [(shl) (emit! (list 'sll R-t0 R-t0 R-t1))]
         [(shr) (emit! (list 'srl R-t0 R-t0 R-t1))]
         [(sar) (emit! (list 'sra R-t0 R-t0 R-t1))]
-        [else (error 'rv64-codegen "unsupported primitive ~a" op)]))
+        [else (error 'rv64-codegen "unsupported binary primitive ~a" op)])
+      (when (memq op '(+ - * / rem band bor bxor shl shr sar))
+        (normalize-int-result! type)))
 
     (emit! (list 'label (entry-label name)))
     (for ([inst (in-vector body)]
@@ -182,14 +221,14 @@
          (unless (= dst* src*)
            (emit! (list 'ld R-t0 R-sfp src*))
            (emit! (list 'sd dst* R-sfp R-t0)))]
-        [(mir-unop op dst src)
+        [(mir-unop op type dst src)
          (emit-load R-t0 src)
-         (emit-op op)
+         (emit-unop op type)
          (emit-store dst)]
-        [(mir-binop op dst a b)
+        [(mir-binop op type dst a b)
          (emit-load R-t0 a)
          (emit-load R-t1 b)
-         (emit-op op)
+         (emit-binop op type)
          (emit-store dst)]
         [(mir-global-load dst name)
          (emit! (list 'la-pcrel R-t0 (global-chain name)))

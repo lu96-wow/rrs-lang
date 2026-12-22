@@ -53,15 +53,18 @@
 ;; ---------------------------------------------------------------------------
 ;; graph values
 
+(struct require-edge-key-record
+  (from to spec phase origin replace? form-index)
+  #:transparent)
+
 (define (make-require-edge-key from to form spec phase origin replace? form-index)
-  (list (module-path-key from)
-        (module-path-key to)
-        phase
-        origin
-        replace?
-        form-index
-        (if (stx? form) (stx->datum form) form)
-        (require-spec-key spec)))
+  (require-edge-key-record (module-path-key from)
+                    (module-path-key to)
+                    (require-spec-key spec)
+                    phase
+                    origin
+                    replace?
+                    form-index))
 
 (struct require-edge-record
   (from to form spec phase origin replace? form-index key)
