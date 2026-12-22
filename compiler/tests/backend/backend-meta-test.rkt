@@ -12,7 +12,7 @@
          "../../backend/rv64/metadata.rkt"
          "../../backend/rv64/runtime-abi.rkt"
          "../../backend/rv64/asm.rkt"
-         "../../backend/rv64/codegen.rkt"
+         "../../backend/rt/compile.rkt"
          "../../backend/rv64/target.rkt"
          "../../backend/rv64/image.rkt")
 

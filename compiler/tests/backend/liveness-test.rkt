@@ -6,22 +6,51 @@
          racket/list
          racket/vector
          "../../lang/rt/ast.rkt"
-         "../../backend/rv64/mir.rkt"
-         "../../backend/rv64/liveness.rkt"
-         "../../backend/rv64/layout.rkt"
-         "../../backend/rv64/frame.rkt"
-         "../../backend/rv64/codegen.rkt"
-         "../../backend/rv64/asm.rkt")
+         "../../backend/rt/ir.rkt"
+         "../../backend/rt/analyzer.rkt"
+         "../../backend/rt/lower.rkt"
+         "../../backend/rt/optimize.rkt"
+         "../../backend/rt/liveness.rkt"
+         "../../backend/rt/regalloc.rkt"
+         "../../backend/rt/assign.rkt"
+         "../../backend/rt/emit.rkt"
+         "../../backend/rt/compile.rkt"
+         "../../backend/rv64/metadata.rkt"
+         "../../backend/rv64/asm.rkt"
+         "../../backend/rv64/layout.rkt")
 
-(define (find-inst-index f pred)
-  (define body (mir-function-body f))
-  (for/first ([inst (in-vector body)]
-              [i (in-naturals)]
-              #:when (pred inst))
+(define (find-instr-index block pred)
+  (for/first ([inst (in-vector (lir-block-instrs block))]
+              [i (in-naturals)] #:when (pred inst))
+    i))
+
+(define (find-block-index fn label)
+  (for/first ([b (in-vector (lir-function-blocks fn))]
+              [i (in-naturals)] #:when (eq? (lir-block-label b) label))
     i))
 
 ;; ---------------------------------------------------------------------------
-;; rt lowering -> MIR: liveness keeps live variables at a call safepoint
+;; analyzer: the single use/def/effect source
+
+(define param-info (analyze-instr (lir-param (vreg 0) 0)))
+(check-equal? (inst-info-uses param-info) '())
+(check-equal? (inst-info-defs param-info) '(0))
+(define add-info (analyze-instr (lir-binop '+ 's64 (vreg 1) (vreg 0) (vreg 2))))
+(check-equal? (inst-info-uses add-info) '(0 2))
+(check-equal? (inst-info-defs add-info) '(1))
+(define branch-info (analyze-term (lir-branch 'bne (vreg 0) (vreg 1) 't 'f)))
+(check-equal? (inst-info-uses branch-info) '(0 1))
+(check-equal? (inst-info-defs branch-info) '())
+(check-true (info-pure? add-info))
+(define call-info (analyze-instr (lir-call (vreg 3) 'callee (vector (vreg 0) (vreg 2)))))
+(check-equal? (inst-info-uses call-info) '(0 2))
+(check-equal? (inst-info-defs call-info) '(3))
+(check-true (info-clobbers-all? call-info))
+(check-true (info-call? call-info))
+(check-false (info-pure? call-info))
+
+;; ---------------------------------------------------------------------------
+;; lowering emits explicit params and entry live-in is empty
 
 (define px (rt-param 's64 0 'x))
 (define py (rt-param 's64 1 'y))
@@ -30,7 +59,7 @@
   (rt-call 'helper (vector (rt-var 0 'x 's64)) 's64))
 (define ret-node
   (rt-return (rt-prim '+ 's64 (vector (rt-var 0 'x 's64)
-                                 (rt-var 2 'z 's64)))))
+                                      (rt-var 2 'z 's64)))))
 (define worker-fn
   (rt-function 'worker (vector px py) 's64
                (vector (rt-let (vector let-z)
@@ -40,43 +69,123 @@
                (vector (rt-return (rt-var 0 'x 's64)))))
 (define main-fn
   (rt-function 'main #() 's64
-               (vector
-                (rt-return
-                 (rt-int 0 's64)))))
+               (vector (rt-return (rt-int 0 's64)))))
 (define prog
   (rt-program 'main (vector main-fn worker-fn helper-fn) #() #()))
-(define mir-prog (lower-rt-program prog))
-(define mir-worker
-  (for/first ([f (in-vector (mir-program-functions mir-prog))]
-              #:when (eq? (mir-function-name f) 'worker))
+(define lir-prog (lower-rt-program prog))
+(define worker
+  (for/first ([f (in-vector (lir-program-functions lir-prog))]
+              #:when (eq? (lir-function-name f) 'worker))
     f))
-(define worker-analysis (analyze-mir-function mir-worker))
-(define call-idx
-  (find-inst-index mir-worker
-                   (lambda (inst)
-                     (and (mir-call? inst)
-                          (eq? (mir-call-callee inst) 'helper)))))
-(check-not-false call-idx)
-(check-true (mir-analysis-safepoint? worker-analysis call-idx))
-;; x is param slot 0, let-bound z is virtual slot 2 -> physical slots 0 and 2.
-(define live-slots (mir-analysis-safepoint-live-slots worker-analysis call-idx))
-(check-not-false (member 0 live-slots))
-(check-not-false (member 2 live-slots))
-(check-equal? live-slots '(0 2))
+(define first-block (vector-ref (lir-function-blocks worker) 0))
+(check-true (lir-param? (vector-ref (lir-block-instrs first-block) 0)))
+(check-true (lir-param? (vector-ref (lir-block-instrs first-block) 1)))
+(define worker-liveness (analyze-liveness worker))
+(check-true (bitset-empty? (liveness-entry-live-in worker-liveness)))
 
-;; codegen records the live mask from MIR liveness in rodata.
-(define asm (compile-rt-program/asm prog))
-(define rich (asm-program-rich-data asm))
-(check-not-false (member '(label code_map worker) rich))
-;; bits 0 and 2 => 1 | 4 = 5
-(check-not-false (member '(b64 5) rich))
+;; call-live = live-out - defs forces x (param) and let-bound z across the call.
+(define call-idx
+  (find-instr-index first-block
+                    (lambda (inst)
+                      (and (lir-call? inst)
+                           (eq? (lir-call-callee inst) 'helper)))))
+(check-not-false call-idx)
+(define call-live (liveness-call-live-bitset worker-liveness 0 call-idx))
+(define call-live-ids (bitset-members call-live))
+(check-true (bitset-member? call-live 0))
+(check-equal? (length call-live-ids) 2)
+(define z-id (if (= (car call-live-ids) 0) (cadr call-live-ids) (car call-live-ids)))
+(define call-dst
+  (lir-call-dst (vector-ref (lir-block-instrs first-block) call-idx)))
+(check-false (bitset-member? call-live (vreg-id call-dst)))
+
+(define worker-alloc (allocate-registers worker worker-liveness))
+(check-true (allocation-forced? worker-alloc 0))
+(check-true (allocation-forced? worker-alloc z-id))
+(check-false (allocation-color worker-alloc 0))
+(check-false (allocation-color worker-alloc z-id))
+
+;; assigned located function has no vreg operands and reserves param slots.
+(define worker-located (assign-function worker worker-liveness worker-alloc))
+(check-equal? (located-function-nparams worker-located) 2)
+(check-true (>= (located-function-slot-count worker-located) 2))
+(check-true (andmap (lambda (c) (eq? c 'raw))
+                    (vector->list (located-function-slot-classes worker-located))))
+(check-equal? (located-function-frame-size worker-located)
+              (frame-size-for-slots (located-function-slot-count worker-located)))
+
+(define (operand-has-vreg? o) (vreg? o))
+(define (args-have-vreg? args)
+  (for/or ([a (in-vector args)]) (operand-has-vreg? a)))
+(define (instr-has-vreg? inst)
+  (cond
+    [(lir-param? inst) (operand-has-vreg? (lir-param-dst inst))]
+    [(lir-const? inst) (operand-has-vreg? (lir-const-dst inst))]
+    [(lir-mov? inst)
+     (or (operand-has-vreg? (lir-mov-dst inst))
+         (operand-has-vreg? (lir-mov-src inst)))]
+    [(lir-unop? inst)
+     (or (operand-has-vreg? (lir-unop-dst inst))
+         (operand-has-vreg? (lir-unop-src inst)))]
+    [(lir-binop? inst)
+     (or (operand-has-vreg? (lir-binop-dst inst))
+         (operand-has-vreg? (lir-binop-a inst))
+         (operand-has-vreg? (lir-binop-b inst)))]
+    [(lir-load? inst)
+     (or (operand-has-vreg? (lir-load-dst inst))
+         (operand-has-vreg? (lir-load-addr inst)))]
+    [(lir-store? inst)
+     (or (operand-has-vreg? (lir-store-value inst))
+         (operand-has-vreg? (lir-store-addr inst)))]
+    [(lir-addr-of? inst)
+     (or (operand-has-vreg? (lir-addr-of-dst inst))
+         (and (operand? (lir-addr-of-target inst))
+              (operand-has-vreg? (lir-addr-of-target inst))))]
+    [(lir-global-load? inst) (operand-has-vreg? (lir-global-load-dst inst))]
+    [(lir-global-store? inst) (operand-has-vreg? (lir-global-store-src inst))]
+    [(lir-call? inst)
+     (or (and (lir-call-dst inst) (operand-has-vreg? (lir-call-dst inst)))
+         (args-have-vreg? (lir-call-args inst)))]
+    [(lir-asm? inst) #f]
+    [else #f]))
+(define (term-has-vreg? term)
+  (cond
+    [(lir-jump? term) #f]
+    [(lir-branch? term)
+     (or (operand-has-vreg? (lir-branch-a term))
+         (operand-has-vreg? (lir-branch-b term)))]
+    [(lir-ret? term)
+     (and (lir-ret-value term) (operand-has-vreg? (lir-ret-value term)))]
+    [(lir-tailcall? term) (args-have-vreg? (lir-tailcall-args term))]
+    [else #f]))
+(for ([b (in-vector (lir-function-blocks (located-function-function worker-located)))])
+  (check-false (ormap instr-has-vreg? (vector->list (lir-block-instrs b))))
+  (check-false (term-has-vreg? (lir-block-term b))))
+
+;; code-map records the located slot for the call-live x.
+(define all-liveness
+  (for/hash ([f (in-vector (lir-program-functions lir-prog))])
+    (values (lir-function-name f) (analyze-liveness f))))
+(define all-allocations
+  (for/hash ([f (in-vector (lir-program-functions lir-prog))])
+    (define n (lir-function-name f))
+    (values n (allocate-registers f (hash-ref all-liveness n)))))
+(define located-prog (assign-program lir-prog all-liveness all-allocations))
+(define located-worker
+  (for/first ([lf (in-vector (located-program-functions located-prog))]
+              #:when (eq? (lir-function-name (located-function-function lf)) 'worker))
+    lf))
+(define located-call-live
+  (hash-ref (located-function-call-live-map located-worker) (cons 0 call-idx)))
+(define worker-asm (emit-located-program located-prog))
+(define rich (asm-program-rich-data worker-asm))
+(define expected-mask
+  (for/fold ([m 0]) ([s (in-list located-call-live)])
+    (bitwise-ior m (arithmetic-shift 1 s))))
+(check-not-false (member (list 'b64 expected-mask) rich))
 
 ;; ---------------------------------------------------------------------------
-;; compiler temporaries participate in liveness and live-maps
-;;
-;; (+ (helper 10) (helper 20)): the first call result is stored in a fresh
-;; MIR temporary slot that must stay live across the second call.
-
+;; compiler temporaries across calls are forced to slots and in live-map
 (define first-result-call
   (rt-call 'helper (vector (rt-int 10 's64)) 's64))
 (define second-result-call
@@ -85,126 +194,105 @@
   (rt-function 'main #() 's64
                (vector
                 (rt-return (rt-prim '+ 's64 (vector first-result-call
-                                               second-result-call))))))
+                                                     second-result-call))))))
 (define temp-prog
   (rt-program 'main (vector temp-main helper-fn) #() #()))
-(define temp-mir-prog (lower-rt-program temp-prog))
-(define temp-mir-main (vector-ref (mir-program-functions temp-mir-prog) 0))
-(define temp-analysis (analyze-mir-function temp-mir-main))
-;; Find both calls in order; inspect the second one.
+(define temp-lir (lower-rt-program temp-prog))
+(define temp-main-fn
+  (for/first ([f (in-vector (lir-program-functions temp-lir))]
+              #:when (eq? (lir-function-name f) 'main))
+    f))
+(define temp-main-block (vector-ref (lir-function-blocks temp-main-fn) 0))
 (define call-indexes
-  (for/list ([inst (in-vector (mir-function-body temp-mir-main))]
+  (for/list ([inst (in-vector (lir-block-instrs temp-main-block))]
              [i (in-naturals)]
-             #:when (mir-call? inst))
+             #:when (lir-call? inst))
     i))
 (check-equal? (length call-indexes) 2)
-(define second-idx (cadr call-indexes))
-(define temp-live-vslots
-  (mir-analysis-safepoint-live-vslots temp-analysis second-idx))
-(define temp-live-slots
-  (mir-analysis-safepoint-live-slots temp-analysis second-idx))
-;; the first call's result is a MIR temporary, live across the second call
-(define first-dst (mir-call-dst (vector-ref (mir-function-body temp-mir-main)
-                                           (car call-indexes))))
-(check-not-false (member first-dst temp-live-vslots))
-(define first-phys (mir-analysis-physical-slot temp-analysis first-dst))
-(check-not-false (member first-phys temp-live-slots))
-;; and the emitted live mask contains that temporary's physical slot
-(define temp-asm (compile-rt-program/asm temp-prog))
-(define temp-rich (asm-program-rich-data temp-asm))
-(define expected-mask
-  (for/fold ([m 0]) ([s (in-list temp-live-slots)])
-    (bitwise-ior m (arithmetic-shift 1 s))))
-(check-not-false (member (list 'b64 expected-mask) temp-rich))
+(define first-dst (lir-call-dst
+                   (vector-ref (lir-block-instrs temp-main-block)
+                               (car call-indexes))))
+(define temp-liveness (analyze-liveness temp-main-fn))
+(define second-call-live
+  (liveness-call-live-bitset temp-liveness 0 (cadr call-indexes)))
+(check-true (bitset-member? second-call-live (vreg-id first-dst)))
+(define temp-alloc (allocate-registers temp-main-fn temp-liveness))
+(check-true (allocation-forced? temp-alloc (vreg-id first-dst)))
+(define temp-located (assign-function temp-main-fn temp-liveness temp-alloc))
+(define first-home (vector-ref (located-function-home temp-located) (vreg-id first-dst)))
+(check-true (slot? first-home))
+(define temp-call-live
+  (hash-ref (located-function-call-live-map temp-located) (cons 0 (cadr call-indexes))))
+(check-not-false (member (slot-index first-home) temp-call-live))
 
 ;; ---------------------------------------------------------------------------
-;; slot reuse: non-overlapping temporaries share a physical slot
-
-(define reuse-body
-  (vector
-   (mir-const 1 10)             ; const s1 = 10
-   (mir-binop '+ 's64 2 0 1)         ; s2 = s0 + s1 (s1 dies)
-   (mir-const 3 20)             ; s3 = 20
-   (mir-binop '* 's64 4 2 3)         ; s4 = s2 * s3
-   (mir-return 4)))
-(define reuse-fn
-  (mir-function 'reuse 1 's64 #(raw raw raw raw raw) reuse-body))
-(define reuse-analysis (analyze-mir-function reuse-fn))
-(define alloc (mir-analysis-allocation reuse-analysis))
-;; s1 and s3 have disjoint live ranges and the same class -> same physical slot
-(check-equal? (vector-ref alloc 1) (vector-ref alloc 3))
-(check-true (< (mir-analysis-used-slots reuse-analysis) 5))
-(check-equal? (mir-analysis-slot-classes reuse-analysis)
-              #(raw raw raw raw))
-
-;; ---------------------------------------------------------------------------
-;; slot classes: same-class reuse only, and frame-desc mirrors MIR classes
-
-(define class-body
-  (vector
-   (mir-const 1 1)              ; s1 (value) = 1
-   (mir-binop '+ 's64 2 0 1)         ; s2 (raw)   = s0 + s1, s1 dies
-   (mir-binop '+ 's64 3 2 0)         ; s3 (ptr)   = s2 + s0
-   (mir-return 3)))
-(define class-fn
-  (mir-function 'classy 1 's64 #(raw value raw ptr) class-body))
-(define class-analysis (analyze-mir-function class-fn))
-(define class-alloc (mir-analysis-allocation class-analysis))
-;; s1 (value) and s3 (ptr) do not overlap but differ in class: no reuse.
-(check-not-equal? (vector-ref class-alloc 1) (vector-ref class-alloc 3))
-(check-equal? (mir-analysis-slot-classes class-analysis)
-              #(raw raw ptr value))
-(define class-fd
-  (frame-desc-from-slot-classes
-   (mir-analysis-frame-size class-analysis)
-   1
-   (mir-analysis-slot-classes class-analysis)))
-(check-equal? (frame-desc-used-slots class-fd) 4)
-(check-equal? (frame-desc-capacity class-fd) 4)
-(check-equal? (vector->list (frame-desc-slot-classes class-fd))
-              '(raw raw ptr value))
-(check-equal? (frame-desc-size class-fd)
-              (frame-size-for-slots 4))
+;; interference: defs x (live-out U defs), not use-use
+(define ifn
+  (lir-function
+   'interf 1 's64 4
+   (vector
+    (lir-block
+     'entry
+     (vector
+      (lir-param (vreg 0) 0)
+      (lir-binop '+ 's64 (vreg 1) (vreg 0) (imm 1))
+      (lir-binop '+ 's64 (vreg 2) (vreg 1) (imm 2))
+      (lir-binop '+ 's64 (vreg 3) (vreg 1) (vreg 2)))
+     (lir-ret (vreg 3))))))
+(define ilv (analyze-liveness ifn))
+(define ial (allocate-registers ifn ilv))
+(define igraph (allocation-interference ial))
+(check-true (bitset-member? (vector-ref igraph 2) 1))
+(check-true (bitset-member? (vector-ref igraph 1) 2))
+;; vreg 0 dies at the first binop, so its def's result vreg can reuse it.
+(check-false (bitset-member? (vector-ref igraph 1) 0))
 
 ;; ---------------------------------------------------------------------------
-;; liveness reaches a fixpoint across a backward CFG edge (loop)
-
-(define loop-body
-  (vector
-   (mir-label 'loop)
-   (mir-const 1 1)              ; s1 = 1
-   (mir-binop '- 's64 2 0 1)         ; s2 = x - 1
-   (mir-branch 'beq 2 'zero 'exit)
-   (mir-copy 0 2)               ; x = x - 1
-   (mir-jump 'loop)
-   (mir-label 'exit)
-   (mir-return 0)))             ; return x
+;; loop fixpoint: x is live through the back edge, temporaries are not
 (define loop-fn
-  (mir-function 'loopfn 1 's64 #(raw raw raw) loop-body))
-(define loop-analysis (analyze-mir-function loop-fn))
-;; x (slot 0) must be live at the loop header through the backward edge
-(check-not-false (member 0 (mir-analysis-live-before loop-analysis 0)))
-;; s1 and s2 are redefined each iteration and are not live across the header
-(check-false (member 1 (mir-analysis-live-before loop-analysis 0)))
-(check-false (member 2 (mir-analysis-live-before loop-analysis 0)))
-(check-equal? (mir-analysis-live-before loop-analysis 0) '(0))
+  (lir-function
+   'loopfn 1 's64 2
+   (vector
+    (lir-block 'entry
+               (vector (lir-param (vreg 0) 0))
+               (lir-jump 'head))
+    (lir-block 'head
+               (vector (lir-binop '- 's64 (vreg 1) (vreg 0) (imm 1)))
+               (lir-branch 'beq (vreg 1) (imm 0) 'exit 'body))
+    (lir-block 'body
+               (vector (lir-mov (vreg 0) (vreg 1)))
+               (lir-jump 'head))
+    (lir-block 'exit
+               (vector)
+               (lir-ret (vreg 0))))))
+(define llv (analyze-liveness loop-fn))
+(define head-idx (find-block-index loop-fn 'head))
+(define body-idx (find-block-index loop-fn 'body))
+(check-equal? (bitset-members (liveness-block-live-in llv head-idx)) '(0))
+(check-equal? (bitset-members (liveness-block-live-in llv body-idx)) '(1))
+(check-equal? (bitset-members (liveness-item-live-out llv head-idx 0)) '(0 1))
+(check-equal? (bitset-members (liveness-entry-live-in llv)) '())
+(check-equal? (vector-ref (liveness-rpo llv) 0) 0)
 
 ;; ---------------------------------------------------------------------------
-;; codegen frame size comes from the actual MIR slot count
-
+;; narrow type wrapping and frame size sanity via compile facade
 (define simple-main
   (rt-function 'main #() 's64
                (vector
-                (rt-return (rt-prim '+ 's64 (vector (rt-int 1 's64) (rt-int 2 's64)))))))
-(define simple-prog (rt-program 'main (vector simple-main) #() #()))
-(define simple-mir-prog (lower-rt-program simple-prog))
-(define simple-mir-main (vector-ref (mir-program-functions simple-mir-prog) 0))
-(define simple-analysis (analyze-mir-function simple-mir-main))
-(define simple-used (mir-analysis-used-slots simple-analysis))
-(check-equal? simple-used 3)
-(define simple-asm (compile-rt-program/asm simple-prog))
+                (rt-return (rt-prim '+ 's64 (vector (rt-int 1 's64)
+                                                     (rt-int 2 's64)))))))
+(define simple-asm
+  (compile-rt-program/asm
+   (rt-program 'main (vector simple-main) #() #())))
+(define simple-located
+  (compile-rt-program/located
+   (rt-program 'main (vector simple-main) #() #())))
+(define simple-main-located
+  (for/first ([lf (in-vector (located-program-functions simple-located))]
+              #:when (eq? (lir-function-name (located-function-function lf)) 'main))
+    lf))
+(define simple-frame-size (located-function-frame-size simple-main-located))
 (define simple-rich (asm-program-rich-data simple-asm))
-(check-not-false (member (list 'b64 (frame-size-for-slots simple-used))
-                         simple-rich))
+(check-not-false (member (list 'b64 simple-frame-size) simple-rich))
 
 (printf "tests/backend/liveness: ok\n")

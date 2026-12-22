@@ -11,6 +11,9 @@
          rv64-segment-arena-end
          rv64-boot-trap-address
          rv64-boot-trap-magic
+         rv64-emitter-scratch-registers
+         rv64-register-number*
+         rv64-canonical-preg
          rv64-boot-first-frame-offset
          rv64-boot-first-frame-parent-offset
          rv64-boot-initial-sfp-offset
@@ -22,14 +25,34 @@
          rv64-image-data-start
          rv64-image-data-end
          rv64-image-bss-start
-         rv64-image-bss-end
-         rv64-scheme-heap-start
-         rv64-scheme-heap-end)
+         rv64-image-bss-end)
 
 (require "../../abi/api.rkt")
 
 (define (role-register role)
   (riscv64-abi-name (riscv64-fixed-role-register role)))
+
+;; Accept ABI aliases plus explicit xN names in inline asm/backend input.
+(define (rv64-register-number* x)
+  (cond
+    [(exact-integer? x)
+     (unless (<= 0 x 31)
+       (raise-argument-error 'rv64-register-number* "register number 0..31" x))
+     x]
+    [(symbol? x)
+     (define s (symbol->string x))
+     (cond
+       [(and (>= (string-length s) 2)
+             (char=? (string-ref s 0) #\x))
+        (define n (string->number (substring s 1) 10))
+        (unless (and (exact-integer? n) (<= 0 n 31))
+          (raise-argument-error 'rv64-register-number* "rv64 register name" x))
+        n]
+       [else (riscv64-register-number x)])]
+    [else (raise-argument-error 'rv64-register-number* "rv64 register name" x)]))
+
+(define (rv64-canonical-preg x)
+  (riscv64-abi-name (rv64-register-number* x)))
 
 (define R-sfp (role-register 'sfp))
 (define R-seg (role-register 'seg))
@@ -48,9 +71,14 @@
 (define R-t5 (riscv64-abi-name 30))
 (define R-t6 (riscv64-abi-name 31))
 
+;; Emitter-reserved scratch registers.  Register allocation never assigns
+;; these; target templates (call/tailcall/overflow/branch/jump) may clobber
+;; them freely.
+(define rv64-emitter-scratch-registers
+  (list R-t0 R-t1 R-t2 R-t3 R-t4))
 
 ;; Boot image memory map and trap adapter constants.  Values are kept here
-;; rather than inline in codegen so the target profile is easy to audit.
+;; rather than inline in the emitter so the target profile is easy to audit.
 (define rv64-boot-stack-address #x80100000)
 (define rv64-boot-stack-limit #x10000)
 
@@ -82,6 +110,3 @@
 (define rv64-image-bss-start #x80030000)
 (define rv64-image-bss-end #x80040000)
 
-;; scheme bump-allocation heap region (no GC yet in M2 baseline).
-(define rv64-scheme-heap-start #x80040000)
-(define rv64-scheme-heap-end #x800f0000)

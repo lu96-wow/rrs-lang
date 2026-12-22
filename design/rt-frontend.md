@@ -17,9 +17,12 @@ rt source / module forms
   -> rt type check（raw AST -> 新的 immutable typed AST，字面量 ivar 收口）
   -> typed rt AST
   （declare/parse/check 均返回 (values output diagnostics)；frontend/driver 边界转异常）
-  -> MIR lowering（mir-unop/mir-binop 带 type）
-  -> liveness / slot allocation
-  -> RV64 codegen（按 type 选择 signed/unsigned 指令）
+  -> LIR lowering（lir-unop/lir-binop 带 type，显式 param/block terminator）
+  -> optimize（常量折叠/传播/常量分支/死块/死纯 def）
+  -> liveness（块级 bitset + 逐指令边界）
+  -> regalloc（call-live forced-slot + 干涉图着色）
+  -> assign（vreg -> preg/slot + 帧布局 + call-live slot map）
+  -> emit（located LIR -> RV64 items；按 type 选择 signed/unsigned 指令）
 ```
 
 约束：
@@ -93,8 +96,8 @@ rt source / module forms
    - char spec 支持名字/单字符/`x<hex>` 并校验 Unicode scalar；string 校验 UTF-8；
      vector literal 元素类型统一（整数用 ivar）并产出 `(vector elem n)`；
      复合类型内的 integer ivar 也由统一/收口逻辑递归处理。
-5. **MIR 携带类型**：`mir-unop` / `mir-binop` 的 `type` 字段来自上述标注；
-   codegen 按类型选择指令并做窄整数结果规范化：
+5. **LIR 携带类型**：`lir-unop` / `lir-binop` 的 `type` 字段来自上述标注；
+   emit 按类型选择指令并做窄整数结果规范化：
    - 有符号 `s8/s16/s32/s64`：`div/rem/slt` 及有符号比较；
    - 无符号 `b8/b16/b32/b64`：`divu/remu/sltu` 及无符号比较；
    - 窄整数算术/位/移位/neg/bnot 结果按目标宽度回绕（sign/zero extend），
@@ -103,6 +106,10 @@ rt source / module forms
 6. 类型规则未来扩展（char/string/bytes literal、内存/聚合读写、边界转换）必须
    保持“显式对应”，不在 check 或 lowering 中插入隐式 cast；跨类型操作应引入
    显式 primitive 或 boundary manifest 规则。
+
+> 后端实现约定见 `design/rt-backend.md`：所有指令（含 asm）由
+> `compiler/backend/rt/analyzer.rkt` 统一给出 use/def/effects/clobbers；
+> liveness 只追踪 vreg，帧槽/全局/内存仅作为 effect/barrier。
 
 ## 4. 初始化与名字可见性
 
@@ -119,9 +126,9 @@ rt source / module forms
 
 - **类型/表示**：窄整数、`addr`/`(ptr τ)`、`val`、`char`/`string`/`bytes`、
   `struct/array/vector` 作为显式 rt 类型进入 AST/MIR；
-- **内存指令**：新增 typed load/store（含宽度/符号/对齐）MIR 指令，codegen 不
+- **内存指令**：新增 typed load/store（含宽度/符号/对齐）LIR 指令，emit 不
   从表达式形状猜测；当前 char/string/bytes/vector literal 已到前端 typed AST，
-  MIR/rodata 物化留待 RW-2；
+  LIR/rodata 物化留待 RW-2；
 - **间接调用**：`lambda-ptr` 类型 + raw entry/code-desc 校验；
 - **inline asm**：表达式级 core instruction，固定寄存器使用受 ABI 约束；
 - **runtime helper / boundary**：用 rt 子集实现 helper；rt 导出 entry 生成

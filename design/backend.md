@@ -1,8 +1,14 @@
 # RV64 后端设计（目标、边界与里程碑）
 
 > 本文把 `design/abi.md` 的机器层规范落到后端实现层。
-> `design/abi.md` 定义必须遵守的 ABI；本文定义后端内部 IR、元数据、镜像布局、
+> `design/abi.md` 定义必须遵守的 ABI；本文定义后端内部元数据、镜像布局、
 > runtime 契约与实现顺序。
+>
+> **当前更新**：rt 后端已按 `design/rt-backend.md` 迁到 `compiler/backend/rt/`
+> （LIR → analyzer → liveness → regalloc → assign → emit），`compiler/backend/rv64/`
+> 只保留 target/frame/metadata/jump/runtime-abi/asm/image 等底层设施。
+> 旧的 slot MIR、`backend/rv64/{liveness,codegen}.rkt` 与 scheme 后端
+> （`scheme-lower.rkt`/`scheme-codegen.rkt`）已删除；下文 M1/M2 记录保留为历史。
 
 ## 0. 已确定目标
 
@@ -23,32 +29,41 @@
 ## 1. 后端分层
 
 ```text
-binding-resolved core IR
-  ├─ scheme core IR
-  └─ rt core IR
-        ↓ language-specific lowering
-  rv64-mir
-        ↓
+rt typed AST
+        ↓ lower.rkt
+  rt LIR（block/vreg/operand；显式 param 与 terminator）
+        ↓ optimize.rkt
+  typed LIR（局部常量折叠/传播、常量分支、死块/死纯 def 删除）
+        ↓ liveness.rkt + regalloc.rkt + assign.rkt
+  located LIR（operand 为 preg/slot/imm/global/label；无 vreg）
+        ↓ emit.rkt
   asm items + rodata descriptors (code-desc / frame-layout / code-map / type-desc)
-        ↓
-  image layout (text / rodata / data / bss / heap / arenas / stacks)
-        ↓
-  external riscv-compiler encode -> flat bytes
+        ↓ image.rkt + external riscv-compiler encode
+  flat bytes
 ```
 
-目录规划：
+当前目录：
 
 ```text
+compiler/backend/rt/
+  ir.rkt             ; LIR structs / operand / asm descriptor
+  analyzer.rkt       ; inst-info + analyze-instr/analyze-term（唯一 use/def/effect 源）
+  asm-analysis.rkt   ; inline asm 方向/覆盖/fixed/clique 分析
+  lower.rkt          ; typed rt AST -> 基本块 LIR
+  optimize.rkt       ; 小型确定性 LIR 优化
+  liveness.rkt       ; CFG + 块级 bitset live-in/out + 逐指令 live 边界
+  regalloc.rkt       ; call-live forced-slot + 干涉图 + fixed 预着色 + 图着色
+  assign.rkt         ; vreg -> preg/slot、帧布局、call-live slot map
+  emit.rkt           ; located LIR -> RV64 asm/metadata/boot helpers
+  compile.rkt        ; rt backend facade
+
 compiler/backend/rv64/
-  target.rkt          ; 平台 profile、内存区布局、寄存器角色
+  target.rkt          ; 平台 profile、内存区布局、寄存器角色/emitter scratch
   frame.rkt           ; frame-builder、slot class、frame-desc
   metadata.rkt        ; code-desc / code-map / frame-desc / descriptor data
-  mir.rkt             ; （M1）显式 rv64 低层 IR 与 rt AST -> MIR lowering
-  liveness.rkt        ; MIR CFG 活跃性 fixpoint、干涉图、slot 复用/分配、safepoint
   jump.rkt            ; 显式长条件分支/长跳转（外部汇编器不自动 relax）
   runtime-abi.rkt     ; runtime helper 名称与契约
-  layout.rkt          ; 帧大小对齐与函数入口标签工具（无 AST 估算）
-  codegen.rkt         ; MIR -> RV64 asm（frame size 来自 MIR 分配结果）
+  layout.rkt          ; 帧大小对齐与函数入口标签工具
   asm.rkt             ; asm-program 容器
   image.rkt           ; 多段布局 -> flat bytes
 ```
@@ -78,10 +93,12 @@ compiler/backend/rv64/
   - rt 第一版所有 slot 都是 `raw`；
   - scheme 后续按 liveness/类型标注 `ptr/value`；
 - 参数槽固定为 `0 .. n-param-1`，由调用者按 frame-layout 写入；
-- MIR 虚拟 slot 由活跃性干涉图着色到物理槽：参数虚拟 slot 固定映射到
-  `0 .. n-param-1`，其余槽按 class 只在同 class 且生命周期不重叠时复用；
-- `frame-desc` 由 MIR 分配得到的实际 `used-slots`、slot class 向量和 frame size
-  生成；`frame-builder` 保留为手工/测试构造接口。
+- rt LIR 参数由入口显式 `lir-param` 读到分配 home（preg 或参数槽之后的帧槽）；
+- regalloc 以 liveness 干涉图着色到物理寄存器；跨 call/tailcall barrier 仍活的
+  vreg 由 `call-live` forced-slot 规则强制落槽；其余 spill 独占 `n-param` 之后
+  的 raw 槽（v1 不复用槽）；
+- `frame-desc` 由分配得到的实际 slot 数、slot class 向量和 frame size 生成；
+  `frame-builder` 保留为手工/测试构造接口。
 
 ## 4. 描述符元数据
 
@@ -230,9 +247,13 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 - 新增 liveness / 临时槽 live-map / slot 复用 / slot class / 循环 fixpoint /
   code-map / long-jump 回归测试。
 
-### M2：binding-resolved core + scheme 最小核心（首个切片已完成，继续扩展）
+### M2：scheme 最小核心（后端实现已清理）
 
-已完成的第一个 scheme 纵向切片：
+> 当前仓库只保留 rt 后端；scheme 的 reader/macro/`lang/scheme` 前端和宏测试
+> 仍存在，但 `scheme-lower.rkt`/`scheme-codegen.rkt`、scheme MIR 节点、
+> scheme heap 常量与 `scheme-slice-test.rkt` 已移除。以下为历史记录。
+
+历史 scheme 纵向切片：
 - `lang/scheme/ast.rkt` + `parse.rkt`：宏展开后 scheme core 解析为 binding-resolved
   AST（词法变量为唯一整数 binding id；全局为唯一 id symbol；lambda 提升为
   `sc-function` 并携带 free-var 列表）；
@@ -280,31 +301,31 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 
 | 组件 | 状态 | 位置 | 说明 |
 |---|---|---|---|
-| 平台 profile / 内存图 | 部分完成 | `target.rkt`、`image.rkt` | code/rodata/data 物化；bss 作为 hole 段只入 link；堆/arena 等后续 |
-| rv64-mir | 已完成 rt+scheme 基线 | `mir.rkt`、`scheme-lower.rkt` | 显式虚拟 slot/class/def-use/safepoint；rt 与 scheme lowering 均已接入 |
-| frame slot / slot class | 已完成 rt+scheme 基线 | `frame.rkt`、`liveness.rkt` | MIR 干涉图着色、参数固定槽、同 class 非重叠复用；rt raw / scheme value |
-| code-desc / code-map | 部分完成 | `metadata.rkt` | 64B header（含 frame-layout ptr）、param slots、pc+mask-ptr、多字 live mask 已有 |
-| frame-layout 二进制描述符 | 已完成 rt 基线 | `metadata.rkt` | rodata `frame_layout_<fn>` 88B：size/align/ptr/raw/value 窗口/nparam/param-slots/flags；由 code-desc +56 链接；分配器按 class 分区保证窗口连续 |
-| 活跃性分析 | 已完成 rt+scheme MIR 基线 | `liveness.rkt` | CFG fixpoint、slot/temp 级 def-use、call/closure-call safepoint live-map |
-| 长分支/长跳转 | 已完成当前范围内 | `jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
-| 尾调用 | 已完成 rt 基线 | `codegen.rkt` | 复用当前帧、递增复制参数；未覆盖 scheme live-map/GC |
-| stack overflow | 已完成 rt 基线 | `codegen.rkt`、`target.rkt` | per-callsite overflow stub + `rt_stack_overflow` arena 分配器；新段头/首帧/参数复制；arena 耗尽 fatal 255 |
-| stack underflow / new segment | 已完成 rt 基线 | `codegen.rkt` | 返回 parent=0 经 `rt_stack_underflow` 按 ur.ret-addr/ur.parent-sfp 回父段；非尾递归跨多段 QEMU 回归 |
-| data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`codegen.rkt`、`image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper；scheme 全局 data(undefined)+init |
-| binding-resolved scheme core | 部分完成（多模块+pair 基线） | `lang/scheme/`、`scheme-lower.rkt`、`scheme-codegen.rkt` | fixnum/immediate、if/begin/set!、lambda/closure、pair/list 基础原语、多模块 require/provide/模块 init；无 string/vector/box/record 等 |
-| rt 模块绑定身份 / require/provide | 已完成 value 投影基线 | `lang/rt/parse.rkt`、`common/module-spec.rkt` | 模块作用域唯一 id（`path__name`）；provider-first 拓扑；require/provide 投影（rename/prefix/only/except/all-defined/all-from）；入口/函数/全局 AST 均为 scoped id |
-| rt 静态类型 / typed MIR 运算 | 已完成 s64/b64/bool 基线 | `lang/rt/check.rkt`、`mir.rkt`、`codegen.rkt` | 具体类型禁止隐式转换；字面量按上下文定型；`rt-prim` 标注操作类型；`mir-unop`/`mir-binop` 携带 type；b64 使用 divu/remu/sltu |
-| type-desc / boundary manifest | 部分完成 | `metadata.rkt`、`abi/layout.rkt` | 内置类型 type-desc 40B + type_desc_table 进 rodata；boundary manifest 未开始 |
-| runtime helpers | 部分完成 | `runtime-abi.rkt`、`codegen.rkt` | boot/halt/stack overflow/underflow adapter 已落；alloc/GC/boundary 后续 |
-| scheme 值/GC/continuation | 部分完成（无 GC） | `scheme-codegen.rkt` | immediate/fixnum/pair/closure bump 分配已通；GC/常量/其余核心值/continuation 后续 |
+| 平台 profile / 内存图 | 部分完成 | `rv64/target.rkt`、`rv64/image.rkt` | code/rodata/data 物化；bss 作为 hole 段只入 link；堆/arena 等后续 |
+| rt LIR / lowering | 已完成 rt 基线 | `rt/ir.rkt`、`rt/lower.rkt` | 基本块 LIR、显式 param/terminator、类型化 unop/binop、global/call/tailcall/when/while/let/set! |
+| 统一 analyzer | 已完成 rt 基线 | `rt/analyzer.rkt`、`rt/asm-analysis.rkt` | 所有指令（含 asm）统一 uses/defs/effects/clobbers/fixed/clique |
+| 活跃性分析 | 已完成 rt 基线 | `rt/liveness.rkt` | CFG + 整数 bitset 块级 fixpoint + 逐指令 live 边界；entry live-in 空 |
+| 寄存器分配 | 已完成 rt 图着色基线 | `rt/regalloc.rkt` | call-live forced-slot、精确干涉图、fixed 预着色、Chaitin simplify/select |
+| 帧与 metadata | 已完成 rt 基线 | `rt/assign.rkt`、`rt/emit.rkt`、`rv64/{frame,metadata}.rkt` | 参数槽保留 + vreg 独占 spill/forced 槽；code-desc/frame-layout/code-map/type-desc |
+| LIR optimize | 已完成 rt 小型基线 | `rt/optimize.rkt` | 常量折叠/窄整数回绕、同块传播（call/asm/load/store 为边界）、常量分支、死块/死纯 def |
+| 长分支/长跳转 | 已完成当前范围内 | `rv64/jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
+| 尾调用 | 已完成 rt 基线 | `rt/emit.rkt` | 复用当前帧、参数递增复制、分段栈 overflow 继承 underflow 链 |
+| stack overflow / underflow | 已完成 rt 基线 | `rt/emit.rkt`、`rv64/target.rkt` | per-callsite overflow stub + `rt_stack_overflow` arena 分配器；返回 parent=0 经 `rt_stack_underflow` 回父段；arena 耗尽 fatal 255 |
+| data/bss/global/module init | 已完成 rt 基线 | `lang/rt/parse.rkt`、`rt/lower.rkt`、`rt/emit.rkt`、`rv64/image.rkt` | rt 全局定义/读/写；data 物化字面量；bss hole 零初始化；provider-first 多模块 init wrapper |
+| scheme 后端实现 | 已移除 | — | scheme 语言/宏前端保留；不再提供 scheme image 后端入口/测试 |
+| rt 模块绑定身份 / require/provide | 已完成 value 投影基线 | `lang/rt/parse.rkt`、`common/module-spec.rkt` | 模块作用域唯一 id、provider-first 拓扑、require/provide 投影 |
+| rt 静态类型 / typed LIR 运算 | 已完成 s64/b64/bool + 窄整数基线 | `lang/rt/check.rkt`、`rt/ir.rkt`、`rt/emit.rkt` | 具体类型禁止隐式转换；字面量按上下文定型；`lir-unop`/`lir-binop` 携带 type；b64 使用 divu/remu/sltu；窄整数回绕 |
+| type-desc / boundary manifest | 部分完成 | `rv64/metadata.rkt`、`abi/layout.rkt` | 内置 type-desc 40B + type_desc_table 进 rodata；boundary manifest 未开始 |
+| runtime helpers | 部分完成 | `rv64/runtime-abi.rkt`、`rt/emit.rkt` | boot/halt/stack overflow/underflow adapter 已落；alloc/GC/boundary 后续 |
+| inline asm | 分析/分配基线完成 | `rt/asm-analysis.rkt`、`rt/analyzer.rkt`、`rt/regalloc.rkt` | bind 方向/effects 覆盖/fixed/clique 已进入统一分析；raw emit 当前要求绑定在寄存器 home，spilled materialization 后续 |
 
 ### 8.2 缺口清单（Backlog）
 
 以下 ID 在设计、代码注释和后续提交中保持稳定：
 
-- **B-01 `rv64-mir` 与 slot 级活跃性（已完成 rt 基线）**
-  - 实现：`mir.rkt` 显式虚拟 slot/class/def-use/safepoint 与 rt AST lowering；`liveness.rkt` CFG fixpoint、干涉图、同 class 复用与参数固定槽；`codegen.rkt` 只消费 MIR/分析结果，frame size/capacity/frame-desc 来自实际分配；`layout.rkt` 移除 AST 估算。
-  - 验收覆盖：`liveness-test.rkt` 覆盖临时槽跨调用计入 live-map、非重叠临时槽复用、不同 class 不复用、循环回边 fixpoint、frame size 来自 MIR used-slots；`backend-meta-test`/`rt-slice-test` 保持通过。
+- **B-01 rt 后端（已由 `design/rt-backend.md` 实现替代旧 MIR 基线）**
+  - 实现：`backend/rt/{ir,analyzer,asm-analysis,lower,optimize,liveness,regalloc,assign,emit,compile}.rkt`；旧 `backend/rv64/{mir,liveness,codegen}.rkt` 已删除。
+  - 验收覆盖：`liveness-test.rkt` 覆盖 analyzer、显式 param/entry live-in、call-live forced-slot、临时槽 live-map、循环 fixpoint、干涉与 located 无 vreg；`optimizer-test`/`asm-analysis-test`/`backend-meta-test`/`rt-slice-test`。
 
 - **B-02 frame-layout 二进制描述符（已完成 rt 基线）**
   - 实现：`code-desc` 扩展为 64B，+56 指向 `frame_layout_<fn>`；`frame_layout_<fn>` 为 88B，记录 size/align/ptr/raw/value 窗口/nparam/param-slots/flags；ABI 常量集中在 `abi/layout.rkt`；MIR 分配器按 class 分区并拒绝非连续窗口/混合参数 class。

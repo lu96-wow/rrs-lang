@@ -1166,15 +1166,15 @@ tests/                              lang 前端/类型/模块/布局；backend/A
 | 全局 data/bss/顺序 init | 已实现 | 聚合/重定位/label chain 待 RW-2 |
 | 分段栈 overflow/underflow/tailcall | 已实现标量基线 | 聚合帧/参数/sret/tailcall-ptr 待扩展 |
 | raw/typed AST 分离 | 已完成（`raw-ast.rkt`/`ast.rkt`/`check.rkt`，immutable typed AST） | 继续补全类型/place/literal |
-| storage-plan/四上下文 lower/Core IR | 未完成（当前简单 MIR 槽分配） | RW-2/RW-3 |
+| storage-plan/四上下文 lower/LIR | 部分完成（rt 标量 LIR + 基本块/param/terminator；聚合/place 后续） | RW-2 |
 | struct/layout-struct/array/vector、place/load/store | 未实现 | RW-2 |
-| lambda-ptr/call-ptr/call-descriptor | 仅 scheme closure 间接调用 | RW-4 |
-| inline asm | 未实现 | RW-4 |
+| lambda-ptr/call-ptr/call-descriptor | 未实现（scheme 后端已移除） | RW-4 |
+| inline asm | 分析/分配基线已接入（bind/effects/fixed/clique）；raw emit 需寄存器 home | RW-4 |
 | runtime helpers/arena | boot/halt/overflow/underflow 已落 | mem*/trap/arena/world-init 待 RW-4 |
 | L1 world artifact/L2 manifest/L3 image plan | 未实现 | RW-5 |
-| 共享 Core IR 后端/寄存器分配/spill/relax | 当前为槽分配简化基线 | RW-3 |
+| rt LIR/统一 analyzer/liveness/图着色分配/assign/emit | rt 基线已完成（`backend/rt/`）；旧 slot MIR/scheme 后端已清理 | 聚合/asm spilled materialization/更多优化后续 |
 | scheme↔rt boundary / GC/M3/M5 | 未实现 | RW-5/RW-6 |
-| 测试覆盖 | 12 个测试全过；前端/后端/QEMU 基线 | 按里程碑补 golden/负例/boundary/GC |
+| 测试覆盖 | 13 个测试全过；前端/后端/QEMU/优化/asm 分析基线 | 按里程碑补 golden/负例/boundary/GC |
 
 > 实现顺序：RW-1 → RW-2 → RW-3 是公共基础；layout/storage-plan/Core IR
 > 稳定后再做 lambda-ptr/asm/boundary，避免在简化 MIR/槽模型上堆功能后返工。

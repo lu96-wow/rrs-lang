@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; Runtime helper label/name contract.  Codegen must not hardcode helper names.
-;; B-03 implements stack-overflow/underflow adapters in codegen; TODO(B-06):
+;; Stack overflow/underflow adapters live in backend/rt/emit.rkt; TODO(B-06):
 ;; alloc/GC and boundary helpers still need implementations.
 
 (provide runtime-label

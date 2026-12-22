@@ -14,13 +14,13 @@ compiler/reader/ + frontend/      共享策略 datum reader、rt/scheme 入口�
         ↓
 compiler/macro/                   scope/hygiene、phase 求值、宏展开、模块协议/图
         ↓
-compiler/lang/rt/ + lang/scheme/  rt/scheme frontend（resolved core AST）
+compiler/lang/rt/                rt typed AST（lang/scheme/ 保留语言/宏层前端）
         ↓
-compiler/backend/rv64/mir.rkt + liveness.rkt  slot MIR / 活跃性 / 分配
+compiler/backend/rt/             LIR → analyzer → liveness → regalloc → assign → emit
         ↓
-compiler/backend/rv64/codegen.rkt / scheme-codegen.rkt  RV64 flat image
+compiler/backend/rv64/           target/frame/metadata/jump/image 基础设施
         ↓
-compiler/driver.rkt               rt/scheme source/file → image 驱动
+compiler/driver.rkt              rt source/file → flat RV64 image 驱动
 ```
 
 完整 rt 世界设计见 `design/rt-world.md`；当前 rt 实现为其中 RW-0 基线。
@@ -54,15 +54,23 @@ compiler/driver.rkt               rt/scheme source/file → image 驱动
   `raw-ast.rkt`（raw AST）、`parse.rkt`（expression → raw AST，函数内 dense local-id）、
   `types.rkt`（类型与整数字面量 ivar 统一）、`check.rkt`（raw → immutable typed AST）、
   `frontend.rkt`（facade）。
-- `lang/scheme/`：scheme minimal core（macro-module → binding-resolved `sc-program`，
-  lambda 提升、自由变量传播、多模块 require/provide 合并）。
-- `backend/rv64/mir.rkt`、`liveness.rkt`：rt AST → 显式虚拟 slot MIR，CFG 活跃性
-  fixpoint、slot class 与复用分配、call safepoint live slots。
-- `backend/rv64/codegen.rkt`：rt MIR + 分配结果 → RV64 flat image。
-- `backend/rv64/scheme-lower.rkt`、`scheme-codegen.rkt`：scheme core → MIR →
-  value-slot closure/global bump-allocation 镜像（无 GC 基线）。
-- `driver.rkt`：rt/scheme 垂直切片驱动（`compile-rt-*` / `compile-scheme-*`）。
-- `tests/`：测试 runner、ABI 常量测试、rt/scheme QEMU 垂直切片测试、rt 前端类型/模块测试、宏前端与 scope 测试。
+- `lang/scheme/`：scheme 语言/宏层最小前端（binding-resolved core）；后端 scheme
+  实现已清理，不提供 scheme image 编译入口。
+- `backend/rt/`：rt-only 后端（单一 LIR 链）：
+  - `ir.rkt`：LIR 指令/终结符/operand/asm descriptor；
+  - `analyzer.rkt` + `asm-analysis.rkt`：唯一 use/def/effects/clobbers/asm 分析源；
+  - `liveness.rkt`：CFG 块级整数 bitset fixpoint + 逐指令 live 边界；
+  - `regalloc.rkt`：call-live forced-slot、干涉图、fixed 预着色、Chaitin simplify/select；
+  - `assign.rkt`：vreg→preg/slot、帧布局、call-live slot map；
+  - `optimize.rkt`：局部常量折叠/传播、常量分支、死块/死纯 def 删除；
+  - `lower.rkt`：typed rt AST → 基本块 LIR；
+  - `emit.rkt`：located LIR → RV64 asm items/metadata；
+  - `compile.rkt`：编译 facade。
+- `backend/rv64/`：ABI target 常量、寄存器/内存布局、frame/metadata、jump 长跳转、
+  asm 容器、image 布局、runtime helper 名；不包含语言 lowering/IR。
+- `driver.rkt`：rt source/file → image 驱动（`compile-rt-*`）。
+- `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、rt 后端
+  liveness/regalloc/optimizer/asm 单元测试、rt 前端类型/模块测试、宏前端与 scope 测试。
 
 ## 测试
 
@@ -74,9 +82,9 @@ racket compiler/tests/run.rkt --list
 ## 当前范围
 
 - 已打通：rt 模块 source/file → reader → 宏展开（含默认语法模块）→ 模块作用域绑定解析 →
-  类型检查（无隐式转换、prim 类型标注）→ typed MIR/slot 分配 → RV64 image → QEMU 验证。
-- scheme 已打通最小核心纵向切片：宏展开 → resolved core → MIR →
-  fixnum/immediate/if/lambda/closure/pair/global/多模块 → bump 分配 → QEMU 验证；
-  常量池/其余核心值/GC/continuation 仍待推进。
-- 后续按 `design/abi.md` 推进：TCO、分段栈溢出、GC、完整定界延续、scheme↔rt
-  边界与多模块链接。
+  类型检查（无隐式转换、prim 类型标注）→ LIR → optimize → liveness/图着色分配 →
+  RV64 image → QEMU 验证。
+- 保留 rt 标量/控制流/尾调用/分段栈/多模块 init/全局 data-bss 基线；
+  inline asm 已进入统一 analyzer/liveness/regalloc 分析路径（raw emit 当前要求绑定落在寄存器 home）。
+- 后续按 `design/rt-backend.md` 与 `design/rt-world.md` 推进：load/store/aggregate/sret、
+  literal 物化、asm spilled 绑定 materialization、更多 runtime helper 与 world/boundary。

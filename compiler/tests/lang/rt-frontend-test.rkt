@@ -12,8 +12,7 @@
          "../../macro/model.rkt"
          "../../lang/rt/frontend.rkt"
          "../../lang/rt/types.rkt"
-         "../../common/diagnostics.rkt"
-         "../../backend/rv64/mir.rkt")
+         "../../common/diagnostics.rkt")
 
 (define (rt-program-from-source src)
   (define forms (read-program-string src '<test>))
