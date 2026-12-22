@@ -34,40 +34,6 @@
      (values (rt-int (raw-int-value e) t) t)]
     [(raw-bool _)
      (values (rt-bool (raw-bool-value e)) 'bool)]
-    [(raw-char code)
-     (values (rt-char code) 'char)]
-    [(raw-string bs)
-     (values (rt-string bs) 'string)]
-    [(raw-bytes bs)
-     (values (rt-bytes bs) 'bytes)]
-    [(raw-vector exprs)
-     (define n (vector-length exprs))
-     (when (zero? n)
-       (type-error "vector literal must have at least one element" e))
-     (define typed (make-vector n #f))
-     (define types (make-vector n #f))
-     (for ([i (in-range n)])
-       (define-values (te t)
-         (check-rt-expr (vector-ref exprs i) env ret sigs globals st))
-       (vector-set! typed i te)
-       (vector-set! types i t))
-     (define elem-type
-       (let loop ([i 1] [acc (vector-ref types 0)])
-         (if (>= i n)
-             acc
-             (let ([a (deref st acc)] [t (deref st (vector-ref types i))])
-               (cond
-                 [(and (rt-int-ish? a) (rt-int-ish? t))
-                  (loop (add1 i) (unify-int! st a t 'vector e))]
-                 [(and (not (ivar? a)) (not (ivar? t)) (rt-type=? a t))
-                  (loop (add1 i) a)]
-                 [else
-                  (type-error
-                   (format "vector literal elements have incompatible types: ~a and ~a"
-                           (rt-type-display a) (rt-type-display t))
-                   e)])))))
-     (define ty (vector-type elem-type n))
-     (values (rt-vector typed ty) ty)]
     [(raw-void)
      (values (rt-void) 'void)]
     [(raw-var id name ty)
@@ -301,10 +267,6 @@
      (rt-if (resolve-typed-expr st (rt-if-test e))
             (resolve-typed-expr st (rt-if-then e))
             (resolve-typed-expr st (rt-if-alt e)))]
-    [(rt-vector? e)
-     (rt-vector (for/vector ([x (in-vector (rt-vector-exprs e))])
-                  (resolve-typed-expr st x))
-                (finalize-type st (rt-vector-type e)))]
     [(rt-when? e)
      (rt-when (resolve-typed-expr st (rt-when-test e))
               (for/vector ([x (in-vector (rt-when-body e))])
@@ -417,7 +379,12 @@
       (rt-module (raw-module-path m)
                  (raw-module-init-name m)
                  (for/vector ([g (in-vector (raw-module-globals m))])
-                   (hash-ref global-by-name (raw-global-name g))))))
+                   (hash-ref global-by-name (raw-global-name g)))
+                 (for/vector ([e (in-vector (raw-module-exports m))])
+                   (rt-module-export (raw-module-export-name e)
+                                     (raw-module-export-id e)
+                                     (raw-module-export-kind e)))
+                 (raw-module-dependencies m))))
   (rt-program (raw-program-entry program)
               typed-functions
               (list->vector typed-globals)

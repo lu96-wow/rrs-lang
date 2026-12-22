@@ -53,9 +53,12 @@ compiler/driver.rkt              rt source/file → flat RV64 image 驱动
 - `lang/rt/`：`declare.rkt`（模块/绑定 id、require/provide 投影、签名与入口）、
   `raw-ast.rkt`（raw AST）、`parse.rkt`（expression → raw AST，函数内 dense local-id）、
   `types.rkt`（类型与整数字面量 ivar 统一）、`check.rkt`（raw → immutable typed AST）、
+  `interface.rkt`（rt 编译器 raw 接口产物：导出函数/global/模块 init/frame ABI，
+  不含 scheme 转换/GC 语义）、`interface-io.rkt`（版本化文件编解码）、
   `frontend.rkt`（facade）。
-- `lang/scheme/`：scheme 语言/宏层最小前端（binding-resolved core）；后端 scheme
-  实现已清理，不提供 scheme image 编译入口。
+- `lang/scheme/`：scheme 语言/宏层最小前端（binding-resolved core）与
+  `rt-import.rkt`（消费 `rt-interface` 的 raw 导出解析/init 拓扑；不含转换/GC）；
+  后端 scheme 实现已清理，不提供 scheme image 编译入口。
 - `backend/rt/`：rt-only 后端（单一 LIR 链）：
   - `ir.rkt`：LIR 指令/终结符/operand/asm descriptor；
   - `analyzer.rkt` + `asm-analysis.rkt`：唯一 use/def/effects/clobbers/asm 分析源；
@@ -68,9 +71,9 @@ compiler/driver.rkt              rt source/file → flat RV64 image 驱动
   - `compile.rkt`：编译 facade。
 - `backend/rv64/`：ABI target 常量、寄存器/内存布局、frame/metadata、jump 长跳转、
   asm 容器、image 布局、runtime helper 名；不包含语言 lowering/IR。
-- `driver.rkt`：rt source/file → image 驱动（`compile-rt-*`）。
-- `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、rt 后端
-  liveness/regalloc/optimizer/asm 单元测试、rt 前端类型/模块测试、宏前端与 scope 测试。
+- `driver.rkt`：rt source/file → image / `rt-interface` 驱动（`compile-rt-*` 与 `compile-rt-*/interface`）。
+- `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、rt 接口产物测试、
+  rt 后端 liveness/regalloc/optimizer/asm 单元测试、rt 前端类型/模块测试、宏前端与 scope 测试。
 
 ## 测试
 
@@ -89,4 +92,5 @@ racket compiler/tests/run.rkt --list
   spill 槽按干涉图复用；inline asm 已进入统一 analyzer/liveness/regalloc
   分析路径（raw emit 当前要求绑定落在寄存器 home）。
 - 后续按 `design/rt-backend.md` 与 `design/rt-world.md` 推进：load/store/aggregate/sret、
-  literal 物化、asm spilled 绑定 materialization、更多 runtime helper 与 world/boundary。
+  literal 物化、asm spilled 绑定 materialization、更多 runtime helper、rt-interface
+  sret/布局扩展与序列化。

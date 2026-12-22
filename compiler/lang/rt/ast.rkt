@@ -8,15 +8,12 @@
 (provide
  (struct-out rt-program)
  (struct-out rt-module)
+ (struct-out rt-module-export)
  (struct-out rt-global)
  (struct-out rt-function)
  (struct-out rt-param)
  (struct-out rt-int)
  (struct-out rt-bool)
- (struct-out rt-char)
- (struct-out rt-string)
- (struct-out rt-bytes)
- (struct-out rt-vector)
  (struct-out rt-void)
  (struct-out rt-var)
  (struct-out rt-prim)
@@ -31,7 +28,7 @@
  (struct-out rt-return)
  (struct-out rt-global-ref)
  (struct-out rt-global-set!)
- rt-program->datum rt-module->datum rt-global->datum
+ rt-program->datum rt-module->datum rt-module-export->datum rt-global->datum
  rt-function->datum rt-expr->datum)
 
 (require racket/vector
@@ -41,7 +38,10 @@
 (struct rt-program (entry functions globals modules)
   #:property prop:printable
   (lambda (self) (rt-program->datum self)))
-(struct rt-module (path init-name globals)
+(struct rt-module-export (name id kind)
+  #:property prop:printable
+  (lambda (self) (rt-module-export->datum self)))
+(struct rt-module (path init-name globals exports dependencies)
   #:property prop:printable
   (lambda (self) (rt-module->datum self)))
 (struct rt-global (name type init)
@@ -59,18 +59,6 @@
   #:property prop:printable
   (lambda (self) (rt-expr->datum self)))
 (struct rt-bool (value)
-  #:property prop:printable
-  (lambda (self) (rt-expr->datum self)))
-(struct rt-char (code)
-  #:property prop:printable
-  (lambda (self) (rt-expr->datum self)))
-(struct rt-string (bytes)
-  #:property prop:printable
-  (lambda (self) (rt-expr->datum self)))
-(struct rt-bytes (bytes)
-  #:property prop:printable
-  (lambda (self) (rt-expr->datum self)))
-(struct rt-vector (exprs type)
   #:property prop:printable
   (lambda (self) (rt-expr->datum self)))
 (struct rt-void ()
@@ -126,11 +114,6 @@
   (cond
     [(rt-int? e) (list 'int (rt-int-value e) (rt-type->datum (rt-int-type e)))]
     [(rt-bool? e) (list 'bool (rt-bool-value e))]
-    [(rt-char? e) (list 'char (rt-char-code e))]
-    [(rt-string? e) (list 'string (rt-string-bytes e))]
-    [(rt-bytes? e) (list 'bytes (rt-bytes-bytes e))]
-    [(rt-vector? e) (list 'vector (expr-list-datum (rt-vector-exprs e))
-                          (rt-type->datum (rt-vector-type e)))]
     [(rt-void? e) (list 'void)]
     [(rt-var? e) (list 'var (rt-var-id e) (rt-var-name e) (rt-type->datum (rt-var-type e)))]
     [(rt-prim? e) (list 'prim (rt-prim-op e) (rt-type->datum (rt-prim-type e)) (expr-list-datum (rt-prim-args e)))]
@@ -175,13 +158,23 @@
         (list 'type (rt-type->datum (rt-global-type g)))
         (list 'init (rt-expr->datum (rt-global-init g)))))
 
+(define (rt-module-export->datum e)
+  (list 'export (rt-module-export-name e)
+        (rt-module-export-id e)
+        (rt-module-export-kind e)))
 (define (rt-module->datum m)
   (list 'rt-module
-        (list 'path (rt-module-path m))
+        (list 'path (module-path->datum (rt-module-path m)))
         (list 'init-name (rt-module-init-name m))
         (list 'globals
               (for/list ([g (in-vector (rt-module-globals m))])
-                (rt-global->datum g)))))
+                (rt-global->datum g)))
+        (list 'exports
+              (for/list ([e (in-vector (rt-module-exports m))])
+                (rt-module-export->datum e)))
+        (list 'dependencies
+              (for/list ([d (in-vector (rt-module-dependencies m))])
+                (module-path->datum d)))))
 
 (define (rt-function->datum f)
   (list 'rt-function

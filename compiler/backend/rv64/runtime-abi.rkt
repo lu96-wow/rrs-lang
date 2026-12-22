@@ -1,8 +1,9 @@
 #lang racket/base
 
 ;; Runtime helper label/name contract.  Codegen must not hardcode helper names.
-;; Stack overflow/underflow adapters live in backend/rt/emit.rkt; TODO(B-06):
-;; alloc/GC and boundary helpers still need implementations.
+;; Stack overflow/underflow adapters live in backend/rt/emit.rkt; remaining
+;; raw runtime helpers (arena allocation, mem*, trap) are rt-owned.  Scheme
+;; GC/boundary helpers are not part of the rt runtime contract.
 
 (provide runtime-label
          runtime-label?
@@ -17,9 +18,7 @@
     (halt . rt_halt)
     (stack-overflow . rt_stack_overflow)
     (stack-underflow . rt_stack_underflow)
-    (alloc-slow . rt_alloc_slow)
-    (gc-collect . rt_gc_collect)
-    (boundary-call . rt_boundary_call)))
+    (arena-alloc-slow . rt_arena_alloc_slow)))
 
 (define (runtime-label? x)
   (and (assq x runtime-labels) #t))

@@ -39,12 +39,12 @@
     [(bool) 1]
     [(b8 s8) 8]
     [(b16 s16) 16]
-    [(b32 s32 char) 32]
+    [(b32 s32) 32]
     [(b64 s64) 64]
     [else #f]))
 
 (define (unsigned-int-type? t)
-  (and (memq t '(bool char b8 b16 b32 b64)) #t))
+  (and (memq t '(bool b8 b16 b32 b64)) #t))
 
 ;; ---------------------------------------------------------------------------
 ;; per-function emitter
@@ -199,7 +199,7 @@
       [(b16)
        (emit! (list 'slli R-t0 R-t0 48))
        (emit! (list 'srli R-t0 R-t0 48))]
-      [(b32 char)
+      [(b32)
        (emit! (list 'slli R-t0 R-t0 32))
        (emit! (list 'srli R-t0 R-t0 32))]
       [else (void)]))
@@ -265,9 +265,9 @@
             [(s8) 'lb]
             [(b16) 'lhu]
             [(s16) 'lh]
-            [(b32 char) 'lwu]
+            [(b32) 'lwu]
             [(s32) 'lw]
-            [(b64 s64 addr val string bytes) 'ld]
+            [(b64 s64 addr) 'ld]
             [else (error 'emit "unsupported load type: ~s" type)])
           'ld))
     (emit! (list op R-t0 R-t0 offset))
@@ -281,8 +281,8 @@
           (case type
             [(b8 s8 bool) 'sb]
             [(b16 s16) 'sh]
-            [(b32 s32 char) 'sw]
-            [(b64 s64 addr val string bytes) 'sd]
+            [(b32 s32) 'sw]
+            [(b64 s64 addr) 'sd]
             [else (error 'emit "unsupported store type: ~s" type)])
           'sd))
     (emit! (list op offset R-t0 R-t1)))

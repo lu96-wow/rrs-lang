@@ -88,6 +88,8 @@
 (check-equal? (runtime-label 'stack-underflow) 'rt_stack_underflow)
 (check-true (runtime-label? 'stack-overflow))
 (check-false (runtime-label? 'unknown-helper))
+(check-false (runtime-label? 'gc-collect))
+(check-false (runtime-label? 'boundary-call))
 
 ;; rt asm carries code descriptors in rodata; flat image includes code+rodata
 (define prog
@@ -138,7 +140,7 @@
 (define g2 (rt-global 'g2 's64
                       (rt-prim '+ 's64 (vector (rt-global-ref 'g1 's64)
                                           (rt-int 5 's64)))))
-(define lib-module (rt-module '(lib) 'rt_module_init_lib (vector g1 g0 g2)))
+(define lib-module (rt-module '(lib) 'rt_module_init_lib (vector g1 g0 g2) #() #()))
 (define global-main
   (rt-function 'main #() 's64
                (vector (rt-return (rt-global-ref 'g1 's64)))))

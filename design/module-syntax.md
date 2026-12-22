@@ -317,9 +317,10 @@ define-struct struct
 
 ### 6.5 scheme 与 rt 的依赖
 
-- scheme 模块可以 `require` rt 模块，但 rt 名字不投影进 scheme 的 value/type/macro 环境；
-- scheme -> rt 只通过显式的 raw boundary 声明/导出调用，编译器生成 boundary wrapper；
-- rt 模块不得 `require` scheme 模块；
+- 两个编译器语义独立；rt 编译器输出 `rt-interface`（raw 导出/函数 ABI/frame/
+  init/global 信息），scheme 编译器消费它并生成自己的 FFI/wrapper；
+- scheme 模块可以引用 rt 导出，但 rt 名字不投影进 scheme 的 value/type/macro 环境；
+- rt 模块不得 `require` scheme 模块，也不理解 scheme 值转换/GC/boundary；
 - scheme 模块可以正常 require 其他 scheme 模块；模块间依赖图按路径/phase 解析。
 
 ---
@@ -331,7 +332,8 @@ define-struct struct
 
 ### 7.1 定位
 
-`rt` 是静态强类型、显式内存/布局的 raw 低层语言，作为 runtime kernel 与 scheme 的底层支撑：
+`rt` 是独立静态强类型、显式内存/布局的 raw 低层语言，可单独运行，并通过
+`rt-interface` 供 scheme 编译器生成 wrapper 调用：
 
 - 复用 backa 的 rt 表面语法/类型系统/layout/核心 IR 方向；
 - 无 closure、`apply`、`case-lambda`、GC、continuation、prompt；
@@ -346,19 +348,17 @@ define-struct struct
     | s8 | s16 | s32 | s64
     | addr
     | (ptr τ)
-    | val
     | bool | void | never
-    | char | string | bytes
     | (lambda-ptr (τ ...) τ)
     | (struct <label-chain>)
     | (array τ n)
-    | (vector τ n)
 ```
 
-- `b*`/`s*`：机器整数；`addr`/`(ptr τ)`：raw 指针/地址；`val`：8 字节 opaque word；
-- `struct`/`array`/`vector` 是值聚合，raw 存储，不参与寄存器分配；
-- `val` 不得作为 struct 字段/array 元素；不得把 scheme 堆指针当长期 `val` 期待 GC 扫描；
-- `char`/`string`/`bytes` 在 lower 时投影为底层 raw 表示（如 backa：b32 / ptr b8 等）。
+- `b*`/`s*`：机器整数；`addr`/`(ptr τ)`：raw 指针/地址；
+- `struct`/`array` 是值聚合，raw 存储，不参与寄存器分配；
+- `val`、`char`、`string`、`bytes`、`vector` 已从 rt 核心类型/字面量删除；
+  字符串/字节等由 rt 库以 raw 内存实现；rt reader 归一的
+  `#%utf8`/`#%string`/`#%bytes`/`#%vector` 在 rt parse 直接报错。
 
 ### 7.3 模块与协议
 
@@ -367,7 +367,8 @@ define-struct struct
 - rt 模块不能 require scheme；
 - rt 默认语法模块（如 backa 的 `#%rt-default-syntax`）也是普通 rt 模块，reader 注入机制同 scheme；
 - 模块级值定义语法：`(define (type name) init)`（全局 raw 槽，可被读/`set!`）；
-- rt 模块导出给 scheme 的 raw entry 必须带签名/frame-layout/boundary metadata；
+- rt 编译器为导出函数/全局/模块 init 产出通用 raw `rt-interface`（签名/frame/
+  section/依赖）；不包含 scheme 转换/GC/boundary 语义；
 - rt 内部多模块按 provider-first 拓扑分析并合并 core；各模块生成 init，按拓扑顺序在 entry 前执行。
 
 ### 7.4 inline asm
@@ -392,7 +393,8 @@ define-struct struct
 ### 8.2 字面量归一化
 
 - scheme reader 处理字符串/字符/bytes/vector/数值/quote 等字面量语法，保留 srcloc 与规范化字节/字符数据；
-- rt reader 按其语法处理字面量（`#%string`/`#%bytes`/`#%vector`/char 等），异常/未知 literal 报 reader 诊断；
+- rt reader 共享词法/归一化基础设施，但 rt parse/前端拒绝 `#%utf8`/`#%string`/
+  `#%bytes`/`#%vector` 等 scheme literal form；异常/未知 literal 报诊断；
 - 字面量最终值由语言层 literal translator/核心决定，reader 不执行语言求值。
 
 ### 8.3 依赖加载

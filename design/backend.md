@@ -1,7 +1,7 @@
 # RV64 后端设计（目标、边界与里程碑）
 
-> 本文把 `design/abi.md` 的机器层规范落到后端实现层。
-> `design/abi.md` 定义必须遵守的 ABI；本文定义后端内部元数据、镜像布局、
+> 本文把 `design/rt-abi.md` / `design/scheme-abi.md` 的规范落到后端实现层。
+> 两侧 ABI 定义必须遵守的约束；本文定义后端内部元数据、镜像布局、
 > runtime 契约与实现顺序。
 >
 > **当前更新**：rt 后端已按 `design/rt-backend.md` 迁到 `compiler/backend/rt/`

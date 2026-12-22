@@ -6,9 +6,14 @@
 > `design/module-syntax.md`；当前前端实现细节见 `design/rt-frontend.md`；
 > 参考项目设计核心提取与兼容取舍见 `design/rt-reference-core.md`。
 >
-> 本文定义 **rt world**：静态强类型、显式内存/布局、无 closure/GC/
-> continuation/回调的 raw 语言，以及它如何与 scheme world、runtime helper、
-> 镜像、boundary 和共享后端衔接。
+> 本文定义 **rt world**：独立的静态强类型、显式内存/布局、无 closure/GC/
+> continuation/回调的 raw 语言，以及它如何与 rt runtime helper、镜像和
+> 可选 raw 链接衔接。
+>
+> **定位更新**：rt 与 scheme 编译器语义独立。rt 对 scheme 的全部编译期协作
+> 通过 `design/rt-interface.md` 的 raw 接口产物完成；本文旧 §9 的双世界
+> boundary/world-context/boundary-state/boundary-manifest 不再属于 rt 规范，
+> scheme 侧 FFI/wrapper 设计见 `design/scheme-world.md`。
 
 ---
 
@@ -16,8 +21,9 @@
 
 ### 0.1 目标
 
-- 作为 scheme 的底层支撑：runtime helper（栈/alloc/boundary/mem/string/arena 等）
-  优先用 rt 编写并由同一后端编译；
+- 作为独立的 raw 内存语言：可单独编译/启动/测试，也可通过 `rt-interface`
+  导出 raw 函数/全局供 scheme 编译器生成 wrapper 调用；runtime helper
+  （栈/arena/mem/trap 等）用 rt 编写并由同一后端编译；
 - 静态强类型、显式布局、显式内存访问，无运行期类型检查、无隐式 truthiness；
 - 控制流、数据流和布局可静态确定；编译结果确定、可打印、可复现；
 - 支持裸机 RV64GC 单 hart、QEMU `virt` 启动与测试；
@@ -70,7 +76,7 @@ rt world     : 静态类型 raw 语言、raw 帧、无 GC/continuation/apply
 
 - 两个 world 各自维护自己的活动分段栈/arena；per-process `ctx`（`x22`）保存
   当前 world 与跨世界切换所需的 context/world-context 指针；
-- 共用固定寄存器角色（`design/abi.md §2.1`）：
+- 共用固定寄存器角色（`design/rt-abi.md §2`）：
   `rv(x10)`、`ctx(x22)`、`seg(x23)`、`slim(x24)`、`lim(x25)`、`ap(x26)`、
   `sfp(x27)`；`x0` 恒零；
 - 在 rt world 下，`lim/ap` 作为分段栈/rt arena 的分配上限与 bump 指针；
@@ -84,7 +90,7 @@ rt world     : 静态类型 raw 语言、raw 帧、无 GC/continuation/apply
 ### 1.2 rt 栈与帧
 
 - rt 帧头、帧大小/对齐、调用/返回/尾调用/分段栈 overflow/underflow 遵守
-  `design/abi.md §6-§8`；**当前 ABI v1 使用 16B 统一帧头**
+  `design/rt-abi.md §3`；**当前 ABI v1 使用 16B 统一帧头**
   （`SFP[0]` 返回地址 raw、`SFP[1]` 父帧段内偏移 raw），rt/scheme 不混排帧；
   参考设计的 24B rt 帧头（含 no-scan marker）作为未来 ABI v2 选项记录，
   引入需同步 ABI 常量/代码/测试；
@@ -92,7 +98,7 @@ rt world     : 静态类型 raw 语言、raw 帧、无 GC/continuation/apply
   rt 帧不生成 GC root map，scheme GC 跳过 rt 帧；
 - 本项目可为调用/调试/boundary 工具生成 `code-desc`/`frame-layout`/`code-map`，
   但它们不是 scheme GC 的扫描依据（rt 帧无 `value/ptr` 扫描窗口）；
-- 分段栈：overflow 从 segment arena 分配新段（`design/abi.md §8.4`），
+- 分段栈：overflow 从 segment arena 分配新段（`design/rt-abi.md §3.3`），
   新段首帧/参数复制/underflow 记录遵守 ABI；大聚合帧大小纳入栈检查。
 
 ### 1.3 返回值与多值
@@ -189,36 +195,28 @@ rt world     : 静态类型 raw 语言、raw 帧、无 GC/continuation/apply
 ```text
 τ ::= b8 | b16 | b32 | b64
     | s8 | s16 | s32 | s64
-    | bool | char | void | never
+    | bool | void | never
     | addr
     | (ptr τ)
-    | val
-    | string | bytes
     | (lambda-ptr (τ ...) τ)
     | (struct <label-chain>)
     | (array τ n)          ; n >= 1 常量
-    | (vector τ n)         ; n >= 1 常量
 ```
 
 - `b*` 无符号位模式/模 2^width；`s*` 补码有符号/算术模 2^width；
 - `bool` 仅规范 0/1，无隐式 truthiness；
-- `char` 4B Unicode scalar（合法码点，排除 surrogate）；
 - `void` 无值；`never` 控制流 bottom；
-- `addr`/`(ptr τ)`/`val`/`lambda-ptr`/`string`/`bytes` 均为 8B raw 值；
-  `val` 是 opaque word，不是 GC 追踪根；
-- `struct` 是名义值聚合；`array/vector` 是固定长度同质值聚合。
+- `addr`/`(ptr τ)`/`lambda-ptr` 均为 8B raw 值；
+- `struct` 是名义值聚合；`array` 是固定长度同质值聚合。
 
 **前端类型 → 后端最小核心类型投影**（单向显式步骤）：
 
 ```text
-char              -> b32
-string / bytes    -> (ptr b8)
-(vector τ n)      -> (array τ n)
-其余              -> identity（含 struct/array/ptr/lambda-ptr/bnum/bool/addr/val/...）
+其余              -> identity（含 struct/array/ptr/lambda-ptr/bnum/bool/addr/...）
 ```
 
-下游/backend 不重新解释语言类型名；语言层的 `char/string/bytes/vector`
-语义（UTF-8 校验、可变性、bounds 规则等）由 rt 前端/运行库保证。
+下游/backend 不重新解释语言类型名；字符串/字节等高层语义由 rt 库以 raw
+内存实现。
 
 ### 3.2 大小、对齐与表示
 
@@ -228,19 +226,12 @@ string / bytes    -> (ptr b8)
 | b16/s16 | 2B | 2 | raw / 补码 |
 | b32/s32 | 4B | 4 | raw / 补码 |
 | b64/s64 | 8B | 8 | raw / 补码 |
-| char | 4B | 4 | b32 Unicode scalar |
-| addr/(ptr τ)/lambda-ptr/val/string/bytes | 8B | 8 | raw 64-bit handle/word |
+| addr/(ptr τ)/lambda-ptr | 8B | 8 | raw 64-bit pointer/value |
 | (struct <label>) | 字段自然布局后对齐 | max field align（<=8） | 字段按声明顺序 + padding |
 | (array τ n) | n*stride(τ)，对齐到 align(τ) | align(τ) | 连续 n 元素，无长度字 |
-| (vector τ n) | 长度字/头 + n*stride(τ) | max(8,align(τ)) | 固定长度值聚合（长度信息可含头部，按 layout 定义） |
+
 
 - `stride(τ)=align-up(size(τ),align(τ))`；
-- `string`：immutable UTF-8 handle（8B raw）；字面量在 literal 层验证 UTF-8；
-- `bytes`：mutable bytevector handle（8B raw，`bytevector` 表面别名）；
-- 二者前端是可区分的 8B handle，底层 descriptor/对象布局由 ABI/runtime 统一
-  定义（实现时进 `abi/layout.rkt`），rt 语言不直接对其做字段算术；
-- `val` 不得作为 struct 字段或 array/vector 元素；不得对 `val` 做算术/比较/
-  字段访问/下标；
 - struct 声明与布局：
   - `(struct <label-chain> ((τ field) ...))`：自然布局，字段顺序 + 对齐，
     大小对齐到最大 field align；
@@ -254,16 +245,15 @@ string / bytes    -> (ptr b8)
 
 ### 3.3 类型检查规则
 
-1. **无隐式转换**：`b8↔b16↔b32↔b64↔s*↔addr↔(ptr τ)↔val` 等具体类型之间
+1. **无隐式转换**：`b8↔b16↔b32↔b64↔s*↔addr↔(ptr τ)` 等具体类型之间
    禁止隐式赋值、传参、返回或混合运算；聚合赋值/传参/返回只允许完全相同聚合
-   类型（nominal struct / array/vector 元素+长度一致）。
+   类型（nominal struct / array 元素+长度一致）。
 2. **整数字面量**：fresh integer ivar；由使用处上下文统一；未约束默认 `s64`；
    收口后检查 literal 范围；这是字面量定型，不是具体类型转换。
 3. **运算类型对应**：
    - `+ - * / rem band bor bxor`：操作数同型，结果同型；
    - `neg bnot`：操作数/结果同型；
-   - `= != < <= > >=`：操作数同型，结果 `bool`；比较支持整数同型以及
-     相同 `char/string/bytes` 的相等/不等（string/bytes 语义由运行库定义）；
+   - `= != < <= > >=`：操作数同型，结果 `bool`；只支持整数同型比较；
    - `shl shr sar`：按本项目规则采用**左右同型、结果同型**（参考设计允许
      右操作数 `b64` 作为计数；若放宽需作为显式类型规则修订）；
    - `land lor lnot`：只接受 `bool`，结果 `bool`；
@@ -281,31 +271,27 @@ string / bytes    -> (ptr b8)
      位置按源码顺序执行；未初始化读取由定值检查/运行期语义处理；
 5. **聚合**：
    - `(make S (field expr) ...)` 必须恰好覆盖所有字段一次、无重复；
-   - `make-zero` 只接受 struct/array/vector；`array-of`/`vector-literal`
-     元素统一到 elem 类型且长度一致；
+   - `make-zero` 只接受 struct/array；`array-of` 元素统一到 elem 类型且长度一致；
    - 聚合不参与寄存器分配（§12.2）；值复制边界见 §4；
 6. **place/内存**：
    - `place ::= var | (field place field-key) | (index place idx) | (deref ptr)`
    - field base 必须是 struct place（不能直接是 typed ptr）；
-   - index base 必须是 array/vector place，index 收口到 64-bit 无符号 `b64`；
+   - index base 必须是 array place，index 收口到 64-bit 无符号 `b64`；
    - `(deref ptr)` 取 typed ptr 的 pointee；`(deref raw T)` 用显式 T；
    - `(addr-of place)` 结果是 `(ptr place-type)`；被取地址标量由 storage-plan
      放到帧槽；place 读归一为 `read`，写归一为 `set!`；
-7. **`val` 限制**：只可赋值/传参/返回、`value-tag`、受控 `unsafe-borrow`；
-   不得算术/比较/解引用/下标/字段访问；不得作为聚合字段/元素；
 8. **重复/遮蔽**：参数/字段/导出重名报错；内层 let 可显式遮蔽外层但
    local-id 不同；模块同名冲突默认错误，`replace` 才覆盖；
 9. **typed AST 收口**：check 输出后所有 AST/place 类型非 `#f`、无类型变量/
    ivar；lower 不再推导类型或按显示名查绑定；
 10. **不自动运行期整数检查**：`/`/`rem` 不插除零/溢出检查；字面量除零等
-    可编译期诊断；数组索引 raw 语义（具体 vector 索引边界若需要运行期检查，
-    必须由显式 primitive/运行库实现，不作为编译器隐式 trap）。
+    可编译期诊断；数组索引 raw 语义（边界检查若需要由显式 primitive/运行库
+    实现，不作为编译器隐式 trap）。
 
 ### 3.4 reader、literal 与默认语法
 
 - rt reader 独立完整：`(...)/[...]/{...}` 等价、行注释 `;`、可嵌套块注释
-  `#|...|#`、datum 注释 `#;`、`|escaped symbol|`、整数/布尔/字符串/字符/
-  bytes/vector 等；
+  `#|...|#`、datum 注释 `#;`、`|escaped symbol|`、整数/布尔等；
 - quote/quasiquote/unquote 不是 rt 语法，reader 直接报错；不存在 `#%quote`；
 - reader 规范化 head：
 
@@ -313,17 +299,10 @@ string / bytes    -> (ptr b8)
 |---|---|---|
 | 整数 | integer atom | 上下文整数类型；范围检查 |
 | `#t/#f/#true/#false` | boolean | bool |
-| `#\A/#\space/#\x41` | `(#%utf8 spec)` | char（literal 层解析名字/码点） |
-| `"..."` | `(#%string b ...)` | string（immutable UTF-8，验证字节） |
-| `#u8(...)`/`#vu8(...)` | `(#%bytes b ...)` | bytes（mutable bytevector） |
-| `#(e ...)` | `(#%vector e ...)` | `(vector τ n)`，元素是表达式 |
 
-- `#%...` 是编译器求值形式不是宏：macro 层原样保留，rt literal/parse 负责
-  转成强类型字面量；`#%` 是保留前缀；
-- `string` 与 `bytes` 核心形式/类型严格分开，不合并；
-- char spec：合法 Unicode scalar 整数、名字（`space newline tab return nul
-  null altmode backspace delete escape alarm vtab page`）、`x`+hex、
-  单字符；未知名字报诊断；
+- `#%...` 是保留前缀；macro 层原样保留；rt parse 当前拒绝
+  `#%utf8`/`#%string`/`#%bytes`/`#%vector` 等 scheme literal form；
+- 字符串/字节/字符语义属于 scheme/rt 库而非 rt 核心；
 - 编译期标量常量优先用普通宏展开为 literal，不占运行时函数/global；
 - 默认语法模块 `#%rt-default-syntax` 提供 `cond`/`unless` 等宏；`when` 是核心
   形式，`unless` 展开为 `(when (lnot test) ...)`；`cond` 支持普通/单表达式/
@@ -336,17 +315,15 @@ string / bytes    -> (ptr b8)
 
 | primitive | 类型规则 | 语义 |
 |---|---|---|
-| `(truncate τ expr)` | 整数或 char -> 更窄整数/char（目标宽度 <= 源） | 截断低位 |
-| `(zext τ expr)` | 无符号整数或 char -> 更宽整数 | 零扩展 |
+| `(truncate τ expr)` | 整数 -> 更窄整数（目标宽度 <= 源） | 截断低位 |
+| `(zext τ expr)` | 无符号整数 -> 更宽整数 | 零扩展 |
 | `(sext τ expr)` | 有符号整数 -> 更宽整数 | 符号扩展 |
-| `(bitcast τ expr)` | 同宽整数互转；char↔32-bit 整数；指针/lambda-ptr↔64-bit 值/指针 | 保留 bit 模式 |
+| `(bitcast τ expr)` | 同宽整数互转；指针/lambda-ptr↔64-bit 值/指针 | 保留 bit 模式 |
 | `(ptr-null)` / `(ptr-null? p)` | 产生地址零 / 地址 -> bool | 支持地址/指针视图 |
 | `(ptr-add p n)` / `(ptr-sub p n)` | 左地址，右 `b64`，结果保留左前端类型 | 字节/按元素地址移动按 primitive 定义 |
 | `(ptr-diff a b)` | 两侧地址 -> `s64` | 地址差 |
-| `(load τ p off)` / `(store τ p off v)` | τ 必须 scalar/raw（bnum/bool/addr/char/string/bytes/ptr/lambda-ptr）；p 地址类型；off 收口 b64 且 core 中必须立即数 | 显式内存读写；动态偏移先算地址 |
+| `(load τ p off)` / `(store τ p off v)` | τ 必须 scalar/raw（bnum/bool/addr/ptr/lambda-ptr）；p 地址类型；off 收口 b64 且 core 中必须立即数 | 显式内存读写；动态偏移先算地址 |
 | `(object-as-layout e τ)` / `(layout-as-object e τ)` | 显式地址/布局转换（unsafe） | 只用于受控边界/runtime helper |
-| `(make-foreign ...)` / `(foreign? e)` / `(foreign-ptr e)` / `(value-tag e)` / `(unsafe-borrow e)` | 显式 foreign/val 边界原语 | 只允许受控 runtime/helper，不得把 managed 指针长期存 raw 槽 |
-
 - 转换 primitive 自身是显式语义步骤，不构成未声明处的自动 cast；
 - 未来新增转换必须遵循同一显式表与负例测试。
 
@@ -356,9 +333,8 @@ string / bytes    -> (ptr b8)
 
 ### 4.1 标量、聚合与存储位置
 
-- **可寄存器分配的 raw 值**：整数、bool、char、addr、`(ptr τ)`、
-  `lambda-ptr`、`string/bytes`（8B handle）、`val`；
-- **不参与寄存器分配**：`struct/array/vector` 值聚合与取地址（address-taken）
+- **可寄存器分配的 raw 值**：整数、bool、addr、`(ptr τ)`、`lambda-ptr`；
+- **不参与寄存器分配**：`struct/array` 值聚合与取地址（address-taken）
   标量，全部存放在帧槽/全局槽/参数槽，按字节复制/清零；
 - 标量参数：callee 参数槽 + 入口显式 load 到 vreg；
 - 聚合返回值：hidden `sret` 指针参数 + caller 返回临时槽；
@@ -374,17 +350,14 @@ string / bytes    -> (ptr b8)
 - `(layout-struct label size align ((τ field offset) ...))`：
   - 显式 size/align/offset，仍为 nominal 值聚合；
   - 校验 align 为 2 的幂（>=1）、offset 自然对齐/不越界/字段不重叠；
-- 禁止 `val` 字段；字段名重复报诊断；by-value 递归非法，指针递归允许；
+- 字段名重复报诊断；by-value 递归非法，指针递归允许；
 - 聚合复制语义：逐字节/逐槽复制，pad 内容不保证；赋值/传参/返回均复制值；
 - 跨模块结构布局通过 provider 的 struct/layout 声明查询，不复制字段表副本。
 
-### 4.3 array / vector
+### 4.3 array
 
 - `(array τ n)`：`n` 个元素连续排布，无运行期长度字；索引 raw 语义不插
   运行期越界检查；
-- `(vector τ n)`：固定长度值聚合；布局按 §3.2（含长度信息/头由 layout 定义），
-  `vector-literal` 构造时长度一致；非常量索引边界检查若需要由显式 runtime
-  primitive/库完成，编译器不隐式插入 trap；
 - 聚合元素按 `stride(τ)=align-up(size,align)` 排布；`sizeof/alignof/
   array-bytes/offsetof` 在编译期计算。
 
@@ -470,7 +443,7 @@ tagged list。每个节点 struct 显式携带 srcloc、收口后的 type 及各
 
 | tag | 说明 |
 |---|---|
-| `literal` | integer/boolean/char/string/bytes/layout-ref；类型已收口/范围校验 |
+| `literal` | integer/boolean/layout-ref；类型已收口/范围校验 |
 | `var` | 已解析 key（local-id/symbol-id） |
 | `define-var` | block 内 letrec 局部定义；`key btype init-or-#f`；节点 type=void |
 | `set!` | `(set! place value)`；类型完全相同；先求值 rhs，再求 place 地址，后写；结果 void |
@@ -489,7 +462,6 @@ tagged list。每个节点 struct 显式携带 srcloc、收口后的 type 及各
 | `make` | `(make struct-type (field expr) ...)`：字段全/不重复 |
 | `zero` | `(make-zero target-type)` 聚合清零 |
 | `array-of` | `(array-of elem-type expr ...)` |
-| `vector-literal` | 同 `array`，产生 `(vector elem n)` |
 | `asm` | inline asm（§6） |
 
 **place 子语言**（以下 BNF 只描述语义形状；实现为 struct variant
@@ -504,7 +476,7 @@ place ::= var(key)
 ```
 
 - place type 是该存储位置的类型；`read`/`set!`/`addr-of` 消费 place；
-- `field` base 必须 struct place；`index` base 必须 array/vector place，
+- `field` base 必须 struct place；`index` base 必须 array place，
   index 收口到 `b64`；`addr-of` 对标量变量强制其走帧槽；
 - 读未初始化的严格定值检查属于后续补充；block letrec 作用域保留声明位置
   初始化语义。
@@ -512,7 +484,7 @@ place ::= var(key)
 ### 5.3 求值顺序
 
 - 表达式从左到右求值；函数实参按源码顺序求值到 caller 槽/临时槽后建帧；
-- `block`/`let`/`make`/`array-of`/`vector-literal`/调用参数严格从左到右；
+- `block`/`let`/`make`/`array-of`/调用参数严格从左到右；
 - `if` 只求值选中分支；`when` 仅 test 为真时求值 body；`while` 每次为真
   求值 body；
 - `set!`：先求值 rhs，再求值 place 子表达式（从左到右），最后 store/copy；
@@ -537,7 +509,7 @@ land lor lnot
   optimize 不折叠除零/越界移位；
 - `shl/shr/sar`：按本项目规则左右同型，结果同型；`shr` 逻辑右移，
   `sar` 算术右移；`shl` 移位量按目标宽度低位掩码（具体规范写入测试）；
-- 比较：两侧同型（整数/相同 char/string/bytes），结果 bool；
+- 比较：两侧同型整数，结果 bool；
 - `land/lor/lnot` 只收 bool；
 - 可变参数原语按 arity class：
   - `fold-left`：`+ * band bor bxor` 及左结合 `- / rem`（min arity 2，
@@ -690,16 +662,14 @@ v1 限制：fixed 只钉 temp；in/out/inout 只看 vreg-backed scalar；
 
 | 区域 | 建议范围 | 用途 |
 |---|---|---|
-| rt arena | `0x80600000..0x80a00000` | rt 段/堆 arena（helper/string/bytes 临时） |
-| world-context/init-desc/boundary-state | `0x80a00000..0x80b00000` | L3 冻结块与 per-context 状态 |
+| rt arena | `0x80600000..0x80a00000` | rt 段/堆 arena（helper/聚合临时） |
 
 ### 7.2 rodata / data / bss
 
-- rodata：字符串/bytes 常量、lambda-ptr call-descriptor、boundary manifest、
-  rt/scheme 描述符与调试名、必要的 layout/type 元数据；当前项目的
-  code-desc/frame-layout/code-map/type-desc 继续用于调用/工具/boundary，
-  不被当作 rt 帧 GC root map；
-- data：静态可物化全局（标量/聚合常量、字符串/bytes 句柄、label 重定位项）；
+- rodata：静态字节/数据常量、lambda-ptr call-descriptor、rt 描述符与调试名、
+  必要的 layout/type 元数据；当前项目的 code-desc/frame-layout/code-map/
+  type-desc 继续用于调用/工具，不被当作 GC root map；
+- data：静态可物化全局（标量/聚合常量、label 重定位项）；
   rich-data 支持 label chain 重定位；
 - bss：零初始化/运行期初始化全局；module init 按源码顺序执行；
 - 所有标签由稳定 binding ID/label chain 生成，输出确定。
@@ -711,7 +681,7 @@ v1 限制：fixed 只钉 temp；in/out/inout 只看 vreg-backed scalar；
 - 语言级 load/store 保证自然对齐；通过 raw 指针强制非对齐/越界访问为 UB；
 - `addr`/`(ptr τ)` 无 provenance/生命周期检查；逃逸栈指针在使用点前必须仍
   有效，否则 UB；
-- `val`/raw 指针不被 scheme GC 追踪；rt 代码不可长期持有 managed scheme 指针。
+- rt raw 指针/数据不产生 GC 根；rt 代码不持有 scheme managed 指针。
 
 ---
 
@@ -723,7 +693,7 @@ v1 限制：fixed 只钉 temp；in/out/inout 只看 vreg-backed scalar；
 - helper 名称集中在 `runtime-abi.rkt`；codegen 不写裸标签字符串；
 - 少量必须 asm 的 adapter（boot/trap/overflow/underflow）由 backend 生成；
   其余 helper 优先用 rt 编写并由同一后端编译；
-- helper 不产生 GC 根；只有受控 scheme GC 路径由 scheme world 保存根；
+- helper 不产生 GC 根；scheme GC/continuation 完全属于 scheme 运行时/编译器；
 - 编译期标量常量/ABI 偏移常量可由共享宏/生成 `.rt` 模块提供，避免手写魔数。
 
 ### 8.2 helper 目录（目标）
@@ -735,16 +705,13 @@ v1 限制：fixed 只钉 temp；in/out/inout 只看 vreg-backed scalar；
 | `rt_trap` | 显式致命失败 helper（runtime/helper 使用，不自动插核心运算） |
 | `rt_memcpy` / `rt_memmove` / `rt_memset` | raw 字节复制/填充（聚合复制/构造） |
 | `rt_arena_alloc` | 从 rt arena bump 分配（对齐），失败走 fatal/trap |
-| `rt_gc_collect` | 仅 scheme 受控路径；rt 用户代码不可调用 |
-| `rt_boundary_call` / adapter | scheme→rt 切换协议（§9），rt 不解释 scheme 语义 |
-| `rt_world_init` / `scheme_world_init` | L3 `__init` 阶段两 world 初始化（§9/§7） |
+| `rt_arena_alloc_slow` | rt arena bump 分配的慢路径（耗尽走 fatal/trap） |
 
 ### 8.3 聚合复制与初始化
 
 - 小聚合按槽/宽度 load/store；大聚合内联复制（小常量长度）或调用
   `rt_memcpy`/`rt_memmove`；值复制要求源/目标重叠时使用 memmove/staging；
-- 聚合构造（`make`）可先 `zero` 再按字段写/复制；`vector-literal`/`array-of`
-  按元素顺序拷贝；
+- 聚合构造（`make`）可先 `zero` 再按字段写/复制；`array-of` 按元素顺序拷贝；
 - 聚合全局初始化：静态可物化的进 data（含重定位），否则 bss + module init；
 - pad 字节不保证；比较聚合/内存需按字段/显式字节比较。
 
@@ -754,101 +721,25 @@ v1 限制：fixed 只钉 temp；in/out/inout 只看 vreg-backed scalar；
 |---:|---|
 | 1 | 通用显式 trap |
 | 2 | 保留（除零等核心运算不自动 trap） |
-| 3 | 保留（数组/vector 索引核心不自动检查；库可显式处理） |
-| 4 | 非法显式 cast/char 码点（若实现显式检查） |
+| 3 | 保留（数组索引核心不自动检查；库可显式处理） |
+| 4 | 非法显式 cast（若实现显式检查） |
 | 5 | rt arena 耗尽/分配失败 |
 | 6 | segment arena 耗尽 |
-| 7 | boundary/manifest 校验错误 |
+| 7 | rt-interface/manifest 校验错误 |
 | 8 | 未实现/非法运行时路径 |
 
 QEMU 测试通过 halt/trap 出口低 8 位验证；保留 255 为通用 fatal。
 
 ---
 
-## 9. scheme ↔ rt boundary（完整设计）
+## 9. （已移出）scheme ↔ rt boundary
 
-### 9.1 方向与隔离
+旧的双世界 boundary、`world-context`、`init-desc`、`boundary-state`、
+`boundary-manifest`、`state-param`、`may-gc?` 等设计已从 rt 世界规范移出。
 
-- 只允许 `scheme → rt`；rt 不得 `require` scheme、不得回调 scheme 闭包；
-- 两 world 各自拥有活动栈/arena；`ctx` 指向 per-process world-context，
-  保存 scheme/rt 的 `seg/slim/sfp/lim/ap` 等固定角色镜像；
-- 调用前 scheme 保存现场/根，切到 rt world 的 rt-stack/rt-arena 固定角色；
-  返回时 rt 写回 ctx、恢复 scheme 固定角色；
-- rt 帧 raw/no-scan，scheme GC 不扫描 rt 帧；rt 调用期间无 rt 帧残留于
-  scheme continuation。
-
-### 9.2 三层契约（L1/L2/L3）
-
-- **L1 raw link**：section（code/data/hole）、code/data/anchor export/import、
-  code-abi（frame-size/header/params/ret）、world-artifact、可序列化 world 文件；
-  不含转换/GC/live-map/边界语义；
-- **L2 boundary manifest**（消费方 scheme compiler 拥有，link 层校验）：
-
-```text
-boundary-manifest:
-  link-abi
-  entries:
-    symbol          ; 解析到唯一 L1 code export
-    args            ; conversion-type list
-    ret             ; conversion-type
-    state-param     ; #f | 0-based rt 参数下标
-    flags           ; leaf | may-gc?
-conversion-type: raw | addr | fixnum | boolean | void(ret)
-```
-
-  校验规则：
-  1. link-abi/entry symbol 唯一且解析到 L1 code export；
-  2. `len(args) + (state-param 存在 ? 1 : 0) = rt code-abi 参数数`；
-  3. rt 参数 kind=raw width=8；ret=void 对应 void，否则 raw8；
-  4. `may-gc?` 必须带整数 `state-param`；flags 至多一个 leaf/may-gc?；
-- **L3 image plan**：worlds/boot/entry/init-desc/context/section-order/image；
-  boot 只读冻结 init-desc/context 并跳 `__init`；`__init` 调用
-  `rt-world-init(ctx, init-desc)` / `scheme-world-init(ctx, init-desc)` 后按
-  entry-world dispatch；L3 不重新解释符号解析/转换/GC 语义。
-
-### 9.3 冻结 raw 块（设计参考；实现时定版进 ABI）
-
-参考设计把跨世界状态固定为以下块（数值仅是待本项目 ABI 重新定版的参考，
-不直接搬常量）：
-
-```text
-world-context (16B 对齐):
-  scheme 角色槽（seg/slim/sfp/heap-lim/heap-ap/live-map/resume...）
-  rt 角色槽（rt-seg/rt-slim/rt-sfp/rt-arena-lim/rt-arena-ap/rt-entry/rt-rv...）
-  flags / boundary-state / stack/arena 元数据
-
-init-desc (8B 对齐):
-  entry-world / entry / context / runtime-state / code-map / underflow-entry /
-  global-roots / stack-arena / heap / snapshot-arena / rt-stack / rt-arena ...
-
-boundary-state (per-call raw 槽，位于 scheme caller frame 内):
-  live-map / ctx / scheme 固定角色镜像 / heap / reserved
-
-runtime-state:
-  heap from/to/end、seg-arena ap/lim、gc-alloc、snapshot free-list ...
-```
-
-- 布局常量由 ABI 单一来源声明并 golden 校验；rt 只拥有/解释自己的槽
-  （rt-seg/slim/sfp/arena）。本项目 implementation 可按当前简洁布局逐步引入，
-  不要求一次照搬参考尺寸。
-
-### 9.4 boundary 调用协议
-
-1. scheme caller 在 caller frame 分配 raw boundary-state 槽（或标记根槽）；
-2. may-gc? 时保存 scheme 现场/live-map；把槽地址发布到 per-process ctx；
-3. 保存 scheme 固定角色到 ctx；从 ctx 载入 rt 固定角色（rt 段栈/arena）；
-4. 按 rt frame-layout/param-slots 建 rt 帧，写 raw 参数；有 state-param 时
-   传稳定 ctx 句柄（不传可搬移的 boundary-state 地址）；
-5. 调 rt entry（leaf 不发布 live-map；may-gc? 由 rt helper 从 ctx 取
-   boundary-state 并通过 GC 协议更新搬移后的栈/边界地址）；
-6. 返回后 rt 固定角色写回 ctx，scheme 从 ctx 恢复固定角色与现场，
-   按 manifest 转换返回值到 scheme 值。
-
-- scheme 对象跨边界只允许受控 `val`/opaque word/foreign pointer 或后续 handle
-  协议；rt 不得对 managed 指针做标签/算术/长期保存期待 GC；
-- rt 触达显式 fatal/trap 时整体程序退出，不返回 scheme；
-- `bind-rt-entry` 生成 manifest；scheme wrapper/lower 消费 manifest，
-  不解析源名字/不要求目标在 scheme module code-info 中。
+- rt 侧只保留通用 raw 接口产物：`design/rt-interface.md`；
+- scheme 侧 FFI/转换/GC/栈切换/wrapper 归 `design/scheme-world.md`；
+- rt 编译器不解释 scheme 值、GC 或转换规则。
 
 ---
 
@@ -898,7 +789,7 @@ source text/files
        verify -> dce -> cfg -> liveness -> weights -> interference
          -> allocate -> slot-coloring/caller-save -> materialize
          -> frame -> emit -> relax
-  -> world/link/image（L1 artifacts + L2 manifest + L3 image plan）
+  -> rt-interface + raw link/image（sections/symbols/init）
   -> flat image
 ```
 
@@ -915,11 +806,10 @@ source text/files
 - 声明层建立 struct/layout 布局（size/align/field offsets）与类型定义；
 - check 输出完全收口的 typed AST（不可变；不在原 AST 上就地改类型）；
 - storage-plan 一次扫描决定：
-  - `struct/array/vector` -> 帧槽（聚合，不参与 RA）；
+  - `struct/array` -> 帧槽（聚合，不参与 RA）；
   - address-taken 标量 -> 帧槽；
   - 标量参数 -> 参数槽 + entry 显式 load 到 vreg；
-  - 其他 raw 标量（含 `val`/`char`/`string`/`bytes`/`ptr`/`lambda-ptr`）
-    -> vreg；
+  - 其他 raw 标量（整数/bool/addr/`ptr`/`lambda-ptr`）-> vreg；
   - 聚合返回值 -> hidden sret 槽/参数；
 - vreg/slot/param id 函数内 dense，顺序确定（参数按签名顺序，局部按源码顺序）；
 - 当前项目的 MIR 槽分配是简化基线（虚拟槽->帧槽）；完整实现迁移到上述
@@ -1138,19 +1028,19 @@ tests/                              lang 前端/类型/模块/布局；backend/A
 - rt arena/seg-arena 分配、mem* / trap / boot/world-init helper（rt 实现）；
 - 验收：间接调用/尾调用/asm/helper/arena/golden/QEMU。
 
-### RW-5：L1/L2/L3 world/link/boundary
+### RW-5：rt-interface/raw link artifact
 
-- world-artifact（sections/exports/imports/code-abi）、L1 校验/序列化；
-- L2 boundary manifest、`bind-rt-entry` 生成/校验、scheme wrapper 消费；
-- L3 world-context/init-desc/boundary-state/boot/`__init`/image-plan/linker；
-- scheme→rt 标量/val/addr 转换、per-call boundary-state/ctx、leaf/may-gc?；
-- 验收：双 world 镜像 QEMU、manifest 正负例、GC 搬栈/边界根保存测试。
+- `rt-interface` 产物（模块导出/依赖/init、函数 raw ABI/frame、global
+  section/类型/platform/version）；确定性 datum 与版本化文件编解码；
+- raw link artifact（sections/symbols/relocs/init 依赖）与通用链接器；
+- sret/struct/array 布局与 fn-ptr 元数据随 rt 语言能力补齐；
+- 验收：接口 golden/确定性与独立 QEMU；接口中不得出现 scheme 转换/GC 语义。
 
-### RW-6：与 scheme 精确 GC/M3/M5 集成
+### RW-6：scheme 编译器集成（scheme 侧工作，不属于 rt 实现）
 
-- scheme safepoint live-map 完整化、semispace GC、segment arena 回收/冻结、
-  continuation/multi-shot 与 rt boundary 协同；
-- 验收：GC 不丢根、段回收、continuation + scheme↔rt 边界 QEMU。
+- scheme 编译器消费 `rt-interface`，生成 scheme 侧 wrapper/转换/生命周期；
+- scheme 自己的 ABI/GC/continuation 在 `design/scheme-world.md` 中独立推进；
+- rt 侧不引入 `boundary-manifest/state-param/may-gc?/world-context`。
 
 ### RW-7：库/优化/文档/覆盖
 

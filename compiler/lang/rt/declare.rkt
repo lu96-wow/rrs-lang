@@ -39,7 +39,7 @@
 ;; together with the source spelling used only for diagnostics/export lookup.
 (struct decl-function (id source-name params ret body-stx source-stx) #:transparent)
 (struct decl-global (id source-name type init-stx source-stx) #:transparent)
-(struct declared-module (path init-name functions globals visible sigs)
+(struct declared-module (path init-name functions globals visible sigs exports dependencies)
   #:transparent)
 (struct declared-program (entry modules) #:transparent)
 
@@ -87,13 +87,6 @@
         (unless (and (exact-integer? count) (> count 0))
           (parse-error who "array length must be a positive integer" ty-stx))
         (array-type (parse-type who (cadr els) form) count)]
-       [(vector)
-        (unless (= (length els) 3)
-          (parse-error who "vector type must be (vector type n)" ty-stx))
-        (define count (stx-e (caddr els)))
-        (unless (and (exact-integer? count) (> count 0))
-          (parse-error who "vector length must be a positive integer" ty-stx))
-        (vector-type (parse-type who (cadr els) form) count)]
        [(lambda-ptr)
         (unless (>= (length els) 3)
           (parse-error who "lambda-ptr type must be (lambda-ptr (type ...) ret)"
@@ -547,7 +540,9 @@
                                 decl-functions
                                 decl-globals
                                 visible
-                                sigs)))
+                                sigs
+                                exports
+                                (list->vector (hash-ref deps-by-key key '())))))
   (define entry-declared
     (or (hash-ref declared-by-key entry-key #f)
         (parse-error who

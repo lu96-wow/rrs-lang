@@ -52,64 +52,6 @@
   (and hit (cdr hit)))
 
 ;; ---------------------------------------------------------------------------
-;; literal normalization helpers
-
-(define char-name-table
-  (hasheq 'space 32
-          'newline 10
-          'tab 9
-          'return 13
-          'nul 0
-          'null 0
-          'altmode 27
-          'backspace 8
-          'delete 127
-          'escape 27
-          'alarm 7
-          'vtab 11
-          'page 12))
-
-(define (parse-char-code who spec-stx form)
-  (define name (stx-e spec-stx))
-  (unless (symbol? name)
-    (parse-error who (format "bad character spec: ~s" name) form))
-  (define str (symbol->string name))
-  (define code
-    (cond
-      [(hash-ref char-name-table name #f) => values]
-      [(and (> (string-length str) 1)
-            (char=? (string-ref str 0) #\x))
-       (define hex (substring str 1))
-       (unless (regexp-match? #px"^[0-9a-fA-F]+$" hex)
-         (parse-error who (format "bad hex character spec: ~a" str) form))
-       (string->number hex 16)]
-      [(= (string-length str) 1)
-       (char->integer (string-ref str 0))]
-      [else
-       (parse-error who (format "unknown character name: ~a" name) form)]))
-  (unless (and (exact-integer? code)
-               (<= 0 code #x10FFFF)
-               (not (<= #xD800 code #xDFFF)))
-    (parse-error who (format "character code out of Unicode scalar range: ~a" code)
-                 form))
-  code)
-
-(define (parse-byte-elements who elems form validate-utf8?)
-  (define vals
-    (for/list ([e (in-list elems)])
-      (define v (stx-e e))
-      (unless (and (exact-integer? v) (<= 0 v 255))
-        (parse-error who "byte element must be an exact integer in 0..255" e))
-      v))
-  (define bs (list->bytes vals))
-  (when validate-utf8?
-    (with-handlers ([exn:fail?
-                     (lambda (_e)
-                       (parse-error who "string literal is not valid UTF-8" form))])
-      (bytes->string/utf-8 bs)))
-  bs)
-
-;; ---------------------------------------------------------------------------
 ;; expressions
 
 (define (parse-expr who stx ctx)
@@ -171,17 +113,10 @@
           (parse-error who "while requires test" stx))
         (raw-while (expr (cadr els))
                    (list->vector (for/list ([e (in-list (cddr els))]) (expr e))))]
-       [(#%utf8)
-        (unless (= (length els) 2)
-          (parse-error who "#%utf8 literal expects one spec" stx))
-        (raw-char (parse-char-code who (cadr els) stx))]
-       [(#%string)
-        (raw-string (parse-byte-elements who (cdr els) stx #t))]
-       [(#%bytes)
-        (raw-bytes (parse-byte-elements who (cdr els) stx #f))]
-       [(#%vector)
-        (raw-vector
-         (list->vector (for/list ([e (in-list (cdr els))]) (expr e))))]
+       [(#%utf8 #%string #%bytes #%vector)
+        (parse-error who
+                     (format "scheme literal form ~a is not part of rt" head)
+                     stx)]
        [(let) (parse-let who stx ctx)]
        [(set!)
         (unless (= (length els) 3)
@@ -302,7 +237,20 @@
               (parse-expr who e ctx)))
           (raw-function (decl-function-id f) params
                         (decl-function-ret f) body)))
-      (list (raw-module path init-name parsed-globals)
+      (define export-rows
+        (sort
+         (for/list ([(name b)
+                     (in-hash (declared-module-exports m))])
+           (define decl (rt-binding-decl b))
+           (raw-module-export name (rt-binding-id b)
+                              (if (binding-decl-function? decl)
+                                  'function
+                                  'global)))
+         string<?
+         #:key (lambda (e) (symbol->string (raw-module-export-name e)))))
+      (list (raw-module path init-name parsed-globals
+                        (list->vector export-rows)
+                        (declared-module-dependencies m))
             parsed-functions
             parsed-globals)))
   (define raw-modules

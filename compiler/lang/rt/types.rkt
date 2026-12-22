@@ -11,7 +11,6 @@
 (provide (struct-out rt-signature)
          (struct-out ptr-type)
          (struct-out array-type)
-         (struct-out vector-type)
          (struct-out lambda-ptr-type)
          (struct-out struct-type)
          rt-primitive-type-names
@@ -27,7 +26,6 @@
          rt-int-range
          int-literal-fits?
          rt-int-ish?
-         rt-char-type? rt-string-type? rt-bytes-type?
          rt-equality-type?
          ivar ivar? ivar-id
          make-tc-state
@@ -46,11 +44,10 @@
 ;; Declared function signature: dense vector of parameter types plus result type.
 (struct rt-signature (param-types ret) #:transparent)
 
-;; Compound type variants.  Elements are concrete frontend types; array/vector
-;; counts are positive exact integers.
+;; Compound type variants.  Elements are concrete frontend types; array counts
+;; are positive exact integers.
 (struct ptr-type (elem) #:transparent)
 (struct array-type (elem count) #:transparent)
-(struct vector-type (elem count) #:transparent)
 (struct lambda-ptr-type (params ret) #:transparent)
 (struct struct-type (id) #:transparent)
 
@@ -59,7 +56,7 @@
 
 (define rt-primitive-type-names
   (append rt-int-type-names
-          '(bool char void never addr val string bytes)))
+          '(bool void never addr)))
 
 (define (rt-int-type? t) (memq t rt-int-type-names))
 (define (rt-signed-int-type? t) (memq t '(s8 s16 s32 s64)))
@@ -69,7 +66,7 @@
   (case t
     [(b8 s8) 8]
     [(b16 s16) 16]
-    [(b32 s32 char) 32]
+    [(b32 s32) 32]
     [(b64 s64) 64]
     [else #f]))
 
@@ -87,15 +84,8 @@
        (let-values ([(lo hi) (rt-int-range t)])
          (and (<= lo value) (<= value hi)))))
 
-(define (rt-char-type? t) (eq? t 'char))
-(define (rt-string-type? t) (eq? t 'string))
-(define (rt-bytes-type? t) (eq? t 'bytes))
-
 (define (rt-equality-type? t)
-  (or (rt-int-type? t)
-      (rt-char-type? t)
-      (rt-string-type? t)
-      (rt-bytes-type? t)))
+  (rt-int-type? t))
 
 (define (rt-type? t)
   (cond
@@ -104,9 +94,6 @@
     [(array-type? t)
      (and (rt-type? (array-type-elem t))
           (positive-exact-integer? (array-type-count t)))]
-    [(vector-type? t)
-     (and (rt-type? (vector-type-elem t))
-          (positive-exact-integer? (vector-type-count t)))]
     [(lambda-ptr-type? t)
      (and (vector? (lambda-ptr-type-params t))
           (andmap rt-type? (vector->list (lambda-ptr-type-params t)))
@@ -129,9 +116,6 @@
     [(array-type? t)
      (format "(array ~a ~a)" (rt-type-display (array-type-elem t))
              (array-type-count t))]
-    [(vector-type? t)
-     (format "(vector ~a ~a)" (rt-type-display (vector-type-elem t))
-             (vector-type-count t))]
     [(lambda-ptr-type? t)
      (format "(lambda-ptr (~a) ~a)"
              (string-join (for/list ([p (in-vector (lambda-ptr-type-params t))])
@@ -148,8 +132,6 @@
     [(ptr-type? t) (list 'ptr (rt-type->datum (ptr-type-elem t)))]
     [(array-type? t)
      (list 'array (rt-type->datum (array-type-elem t)) (array-type-count t))]
-    [(vector-type? t)
-     (list 'vector (rt-type->datum (vector-type-elem t)) (vector-type-count t))]
     [(lambda-ptr-type? t)
      (list 'lambda-ptr
            (for/list ([p (in-vector (lambda-ptr-type-params t))])
@@ -254,16 +236,6 @@
                              who (rt-type-display actual)
                              (rt-type-display expected))
                      form))]
-    [(and (vector-type? actual) (vector-type? expected))
-     (if (= (vector-type-count actual) (vector-type-count expected))
-         (begin
-           (ensure-compat! st (vector-type-elem actual) (vector-type-elem expected)
-                           who form)
-           actual)
-         (type-error (format "~a has type ~a, expected ~a"
-                             who (rt-type-display actual)
-                             (rt-type-display expected))
-                     form))]
     [(and (lambda-ptr-type? actual) (lambda-ptr-type? expected))
      (define ap (lambda-ptr-type-params actual))
      (define ep (lambda-ptr-type-params expected))
@@ -304,8 +276,6 @@
     [(ptr-type? r) (ptr-type (finalize-type st (ptr-type-elem r)))]
     [(array-type? r)
      (array-type (finalize-type st (array-type-elem r)) (array-type-count r))]
-    [(vector-type? r)
-     (vector-type (finalize-type st (vector-type-elem r)) (vector-type-count r))]
     [(lambda-ptr-type? r)
      (lambda-ptr-type
       (for/vector ([p (in-vector (lambda-ptr-type-params r))])

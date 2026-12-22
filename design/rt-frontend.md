@@ -63,12 +63,12 @@ rt source / module forms
 ## 3. 静态类型与隐式转换规则
 
 当前 rt 类型表示：
-- 标量：`b8/b16/b32/b64`、`s8/s16/s32/s64`、`bool`、`char`、`void`、`never`、
-  `addr`、`val`、`string`、`bytes`；
-- 复合类型语法：`(ptr τ)`、`(array τ n)`、`(vector τ n)`、
-  `(lambda-ptr (τ ...) τ)`、`(struct <name>)`（结构化 struct 类型为
-  `ptr-type`/`array-type`/`vector-type`/`lambda-ptr-type`/`struct-type`；
-  标量类型名是 interned symbol，不是 tagged list）。
+- 标量：`b8/b16/b32/b64`、`s8/s16/s32/s64`、`bool`、`void`、`never`、`addr`；
+- 复合类型语法：`(ptr τ)`、`(array τ n)`、`(lambda-ptr (τ ...) τ)`、
+  `(struct <name>)`（结构化类型为 `ptr-type`/`array-type`/`lambda-ptr-type`/
+  `struct-type`；标量类型名是 interned symbol，不是 tagged list）；
+- 遗留 scheme 语义类型/字面量 `val/char/string/bytes/vector` 已删除，rt parse
+  拒绝 `#%utf8/#%string/#%bytes/#%vector`。
 
 规则：
 
@@ -78,7 +78,7 @@ rt source / module forms
    - 算术/位运算/比较：两个整数操作数必须是同一具体整数类型；
    - 移位 `shl/shr/sar`：左右同型，结果同型；
    - `bool` 运算只接受 `bool`；
-   - `=`/`!=` 额外允许相同 `char`/`string`/`bytes`；有序比较仅整数。
+   - `=`/`!=` 只允许相同整数类型；有序比较仅整数。
 3. **整数字面量是未定类型常量**：字面量引入 fresh integer ivar，在具体上下文
    （let 标注、return、call 参数、赋值、二元运算的兄弟操作数、if 分支等）中与
    具体整数类型统一；未约束默认 `s64`。收口后按最终整数类型做范围检查
@@ -90,12 +90,9 @@ rt source / module forms
    - 比较：操作数的具体类型（结果为 `bool`）；
    - bool 运算：`bool`；
    - typed AST 的 `rt-int` 携带最终具体类型；
-   - reader 归一化的 `#%utf8`/`#%string`/`#%bytes`/`#%vector` 在 parse 转成
-     `raw-char`/`raw-string`/`raw-bytes`/`raw-vector`，check 产出
-     `rt-char`/`rt-string`/`rt-bytes`/`rt-vector`；
-   - char spec 支持名字/单字符/`x<hex>` 并校验 Unicode scalar；string 校验 UTF-8；
-     vector literal 元素类型统一（整数用 ivar）并产出 `(vector elem n)`；
-     复合类型内的 integer ivar 也由统一/收口逻辑递归处理。
+   - reader 归一的 scheme literal 形式 `#%utf8`/`#%string`/`#%bytes`/`#%vector`
+     在 rt parse 直接拒绝；raw bytes/data 后续由 rt 库/静态数据声明处理；
+     复合类型内的 integer ivar 由统一/收口逻辑递归处理。
 5. **LIR 携带类型**：`lir-unop` / `lir-binop` 的 `type` 字段来自上述标注；
    emit 按类型选择指令并做窄整数结果规范化：
    - 有符号 `s8/s16/s32/s64`：`div/rem/slt` 及有符号比较；
@@ -131,11 +128,12 @@ rt source / module forms
   LIR/rodata 物化留待 RW-2；
 - **间接调用**：`lambda-ptr` 类型 + raw entry/code-desc 校验；
 - **inline asm**：表达式级 core instruction，固定寄存器使用受 ABI 约束；
-- **runtime helper / boundary**：用 rt 子集实现 helper；rt 导出 entry 生成
-  `boundary-manifest`（签名、frame-layout、参数槽），scheme wrapper 消费该
-  manifest；
-- **GC/M3**：rt raw 帧不产生 GC 根；scheme 侧 safepoint 由 MIR 标注扩展到
-  alloc/capture/resume；rt alloc/GC 路径按受控 runtime 边界处理。
+- **runtime helper / rt-interface**：用 rt 子集实现 helper；rt 编译器为导出
+  函数/全局/模块 init 生成通用 raw `rt-interface`（签名、参数槽、frame、
+  section、依赖，见 `design/rt-interface.md`）；scheme 编译器消费该接口并
+  自行生成转换/GC/生命周期 wrapper；
+- **GC/continuation**：完全属于 scheme 编译器/运行时设计，rt 帧 raw/no-scan，
+  rt 编译器不生成 GC/safepoint/live-map，也不含 boundary manifest。
 
 ## 6. 测试约定
 

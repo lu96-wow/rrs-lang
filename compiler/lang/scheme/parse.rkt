@@ -10,7 +10,7 @@
 
 (require racket/list
          racket/vector
-         "../../abi/api.rkt"
+         "../../abi/scheme.rkt"
          "../../common/api.rkt"
          "../../common/topo.rkt"
          "../../macro/model.rkt"
@@ -33,16 +33,13 @@
   (define hit (assq name primitive-arities))
   (and hit (cdr hit)))
 
-(define (fixnum-tag n)
-  (bitwise-ior (arithmetic-shift n abi-tag-bits) abi-tag-fixnum))
-
 (define (datum->constant who stx)
   (define d (stx-e stx))
   (cond
     [(exact-integer? d)
      (unless (and (>= d abi-fixnum-least) (<= d abi-fixnum-greatest))
        (parse-error who (format "integer out of fixnum range: ~a" d) stx))
-     (sc-const (fixnum-tag d))]
+     (sc-const (scheme-make-fixnum d))]
     [(boolean? d) (sc-const (if d abi-immediate-true abi-immediate-false))]
     [(null? d) (sc-const abi-immediate-null)]
     [else
@@ -53,7 +50,7 @@
     [(exact-integer? datum)
      (unless (and (>= datum abi-fixnum-least) (<= datum abi-fixnum-greatest))
        (parse-error who (format "integer out of fixnum range: ~a" datum) form))
-     (sc-const (fixnum-tag datum))]
+     (sc-const (scheme-make-fixnum datum))]
     [(boolean? datum) (sc-const (if datum abi-immediate-true abi-immediate-false))]
     [(null? datum) (sc-const abi-immediate-null)]
     [else

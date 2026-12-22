@@ -9,15 +9,12 @@
 (provide
  (struct-out raw-program)
  (struct-out raw-module)
+ (struct-out raw-module-export)
  (struct-out raw-global)
  (struct-out raw-function)
  (struct-out raw-param)
  (struct-out raw-int)
  (struct-out raw-bool)
- (struct-out raw-char)
- (struct-out raw-string)
- (struct-out raw-bytes)
- (struct-out raw-vector)
  (struct-out raw-void)
  (struct-out raw-var)
  (struct-out raw-prim)
@@ -42,7 +39,12 @@
 (struct raw-program (entry functions globals modules)
   #:property prop:printable
   (lambda (self) (raw-program->datum self)))
-(struct raw-module (path init-name globals)
+(struct raw-module-export (name id kind)
+  #:property prop:printable
+  (lambda (self) (list 'export (raw-module-export-name self)
+                       (raw-module-export-id self)
+                       (raw-module-export-kind self))))
+(struct raw-module (path init-name globals exports dependencies)
   #:property prop:printable
   (lambda (self) (raw-module->datum self)))
 (struct raw-global (name type init)
@@ -60,18 +62,6 @@
   #:property prop:printable
   (lambda (self) (raw-expr->datum self)))
 (struct raw-bool (value)
-  #:property prop:printable
-  (lambda (self) (raw-expr->datum self)))
-(struct raw-char (code)
-  #:property prop:printable
-  (lambda (self) (raw-expr->datum self)))
-(struct raw-string (bytes)
-  #:property prop:printable
-  (lambda (self) (raw-expr->datum self)))
-(struct raw-bytes (bytes)
-  #:property prop:printable
-  (lambda (self) (raw-expr->datum self)))
-(struct raw-vector (exprs)
   #:property prop:printable
   (lambda (self) (raw-expr->datum self)))
 (struct raw-void ()
@@ -127,10 +117,6 @@
   (cond
     [(raw-int? e) (list 'int (raw-int-value e))]
     [(raw-bool? e) (list 'bool (raw-bool-value e))]
-    [(raw-char? e) (list 'char (raw-char-code e))]
-    [(raw-string? e) (list 'string (raw-string-bytes e))]
-    [(raw-bytes? e) (list 'bytes (raw-bytes-bytes e))]
-    [(raw-vector? e) (list 'vector (raw-expr-list-datum (raw-vector-exprs e)))]
     [(raw-void? e) (list 'void)]
     [(raw-var? e) (list 'var (raw-var-id e) (raw-var-name e) (rt-type->datum (raw-var-type e)))]
     [(raw-prim? e) (list 'prim (raw-prim-op e) (raw-expr-list-datum (raw-prim-args e)))]
@@ -178,11 +164,19 @@
 
 (define (raw-module->datum m)
   (list 'raw-module
-        (list 'path (raw-module-path m))
+        (list 'path (module-path->datum (raw-module-path m)))
         (list 'init-name (raw-module-init-name m))
         (list 'globals
               (for/list ([g (in-vector (raw-module-globals m))])
-                (raw-global->datum g)))))
+                (raw-global->datum g)))
+        (list 'exports
+              (for/list ([e (in-vector (raw-module-exports m))])
+                (list (raw-module-export-name e)
+                      (raw-module-export-id e)
+                      (raw-module-export-kind e))))
+        (list 'dependencies
+              (for/list ([d (in-vector (raw-module-dependencies m))])
+                (module-path->datum d)))))
 
 (define (raw-function->datum f)
   (list 'raw-function

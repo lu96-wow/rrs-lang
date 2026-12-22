@@ -9,8 +9,11 @@
 ;;   -> compiler/backend/rt/compile (LIR -> optimization -> liveness/RA -> emit)
 
 (provide compile-rt-source
+         compile-rt-source/interface
          compile-rt-file
-         compile-rt-forms)
+         compile-rt-file/interface
+         compile-rt-forms
+         compile-rt-forms/interface)
 
 (require racket/list
          "common/api.rkt"
@@ -21,7 +24,7 @@
          "lang/rt/frontend.rkt"
          "backend/rt/compile.rkt")
 
-(define (expand-and-compile forms entry-path)
+(define (expand-and-compile/interface forms entry-path)
   (with-diagnostic-boundary
    (lambda ()
      (define macro-program (expand-program forms))
@@ -29,15 +32,30 @@
      (define-values (rt-program diags)
        (parse-rt-program/diags modules entry-path))
      (when (pair? diags) (raise-diagnostics! diags))
-     (compile-rt-program rt-program))))
+     (compile-rt-program/interface rt-program))))
+
+(define (compile-rt-forms/interface forms [entry-path #f])
+  (expand-and-compile/interface forms entry-path))
 
 (define (compile-rt-forms forms [entry-path #f])
-  (expand-and-compile forms entry-path))
+  (define-values (image _interface)
+    (expand-and-compile/interface forms entry-path))
+  image)
+
+(define (compile-rt-source/interface source [name '<rt>] [entry-path #f])
+  (define forms (read-program-string source name))
+  (expand-and-compile/interface forms entry-path))
 
 (define (compile-rt-source source [name '<rt>] [entry-path #f])
-  (define forms (read-program-string source name))
-  (expand-and-compile forms entry-path))
+  (define-values (image _interface)
+    (compile-rt-source/interface source name entry-path))
+  image)
+
+(define (compile-rt-file/interface path [entry-path #f])
+  (define-values (forms entry) (read-program-file path))
+  (expand-and-compile/interface forms (or entry-path entry)))
 
 (define (compile-rt-file path [entry-path #f])
-  (define-values (forms entry) (read-program-file path))
-  (expand-and-compile forms (or entry-path entry)))
+  (define-values (image _interface)
+    (compile-rt-file/interface path entry-path))
+  image)

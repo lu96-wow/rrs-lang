@@ -24,7 +24,6 @@
   (cond
     [(rt-int? init) (rt-int-value init)]
     [(rt-bool? init) (if (rt-bool-value init) 1 0)]
-    [(rt-char? init) (rt-char-code init)]
     [(rt-void? init) 0]
     [else #f]))
 
@@ -184,16 +183,8 @@
        (emit! (lir-const dst (rt-int-value e)))]
       [(rt-bool? e)
        (emit! (lir-const dst (if (rt-bool-value e) 1 0)))]
-      [(rt-char? e)
-       (emit! (lir-const dst (rt-char-code e)))]
       [(rt-void? e)
        (emit! (lir-const dst 0))]
-      [(rt-string? e)
-       (error 'lower "string literal materialization is not implemented yet")]
-      [(rt-bytes? e)
-       (error 'lower "bytes literal materialization is not implemented yet")]
-      [(rt-vector? e)
-       (error 'lower "vector literal materialization is not implemented yet")]
       [(rt-var? e)
        (define src (lookup env (rt-var-id e) e))
        (unless (and (vreg? src) (vreg? dst)

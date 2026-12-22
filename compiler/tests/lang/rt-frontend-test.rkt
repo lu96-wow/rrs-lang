@@ -51,9 +51,6 @@
        (for/fold ([acc (loop (rt-while-test e) own)])
                  ([x (in-vector (rt-while-body e))])
          (loop x acc))]
-      [(rt-vector? e)
-       (for/fold ([acc own]) ([x (in-vector (rt-vector-exprs e))])
-         (loop x acc))]
       [(rt-begin? e)
        (for/fold ([acc own]) ([x (in-vector (rt-begin-exprs e))]) (loop x acc))]
       [(rt-let? e)
@@ -77,113 +74,43 @@
 
 
 ;; ---------------------------------------------------------------------------
-;; char/string/bytes/vector literal normalization + typing
-
-(define (all-program-exprs p)
-  (for*/list ([f (in-vector (rt-program-functions p))]
-              [e (in-vector (rt-function-body f))]
-              [x (in-list (all-exprs e))]
-              #:when #t)
-    x))
-
-(define char-a
-  (rt-program-from-source
-   "(module (app) rt
-      (define (main) char (return #\\A))
-      (provide main))"))
-(check-not-false
- (ormap (lambda (e) (and (rt-char? e) (= (rt-char-code e) 65)))
-        (all-program-exprs char-a)))
-
-(define char-space
-  (rt-program-from-source
-   "(module (app) rt
-      (define (main) char (return #\\space))
-      (provide main))"))
-(check-not-false
- (ormap (lambda (e) (and (rt-char? e) (= (rt-char-code e) 32)))
-        (all-program-exprs char-space)))
-
-(define char-hex
-  (rt-program-from-source
-   "(module (app) rt
-      (define (main) char (return #\\x41))
-      (provide main))"))
-(check-not-false
- (ormap (lambda (e) (and (rt-char? e) (= (rt-char-code e) 65)))
-        (all-program-exprs char-hex)))
+;; scheme-only literal/type surface is rejected by the rt frontend
 
 (check-reject
- "(module (app) rt
-    (define (main) char (return #\\x110000))
-    (provide main))"
- #rx"Unicode scalar")
-
-(define string-hi
-  (rt-program-from-source
-   "(module (app) rt
-      (define (main) string (return \"hi\"))
-      (provide main))"))
-(check-not-false
- (ormap (lambda (e) (and (rt-string? e) (bytes=? (rt-string-bytes e) #"hi")))
-        (all-program-exprs string-hi)))
+ "(module (app) rt (define (main) char (return #\\A)) (provide main))"
+ #rx"unsupported rt type: char")
 
 (check-reject
- "(module (app) rt
-    (define (main) s64 (return \"hi\"))
-    (provide main))"
- #rx"has type string, expected s64")
-
-(define bytes-lit
-  (rt-program-from-source
-   "(module (app) rt
-      (define (main) bytes (return #u8(1 2 255)))
-      (provide main))"))
-(check-not-false
- (ormap (lambda (e) (and (rt-bytes? e)
-                         (bytes=? (rt-bytes-bytes e) (bytes 1 2 255))))
-        (all-program-exprs bytes-lit)))
-
-(define string-eq
-  (rt-program-from-source
-   "(module (app) rt
-      (define (main) bool (return (= \"a\" \"b\")))
-      (provide main))"))
-(check-not-false
- (ormap (lambda (e) (and (rt-prim? e)
-                         (eq? (rt-prim-op e) '=)
-                         (eq? (rt-prim-type e) 'string)))
-        (all-program-exprs string-eq)))
-
-(define vector-lit
-  (rt-program-from-source
-   "(module (app) rt
-      (define (main) (vector s8 3) (return #(1 2 3)))
-      (provide main))"))
-(define vector-node
-  (for/first ([e (in-list (all-program-exprs vector-lit))] #:when (rt-vector? e)) e))
-(check-not-false vector-node)
-(check-equal? (rt-vector-type vector-node) (vector-type 's8 3))
-(check-equal? (map rt-int-type (vector->list (rt-vector-exprs vector-node)))
-              '(s8 s8 s8))
+ "(module (app) rt (define (main) val (return 0)) (provide main))"
+ #rx"unsupported rt type: val")
 
 (check-reject
- "(module (app) rt
-    (define (main) (vector s8 2) (return #(1 2 3)))
-    (provide main))"
- #rx"vector s8 2")
+ "(module (app) rt (define (main) string (return 0)) (provide main))"
+ #rx"unsupported rt type: string")
 
 (check-reject
- "(module (app) rt
-    (define (main) (vector s8 2) (return #(1 #t)))
-    (provide main))"
- #rx"incompatible types")
+ "(module (app) rt (define (main) bytes (return 0)) (provide main))"
+ #rx"unsupported rt type: bytes")
 
 (check-reject
- "(module (app) rt
-    (define (main) (vector s8 1) (return #()))
-    (provide main))"
- #rx"at least one element")
+ "(module (app) rt (define (main) (vector s8 2) (return 0)) (provide main))"
+ #rx"unsupported rt type form")
+
+(check-reject
+ "(module (app) rt (define (main) s64 (return #\\A)) (provide main))"
+ #rx"not part of rt")
+
+(check-reject
+ "(module (app) rt (define (main) s64 (return \"hi\")) (provide main))"
+ #rx"not part of rt")
+
+(check-reject
+ "(module (app) rt (define (main) s64 (return #u8(1 2))) (provide main))"
+ #rx"not part of rt")
+
+(check-reject
+ "(module (app) rt (define (main) s64 (return #(1 2))) (provide main))"
+ #rx"not part of rt")
 
 ;; local bindings use dense resolved ids and lexical shadowing keeps distinct ids
 (define shadowed
@@ -347,23 +274,18 @@
       (define (u32 (b32 x)) b32 (return (+ x 1)))
       (define (f64 (s64 x)) s64 (return (+ x 1)))
       (define (u64 (b64 x)) b64 (return (+ x 1)))
-      (define (c (char x)) char (return x))
       (define (b (bool x)) bool (return x))
       (define (a (addr x)) addr (return x))
-      (define (v (val x)) val (return x))
-      (define (st (string x)) string (return x))
-      (define (bs (bytes x)) bytes (return x))
       (define (main) s64 (return 0))
       (provide main))")))
 
-;; compound type syntax (ptr/array/vector/lambda-ptr/struct)
+;; compound type syntax (ptr/array/lambda-ptr/struct)
 (check-true
  (rt-program?
   (rt-program-from-source
    "(module (app) rt
       (define (pid ((ptr s64) p)) (ptr s64) (return p))
       (define (aid ((array s64 4) a)) (array s64 4) (return a))
-      (define (vid ((vector b8 8) v)) (vector b8 8) (return v))
       (define (fid ((lambda-ptr (s64) s64) f)) (lambda-ptr (s64) s64) (return f))
       (define (sid ((struct Point) p)) (struct Point) (return p))
       (define (main) s64 (return 0))
