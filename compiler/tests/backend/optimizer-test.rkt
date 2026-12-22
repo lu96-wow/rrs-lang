@@ -98,6 +98,29 @@
 (check-true (ormap lir-binop? (vector->list barrier-instrs)))
 (check-true (ormap lir-const? (vector->list barrier-instrs)))
 
+;; barrier operand propagation: constant reaches call argument before alias reset
+(define barrier-prop-fn
+  (single-fn
+   (lir-function
+    'f 0 's64 2
+    (vector
+     (lir-block 'entry
+                (vector
+                 (lir-const (vreg 0) 1)
+                 (lir-call #f 'callee (vector (vreg 0))))
+                (lir-ret (imm 0)))))))
+(define barrier-prop-call
+  (for/first ([inst (in-vector
+                     (lir-block-instrs
+                      (vector-ref (lir-function-blocks barrier-prop-fn) 0)))]
+              #:when (lir-call? inst))
+    inst))
+(check-not-false barrier-prop-call)
+(define barrier-prop-arg
+  (vector-ref (lir-call-args barrier-prop-call) 0))
+(check-true (imm? barrier-prop-arg))
+(check-equal? (imm-value barrier-prop-arg) 1)
+
 ;; dead pure definition removal
 (define dce-fn
   (single-fn

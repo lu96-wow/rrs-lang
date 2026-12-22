@@ -151,6 +151,36 @@
   '() (vector (raw 'nop)))
  #rx"x0/zero cannot be pinned")
 
+;; fixed-role registers cannot be pinned; duplicate vreg bindings are rejected
+(expect-asm-error
+ (asm-desc
+  (vector (bind-temp 0 't))
+  (vector (asm-fixed 't 's11))
+  '() (vector (raw 'nop)))
+ #rx"reserved for ABI role")
+(expect-asm-error
+ (asm-desc
+  (vector (bind-in 0 'a) (bind-in 0 'b))
+  '() '() (vector (raw 'nop)))
+ #rx"multiple asm bindings")
+(expect-asm-error
+ (asm-desc
+  (vector (bind-inout 0 'x))
+  '() '()
+  (vector (raw 'csrr (r 'x) (imm 0))))
+ #rx"inout binding x is never read")
+;; fixed temp may read physical entry state without being written first
+(define fixed-read-desc
+  (asm-desc
+   (vector (bind-out 0 'o) (bind-temp 1 't))
+   (vector (asm-fixed 't 'x31))
+   '()
+   (vector (raw 'addi (r 'o) (r 't) (imm 1)))))
+(define fixed-read-facts (analyze-asm-desc fixed-read-desc))
+(check-equal? (asm-facts-uses fixed-read-facts) '())
+(check-equal? (asm-facts-defs fixed-read-facts) '(0))
+(check-equal? (asm-facts-fixed-map fixed-read-facts) #hash((1 . t6)))
+
 ;; fixed temp is precolored/unspillable and participates in the asm clique
 (define asm-fn
   (lir-function

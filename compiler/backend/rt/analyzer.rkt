@@ -102,7 +102,9 @@
                 #:effects '(writes-memory))]
     [(lir-addr-of? inst)
      (define d (dst-vreg-id (lir-addr-of-dst inst)))
-     (make-info '() (if d (list d) '()))]
+     (define t (lir-addr-of-target inst))
+     (define u (and (vreg? t) (vreg-id t)))
+     (make-info (if u (list u) '()) (if d (list d) '()))]
     [(lir-global-load? inst)
      (define d (dst-vreg-id (lir-global-load-dst inst)))
      (make-info '() (if d (list d) '())

@@ -60,7 +60,7 @@ compiler/driver.rkt              rt source/file → flat RV64 image 驱动
   - `ir.rkt`：LIR 指令/终结符/operand/asm descriptor；
   - `analyzer.rkt` + `asm-analysis.rkt`：唯一 use/def/effects/clobbers/asm 分析源；
   - `liveness.rkt`：CFG 块级整数 bitset fixpoint + 逐指令 live 边界；
-  - `regalloc.rkt`：call-live forced-slot、干涉图、fixed 预着色、Chaitin simplify/select；
+  - `regalloc.rkt`：干涉图、fixed 预着色、spill cost/move hint、Chaitin simplify/select；跨 call 值由 assign caller-save；
   - `assign.rkt`：vreg→preg/slot、帧布局、call-live slot map；
   - `optimize.rkt`：局部常量折叠/传播、常量分支、死块/死纯 def 删除；
   - `lower.rkt`：typed rt AST → 基本块 LIR；

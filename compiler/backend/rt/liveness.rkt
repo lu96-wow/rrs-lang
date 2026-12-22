@@ -122,12 +122,13 @@
   seen)
 
 (define (validate-info-vregs! info nvregs who)
-  (for ([v (in-list (inst-info-uses info))])
-    (unless (< v nvregs)
-      (error 'liveness "~a uses out-of-range vreg ~a" who v)))
-  (for ([v (in-list (inst-info-defs info))])
-    (unless (< v nvregs)
-      (error 'liveness "~a defines out-of-range vreg ~a" who v))))
+  (define (check-id v what)
+    (unless (and (exact-nonnegative-integer? v) (< v nvregs))
+      (error 'liveness "~a ~a out-of-range vreg ~a" who what v)))
+  (for ([v (in-list (inst-info-uses info))]) (check-id v "uses"))
+  (for ([v (in-list (inst-info-defs info))]) (check-id v "defines"))
+  (for ([v (in-list (inst-info-all-vregs info))]) (check-id v "mentions"))
+  (for ([v (in-hash-keys (inst-info-fixed-map info))]) (check-id v "fixes")))
 
 (define (build-cfg fn block-index)
   (define blocks (lir-function-blocks fn))
@@ -208,12 +209,15 @@
     (vector-set! defs bi def))
   (values uses defs all-info item-counts))
 
-(define (compute-fixpoint n succs uses defs)
+(define (compute-fixpoint n succs uses defs rpo)
   (define live-in (make-vector n 0))
   (define live-out (make-vector n 0))
+  ;; Backward dataflow: visit successors before predecessors by walking reverse
+  ;; postorder instead of relying on physical block layout order.
+  (define order (reverse (vector->list rpo)))
   (let loop ()
     (define changed? #f)
-    (for ([bi (in-range (sub1 n) -1 -1)])
+    (for ([bi (in-list order)])
       (define out
         (for/fold ([acc 0]) ([s (in-list (vector-ref succs bi))])
           (bitwise-ior acc (vector-ref live-in s))))
@@ -262,7 +266,7 @@
     (compute-block-use-def fn))
   (define n (vector-length (lir-function-blocks fn)))
   (define-values (block-live-in block-live-out)
-    (compute-fixpoint n succs block-use block-def))
+    (compute-fixpoint n succs block-use block-def rpo))
   (define-values (item-live-in item-live-out)
     (compute-item-boundaries fn all-info item-counts block-live-out))
   (liveness-result fn

@@ -66,6 +66,11 @@
   (define num (rv64-register-number* n))
   (when (zero? num)
     (error 'asm-analysis "physical register x0/zero cannot be pinned"))
+  (define role (riscv64-fixed-role-of-register num))
+  (when role
+    (error 'asm-analysis
+           "physical register ~a is reserved for ABI role ~a and cannot be pinned"
+           (riscv64-abi-name num) role))
   (riscv64-abi-name num))
 
 (define (register-name? sym)
@@ -207,6 +212,7 @@
 
 (define (binding-kind-table binds)
   (define by-name (make-hasheq))
+  (define by-vreg (make-hash))
   (for ([b (in-vector binds)])
     (unless (asm-binding? b)
       (error 'asm-analysis "invalid asm binding: ~s" b))
@@ -217,6 +223,10 @@
       (error 'asm-analysis "asm binding name ~a shadows a physical register" name))
     (when (hash-has-key? by-name name)
       (error 'asm-analysis "duplicate asm binding name: ~a" name))
+    (define v (vreg-id (asm-binding-vreg b)))
+    (when (hash-has-key? by-vreg v)
+      (error 'asm-analysis "vreg ~a appears in multiple asm bindings" v))
+    (hash-set! by-vreg v #t)
     (hash-set! by-name name b))
   by-name)
 
@@ -295,7 +305,7 @@
     (define wrote? (hash-has-key? written name))
     (cond
       [is-temp?
-       (when read?
+       (when (and read? (not (hash-has-key? fixed-by-name name)))
          (error 'asm-analysis "asm temp ~a is read before written" name))]
       [is-in?
        (when wrote?
@@ -307,7 +317,9 @@
          (error 'asm-analysis "asm out binding ~a is never written" name))]
       [is-inout?
        (unless wrote?
-         (error 'asm-analysis "asm inout binding ~a is never written" name))]
+         (error 'asm-analysis "asm inout binding ~a is never written" name))
+       (unless read?
+         (error 'asm-analysis "asm inout binding ~a is never read" name))]
       [else
        (error 'asm-analysis "invalid asm binding: ~s" b)]))
 

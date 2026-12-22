@@ -20,7 +20,7 @@ rt source / module forms
   -> LIR lowering（lir-unop/lir-binop 带 type，显式 param/block terminator）
   -> optimize（常量折叠/传播/常量分支/死块/死纯 def）
   -> liveness（块级 bitset + 逐指令边界）
-  -> regalloc（call-live forced-slot + 干涉图着色）
+  -> regalloc（干涉图着色 + assign slot coloring/caller-save）
   -> assign（vreg -> preg/slot + 帧布局 + call-live slot map）
   -> emit（located LIR -> RV64 items；按 type 选择 signed/unsigned 指令）
 ```

@@ -52,7 +52,7 @@ compiler/backend/rt/
   lower.rkt          ; typed rt AST -> 基本块 LIR
   optimize.rkt       ; 小型确定性 LIR 优化
   liveness.rkt       ; CFG + 块级 bitset live-in/out + 逐指令 live 边界
-  regalloc.rkt       ; call-live forced-slot + 干涉图 + fixed 预着色 + 图着色
+  regalloc.rkt       ; 干涉图 + fixed 预着色 + spill cost/move hint + 图着色
   assign.rkt         ; vreg -> preg/slot、帧布局、call-live slot map
   emit.rkt           ; located LIR -> RV64 asm/metadata/boot helpers
   compile.rkt        ; rt backend facade
@@ -94,9 +94,9 @@ compiler/backend/rv64/
   - scheme 后续按 liveness/类型标注 `ptr/value`；
 - 参数槽固定为 `0 .. n-param-1`，由调用者按 frame-layout 写入；
 - rt LIR 参数由入口显式 `lir-param` 读到分配 home（preg 或参数槽之后的帧槽）；
-- regalloc 以 liveness 干涉图着色到物理寄存器；跨 call/tailcall barrier 仍活的
-  vreg 由 `call-live` forced-slot 规则强制落槽；其余 spill 独占 `n-param` 之后
-  的 raw 槽（v1 不复用槽）；
+- regalloc 以 liveness 干涉图着色到物理寄存器；跨 call 仍活的 register-home
+  vreg 由 assign 分配跨调用复用的 caller-save 槽，emit 在调用点 save/reload；
+  spilled vreg 通过干涉图 slot coloring 复用 `n-param` 之后的 raw 槽；
 - `frame-desc` 由分配得到的实际 slot 数、slot class 向量和 frame size 生成；
   `frame-builder` 保留为手工/测试构造接口。
 
@@ -305,8 +305,8 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 | rt LIR / lowering | 已完成 rt 基线 | `rt/ir.rkt`、`rt/lower.rkt` | 基本块 LIR、显式 param/terminator、类型化 unop/binop、global/call/tailcall/when/while/let/set! |
 | 统一 analyzer | 已完成 rt 基线 | `rt/analyzer.rkt`、`rt/asm-analysis.rkt` | 所有指令（含 asm）统一 uses/defs/effects/clobbers/fixed/clique |
 | 活跃性分析 | 已完成 rt 基线 | `rt/liveness.rkt` | CFG + 整数 bitset 块级 fixpoint + 逐指令 live 边界；entry live-in 空 |
-| 寄存器分配 | 已完成 rt 图着色基线 | `rt/regalloc.rkt` | call-live forced-slot、精确干涉图、fixed 预着色、Chaitin simplify/select |
-| 帧与 metadata | 已完成 rt 基线 | `rt/assign.rkt`、`rt/emit.rkt`、`rv64/{frame,metadata}.rkt` | 参数槽保留 + vreg 独占 spill/forced 槽；code-desc/frame-layout/code-map/type-desc |
+| 寄存器分配 | 已完成 rt 图着色基线 | `rt/regalloc.rkt` | 精确干涉图、fixed 预着色、spill cost/move hint、Chaitin simplify/select；跨 call 值由 assign caller-save |
+| 帧与 metadata | 已完成 rt 基线 | `rt/assign.rkt`、`rt/emit.rkt`、`rv64/{frame,metadata}.rkt` | 参数槽保留 + spill slot coloring 复用 + 跨 call 复用 caller-save 槽；code-desc/frame-layout/code-map/type-desc |
 | LIR optimize | 已完成 rt 小型基线 | `rt/optimize.rkt` | 常量折叠/窄整数回绕、同块传播（call/asm/load/store 为边界）、常量分支、死块/死纯 def |
 | 长分支/长跳转 | 已完成当前范围内 | `rv64/jump.rkt` | `branch-jal` / `jump-auipc-jalr` 覆盖当前 64KiB code segment |
 | 尾调用 | 已完成 rt 基线 | `rt/emit.rkt` | 复用当前帧、参数递增复制、分段栈 overflow 继承 underflow 链 |
@@ -325,7 +325,7 @@ alloc/GC/runtime helper 优先用 rt 语言实现并由同一后端编译（raw 
 
 - **B-01 rt 后端（已由 `design/rt-backend.md` 实现替代旧 MIR 基线）**
   - 实现：`backend/rt/{ir,analyzer,asm-analysis,lower,optimize,liveness,regalloc,assign,emit,compile}.rkt`；旧 `backend/rv64/{mir,liveness,codegen}.rkt` 已删除。
-  - 验收覆盖：`liveness-test.rkt` 覆盖 analyzer、显式 param/entry live-in、call-live forced-slot、临时槽 live-map、循环 fixpoint、干涉与 located 无 vreg；`optimizer-test`/`asm-analysis-test`/`backend-meta-test`/`rt-slice-test`。
+  - 验收覆盖：`liveness-test.rkt` 覆盖 analyzer、显式 param/entry live-in、call-live caller-save、slot 复用、临时槽 live-map、循环 fixpoint、干涉与 located 无 vreg；`optimizer-test`/`asm-analysis-test`/`backend-meta-test`/`rt-slice-test`。
 
 - **B-02 frame-layout 二进制描述符（已完成 rt 基线）**
   - 实现：`code-desc` 扩展为 64B，+56 指向 `frame_layout_<fn>`；`frame_layout_<fn>` 为 88B，记录 size/align/ptr/raw/value 窗口/nparam/param-slots/flags；ABI 常量集中在 `abi/layout.rkt`；MIR 分配器按 class 分区并拒绝非连续窗口/混合参数 class。

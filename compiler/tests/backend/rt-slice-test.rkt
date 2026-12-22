@@ -8,6 +8,7 @@
 (require rackunit
          racket/list
          racket/file
+         racket/string
          "../../driver.rkt"
          "../../abi/api.rkt")
 
@@ -191,5 +192,41 @@
               (return 2))))
       (provide main))"))
 (exit-code img11 1 "narrow int wrapping")
+
+;; call-live values in registers across a call are saved/reloaded correctly:
+;; a=10,b=20, helper(30)=31, result = 10+20+31 = 61.
+(define img12
+  (compile-rt-source
+   "(module (app) rt
+      (define (main) s64
+        (let (((s64 a) 10) ((s64 b) 20))
+          (let (((s64 c) (helper (+ a b))))
+            (return (+ (+ a b) c)))))
+      (define (helper (s64 x)) s64 (return (+ x 1)))
+      (provide main helper))"))
+(exit-code img12 61 "call-live caller-save")
+
+;; high register pressure: 25 live parameters spill to reused frame slots and
+;; still compute the correct result (25).
+(define many-params
+  (string-join (for/list ([i (in-range 25)]) (format "(s64 a~a)" i)) " "))
+(define many-args
+  (string-join (for/list ([i (in-range 25)]) "1") " "))
+(define many-sum
+  (let loop ([i 0] [acc "0"])
+    (if (= i 25)
+        acc
+        (if (= i 0)
+            (loop 1 "a0")
+            (loop (add1 i) (format "(+ ~a a~a)" acc i))))))
+(define img13
+  (compile-rt-source
+   (format
+    "(module (app) rt
+       (define (main) s64 (return (sum25 ~a)))
+       (define (sum25 ~a) s64 (return ~a))
+       (provide main sum25))"
+    many-args many-params many-sum)))
+(exit-code img13 25 "high pressure spill/slot reuse")
 
 (printf "tests/backend/rt-slice: ok\n")

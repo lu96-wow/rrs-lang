@@ -2,16 +2,16 @@
 
 ;; Register allocation for rt LIR.
 ;;
-;; The ABI has no callee-saved scratch registers.  Therefore every vreg in
-;; call-live(i) = live-out(i) - defs(i) of a call (or an ALL-clobbering asm
-;; barrier) is forced to a frame slot.  Remaining vregs are colored by
-;; deterministic Chaitin simplify/select over the exact liveness interference
-;; graph.  Fixed asm vregs are precolored and unspillable.
+;; Vregs are colored by deterministic Chaitin simplify/select over the exact
+;; liveness interference graph.  Values that actually run out of registers are
+;; spilled to frame slots (slot reuse is done in assign.rkt).  Values live
+;; across calls are not forced to permanent slot homes: assign.rkt splits them
+;; with caller-save save/reload slots around each call.  Fixed asm vregs are
+;; precolored and unspillable.
 
 (provide (struct-out allocation)
          allocate-registers
          allocation-color
-         allocation-forced?
          allocation-spilled?
          allocation-slot-home?
          allocation-slot-vregs
@@ -33,8 +33,7 @@
    liveness
    nvregs
    available-registers
-   forced-slots        ; bitset
-   spilled             ; bitset
+   spilled             ; bitset (vregs with slot homes)
    colors              ; vector vreg -> preg name symbol or #f (slot home)
    fixed-map           ; hash vreg -> preg
    precolored          ; list of fixed preg names
@@ -64,20 +63,6 @@
   (define live-out (liveness-item-live-out liveness block-idx item-idx))
   (define defs (bitset-from-ids (inst-info-defs info)))
   (bitset-diff live-out defs))
-
-(define (collect-forced-slots fn liveness)
-  (define blocks (lir-function-blocks fn))
-  (define forced 0)
-  (for ([b (in-vector blocks)] [bi (in-naturals)])
-    (define m (vector-length (lir-block-instrs b)))
-    ;; Instructions plus terminator; tailcall has empty live-out so it adds
-    ;; nothing, but treating every ALL-clobber item uniformly is harmless.
-    (for ([_item (in-range (add1 m))] [ii (in-naturals)])
-      (define info (liveness-item-info liveness bi ii))
-      (when (eq? (inst-info-clobbers info) 'all)
-        (define call-live (liveness-call-live-bitset liveness bi ii))
-        (set! forced (bitwise-ior forced call-live)))))
-  forced)
 
 (define (collect-fixed-map fn)
   (define blocks (lir-function-blocks fn))
@@ -133,23 +118,46 @@
           (add-edge! graph f n)))))
   graph)
 
+(define (compute-spill-costs liveness nvregs)
+  (define costs (make-vector nvregs 0))
+  (define nblocks (vector-length (liveness-result-block-live-in liveness)))
+  (for ([bi (in-range nblocks)])
+    (define m (liveness-item-count liveness bi))
+    (for ([ii (in-range (add1 m))])
+      (define info (liveness-item-info liveness bi ii))
+      (for ([v (in-list (inst-info-uses info))])
+        (vector-set! costs v (+ (vector-ref costs v) 2)))
+      (for ([v (in-list (inst-info-defs info))])
+        (vector-set! costs v (+ (vector-ref costs v) 1)))))
+  costs)
+
+(define (collect-move-hints fn nvregs)
+  (define hints (make-vector nvregs '()))
+  (for ([b (in-vector (lir-function-blocks fn))])
+    (for ([inst (in-vector (lir-block-instrs b))])
+      (when (lir-mov? inst)
+        (define d (lir-mov-dst inst))
+        (define s (lir-mov-src inst))
+        (when (and (vreg? d) (vreg? s) (not (= (vreg-id d) (vreg-id s))))
+          (define di (vreg-id d))
+          (define si (vreg-id s))
+          (vector-set! hints di (cons si (vector-ref hints di)))
+          (vector-set! hints si (cons di (vector-ref hints si)))))))
+  hints)
+
 (define (allocate-registers fn liveness)
   (unless (and (lir-function? fn) (liveness-result? liveness))
     (error 'regalloc "expected lir-function and liveness-result"))
   (define nvregs (lir-function-nvregs fn))
   (define avail (available-registers))
   (define k (length avail))
-  (define forced (collect-forced-slots fn liveness))
   (define-values (fixed-map precolored) (collect-fixed-map fn))
   (define graph (build-interference fn liveness nvregs))
+  (define spill-costs (compute-spill-costs liveness nvregs))
+  (define move-hints (collect-move-hints fn nvregs))
 
-  ;; A fixed vreg cannot also be forced to a slot.
   (for ([v (in-hash-keys fixed-map)])
-    (when (bitset-member? forced v)
-      (error 'regalloc
-             "vreg ~a is both forced-slot (live across call) and fixed to ~a"
-             v (hash-ref fixed-map v)))
-    (unless (< v nvregs)
+    (unless (and (exact-nonnegative-integer? v) (< v nvregs))
       (error 'regalloc "fixed vreg ~a out of range" v)))
 
   ;; Fixed precolors must not conflict on an interference edge.
@@ -168,23 +176,17 @@
   (define fixed-mask (bitset-from-ids fixed-ids))
   (define all-mask (bitset-from-range nvregs))
   (define non-fixed-mask (bitset-diff all-mask fixed-mask))
-  (define candidate-mask (bitset-diff non-fixed-mask forced))
-  (define candidate-ids
-    (for/list ([v (range 0 nvregs)]
-               #:when (bitset-member? candidate-mask v))
-      v))
-
-  ;; Restricted candidate adjacency for simplify degree.
-  (define cand-adj (make-vector nvregs 0))
-  (for ([v (in-list candidate-ids)])
-    (vector-set! cand-adj v
-                 (bitset-diff (vector-ref graph v) fixed-mask)))
+  (define candidate-mask non-fixed-mask)
 
   (define (candidate-degree v remaining)
-    (bitset-count (bitset-diff (vector-ref cand-adj v) remaining)))
+    ;; Fixed/precolored neighbours stay live in the graph and consume colors,
+    ;; so they count towards simplify degree.
+    (bitset-count
+     (bitset-intersect (vector-ref graph v)
+                       (bitwise-ior remaining fixed-mask))))
 
   ;; Deterministic simplify: repeatedly remove a low-degree node; if none,
-  ;; choose highest-degree node (tie: lowest vreg id) as a potential spill.
+  ;; pick the lowest spill-cost/degree candidate (tie: lowest vreg id).
   (define remaining candidate-mask)
   (define stack '())
   (let loop ()
@@ -196,14 +198,21 @@
           v))
       (define chosen
         (or low
-            (let ([best (car rem-ids)])
-              (for/fold ([best best]
-                         [best-deg (candidate-degree best remaining)])
-                        ([v (in-list (cdr rem-ids))])
-                (define d (candidate-degree v remaining))
-                (if (> d best-deg)
-                    (values v d)
-                    (values best best-deg))))))
+            (let ([first (car rem-ids)])
+              (define first-deg (max 1 (candidate-degree first remaining)))
+              (define first-ratio
+                (/ (vector-ref spill-costs first) first-deg))
+              (car
+               (for/fold ([best (cons first first-ratio)])
+                         ([v (in-list (cdr rem-ids))])
+                 (define d (max 1 (candidate-degree v remaining)))
+                 (define ratio (/ (vector-ref spill-costs v) d))
+                 (define best-id (car best))
+                 (define best-ratio (cdr best))
+                 (if (or (< ratio best-ratio)
+                         (and (= ratio best-ratio) (< v best-id)))
+                     (cons v ratio)
+                     best))))))
       (set! stack (cons chosen stack))
       (set! remaining
             (bitset-diff remaining (arithmetic-shift 1 chosen)))
@@ -220,21 +229,26 @@
       (for/set ([n (in-list neighbors)]
                 #:when (vector-ref colors n))
         (vector-ref colors n)))
+    (define hinted
+      (for/first ([h (in-list (vector-ref move-hints v))]
+                  #:when (let ([c (vector-ref colors h)])
+                           (and c (memq c avail)
+                                (not (set-member? occupied c)))))
+        (vector-ref colors h)))
     (define chosen
-      (for/first ([r (in-list avail)]
-                  #:unless (set-member? occupied r))
-        r))
+      (or hinted
+          (for/first ([r (in-list avail)]
+                      #:unless (set-member? occupied r))
+            r)))
     (if chosen
         (vector-set! colors v chosen)
         (set! spilled (bitwise-ior spilled (arithmetic-shift 1 v)))))
 
-  ;; Forced and spilled vregs have slot homes (colors[v] = #f).
-  (for ([v (in-list (bitset-members forced))])
-    (vector-set! colors v #f))
+  ;; Spilled vregs have slot homes (colors[v] = #f).
   (for ([v (in-list (bitset-members spilled))])
     (vector-set! colors v #f))
 
-  (allocation fn liveness nvregs avail forced spilled colors
+  (allocation fn liveness nvregs avail spilled colors
               fixed-map precolored graph))
 
 ;; ---------------------------------------------------------------------------
@@ -243,15 +257,11 @@
 (define (allocation-color alloc vreg-id)
   (vector-ref (allocation-colors alloc) vreg-id))
 
-(define (allocation-forced? alloc vreg-id)
-  (bitset-member? (allocation-forced-slots alloc) vreg-id))
-
 (define (allocation-spilled? alloc vreg-id)
   (bitset-member? (allocation-spilled alloc) vreg-id))
 
 (define (allocation-slot-vregs alloc)
-  (bitwise-ior (allocation-forced-slots alloc)
-               (allocation-spilled alloc)))
+  (allocation-spilled alloc))
 
 (define (allocation-slot-home? alloc vreg-id)
   (bitset-member? (allocation-slot-vregs alloc) vreg-id))

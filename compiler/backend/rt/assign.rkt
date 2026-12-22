@@ -1,8 +1,9 @@
 #lang racket/base
 
-;; Assignment: replace every vreg by its allocated home (preg or frame slot)
-;; and finalize frame layout.  The output remains the same LIR instruction and
-;; block structs, now in located (non-vreg) form.
+;; Assignment: replace every vreg by its allocated home (preg or frame slot),
+;; reuse spill slots by interference-graph coloring, and allocate reusable
+;; caller-save slots for register-resident values live across calls.  The output
+;; remains the same LIR instruction and block structs, now in located form.
 
 (provide (struct-out located-function)
          (struct-out located-program)
@@ -10,6 +11,7 @@
          assign-program)
 
 (require racket/list
+         racket/set
          racket/vector
          "ir.rkt"
          "liveness.rkt"
@@ -24,6 +26,7 @@
    frame-size
    slot-classes         ; vector of 'raw
    call-live-map        ; hash (cons block-idx item-idx) -> sorted physical slots
+   call-save-map        ; hash (cons block-idx item-idx) -> list of (preg . slot-index)
    liveness
    allocation)
   #:transparent)
@@ -38,7 +41,7 @@
   (cond
     [(vreg? o)
      (define id (vreg-id o))
-     (unless (< id nvregs)
+     (unless (and (exact-nonnegative-integer? id) (< id nvregs))
        (error 'assign "vreg ~a out of range 0..~a" id (sub1 nvregs)))
      (vector-ref home id)]
     [(or (imm? o) (preg? o) (slot? o) (global? o) (label? o)) o]
@@ -131,24 +134,71 @@
                    (rewrite-args (lir-tailcall-args term) home nvregs))]
     [else (error 'assign "not a LIR terminator: ~s" term)]))
 
-(define (compute-call-live-map fn liveness home nvregs)
-  (define out (make-hash))
+(define (slot-color-spilled fn liveness alloc nparams)
+  (define nvregs (lir-function-nvregs fn))
+  (define spilled-mask (allocation-spilled alloc))
+  (define graph (allocation-interference alloc))
+  (define spilled-ids (bitset-members spilled-mask))
+  (define (spilled-degree v)
+    (bitset-count (bitset-intersect (vector-ref graph v) spilled-mask)))
+  (define order
+    (sort spilled-ids
+          (lambda (a b)
+            (define da (spilled-degree a))
+            (define db (spilled-degree b))
+            (if (= da db) (< a b) (> da db)))))
+  (define slot-of (make-vector nvregs #f))
+  (for ([v (in-list order)])
+    (define neighbor-slots
+      (for/set ([n (in-list (bitset-members
+                             (bitset-intersect (vector-ref graph v)
+                                               spilled-mask)))]
+                #:when (vector-ref slot-of n))
+        (vector-ref slot-of n)))
+    (define color
+      (for/first ([c (in-naturals)]
+                  #:unless (set-member? neighbor-slots (+ nparams c)))
+        c))
+    (vector-set! slot-of v (+ nparams color)))
+  (define spill-slot-count
+    (for/fold ([m 0]) ([v (in-list spilled-ids)])
+      (max m (add1 (- (vector-ref slot-of v) nparams)))))
+  (values slot-of spill-slot-count))
+
+(define (collect-call-maps fn liveness colors slot-of nparams spill-slot-count)
   (define blocks (lir-function-blocks fn))
+  (define call-live-map (make-hash))
+  (define call-save-map (make-hash))
+  (define save-base (+ nparams spill-slot-count))
+  (define max-save-count 0)
   (for ([b (in-vector blocks)] [bi (in-naturals)])
-    (define instrs (lir-block-instrs b))
-    (for ([inst (in-vector instrs)] [ii (in-naturals)])
+    (for ([inst (in-vector (lir-block-instrs b))] [ii (in-naturals)])
       (when (lir-call? inst)
-        (define call-live (liveness-call-live-bitset liveness bi ii))
-        (define slots
-          (for/list ([v (in-list (bitset-members call-live))])
-            (define h (vector-ref home v))
-            (unless (slot? h)
-              (error 'assign
-                     "call-live vreg ~a in ~a was not forced to a slot (home ~s)"
-                     v (lir-function-name fn) h))
-            (slot-index h)))
-        (hash-set! out (cons bi ii) (sort (remove-duplicates slots) <)))))
-  out)
+        (define key (cons bi ii))
+        (define call-live
+          (bitset-members (liveness-call-live-bitset liveness bi ii)))
+        (define slot-live
+          (for/list ([v (in-list call-live)]
+                     #:when (not (vector-ref colors v)))
+            (vector-ref slot-of v)))
+        (define reg-live
+          (for/list ([v (in-list call-live)]
+                     #:when (vector-ref colors v))
+            v))
+        (define save-pairs
+          (for/list ([v (in-list reg-live)] [rank (in-naturals)])
+            (cons (preg (vector-ref colors v))
+                  (+ save-base rank))))
+        (set! max-save-count (max max-save-count (length save-pairs)))
+        (hash-set! call-save-map key save-pairs)
+        (define live-slots
+          (sort (remove-duplicates
+                 (append slot-live
+                         (for/list ([p (in-list save-pairs)])
+                           (cdr p))))
+                <))
+        (hash-set! call-live-map key live-slots))))
+  (values call-live-map call-save-map max-save-count))
 
 (define (assign-function fn liveness alloc)
   (unless (and (lir-function? fn)
@@ -166,18 +216,20 @@
     (unless (eq? (vector-ref colors v) p)
       (error 'assign "fixed vreg ~a in ~a lost its color ~a (got ~s)"
              v (lir-function-name fn) p (vector-ref colors v))))
-  ;; Reserve slots 0..nparams-1 for ABI parameter slots.  Every vreg with a
-  ;; slot home (forced or spilled) gets its own slot after the parameter area.
+  ;; Reserve slots 0..nparams-1 for ABI parameter slots.  Spilled vregs are
+  ;; colored onto reusable slots after the parameter area.  Register-resident
+  ;; call-live values get reusable caller-save slots after the spill area.
+  (define-values (slot-of spill-slot-count)
+    (slot-color-spilled fn liveness alloc nparams))
+  (define-values (call-live-map call-save-map max-save-count)
+    (collect-call-maps fn liveness colors slot-of nparams spill-slot-count))
   (define home (make-vector nvregs #f))
-  (define next-slot nparams)
   (for ([v (in-range nvregs)])
     (define c (vector-ref colors v))
     (if c
         (vector-set! home v (preg c))
-        (begin
-          (vector-set! home v (slot next-slot))
-          (set! next-slot (add1 next-slot)))))
-  (define slot-count next-slot)
+        (vector-set! home v (slot (vector-ref slot-of v)))))
+  (define slot-count (+ nparams spill-slot-count max-save-count))
   (define slot-classes (make-vector slot-count 'raw))
   (define frame-size (frame-size-for-slots slot-count))
 
@@ -194,11 +246,8 @@
           (rewrite-instr inst home nvregs))
         (rewrite-term (lir-block-term b) home nvregs)))))
 
-  (define call-live-map
-    (compute-call-live-map located-fn liveness home nvregs))
-
   (located-function located-fn home nparams slot-count frame-size
-                    slot-classes call-live-map liveness alloc))
+                    slot-classes call-live-map call-save-map liveness alloc))
 
 (define (assign-program program liveness-by-name alloc-by-name)
   (define located-fns

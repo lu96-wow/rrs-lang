@@ -36,6 +36,7 @@
 
 (define (int-width t)
   (case t
+    [(bool) 1]
     [(b8 s8) 8]
     [(b16 s16) 16]
     [(b32 s32 char) 32]
@@ -43,7 +44,7 @@
     [else #f]))
 
 (define (unsigned-int-type? t)
-  (and (memq t '(b8 b16 b32 b64)) #t))
+  (and (memq t '(bool char b8 b16 b32 b64)) #t))
 
 ;; ---------------------------------------------------------------------------
 ;; per-function emitter
@@ -56,6 +57,7 @@
   (define slot-classes (located-function-slot-classes lf))
   (define blocks (lir-function-blocks fn))
   (define call-live-map (located-function-call-live-map lf))
+  (define call-save-map (located-function-call-save-map lf))
   (define exit-label (string->symbol (format "rt_exit_~a" name)))
   (define overflow-helper-label (runtime-label 'stack-overflow))
   (define underflow-label (runtime-label 'stack-underflow))
@@ -197,7 +199,7 @@
       [(b16)
        (emit! (list 'slli R-t0 R-t0 48))
        (emit! (list 'srli R-t0 R-t0 48))]
-      [(b32)
+      [(b32 char)
        (emit! (list 'slli R-t0 R-t0 32))
        (emit! (list 'srli R-t0 R-t0 32))]
       [else (void)]))
@@ -390,6 +392,14 @@
          (define ret-l (fresh-label 'ret))
          (define overflow-l (fresh-label 'ovf))
          (define cont-l (fresh-label 'ovfc))
+         (define save-pairs
+           (hash-ref call-save-map (cons bi ii) '()))
+         ;; Caller-save register-resident values that are live across this call.
+         ;; Save before switching sfp; load after the return label restores the
+         ;; caller frame (including the segmented-stack overflow path).
+         (for ([p (in-list save-pairs)])
+           (emit! (list 'sd (slot-off (cdr p)) R-sfp
+                        (normalize-preg-symbol (car p)))))
          (emit! (list 'li R-t3 frame-size))
          (emit! (list 'add R-t2 R-sfp R-t3))
          (emit! (list 'li R-t3 callee-frame-size))
@@ -408,6 +418,9 @@
                       ret-l
                       (hash-ref call-live-map (cons bi ii) '()))
                      code-map-rev))
+         (for ([p (in-list save-pairs)])
+           (emit! (list 'ld (normalize-preg-symbol (car p)) R-sfp
+                        (slot-off (cdr p)))))
          (when dst
            (cond
              [(preg? dst)
@@ -517,6 +530,41 @@
 ;; ---------------------------------------------------------------------------
 ;; program / image assembly
 
+(define (validate-located-program! functions frame-sizes)
+  (define nparams-by-name
+    (for/hash ([lf (in-vector functions)])
+      (values (lir-function-name (located-function-function lf))
+              (lir-function-nparams (located-function-function lf)))))
+  (define (check-callee! callee argc caller)
+    (define np
+      (hash-ref nparams-by-name callee
+                (lambda ()
+                  (error 'emit "unknown callee ~a in ~a" callee caller))))
+    (unless (= argc np)
+      (error 'emit "call to ~a in ~a passes ~a args, expected ~a"
+             callee caller argc np)))
+  (for ([lf (in-vector functions)])
+    (define fn (located-function-function lf))
+    (define fname (lir-function-name fn))
+    (define np (lir-function-nparams fn))
+    (for ([b (in-vector (lir-function-blocks fn))])
+      (for ([inst (in-vector (lir-block-instrs b))])
+        (cond
+          [(lir-param? inst)
+           (unless (< (lir-param-index inst) np)
+             (error 'emit "param index ~a out of range 0..~a in ~a"
+                    (lir-param-index inst) (sub1 np) fname))]
+          [(lir-call? inst)
+           (check-callee! (lir-call-callee inst)
+                          (vector-length (lir-call-args inst))
+                          fname)]))
+      (define term (lir-block-term b))
+      (when (lir-tailcall? term)
+        (check-callee! (lir-tailcall-callee term)
+                       (vector-length (lir-tailcall-args term))
+                       fname))))
+  frame-sizes)
+
 (define (emit-located-program program)
   (unless (located-program? program)
     (error 'emit "expected located-program, got ~s" program))
@@ -533,6 +581,7 @@
       (error 'emit
              "function ~a frame size ~a exceeds segment capacity ~a"
              fname fsize max-segment-frame)))
+  (validate-located-program! functions frame-sizes)
   (define fn-emits
     (for/list ([lf (in-vector functions)])
       (call-with-values (lambda () (emit-function lf frame-sizes)) list)))

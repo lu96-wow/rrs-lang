@@ -27,7 +27,7 @@
 
 - 不共享 scheme 后端；不处理 closure/tagged value/GC/safepoint/continuation；
 - 不做通用 op-schema DSL、backend-profile、ra-problem/spill-plan/materialize 多层对象；
-- 不做 spill 槽复用、remat、跨基本块寄存器缓存段、复杂循环优化；
+- 不做 remat、跨基本块寄存器缓存段、复杂循环优化；
 - 不做隐式内存精确活跃性/别名分析；call/asm 的 memory effects 只作边界；
 - 不做跨函数分配；不做单独 4 层 place/storage-plan 框架。
 
@@ -40,8 +40,8 @@ rt typed AST
   -> lower.rkt         AST -> LIR（block + vregs；四上下文仅作为 lower 内部函数）
   -> optimize.rkt      常量折叠/局部代数简化/常量分支/死块裁剪/死纯 def 删除
   -> liveness.rkt      CFG + 块级 bitset live-in/out + 逐指令 live 边界
-  -> regalloc.rkt      forced-slot + 干涉图 + fixed + 图着色
-  -> assign.rkt        vreg -> preg/slot；帧布局；call-live slot map -> located LIR
+  -> regalloc.rkt      干涉图 + fixed + spill cost + 图着色
+  -> assign.rkt        vreg -> preg/slot；slot coloring + caller-save；帧布局 -> located LIR
   -> emit.rkt          located LIR -> RV64 asm items（slot/imm/scratch 访问在模板展开）
   -> image.rkt         复用现有外部 riscv-compiler 布局/编码 -> flat image
 ```
@@ -178,20 +178,28 @@ live-in(b)   = block-use(b) ∪ (live-out(b) − block-def(b))
 - 循环/回边允许区间保守扩大；**正确性以 liveness 干涉图为准**，区间仅用于：
   - 分配顺序/spill 代价/诊断；
   - 线性扫描或着色顺序。
-- v1 spill 的 vreg 独占一个 slot（在参数槽之后）。
+- spill 的 vreg 按干涉图做 slot coloring 复用：两个不干涉的 spilled vreg 共用
+  同一个参数槽之后的物理槽（见 §5.2）。
 
-### 5.2 forced-slot 规则
+### 5.2 call-live caller-save 与 slot 复用
 
 - 本 ABI 无 callee-saved scratch；`call` 的 `clobbers = ALL allocatable regs`。
-- 任何出现在某个 call 的 `call-live` 中的 vreg -> `forced-slot`；
-- `forced-slot` 的 home 是帧槽，不使用寄存器颜色；
+- 跨 call 的 vreg 不再永久 forced-slot，而是正常参与寄存器着色；
+- `assign` 对每个 call 计算 `call-live = live-out - defs`：
+  - home 为 slot 的 vreg 已在帧槽中，无需额外保存；
+  - home 为 preg 的 vreg 分配调用点临时 save 槽；不同 call 之间复用同一块
+    save 区域，大小取各 call 同时需要保存的寄存器数最大值；
+  - `located-function` 输出 `call-save-map`（调用点 -> `(preg . slot)` 列表）
+    与 `call-live-map`（调用点 -> 物理 live 槽集合，用于 code-map）；
+  - emit 在调用前把寄存器 store 到调用者帧槽，返回后 reload；分段栈 overflow
+    路径同样成立，因为 save 槽在调用者父段帧中。
 - call dst 属于 defs，不在 `call-live` 中，可在返回后写入其 home（preg 或 slot）；
-- `tailcall` 终止路径无 live-out，不产生 forced-slot；
+- `tailcall` 终止路径无 live-out，不产生 call-save；
 - 帧槽布局：slot `0..nparams-1` 固定为 ABI 参数槽（由调用者写入），入口
-  `param` 指令把参数读到 vreg 的分配 home；forced/spilled vreg 各独占一个
-  `nparams` 之后的 raw 槽（v1 不做 slot 复用）；
-- asm 的 clobber 集合若包含某 preg，只有该 preg 受影响；若未来允许隐式 clobber ALL，
-  则按 call 规则处理。
+  `param` 指令把参数读到 vreg 的分配 home；spilled vreg 通过干涉图 slot
+  coloring 复用 `nparams` 之后的 raw 槽；再之后是跨 call 复用的 save 区域；
+- asm 的 clobber 集合若包含某 preg，只有该 preg 受影响；fixed asm vreg 若跨
+  call 仍存活，同样通过 call-save 槽保存/恢复。
 
 ### 5.3 干涉与着色
 
@@ -200,16 +208,18 @@ live-in(b)   = block-use(b) ∪ (live-out(b) − block-def(b))
   2. `clique?` 指令的全部 `all-vregs` 两两干涉（inline asm）；
   3. `fixed-map` vreg 预着色、unspillable，且与同指令 all-vregs 及 `live-out` 干涉；
   4. 同一指令多个 def 两两干涉。
-- 分配算法（v1）：
+- 分配算法：
   - 可用物理寄存器 = `riscv64-scratch-registers` 去掉 emitter 保留 scratch；
-  - forced/fixed 之外的 vreg 做 Chaitin simplify/select（或等价图着色）；
-  - select 时按固定寄存器顺序选最小可用颜色；
-  - 无可选颜色 -> 该 vreg spill 到 slot 并从图移除，再重试；
+  - fixed 之外的 vreg 做 Chaitin simplify/select 乐观图着色；
+  - simplify 的低度阈值计入 fixed/precolored 邻居；无低度节点时按
+    `spill-cost / degree` 选择候选（cost 来自 use/def 计数）；
+  - select 优先使用 move hint 颜色，其次按固定寄存器顺序选最小可用颜色；
+  - 无可选颜色 -> 该 vreg spill 到 slot（由 assign 做 slot coloring 复用）；
   - fixed vreg 无可用颜色/冲突 -> 编译期内部错误；
   - fixed/unspillable 永不 spill。
 - assign 后不再保留 vreg；最终 located LIR 只有 preg/slot/imm/global/label；
-  call 返回点的 code-map live slot 集合由 `call-live = live-out - defs` 映射到
-  实际帧槽得到。
+  call 返回点的 code-map live slot 集合包含永久 slot-home 的 call-live 槽与
+  本次 call 的临时 save 槽。
 
 ---
 
@@ -282,7 +292,8 @@ call/asm（有 effects）是优化边界：不跨它们传播 load/store/call/as
 - 函数帧：
   - 16B 帧头；
   - 参数槽 `0..nparams-1`；
-  - 其后是 spilled/forced/聚合槽，8B 对齐，帧大小 16B 对齐；
+  - 其后是复用的 spill 槽（slot coloring）、跨 call 复用的 caller-save 槽、
+    聚合槽，8B 对齐，帧大小 16B 对齐；
 - 调用/尾调用/分段栈 overflow/underflow 集中在一处模板；
 - ABI 只在 emit/调用模板展开；
 - metadata 复用现有 `code-desc/frame-layout/code-map/type-desc`，slot class 全 raw；
@@ -300,7 +311,7 @@ compiler/backend/rt/
   lower.rkt          typed AST -> LIR（四上下文仅内部辅助）
   optimize.rkt       小型 LIR 优化
   liveness.rkt       CFG + bitset live-in/out + 指令边界
-  regalloc.rkt       forced-slot / 干涉 / fixed / 图着色 -> allocation
+  regalloc.rkt       干涉 / fixed / spill cost / move hint / 图着色 -> allocation
   assign.rkt         vreg -> preg/slot + 帧布局 + call-live slot map -> located LIR
   emit.rkt           located LIR -> RV64 asm items
   compile.rkt        compile-rt-program facade

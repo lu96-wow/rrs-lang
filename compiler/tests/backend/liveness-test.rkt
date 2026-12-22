@@ -4,6 +4,7 @@
 
 (require rackunit
          racket/list
+         racket/set
          racket/vector
          "../../lang/rt/ast.rkt"
          "../../backend/rt/ir.rkt"
@@ -48,6 +49,10 @@
 (check-true (info-clobbers-all? call-info))
 (check-true (info-call? call-info))
 (check-false (info-pure? call-info))
+(define addr-of-info
+  (analyze-instr (lir-addr-of (vreg 1) (vreg 0))))
+(check-equal? (inst-info-uses addr-of-info) '(0))
+(check-equal? (inst-info-defs addr-of-info) '(1))
 
 ;; ---------------------------------------------------------------------------
 ;; lowering emits explicit params and entry live-in is empty
@@ -83,7 +88,8 @@
 (define worker-liveness (analyze-liveness worker))
 (check-true (bitset-empty? (liveness-entry-live-in worker-liveness)))
 
-;; call-live = live-out - defs forces x (param) and let-bound z across the call.
+;; call-live = live-out - defs identifies x (param) and let-bound z across the
+;; call; they stay register-resident and are saved around the call in assign.
 (define call-idx
   (find-instr-index first-block
                     (lambda (inst)
@@ -100,15 +106,24 @@
 (check-false (bitset-member? call-live (vreg-id call-dst)))
 
 (define worker-alloc (allocate-registers worker worker-liveness))
-(check-true (allocation-forced? worker-alloc 0))
-(check-true (allocation-forced? worker-alloc z-id))
-(check-false (allocation-color worker-alloc 0))
-(check-false (allocation-color worker-alloc z-id))
+(check-false (allocation-spilled? worker-alloc 0))
+(check-false (allocation-spilled? worker-alloc z-id))
+(check-not-false (allocation-color worker-alloc 0))
+(check-not-false (allocation-color worker-alloc z-id))
+(check-not-equal? (allocation-color worker-alloc 0)
+                  (allocation-color worker-alloc z-id))
 
-;; assigned located function has no vreg operands and reserves param slots.
+;; assigned located function has no vreg operands, reserves param slots, and
+;; allocates caller-save slots for register-resident call-live values.
 (define worker-located (assign-function worker worker-liveness worker-alloc))
 (check-equal? (located-function-nparams worker-located) 2)
 (check-true (>= (located-function-slot-count worker-located) 2))
+(define worker-call-save
+  (hash-ref (located-function-call-save-map worker-located) (cons 0 call-idx)))
+(check-equal? (length worker-call-save) 2)
+(define worker-call-live
+  (hash-ref (located-function-call-live-map worker-located) (cons 0 call-idx)))
+(check-equal? (length worker-call-live) 2)
 (check-true (andmap (lambda (c) (eq? c 'raw))
                     (vector->list (located-function-slot-classes worker-located))))
 (check-equal? (located-function-frame-size worker-located)
@@ -162,7 +177,7 @@
   (check-false (ormap instr-has-vreg? (vector->list (lir-block-instrs b))))
   (check-false (term-has-vreg? (lir-block-term b))))
 
-;; code-map records the located slot for the call-live x.
+;; code-map records the physical slots holding call-live values at the call.
 (define all-liveness
   (for/hash ([f (in-vector (lir-program-functions lir-prog))])
     (values (lir-function-name f) (analyze-liveness f))))
@@ -185,7 +200,8 @@
 (check-not-false (member (list 'b64 expected-mask) rich))
 
 ;; ---------------------------------------------------------------------------
-;; compiler temporaries across calls are forced to slots and in live-map
+;; compiler temporaries live across calls stay in registers and are saved in
+;; reusable call-save slots which appear in the call-live code-map mask
 (define first-result-call
   (rt-call 'helper (vector (rt-int 10 's64)) 's64))
 (define second-result-call
@@ -217,13 +233,22 @@
   (liveness-call-live-bitset temp-liveness 0 (cadr call-indexes)))
 (check-true (bitset-member? second-call-live (vreg-id first-dst)))
 (define temp-alloc (allocate-registers temp-main-fn temp-liveness))
-(check-true (allocation-forced? temp-alloc (vreg-id first-dst)))
+(check-false (allocation-spilled? temp-alloc (vreg-id first-dst)))
+(check-not-false (allocation-color temp-alloc (vreg-id first-dst)))
 (define temp-located (assign-function temp-main-fn temp-liveness temp-alloc))
 (define first-home (vector-ref (located-function-home temp-located) (vreg-id first-dst)))
-(check-true (slot? first-home))
+(check-true (preg? first-home))
+(define second-call-key (cons 0 (cadr call-indexes)))
+(define temp-call-save
+  (hash-ref (located-function-call-save-map temp-located) second-call-key))
+(define saved-pair
+  (for/first ([p (in-list temp-call-save)]
+              #:when (eq? (preg-name (car p)) (preg-name first-home)))
+    p))
+(check-not-false saved-pair)
 (define temp-call-live
-  (hash-ref (located-function-call-live-map temp-located) (cons 0 (cadr call-indexes))))
-(check-not-false (member (slot-index first-home) temp-call-live))
+  (hash-ref (located-function-call-live-map temp-located) second-call-key))
+(check-not-false (member (cdr saved-pair) temp-call-live))
 
 ;; ---------------------------------------------------------------------------
 ;; interference: defs x (live-out U defs), not use-use
@@ -273,6 +298,51 @@
 (check-equal? (bitset-members (liveness-item-live-out llv head-idx 0)) '(0 1))
 (check-equal? (bitset-members (liveness-entry-live-in llv)) '())
 (check-equal? (vector-ref (liveness-rpo llv) 0) 0)
+
+;; ---------------------------------------------------------------------------
+;; spill slot reuse: two blocks with disjoint high-pressure live sets should
+;; share physical spill slots instead of allocating one slot per spilled vreg
+(define pressure-count 24)
+(define pressure-block-vregs (+ pressure-count (sub1 pressure-count)))
+
+(define (make-pressure-block label base term)
+  (define consts
+    (for/vector ([i (in-range pressure-count)])
+      (lir-const (vreg (+ base i)) (+ 1 i))))
+  (define sums
+    (for/vector ([i (in-range 1 pressure-count)])
+      (define dst (+ base pressure-count (sub1 i)))
+      (define a (if (= i 1) (+ base 0) (+ base pressure-count (- i 2))))
+      (define b (+ base i))
+      (lir-binop '+ 's64 (vreg dst) (vreg a) (vreg b))))
+  (lir-block label (vector-append consts sums) term))
+
+(define slot-probe-nvregs (* 2 pressure-block-vregs))
+(define slot-probe-fn
+  (lir-function
+   'slot-probe 0 's64 slot-probe-nvregs
+   (vector
+    (make-pressure-block 'a 0 (lir-jump 'b))
+    (make-pressure-block
+     'b pressure-block-vregs
+     (lir-ret (vreg (+ pressure-block-vregs pressure-block-vregs -1)))))))
+(define slot-probe-lv (analyze-liveness slot-probe-fn))
+(define slot-probe-alloc (allocate-registers slot-probe-fn slot-probe-lv))
+(define slot-probe-located
+  (assign-function slot-probe-fn slot-probe-lv slot-probe-alloc))
+(define slot-probe-spilled-count
+  (bitset-count (allocation-spilled slot-probe-alloc)))
+(check-true (> slot-probe-spilled-count 0))
+(define spilled-home-slots
+  (for/set ([v (in-range (lir-function-nvregs slot-probe-fn))]
+            #:when (bitset-member? (allocation-spilled slot-probe-alloc) v))
+    (define h (vector-ref (located-function-home slot-probe-located) v))
+    (unless (slot? h)
+      (error 'test "spilled vreg ~a has non-slot home ~s" v h))
+    (slot-index h)))
+(check-true (< (set-count spilled-home-slots) slot-probe-spilled-count))
+(check-true (< (located-function-slot-count slot-probe-located)
+               (+ 0 slot-probe-spilled-count)))
 
 ;; ---------------------------------------------------------------------------
 ;; narrow type wrapping and frame size sanity via compile facade

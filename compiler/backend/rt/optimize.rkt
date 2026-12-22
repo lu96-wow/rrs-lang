@@ -232,6 +232,29 @@
     [else
      (values inst (invalidate-aliases aliases defs) #f)]))
 
+(define (rewrite-barrier-instr inst aliases)
+  (cond
+    [(lir-load? inst)
+     (lir-load (lir-load-type inst)
+               (lir-load-dst inst)
+               (resolve-operand (lir-load-addr inst) aliases)
+               (lir-load-offset inst))]
+    [(lir-store? inst)
+     (lir-store (lir-store-type inst)
+                (resolve-operand (lir-store-value inst) aliases)
+                (resolve-operand (lir-store-addr inst) aliases)
+                (lir-store-offset inst))]
+    [(lir-global-store? inst)
+     (lir-global-store (lir-global-store-name inst)
+                       (resolve-operand (lir-global-store-src inst) aliases))]
+    [(lir-call? inst)
+     (define args (lir-call-args inst))
+     (lir-call (lir-call-dst inst)
+               (lir-call-callee inst)
+               (for/vector ([a (in-vector args)])
+                 (resolve-operand a aliases)))]
+    [else inst]))
+
 (define (rewrite-instr inst aliases)
   (define info (analyze-instr inst))
   (cond
@@ -241,8 +264,10 @@
      ;; asm is an optimization barrier; leave instruction untouched.
      (values inst (hash) #f)]
     [else
-     ;; load/store/global/call are barriers: do not propagate across them.
-     (values inst (hash) #f)]))
+     ;; load/store/global/call are barriers.  Resolve this instruction's own
+     ;; operands first, then stop propagation across the barrier.
+     (define inst1 (rewrite-barrier-instr inst aliases))
+     (values inst1 (hash) (not (equal? inst1 inst)))]))
 
 (define (eval-branch-op op a b)
   (define ua (to-u64 a))
@@ -276,6 +301,13 @@
      (define v (lir-ret-value term))
      (define v1 (and v (resolve-operand v aliases)))
      (define term1 (lir-ret v1))
+     (values term1 (not (equal? term1 term)))]
+    [(lir-tailcall? term)
+     (define args (lir-tailcall-args term))
+     (define args1
+       (for/vector ([a (in-vector args)])
+         (resolve-operand a aliases)))
+     (define term1 (lir-tailcall (lir-tailcall-callee term) args1))
      (values term1 (not (equal? term1 term)))]
     [else
      (values term '())]))
