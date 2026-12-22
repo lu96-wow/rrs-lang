@@ -44,7 +44,7 @@
 (struct declared-program (entry modules) #:transparent)
 
 ;; A resolved runtime binding: `id` is the unique module-scoped symbol emitted
-;; into AST/MIR/image labels; `decl` is the source-level declaration metadata
+;; into AST/LIR/image labels; `decl` is the source-level declaration metadata
 ;; used by the type checker.
 ;; Declaration metadata is a variant struct, never a tagged list like
 ;; `(function params ret)`; printable views are only produced at dump time.

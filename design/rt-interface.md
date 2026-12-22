@@ -156,7 +156,7 @@ compile-rt-file/interface   -> (values image interface)
 - 相同输入重复编译必须得到 `equal?` 的 `rt-interface->datum`；
 - 跨进程/分离编译的序列化格式必须带 `format-version`/`abi-version`，读取方
   校验版本并拒绝未知字段组合；
-- `rt-interface->datum` 是确定性打印/导出视图；核心 pass 只消费结构体；
+- `rt-interface->datum` 是确定性打印/导出视图；核心 pass 只消费结构体；ABI 版本常量来自 `compiler/abi/raw.rkt`，不在接口模块重复定义；
 - 版本化文件编解码已实现于 `compiler/lang/rt/interface-io.rkt`
   （`rt-interface->bytes`/`bytes->rt-interface`/`write-rt-interface`/
   `read-rt-interface`），读取时校验版本、重复 identity、导出引用完整性和
@@ -193,9 +193,9 @@ scheme 侧仍完全拥有：
 - 单元测试 `tests/lang/rt-interface-test.rkt`、
   `tests/lang/scheme-rt-import-test.rkt`。
 
-已完成的核心清理：rt 前端已删除遗留的 scheme 语义类型/字面量
-（`val`/`char`/`string`/`bytes`/`vector` 及 `#%utf8`/`#%string`/`#%bytes`/
-`#%vector` 求值）；接口类型面同步收紧。
+rt 前端类型面只包含整数/bool/void/never/addr/ptr/array/lambda-ptr/struct；
+`val/char/string/bytes/vector` 及 `#%utf8/#%string/#%bytes/#%vector` 不在 rt
+语言面，接口类型同步收紧。
 
 后续待接口随 rt 能力补齐：
 

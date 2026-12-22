@@ -73,18 +73,32 @@ rt 接口不含 `state-param / may-gc? / leaf`：
 7. **标准库/prelude**：R7RS 子集、核心原语、模块协议；
 8. **FFI/rt 集成**：消费 `rt-interface`、wrapper 生成、生命周期规则。
 
-## 4. 已开始落地
+## 4. 已落地
 
 - ABI 拆分：`design/scheme-abi.md` / `design/rt-abi.md`；代码侧
-  `compiler/abi/scheme.rkt` / `compiler/abi/raw.rkt`（`layout.rkt` 兼容聚合）；
+  `compiler/abi/scheme.rkt` / `compiler/abi/raw.rkt`（`layout.rkt` 聚合 facade）；
 - scheme tagged value 编码 helper（fixnum/char/immediate/foreign pointer）与
   `lang/scheme/parse.rkt` 已改从 `abi/scheme.rkt` 导入；
 - `tests/lang/scheme-abi-test.rkt` 覆盖 tagged value 编码、scheme 最小前端、
-  closure/define/if/prim，以及独立于 rt 的确定性 AST 输出。
+  closure/define/if/prim，以及独立于 rt 的确定性 AST 输出；
+- scheme 独立 Core IR + 精简 RV64 后端垂直切片：
+  `compiler/backend/scheme/{ir,lower,emit,compile}.rkt`；driver 提供
+  `compile-scheme-source/forms/file`；
+- 已打通：tagged fixnum/布尔/空表、pair/closure 分配、自由变量捕获、
+  动态 closure 调用（code-desc 元数/帧大小检查）、词法/全局 `set!`、
+  多模块 provider-first init、分段栈递归 overflow/underflow、ABI metadata
+  （code-desc/frame-layout/type-desc，code-map 待 GC 填充）；
+- `tests/backend/scheme-slice-test.rkt` 覆盖 QEMU 垂直切片。
+
+详细后续设计见 `design/scheme-compiler.md`（编译器/LIR/控制/库/FFI）与
+`design/scheme-gc.md`（精确 GC/live-map/栈扫描）。
 
 ## 5. 下一步
 
-1. 在 `lang/scheme` 上定义 scheme 独立 Core IR/对象布局/closure ABI；
-2. 实现 scheme 最小独立后端垂直切片（不依赖 rt）；
-3. 接入 `rt-interface` 生成 scheme→rt FFI wrapper；
-4. 补精确 GC/live-map 与 continuation。
+1. 精确 GC/live-map：在 safepoint 生成 code-map 精确 value 槽位，semispace
+   Cheney + 精确 roots/段扫描；
+2. box cell 支持捕获变量 mutation 与 `letrec`/递归 `let`；
+3. 真尾调用（ABI §8.3）与参数重叠安全复制；
+4. 小型 scheme LIR/优化/寄存器分配（复用机器层 liveness/regalloc 实现）；
+5. 接入 `rt-interface` 生成 scheme→rt FFI wrapper；
+6. 完整定界延续（prompt/abort/multi-shot/marks/winders）与标准库。

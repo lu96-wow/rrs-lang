@@ -3,7 +3,7 @@
 ;; RV64 target ABI profile and physical register numbering.
 ;;
 ;; This module is part of the single source of truth for the ABI described in
-;; design/abi.md.  Compiler, backend, runtime emitters and tests must obtain
+;; design/rt-abi.md / design/scheme-abi.md.  Compiler, backend, runtime emitters and tests must obtain
 ;; register numbers and fixed-role assignments from here instead of repeating
 ;; magic numbers.
 
@@ -42,7 +42,7 @@
 (define riscv64-segment-align 16)
 
 ;; ---------------------------------------------------------------------------
-;; ISA profile (design/abi.md §1)
+;; ISA profile (design/rt-abi.md §1 / design/scheme-abi.md §1)
 
 ;; Base profile is RV64GC + Zicsr + Zifencei.  Extensions are listed as symbols
 ;; so generated tables/checks can verify the profile without parsing strings.
@@ -101,7 +101,7 @@
   (riscv64-abi-name n))
 
 ;; ---------------------------------------------------------------------------
-;; fixed ABI roles (design/abi.md §2.1)
+;; fixed register roles (rt: design/rt-abi.md §2; scheme: design/scheme-abi.md §2.1)
 
 (define riscv64-fixed-role-register-numbers
   '((zero . 0)
@@ -128,7 +128,7 @@
   (and (assq role riscv64-fixed-role-register-numbers) #t))
 
 ;; All remaining GPRs are caller-clobbered scratch.  Note that ra/sp are in
-;; this list intentionally: they are not part of the Scheme/rt call ABI.
+;; this list intentionally: they are not part of the rt/Scheme call ABI.
 (define riscv64-scratch-registers
   (for/list ([n (in-range 0 32)]
              #:unless (riscv64-fixed-role-of-register n))

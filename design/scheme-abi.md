@@ -1,8 +1,6 @@
-# 裸机 Scheme ABI（RV64 统一 ABI）
-
 # 裸机 Scheme ABI（RV64）
 
-> 状态：scheme 世界 ABI 独立文档（由旧统一 `design/abi.md` 拆分）。
+> 状态：scheme 世界 ABI 规范。
 > rt raw ABI 见 `design/rt-abi.md`；rt 接口产物见 `design/rt-interface.md`；
 > scheme 编译器/FFI 设计见 `design/scheme-world.md`。
 > 机器 profile 与 rt 共享同一硬件平台，但 scheme/rt 语义 ABI 独立；只有
@@ -36,7 +34,7 @@ RV64I  + M + A + F + D + C + Zicsr + Zifencei
 - F/D 浮点寄存器文件（`f0..f31`）在 ABI 中完整登记；第一版后端可以不生成浮点指令，但不得假设“不存在浮点寄存器”；
 - `C`（压缩指令）只影响代码生成尺寸，不改变寄存器/值/栈 ABI；
 - 若以后启用 B（位操作）或 V（向量），按“可选标准扩展”登记；不得与已固定寄存器角色/对齐/帧布局冲突；
-- CSR、trap、特权级入口（M/S/U）属于平台/启动层，由 boot/trap adapter 负责；语言层的 Scheme/rt ABI 不依赖机器 `sp/ra`。
+- CSR、trap、特权级入口（M/S/U）属于平台/启动层，由 boot/trap adapter 负责；scheme/rt ABI 都不依赖机器 `sp/ra`。
 
 ### 1.2 对齐与字长
 
@@ -132,7 +130,7 @@ fixnum 0    =  1     fixnum 1    =  9
 - 类型码 `1..31` 为内置类型；`32` 起按确定性声明顺序分配用户 `define-struct` 类型；
 - 每个类型码对应 rodata 的 `type-desc`：`kind`、`ptr-off`、`n-ptr`（动态长度规则）、调试名；
   二进制描述符固定 40 字节，精确字段与动态 n-ptr 编码见 `design/backend.md §4.4`
-  与 `compiler/abi/layout.rkt` 的 ABI 常量；
+  与 `compiler/abi/scheme.rkt` 的 ABI 常量；
 - GC 对普通对象按 `ptr-off/n-ptr` 窗口扫描：窗口内逐字读 tag，仅 `000` 按堆指针追踪；`ptr` 槽无条件追踪；raw 数据跳过。
 
 ### 4.2 内置类型（第一版基线）
@@ -209,7 +207,7 @@ SFP[2..] 帧槽
 - 帧槽可包含 raw / ptr / value 区；具体偏移、类别、参数槽偏移、frame-size 在代码侧 rodata 描述；
 - `frame-layout`：固定 88 字节，字段固定序为 `size`、`align`、`ptr-base/ptr-n`、`raw-base/raw-n`、`val-base/val-n`、`n-param`、`param-slots-ptr`、`flags`；
   三种 class 槽各自形成连续窗口，空窗口为 `(base=0,count=0)`；精确偏移见
-  `design/backend.md §4.3` 与 `compiler/abi/layout.rkt` 的 ABI 常量；
+  `design/backend.md §4.3` 与 `compiler/abi/scheme.rkt` 的 ABI 常量；
 - 所有帧间引用使用**段内偏移**；continuation 复制整段时帧偏移不变，恢复时零帧内重定位。
 
 ### 6.2 精确 live-map / code-map
@@ -221,7 +219,7 @@ code-desc: entry, frame-size, n-param, param-slot offsets, flags, code-map ptr, 
 ```
 
 `code-desc` 固定 64 字节，`+56` 的 `frame-layout ptr` 指向本函数的 rodata
-`frame_layout_<fn>`；字段偏移以 `compiler/abi/layout.rkt` 为单一来源。
+`frame_layout_<fn>`；字段偏移以 `compiler/abi/scheme.rkt` 为单一来源。
 
 `code-map` 按函数内 **返回点 PC 偏移 / safepoint 点** 排序，提供：
 
@@ -235,7 +233,7 @@ code-desc: entry, frame-size, n-param, param-slot offsets, flags, code-map ptr, 
 - 从栈顶 runtime/GC helper 帧或 continuation 记录的 `resume-pc` 开始，可逐帧向下精确扫描；
 - 代码侧维护 PC → code-desc / live-map 的只读索引；
 - `code-desc` / `code-map` / `live-mask` 的精确字段偏移与二进制形状见
-  `design/backend.md §4` 与 `compiler/abi/layout.rkt` 的 ABI 常量（单一来源）；
+  `design/backend.md §4` 与 `compiler/abi/scheme.rkt` 的 ABI 常量（单一来源）；
 - `rt` 函数同样有 code/frame 描述符（frame-size、参数槽、入口、调用描述符），但不需要 live-map。
 
 ---
@@ -303,6 +301,9 @@ jr r
 ```
 
 - 单值返回在 `rv`（`x10`）；
+- 实现约定：closure 函数使用 hidden self 参数 slot 0（用户参数从 slot 1 起），
+  `code-desc.nparam = 1 + user-arity`；动态调用从 closure+8 取 code-desc，
+  从 code-desc 读取 entry/frame-size/nparam（第一版子集完全按此执行）；
 - 多值/多返回值协议目前保留（后续扩展需修订本文）；第一版子集按单值处理；
 - 本 ABI 没有 callee-saved scratch：callee 不保存/恢复任何可分配寄存器；
 - 跨调用仍存活的值由 caller 负责保活。当前 rt 实现为：值为寄存器 home，
@@ -328,7 +329,7 @@ jmp target.entry
 栈检查失败时进入 runtime 的 `stack.overflow` 路径：
 
 1. 作为正常同 ABI 函数调用 runtime helper（保留调用点现场；此点在 caller 已有完整 home 槽，满足 safepoint 约束）；
-2. runtime 从段分配器申请新段 `S'`（大小 >= `64 + target-frame-size`），可能触发 GC；旧段 immobile，安全；
+2. runtime 从段分配器申请新段 `S'`（大小 >= `64 + target-frame-size`），可能触发 GC；原段 immobile，安全；
 3. 初始化 `S'` 段头：`link = seg`、`flags = 0`、`ur.ret-addr = 本应写入新帧的返回地址`、`ur.parent-sfp = sfp - seg`；
 4. `seg = S'`、`slim = S' + limit`；
 5. 按调用协议在新段首帧建帧（`SFP[1] = 0`），复制参数，跳到被调入口。
@@ -368,7 +369,7 @@ GC 根必须精确且封闭：
 3. rodata 常量池：不可变常量对象；
 4. 冻结段/continuation/prompt 对象可达图（含 marks/winders/prompt chain）；
 5. runtime/context 中显式登记的根（当前异常/参数/端口/symbol 表等）；
-6. 跨世界边界保存的 scheme 现场（boundary-state 中标记为 Scheme 根的部分）。
+6. scheme 侧 FFI/边界 wrapper 保存的 scheme 现场与根（由 `scheme-world` 定义）。
 
 ### 9.3 指针判定与更新
 
@@ -438,9 +439,8 @@ GC 根必须精确且封闭：
   - 按 rt-interface 的 init 依赖调用 rt 模块 init；
 - rt 调用不触发 scheme GC；需要跨调用存活的 scheme 对象由 scheme pin/复制或
   生命周期策略保证；rt 帧 raw/no-scan；
-- 原旧双世界设计中的 `boundary-manifest / state-param / may-gc? / world-context`
-  不属于 rt 接口；如 scheme 侧需要类似状态参数，它只是 scheme wrapper 与 rt
-  普通 raw 函数之间的显式参数/调用约定，由 scheme 侧文档定义。
+- `rt-interface` 只描述 raw 调用 ABI；scheme 转换、wrapper 状态、根保存、
+  生命周期均属于 scheme 侧，rt 不读取 scheme context/GC 状态。
 
 ## 12. 模块全局、常量与镜像
 
@@ -455,14 +455,14 @@ GC 根必须精确且封闭：
 
 ## 13. ABI 单一来源与实现约束
 
-- scheme ABI 常量（tag 编码、对象头位域、type code、槽 class、frame-layout/code-map/type-desc）定义在 `compiler/abi/scheme.rkt`；rt raw ABI 常量（frame/segment/profile）定义在 `compiler/abi/raw.rkt` 与 `compiler/abi/riscv64.rkt`；`compiler/abi/layout.rkt` 仅作旧代码兼容聚合层；
+- scheme ABI 常量（tag 编码、对象头位域、type code、槽 class、frame-layout/code-map/type-desc）定义在 `compiler/abi/scheme.rkt`；rt raw ABI 常量（frame/segment/profile）定义在 `compiler/abi/raw.rkt` 与 `compiler/abi/riscv64.rkt`；`compiler/abi/layout.rkt` 为聚合 facade；
 - 禁止在多个文件手写重复魔数；生成的常量应与本文一致并可测试校验；
 - scheme/rt 后端/profile 不得引入本文或 `design/rt-abi.md` 之外的隐式 ABI（例如 C 调用约定、未登记的 callee-saved 规则、机器 `sp` 栈）；
 - 任何 ABI 修改必须同时更新：
-  1. `design/abi.md`；
-  2. ABI 常量/布局生成；
-  3. GC 扫描/live-map；
-  4. rt/scheme 边界 wrapper 与测试。
+  1. 对应 ABI 文档（scheme 改动更新 `design/scheme-abi.md`，rt 改动更新 `design/rt-abi.md`）；
+  2. ABI 常量/布局生成（`compiler/abi/scheme.rkt` 或 `raw.rkt`）；
+  3. GC 扫描/live-map 或 raw frame/segment 消费方；
+  4. 相关 wrapper 与测试。
 
 ---
 

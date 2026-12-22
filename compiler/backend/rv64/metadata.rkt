@@ -10,6 +10,7 @@
          frame-desc->datum
          frame-desc-class-windows
          frame-layout-label-name
+         code-desc-label-name
          code-map-entry->datum
          code-desc->datum
          code-desc->rich-data

@@ -13,7 +13,10 @@
          compile-rt-file
          compile-rt-file/interface
          compile-rt-forms
-         compile-rt-forms/interface)
+         compile-rt-forms/interface
+         compile-scheme-source
+         compile-scheme-forms
+         compile-scheme-file)
 
 (require racket/list
          "common/api.rkt"
@@ -22,7 +25,9 @@
          "macro/expand-program.rkt"
          "macro/model.rkt"
          "lang/rt/frontend.rkt"
-         "backend/rt/compile.rkt")
+         "lang/scheme/frontend.rkt"
+         "backend/rt/compile.rkt"
+         "backend/scheme/compile.rkt")
 
 (define (expand-and-compile/interface forms entry-path)
   (with-diagnostic-boundary
@@ -59,3 +64,25 @@
   (define-values (image _interface)
     (compile-rt-file/interface path entry-path))
   image)
+
+;; ---------------------------------------------------------------------------
+;; scheme driver (sc-program -> scheme Core IR -> RV64 image)
+
+(define (expand-and-compile-scheme forms entry-path)
+  (with-diagnostic-boundary
+   (lambda ()
+     (define macro-program (expand-program forms))
+     (define modules (macro-program-modules macro-program))
+     (define scheme-program (parse-scheme-program modules entry-path))
+     (compile-scheme-program scheme-program))))
+
+(define (compile-scheme-forms forms [entry-path #f])
+  (expand-and-compile-scheme forms entry-path))
+
+(define (compile-scheme-source source [name '<scheme>] [entry-path #f])
+  (define forms (read-program-string source name))
+  (expand-and-compile-scheme forms entry-path))
+
+(define (compile-scheme-file path [entry-path #f])
+  (define-values (forms entry) (read-program-file path))
+  (expand-and-compile-scheme forms (or entry-path entry)))

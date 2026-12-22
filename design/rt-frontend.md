@@ -1,9 +1,9 @@
 # rt 前端与绑定/类型架构
 
-> 本文记录 rt 语言后端流水线中前端、模块绑定、静态类型与 MIR 衔接的当前实现约定。
-> **完整 rt 世界规范（类型/内存/聚合/ABI/asm/helper/boundary/路线）见
-> `design/rt-world.md`。** 机器层 ABI 见 `design/abi.md`，后端分层见
-> `design/backend.md`，语言/模块表面语法见 `design/module-syntax.md`。
+> 本文记录 rt 语言后端流水线中前端、模块绑定、静态类型与 LIR 衔接的当前实现约定。
+> **完整 rt 世界规范（类型/内存/聚合/asm/helper/路线）见 `design/rt-world.md`。**
+> rt raw 机器 ABI 见 `design/rt-abi.md`，接口产物见 `design/rt-interface.md`，
+> 后端分层见 `design/backend.md`，语言/模块表面语法见 `design/module-syntax.md`。
 
 ## 1. 流水线
 
@@ -34,7 +34,7 @@ rt source / module forms
   也不从打印结果反解析语义数据。
 - pass 返回 `(values output diagnostics)`；用户错误不中途抛宿主异常。诊断在
   `lang/rt/diagnostic.rkt` 收集，`frontend.rkt` 兼容入口和 driver 边界再统一转异常。
-- 后端不重新按名字推导类型或查找绑定；绑定 id 与操作类型在进入 MIR 前确定。
+- 后端不重新按名字推导类型或查找绑定；绑定 id 与操作类型在进入 LIR 前确定。
 - rt 的模块初始化与代码生成只消费带唯一 id 的 AST，不依赖源文件中的短名字。
 
 ## 2. 模块绑定与作用域身份
@@ -46,7 +46,7 @@ rt source / module forms
   - 该 id 进入 AST 的函数名、调用目标、全局名，并最终进入
     `rt_fn_<id>` / `rt_global <id>` 标签与数据符号，避免不同模块私有名字冲突。
 - 局部绑定（参数/let）在 `parse.rkt` 内按函数分配 dense `local-id`，AST 引用、
-  check 环境与 MIR lowering 均以 id 为键；源名只保留用于诊断。
+  check 环境与 LIR lowering 均以 id 为键；源名只保留用于诊断。
 - `provide`/`require` 解析复用 `common/module-spec.rkt` 的 variant struct，
   不再用临时 datum 形状猜测：
   - require 支持路径、`rename-in`、`prefix-in`、`only-in`、`except-in`；
@@ -57,8 +57,9 @@ rt source / module forms
   私有定义使用自己的 id，因此同名私有函数/全局可安全共存。
 - 入口：rt 入口模块（或显式 entry path）的第一个函数；入口函数的 scoped id
   写入 `rt-program-entry`，`%rt-start` 通过它调用。
-- 后续扩展：struct/layout/type namespace 与 `replace` 进 declare；显式
-  `bind-rt-entry`/boundary manifest 使用同一 binding id 与签名信息。
+- 后续扩展：struct/layout/type namespace 与 `replace` 进 declare；rt 导出
+  函数/全局/模块 init 的 raw 信息由 `rt-interface` 汇总（同一 binding id 与签名），
+  不包含 scheme boundary manifest。
 
 ## 3. 静态类型与隐式转换规则
 
@@ -67,8 +68,9 @@ rt source / module forms
 - 复合类型语法：`(ptr τ)`、`(array τ n)`、`(lambda-ptr (τ ...) τ)`、
   `(struct <name>)`（结构化类型为 `ptr-type`/`array-type`/`lambda-ptr-type`/
   `struct-type`；标量类型名是 interned symbol，不是 tagged list）；
-- 遗留 scheme 语义类型/字面量 `val/char/string/bytes/vector` 已删除，rt parse
-  拒绝 `#%utf8/#%string/#%bytes/#%vector`。
+- rt 核心类型面为整数/bool/void/never/addr/ptr/array/lambda-ptr/struct；
+  `val/char/string/bytes/vector` 不属于 rt 类型，rt parse 拒绝
+  `#%utf8/#%string/#%bytes/#%vector`。
 
 规则：
 
@@ -100,9 +102,9 @@ rt source / module forms
    - 窄整数算术/位/移位/neg/bnot 结果按目标宽度回绕（sign/zero extend），
      移位计数按目标宽度低位掩码；
    - `=`/`!=` 与位运算不区分符号；`shr` 为逻辑右移，`sar` 为算术右移。
-6. 类型规则未来扩展（char/string/bytes literal、内存/聚合读写、边界转换）必须
-   保持“显式对应”，不在 check 或 lowering 中插入隐式 cast；跨类型操作应引入
-   显式 primitive 或 boundary manifest 规则。
+6. 类型规则未来扩展（内存/聚合读写、显式 cast）必须保持“显式对应”，不在
+   check 或 lowering 中插入隐式 cast；跨类型操作引入显式 primitive；对 scheme
+   的 raw 接口由 `rt-interface` 描述，不引入 scheme 转换/GC 规则。
 
 > 后端实现约定见 `design/rt-backend.md`：所有指令（含 asm）由
 > `compiler/backend/rt/analyzer.rkt` 统一给出 use/def/effects/clobbers；
@@ -121,11 +123,11 @@ rt source / module forms
 
 按 `design/module-syntax.md §7.2` 扩展时建议保持以下分层：
 
-- **类型/表示**：窄整数、`addr`/`(ptr τ)`、`val`、`char`/`string`/`bytes`、
-  `struct/array/vector` 作为显式 rt 类型进入 AST/MIR；
+- **类型/表示**：窄整数、`bool`、`addr`/`(ptr τ)`、`lambda-ptr`、
+  `struct/array` 是当前 raw 类型面；`val/char/string/bytes/vector` 已从 rt
+  核心删除，字符串/字节等由 rt 库以 raw 内存实现；
 - **内存指令**：新增 typed load/store（含宽度/符号/对齐）LIR 指令，emit 不
-  从表达式形状猜测；当前 char/string/bytes/vector literal 已到前端 typed AST，
-  LIR/rodata 物化留待 RW-2；
+  从表达式形状猜测；静态 data/rodata 物化与聚合内存操作留待 RW-2；
 - **间接调用**：`lambda-ptr` 类型 + raw entry/code-desc 校验；
 - **inline asm**：表达式级 core instruction，固定寄存器使用受 ABI 约束；
 - **runtime helper / rt-interface**：用 rt 子集实现 helper；rt 编译器为导出

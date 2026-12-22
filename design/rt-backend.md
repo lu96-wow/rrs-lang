@@ -5,7 +5,8 @@
 > 由 `assign` 在 call 点分配跨调用复用的 caller-save 槽，`emit` 做 save/reload；
 > spilled vreg 通过干涉图 slot coloring 复用帧槽。
 > 当前代码在 `compiler/backend/rt/`，rv64 基础设施在 `compiler/backend/rv64/`。
-> 机器 ABI/布局见 `design/abi.md`，rt 语言/类型/内存语义见 `design/rt-world.md`。
+> rt raw ABI/布局见 `design/rt-abi.md`，rt 接口见 `design/rt-interface.md`，
+> rt 语言/类型/内存语义见 `design/rt-world.md`。
 >
 > 借鉴 Loko/Chez 的核心经验：不造通用多语言后端框架；让 IR 贴近机器指令，
 > 用**一个目标相关指令分析器**统一提供 uses/defs/effects，优化、活跃性、分配、
@@ -338,4 +339,4 @@ compiler/backend/rt/
 验收原则：
 - 每个 pass 输入输出为确定性 struct；无 tagged list；
 - 测试覆盖正例 + 负例 + QEMU 退出码；
-- 旧 rt MIR/codegen 在新后端全部替换通过后再删除。
+- rt 后端采用当前 LIR/analyzer/liveness/regalloc/assign/emit 链。

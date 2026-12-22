@@ -18,6 +18,7 @@
          "../../common/api.rkt"
          "types.rkt"
          "interface.rkt")
+(require (only-in "../../abi/raw.rkt" raw-abi-version))
 
 (define (rt-interface->bytes iface)
   (with-output-to-bytes
@@ -189,7 +190,7 @@
       x))
   (unless version-entry (error who "missing version field"))
   (define version (cadr version-entry))
-  (unless (eq? version 'rt-interface-v1)
+  (unless (eq? version rt-interface-schema-version)
     (error who "unsupported rt-interface version: ~s" version))
   (define abi-entry
     (for/first ([x (in-list fields)]
@@ -197,7 +198,7 @@
       x))
   (unless abi-entry (error who "missing abi-version field"))
   (define abi-version (cadr abi-entry))
-  (unless (eq? abi-version 'rv64-raw-abi-v1)
+  (unless (eq? abi-version raw-abi-version)
     (error who "unsupported rt raw ABI version: ~s" abi-version))
   (define (find-entry tag)
     (define x (for/first ([f (in-list fields)]
@@ -254,7 +255,7 @@
                   (rt-interface-export-name e) id))])))
   (unless (hash-has-key? fn-ids entry)
     (error who "interface entry ~a is not a known function" entry))
-  (rt-interface 'rt-interface-v1 abi-version platform entry
+  (rt-interface rt-interface-schema-version abi-version platform entry
                 modules functions globals))
 
 (define (write-rt-interface iface path)

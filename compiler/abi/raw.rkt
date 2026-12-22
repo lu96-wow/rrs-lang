@@ -7,6 +7,7 @@
 ;; both worlds at the linkage/call boundary.
 
 (provide raw-abi-version
+         raw-frame-param-slot-offset
          abi-frame-header-bytes abi-frame-alignment
          abi-frame-return-offset abi-frame-parent-offset
          abi-segment-header-bytes
@@ -15,13 +16,11 @@
          abi-segment-ur-ret-addr-offset abi-segment-ur-parent-sfp-offset
          abi-segment-reserved-offset abi-segment-first-frame-offset
          abi-segment-flag-frozen abi-segment-flag-bottom
-         abi-segment-flags
-         raw-frame-param-slot-offset)
+         abi-segment-flags)
+
+(require "riscv64.rkt")
 
 (define raw-abi-version 'rv64-raw-abi-v1)
-
-;; ---------------------------------------------------------------------------
-;; frame and segment layout (design/rt-abi.md)
 
 (define abi-frame-header-bytes 16)
 (define abi-frame-alignment 16)
@@ -45,10 +44,8 @@
   (list (cons 'frozen abi-segment-flag-frozen)
         (cons 'bottom abi-segment-flag-bottom)))
 
-
 (define (raw-frame-param-slot-offset index)
-  (unless (and (exact-nonnegative-integer? index)
-               (exact-integer? index))
+  (unless (exact-nonnegative-integer? index)
     (raise-argument-error 'raw-frame-param-slot-offset
                           "nonnegative frame slot index" index))
-  (+ abi-frame-header-bytes (* 8 index)))
+  (+ abi-frame-header-bytes (* riscv64-word-bytes index)))

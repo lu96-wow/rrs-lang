@@ -25,7 +25,9 @@
          rv64-image-data-start
          rv64-image-data-end
          rv64-image-bss-start
-         rv64-image-bss-end)
+         rv64-image-bss-end
+         rv64-scheme-heap-start
+         rv64-scheme-heap-end)
 
 (require "../../abi/api.rkt")
 
@@ -82,7 +84,7 @@
 (define rv64-boot-stack-address #x80100000)
 (define rv64-boot-stack-limit #x10000)
 
-;; Segmented stack arena (design/abi.md §7-§8).  Initial stack segment lives at
+;; Segmented stack arena (design/rt-abi.md §1/§3).  Initial stack segment lives at
 ;; boot-stack-address; overflow allocates fixed-size segments from this arena.
 (define rv64-segment-size #x10000)
 (define rv64-segment-arena-start #x80200000)
@@ -109,4 +111,9 @@
 (define rv64-image-data-end #x80030000)
 (define rv64-image-bss-start #x80030000)
 (define rv64-image-bss-end #x80040000)
+
+;; Scheme heap region (bump allocation baseline; precise semispace GC follows).
+;; Kept outside the segmented-stack arena (0x80200000..0x80600000).
+(define rv64-scheme-heap-start #x80700000)
+(define rv64-scheme-heap-end #x81700000)
 

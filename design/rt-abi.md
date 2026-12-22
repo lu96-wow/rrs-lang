@@ -56,7 +56,7 @@ QEMU `virt` 固定内存图（与当前 `backend/rv64/target.rkt` 一致）：
 
 - 其余 GPR 为 caller-clobbered scratch；rt 没有 callee-saved scratch；
 - 跨调用仍存活的 raw 值由调用者按 liveness 放入自己的 raw 帧槽；
-- `x22` 当前不承载 rt 语言语义；rt 函数不依赖它保存世界状态；
+- `x22` 当前不承载 rt 语言语义；rt 函数不依赖它保存世界状态（当前 boot 会将其清零为平台保留值）；
 - 需要新固定角色必须修订本文和 `compiler/abi/` 单一来源。
 
 ## 3. 帧与调用
@@ -141,5 +141,5 @@ jr r
 
 - rt raw frame/segment 常量：`compiler/abi/raw.rkt`；
 - 机器 profile/寄存器：`compiler/abi/riscv64.rkt`；
-- 历史聚合 facade：`compiler/abi/layout.rkt`（兼容旧 rt backend/tests，
-  新代码应使用 `abi/raw.rkt` 或 `abi/scheme.rkt`）。
+- 聚合 facade：`compiler/abi/layout.rkt`（聚合 `abi/raw.rkt` + `abi/scheme.rkt`；
+  新代码直接使用 `abi/raw.rkt` 或 `abi/scheme.rkt`）。

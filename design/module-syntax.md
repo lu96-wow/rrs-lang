@@ -1,7 +1,8 @@
 # 模块与语法规范（`scheme` / `rt`）
 
 > 状态：已确认第一版语法/模块走向。
-> 机器/值/GC/控制 ABI 见 `design/abi.md`。
+> scheme ABI/GC/控制见 `design/scheme-abi.md`；rt raw ABI 见 `design/rt-abi.md`；
+> ABI 索引见 `design/abi.md`。
 > 宏前端与 scope/hygiene 基线来自 backa；本文规定新实现必须保持的对外语法与边界。
 
 ## 0. 已确认的决策
@@ -327,7 +328,8 @@ define-struct struct
 
 ## 7. `rt` 语言规范
 
-> 完整 rt 语言/类型/布局/ABI/运行时/边界设计见 `design/rt-world.md`；
+> 完整 rt 语言/类型/布局/运行时设计见 `design/rt-world.md`；rt 接口见
+> `design/rt-interface.md`；
 > 本节只保留模块表面语法摘要。
 
 ### 7.1 定位
@@ -374,7 +376,7 @@ define-struct struct
 ### 7.4 inline asm
 
 - inline `(asm ...)` 是 rt 表达式级形式，属于一个 core instruction，不跨基本块；
-- asm 通过 `fixed-reg` 可接触任意 GPR（包括固定角色寄存器）时必须遵守 `design/abi.md`；
+- asm 通过 `fixed-reg` 可接触任意 GPR（包括固定角色寄存器）时必须遵守 `design/rt-abi.md`；
 - asm 不提供 `la` 等伪指令；取地址用 rt 的显式地址操作/后端 relaxed 形式；
 - `x0` 不可作为 fixed-reg；其他固定角色寄存器只有 runtime 使用者按 ABI 修改其语义。
 

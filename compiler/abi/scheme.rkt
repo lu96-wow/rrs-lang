@@ -102,7 +102,7 @@
 (define scheme-abi-version 'scheme-abi-v1)
 
 ;; ---------------------------------------------------------------------------
-;; tags and immediates (design/abi.md §3)
+;; tags and immediates (design/scheme-abi.md §3)
 
 (define abi-tag-bits 3)
 (define abi-tag-mask #b111)
@@ -141,7 +141,7 @@
         (cons 'tombstone abi-immediate-tombstone)))
 
 ;; ---------------------------------------------------------------------------
-;; object header (design/abi.md §4.1)
+;; object header (design/scheme-abi.md §4.1)
 ;;
 ;; [63:40] size, [39:16] type, [15:8] gc, [7:3] flags, [2:0] 000
 
@@ -192,7 +192,7 @@
 (define (abi-object-header-flags h) (header-field h abi-object-header-flags-shift abi-object-header-flags-mask))
 
 ;; ---------------------------------------------------------------------------
-;; type codes and descriptors (design/abi.md §4.2)
+;; type codes and descriptors (design/scheme-abi.md §4.2)
 
 (define abi-type-codes
   '((pair . 1)
@@ -253,7 +253,7 @@
   (car d))
 
 ;; ---------------------------------------------------------------------------
-;; field offsets and sizes (design/abi.md §4.2)
+;; field offsets and sizes (design/scheme-abi.md §4.2)
 
 (define abi-pair-size 24)
 (define abi-pair-car-offset 8)
@@ -278,7 +278,7 @@
 (define abi-record-fields-offset 8)
 
 ;; ---------------------------------------------------------------------------
-;; slot classes (design/abi.md §5)
+;; slot classes (design/scheme-abi.md §5)
 
 (define abi-slot-classes '(raw ptr value))
 
@@ -297,7 +297,7 @@
 (define abi-code-desc-name-offset 48)
 (define abi-code-desc-frame-layout-offset 56)
 
-;; frame-layout descriptor (design/abi.md §6.1, design/backend.md §4.3)
+;; frame-layout descriptor (design/scheme-abi.md §6.1, design/backend.md §4.3)
 ;; +0 size, +8 align, +16 ptr-base, +24 ptr-n, +32 raw-base, +40 raw-n,
 ;; +48 value-base, +56 value-n, +64 n-param, +72 param-slots ptr, +80 flags
 (define abi-frame-layout-bytes 88)
@@ -319,7 +319,7 @@
 (define abi-code-map-entry-mask-offset 8)
 (define abi-code-map-mask-word-bytes 8)
 
-;; type-desc descriptor (design/abi.md §4.1, design/backend.md §4.4)
+;; type-desc descriptor (design/scheme-abi.md §4.1, design/backend.md §4.4)
 (define abi-type-desc-bytes 40)
 (define abi-type-desc-type-offset 0)
 (define abi-type-desc-kind-offset 8)

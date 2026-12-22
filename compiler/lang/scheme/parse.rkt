@@ -27,7 +27,7 @@
   '((+ . 2) (- . 2) (* . 2)
     (= . 2) (< . 2) (<= . 2) (> . 2) (>= . 2)
     (cons . 2) (car . 1) (cdr . 1)
-    (pair? . 1) (null? . 1) (eq? . 2)))
+    (pair? . 1) (null? . 1) (eq? . 2) (not . 1)))
 
 (define (primitive-arity name)
   (define hit (assq name primitive-arities))

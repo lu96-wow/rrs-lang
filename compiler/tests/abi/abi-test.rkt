@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; ABI single-source constants tests (design/abi.md).
+;; ABI single-source constants tests (design/scheme-abi.md + design/rt-abi.md).
 
 (current-check-handler (lambda (ci) (raise ci)))
 

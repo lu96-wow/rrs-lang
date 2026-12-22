@@ -24,13 +24,14 @@
 (require racket/list
          racket/vector
          "../../abi/api.rkt"
+         "../../abi/raw.rkt"
          "../../common/api.rkt"
          "ast.rkt"
          "types.rkt")
 (require (only-in "../../backend/rv64/layout.rkt" entry-label))
 
 (define rt-interface-schema-version 'rt-interface-v1)
-(define rt-raw-abi-version 'rv64-raw-abi-v1)
+(define rt-raw-abi-version raw-abi-version)
 
 (struct rt-interface-platform
   (profile word-bytes frame-header-bytes frame-alignment param-slot-bytes)
