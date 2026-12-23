@@ -39,7 +39,9 @@ RV64I  + M + A + F + D + C + Zicsr + Zifencei
 ### 1.2 对齐与字长
 
 - 基本机器字：8 字节；scheme 值、堆指针、栈槽均按 8 字节存放；
-- 帧大小、堆对象大小、段大小按 **8 字节对齐**；帧起始/段起始/对象起始按 **16 字节对齐**（至少 8 字节，推荐 16）；
+- 堆对象大小按 8 字节对齐；**scheme 帧大小与帧起始按 16 字节对齐**；
+  段起始按 16 字节对齐、段大小按 8 字节对齐（当前段为 64 KiB）；
+  对象起始至少 8 字节对齐（推荐 16）；
 - 非对齐访问不进入语言 ABI；后端需保证加载/存储自然对齐。
 
 ---
@@ -107,7 +109,7 @@ fixnum 0    =  1     fixnum 1    =  9
 规则：
 
 - 所有 scheme 值都是 tagged word；`value`/`ptr` 槽中不得出现未标记机器字；
-- 代码地址、layout/code-map 指针、返回地址、raw 整数/指针是 raw 机器字，只能出现在 raw 槽；
+- 代码地址、gc_info/frame_layout 指针、返回地址、raw 整数/指针是 raw 机器字，只能出现在 raw 槽；
 - `#f` 是 immediate，不存在 null 指针歧义；
 - 外部 raw 指针用 tag `100`，与 GC 堆指针 `000` 严格区分；
 - rt 的 raw 值不要求符合 scheme tag 规则；跨边界时由 scheme wrapper 显式转换。
@@ -128,9 +130,9 @@ fixnum 0    =  1     fixnum 1    =  9
 
 - 对象大小包含 8 字节头，按 8 字节对齐；24 位 size 上限约 16 MiB，超大对象/分段大对象策略如需要再显式扩展；
 - 类型码 `1..31` 为内置类型；`32` 起按确定性声明顺序分配用户 `define-struct` 类型；
-- 每个类型码对应 rodata 的 `type-desc`：`kind`、`ptr-off`、`n-ptr`（动态长度规则）、调试名；
-  二进制描述符固定 40 字节，精确字段与动态 n-ptr 编码见 `design/backend.md §4.4`
-  与 `compiler/abi/scheme.rkt` 的 ABI 常量；
+- 每个类型码对应 rodata 的 `type-desc`：`kind`、`ptr-off`、`n-ptr`（动态长度规则）、
+  调试名、可选 `object_layout` 指针；`type-desc` 固定 56 字节，混合字段对象可引用
+  `object_layout` 逐字段 bit vector；精确字段见 §6.3 与 `compiler/abi/scheme.rkt`；
 - GC 对普通对象按 `ptr-off/n-ptr` 窗口扫描：窗口内逐字读 tag，仅 `000` 按堆指针追踪；`ptr` 槽无条件追踪；raw 数据跳过。
 
 ### 4.2 内置类型（第一版基线）
@@ -178,63 +180,158 @@ fixnum 0    =  1     fixnum 1    =  9
 
 safepoint 只出现在：
 
-1. 调用点（`#%app` 实参求值完成、建帧/跳转前的调用者返回点）；
-2. 分配点（`box`/`closure`/新对象/可能触发 GC 的 runtime 调用）；
-3. continuation 捕获/resume 恢复点。
+1. 调用点（call/call-direct 返回点）；
+2. 分配点（`box-alloc`/`obj-alloc`/`closure-alloc` 的 per-site slow stub）；
+3. continuation capture/resume 恢复点（S4）；
+4. 显式 polling/interrupt/FFI 边界（未来扩展）。
 
 铁律：
 
-- 在 safepoint 上，所有仍存活的 `value`/`ptr` 值必须位于被 live-map 标记的帧槽/保存位置；
-- 寄存器不承载 GC root；`rv` 在返回边界由调用者立即读取，不跨调用保活；
-- 建帧的“栈检查 → 写参数 → 推进 `sfp`”之间没有 safepoint，GC 不会看到半填好的新帧；
-- 从任意 runtime/GC helper 进入 GC 时，helper 自身使用同一帧/段协议（raw 帧），其 `SFP[0]` 指向调用者调用点 PC，可用于定位调用者 live-map。
+- **fully-spilled**：在 safepoint 上，所有仍存活的 `value`/`ptr` 值必须位于被
+  `live_mask` 标记的帧槽/保存槽中；寄存器不承载 GC root，也不需要寄存器 live-map；
+- `rv` 在返回边界由调用者立即读取，不跨调用保活；
+- 建帧的“栈检查 → 写 header/参数 → 推进 `sfp`”之间没有 safepoint，GC 不会看到
+  半填好的新帧；
+- 从任意 runtime/GC helper 进入 GC 时，helper 自身使用同一 24B 帧 header/段协议
+  （raw 帧，不扫描自身）；其 `return_gc_info` 直接指向当前 activation 在该
+  safepoint 的 `gc_info`，GC 从 helper 的 parent frame 开始扫描；
+- GC 单帧 metadata 访问必须是 O(1) 固定访存：frame header 直接携带 `gc_info`
+  指针，**禁止按 PC 查 code table/code-map**。
 
 ---
 
-## 6. 帧与代码侧元数据
+## 6. 帧与 GC metadata（v2 定稿设计）
 
-### 6.1 帧头与布局
+> 状态：v2 ABI 已实现；scheme 采用 24B frame header + 直接 `gc_info` 指针，
+> rt 仍保持 raw 16B 帧头。运行时落地见 `design/scheme-gc.md`。
 
-统一帧头 2 字（16 字节）：
+### 6.1 帧头与布局（24 字节）
 
-```text
-SFP[0]  返回地址（raw，caller 中调用点 PC）
-SFP[1]  父帧段内偏移（raw，0 = 本段最老帧）
-SFP[2..] 帧槽
-```
-
-- 帧总大小按 16 字节对齐；调用者建帧，callee 不在入口调整 `sfp`；
-- 帧槽可包含 raw / ptr / value 区；具体偏移、类别、参数槽偏移、frame-size 在代码侧 rodata 描述；
-- `frame-layout`：固定 88 字节，字段固定序为 `size`、`align`、`ptr-base/ptr-n`、`raw-base/raw-n`、`val-base/val-n`、`n-param`、`param-slots-ptr`、`flags`；
-  三种 class 槽各自形成连续窗口，空窗口为 `(base=0,count=0)`；精确偏移见
-  `design/backend.md §4.3` 与 `compiler/abi/scheme.rkt` 的 ABI 常量；
-- 所有帧间引用使用**段内偏移**；continuation 复制整段时帧偏移不变，恢复时零帧内重定位。
-
-### 6.2 精确 live-map / code-map
-
-每个函数有一份 code 描述符（rodata）：
+统一帧头 3 字（24 字节）：
 
 ```text
-code-desc: entry, frame-size, n-param, param-slot offsets, flags, code-map ptr, name, frame-layout ptr
+frame+0   return_pc        raw  返回 caller 的 PC
+frame+8   parent_offset    raw  caller 帧相对 seg 偏移；0 = 本段最老帧/跨段边界
+frame+16  return_gc_info   raw  caller 在 return_pc 处的 gc_info 指针
+frame+24  slot 0 ...            帧槽
 ```
 
-`code-desc` 固定 64 字节，`+56` 的 `frame-layout ptr` 指向本函数的 rodata
-`frame_layout_<fn>`；字段偏移以 `compiler/abi/scheme.rkt` 为单一来源。
+- 帧槽地址：`slot i = frame + 24 + 8*i`（scheme 帧头 24B；v2 迁移时必须从
+  `abi/raw.rkt` 的 rt 共享 `abi-frame-header-bytes = 16` 分离为 scheme 侧常量，
+  例如 `abi-scheme-frame-header-bytes = 24`）；
+- 帧总大小按 16 字节对齐：`frame_size = align16(24 + 8*slot_count)`；
+- 调用者建帧，callee 不在入口调整 `sfp`；
+- `return_pc` / `return_gc_info` 严格配对，描述当前帧返回 caller 时的 caller 状态；
+- 当前正在执行函数的 metadata 来自它上面的帧：GC helper/interrupt frame 的
+  `return_gc_info` 指向当前函数 safepoint 的 `gc_info`；continuation/frozen segment
+  顶部保存 `resume_gc_info`；尾调用复用当前帧时 `return_pc/parent_offset/
+  return_gc_info` 全部保持不变；
+- frame header 全为 raw 字段，不参与 GC 扫描；**不存其他动态 metadata 指针表**；
+- 所有帧间引用使用段内偏移；continuation 复制整帧字节时 metadata 指针指向
+  immutable rodata，无需重定位或复制 metadata；
+- 帧槽可包含 raw/ptr/value class；具体槽数/类别/参数槽偏移/frame size 由代码侧
+  `frame_layout` rodata 描述。
 
-`code-map` 按函数内 **返回点 PC 偏移 / safepoint 点** 排序，提供：
+### 6.2 GC metadata：O(1) 直接指针模型
 
-- 该点调用者帧的 live 槽位掩码（结合槽类：raw 不扫；ptr 无条件；value 读 tag）；
-- 该点的 frame-size/关联 layout；
-- 必要时记录 capture/resume 点的恢复信息。
+GC 不再做 PC 查找；每帧直接通过 header 中的 `gc_info` 指针访问 site metadata：
 
-回溯规则：
+```text
+gc_info (48B, per safepoint):
+  +0   flags_version       ; version + site kind + flags
+  +8   live_mask_ptr       ; -> live_mask words
+  +16  frame_layout_ptr    ; -> frame_layout
+  +24  aux_ptr             ; 0 或 site 级扩展 metadata
+  +32  resume_pc           ; site PC 标签（调试/continuation/backtrace）
+  +40  reserved
 
-- 对任意帧 `F`，其 `SFP[0]` 是 `F` 的 caller 中调用点 PC；该 PC 的 live-map 描述 caller 帧在调用点的活槽；
-- 从栈顶 runtime/GC helper 帧或 continuation 记录的 `resume-pc` 开始，可逐帧向下精确扫描；
-- 代码侧维护 PC → code-desc / live-map 的只读索引；
-- `code-desc` / `code-map` / `live-mask` 的精确字段偏移与二进制形状见
-  `design/backend.md §4` 与 `compiler/abi/scheme.rkt` 的 ABI 常量（单一来源）；
-- `rt` 函数同样有 code/frame 描述符（frame-size、参数槽、入口、调用描述符），但不需要 live-map。
+live_mask:
+  b64 word[ceil(frame_layout.slot_count / 64)]
+  ; bit i 对应 frame slot i；只对 value/ptr root 槽置位；raw 永不置位
+
+frame_layout (112B, per function):
+  +0   frame_size          ; 含 24B header，16B 对齐
+  +8   frame_align
+  +16  slot_count          ; 总槽数
+  +24  nparams             ; ABI 参数槽数（含 hidden self）
+  +32  param_slots_ptr
+  +40  flags_version
+  +48  ptr_base
+  +56  ptr_count
+  +64  raw_base
+  +72  raw_count
+  +80  value_base
+  +88  value_count
+  +96  class_bitmap_ptr    ; 0 = 使用连续 class 窗口；非 0 = 逐槽 class 扩展
+  +104 reserved
+```
+
+- 每帧扫描固定读取 `gc_info+8` / `gc_info+16`，无搜索、无哈希、无 range lookup；
+- site kind 枚举：call-return、alloc-slow-resume、continuation-capture、
+  interrupt/polling、FFI-boundary；
+- `aux_ptr` 预留给 continuation capture/多值/extra roots/interrupt/FFI 扩展；
+- `live_mask` 可去重共享；live mask 只描述 GC roots，continuation 冻结的是整帧字节；
+- `frame_layout` 三种 class 窗口各自连续，空窗口为 `(base=0,count=0)`；
+  `class_bitmap_ptr` 为未来混合 raw/ptr/value 栈槽预留；
+- 槽 class 语义：raw 不扫；ptr 无条件按堆指针；value 读 tag（`000` 追踪，
+  `001..100` 跳过，`101..111` trap）。
+
+### 6.3 函数/对象描述符
+
+```text
+code_desc (64B, per function):
+  +0   entry_pc
+  +8   frame_size
+  +16  nparam
+  +24  param_slots_ptr
+  +32  flags_version
+  +40  reserved            ; v2 不使用 code-map 指针
+  +48  name_ptr
+  +56  frame_layout_ptr
+
+type_desc (56B):
+  +0   type_code
+  +8   kind_flags_version
+  +16  ptr_off
+  +24  n_ptr
+  +32  name_ptr
+  +40  layout_ptr          ; 0 = 使用 ptr_off/n_ptr；非 0 -> object_layout
+  +48  reserved
+
+object_layout (24B):
+  +0   flags_version       ; all-value / bitvector / ...
+  +8   field_count         ; payload word 数
+  +16  bitmap_ptr          ; 每 word 1 bit 表示是否为 GC value/ptr
+```
+
+- `code_desc` 由 closure 动态调用和 GC 共享（entry/frame-size/nparam/frame-layout）；
+  删除 `code_desc` 到 `code_map` 的 GC 依赖；若保留 PC 索引表仅供调试/disassembler，
+  不进入 GC 契约；
+- `code-desc.nparam = 1 + user-arity`；动态调用从 `closure+8` 取 code-desc；
+- `type_desc` 简单对象继续走 `ptr_off/n_ptr` 固定规则；混合 boxed/unboxed 字段对象
+  使用 `object_layout` bit vector；`explicit` 类型（continuation/prompt/segment/
+  winder/mark 等）由 S4 runtime 显式扫描逻辑处理；
+- `gc_info` / `live_mask` / `frame_layout` / `type_desc` / `object_layout` 的字段
+  偏移与 flags 位以 `compiler/abi/scheme.rkt` 为单一来源；ctx+112 指向
+  `type_desc_table`，ctx+120 保存 metadata version（v2 = 2）。
+
+### 6.4 栈回溯规则（无查找）
+
+- GC helper frame H（24B header）的 `return_gc_info` 指向当前 activation 的
+  safepoint `gc_info`；从其 `parent_offset` 得到当前 frame；helper frame 自身不扫描；
+- 循环扫描 frame `F`：
+  1. 用当前 `info`（首次来自 helper.frame，之后来自上一帧 header）读取
+     `live_mask_ptr` / `frame_layout_ptr`；
+  2. 按 layout class 与 mask 扫描 F 的 live value/ptr 槽并转发更新；
+  3. `next_info = mem[F+return_gc_info]`、`next_off = mem[F+parent_offset]`、
+     `next_pc = mem[F+return_pc]`；
+  4. `next_off != 0`：`F = seg + next_off`；否则若当前段非 bottom：
+     `F = seg.link + seg.ur.parent_sfp`（caller 帧），`info = next_info` 继续；
+     bottom/`next_info == 0`/sentinel `sc_finish` 结束；
+- 每帧 metadata 访问为固定 load，无 PC 查找；活动栈、跨段调用者帧、continuation
+  frozen segment 都复用同一规则；
+- `rt` 函数使用 raw frame 描述符（frame-size/参数槽/入口/调用描述符），不产生
+  scheme live-map；GC helper raw frame 不扫描自身。
 
 ---
 
@@ -259,13 +356,14 @@ seg+64  第一个帧
 - 段是 `type = segment`、`flags.immobile` 的 GC 对象，位于独立段空间（immobile segment arena）；
 - **GC 不搬移段**；段空间按 mark/sweep/free-list 回收不可达的冻结段；
 - 活动段链是根；continuation/prompt 对象引用的冻结段通过 GC 标记保活；
-- 扫描段：先扫段头 GC 字段（`link`、`owner`），再在 `used`/有效帧范围内按帧头与代码侧 live-map 精确扫描帧槽；
+- 扫描段：先扫段头 GC 字段（`link`、`owner`），再在 `used`/有效帧范围内按 24B 帧头
+  的 `return_gc_info` 与 `gc_info` 精确扫描帧槽（无 PC 查找）；
 - 段大小/增长/空闲复用由段分配器管理；栈溢出时向运行时申请新段。
 
 ### 7.3 活动栈
 
 - `seg` 指向当前段，`slim = seg + limit`，`sfp` 指向当前帧；
-- 当前段通过 `link` 指向父段；最老帧 `SFP[1] = 0`；
+- 当前段通过 `link` 指向父段；最老帧 `parent_offset = 0`；
 - 分段栈替代 backa v1 的“固定单栈 A/B 块”；不再使用固定大小的 snapshot arena 作为有界 continuation 存储；
 - 机器 `sp/ra` 不参与栈操作；仅在 boot/trap/adapter 中使用。
 
@@ -277,15 +375,16 @@ seg+64  第一个帧
 
 ```text
 1. 求值各实参，结果放调用者自己的 temp/home 槽
-2. 取被调 code-desc / frame-layout（直接调用编译期已知；动态调用从 closure 描述符读取）
+2. 取被调 code-desc（直接调用编译期已知；动态调用从 closure+8 读取 entry/frame-size/nparam）
 3. arity 检查（动态/可变参数时）；直接已知 arity 可省略
 4. 栈检查：sfp + self-frame-size + callee-frame-size <= slim
    不满足 -> stack overflow 路径（§8.4）
-5. 建帧：
+5. 建帧（24B header）：
    new = sfp + self-frame-size
-   new[0] = 返回地址（调用点 PC）
-   new[1] = sfp - seg
-   参数槽 <- 从 temp/home 槽复制
+   new[0]  = 返回地址（调用点 PC）
+   new[1]  = sfp - seg
+   new[2]  = gc_info_call_site（调用返回点的 gc_info 指针）
+   参数槽 <- 从 temp/home 槽复制（slot i 位于 new + 24 + 8*i）
 6. sfp = new; jump callee.entry
 ```
 
@@ -300,27 +399,32 @@ if p == 0 and seg not bottom:
 jr r
 ```
 
+- header 第 3 字 `return_gc_info` 只供 GC 扫描 caller 使用，`ret` 本身无需读取它；
 - 单值返回在 `rv`（`x10`）；
 - 实现约定：closure 函数使用 hidden self 参数 slot 0（用户参数从 slot 1 起），
   `code-desc.nparam = 1 + user-arity`；动态调用从 closure+8 取 code-desc，
   从 code-desc 读取 entry/frame-size/nparam（第一版子集完全按此执行）；
 - 多值/多返回值协议目前保留（后续扩展需修订本文）；第一版子集按单值处理；
 - 本 ABI 没有 callee-saved scratch：callee 不保存/恢复任何可分配寄存器；
-- 跨调用仍存活的值由 caller 负责保活。当前 rt 实现为：值为寄存器 home，
+- 跨调用仍存活的值由 caller 负责保活。当前 scheme 实现为：值为寄存器 home，
   在 call 点由 assign 分配复用 caller-save 帧槽，emit 在调用前后 save/reload
-  （见 `design/rt-backend.md §5.2`）；
+  （见 `design/scheme-backend.md` 与 `design/scheme-compiler.md §2.4`）；
 
 ### 8.3 尾调用
 
 ```text
-; 检查目标帧大小：sfp + target-frame-size <= slim
-mem[sfp+1] = target-layout? / parent-offset 保持不变（2 字头）
-mem[sfp+0]、mem[sfp+1] 属于当前调用者链，尾调用保持它们
-参数槽 <- 从 temp/home 槽或已有槽安全复制（重叠用暂存/升序策略）
+; 检查目标帧大小：sfp + max(self-frame-size, target-frame-size) + staging <= slim
+; 24B frame header：
+;   return_pc / parent_offset / return_gc_info 全部保持不变
+;   它们描述“返回给原 caller”的状态，尾调用不改变返回点
+参数槽 <- 从 temp/home 槽或已有槽安全复制（重叠用 staging/安全顺序）
 jmp target.entry
 ```
 
-- 尾调用复用当前帧地址与返回地址/父帧偏移；
+- 尾调用复用当前帧地址与 header（3 字全部保持不变）；
+- 目标函数内发生 GC 时，GC helper frame 的 `return_gc_info` 指向目标函数 safepoint
+  的 `gc_info`，因此当前复用帧用目标函数 layout/mask 扫描；推进到原 caller 时
+  使用当前 frame header 的 `return_gc_info`，仍然正确；
 - 参数复制必须处理源/目标重叠（可先 staging 或按安全顺序）；
 - `rt` 聚合参数/返回值按 backa rt 规则处理（hidden sret 等），不引入 scheme 语义。
 
@@ -332,7 +436,12 @@ jmp target.entry
 2. runtime 从段分配器申请新段 `S'`（大小 >= `64 + target-frame-size`），可能触发 GC；原段 immobile，安全；
 3. 初始化 `S'` 段头：`link = seg`、`flags = 0`、`ur.ret-addr = 本应写入新帧的返回地址`、`ur.parent-sfp = sfp - seg`；
 4. `seg = S'`、`slim = S' + limit`；
-5. 按调用协议在新段首帧建帧（`SFP[1] = 0`），复制参数，跳到被调入口。
+5. 按调用协议在新段首帧建 24B header：`return_pc = 返回地址`、
+   `parent_offset = 0`、`return_gc_info = caller 调用点 gc_info 指针`；
+   复制参数，跳到被调入口；
+6. 尾调用 overflow：把旧 frame header 的 `return_pc` 与 `return_gc_info` 一起复制到
+   新段目标帧 header，`parent_offset = 0`；段头 ur 仍记录父段 caller 帧偏移，
+   之后 GC 跨段回溯直接从当前帧 header 取 caller 的 `return_gc_info`。
 
 ### 8.5 段底 underflow
 
@@ -405,12 +514,14 @@ GC 根必须精确且封闭：
   - 若 prompt 边界位于当前段中间，把边界帧到段顶的帧切片复制为一个新的冻结段，再接上后续完整段；
   - 不能把 prompt 之前的帧带入 continuation；
   - 冻结段置 `frozen`，`owner` 指向 continuation；原活动执行切换到新的活动段继续（或按 composable/non-composable 语义执行相应截断）；
-- continuation 记录顶层帧的 `top-off` 与 `resume-pc`，并在该点有精确 live-map；
+- continuation/frozen segment 顶部记录 `top-off`、`resume-pc` 与 `resume-gc-info`
+  （顶部 activation 在捕获 safepoint 的 `gc_info` 指针）；frozen 帧保留各自 24B
+  header；捕获点必须 fully-spilled；
 - multi-shot：冻结段链只读；每次应用 continuation 时从冻结链复制到活动分段栈。
 
 ### 10.3 恢复（resume）与 abort
 
-- 恢复：把冻结段链从最老到最新复制回活动栈，重连 `link` 到当前父段/目标边界，恢复 `seg/sfp/slim`、`resume-pc`、prompt 链、marks、winders，然后跳到 resume 点；
+- 恢复：把冻结段链从最老到最新复制回活动栈，重连 `link` 到当前父段/目标边界，恢复 `seg/sfp/slim`、`resume-pc`、`resume-gc-info`、prompt 链、marks、winders，然后跳到 resume 点；
 - abort 到 prompt：截断活动栈到目标 prompt 边界，按 winder 链执行必要的 `post`/`pre` 转移，调用 prompt handler；
 - composable continuation：应用时与当前 continuation 组合；保留当前上下文继续点，恢复目标冻结切片并在边界返回时交付结果；
 - non-composable（`call/cc`）：应用时中止当前上下文到目标 prompt 边界（不调用该 prompt 的 abort handler），恢复捕获栈并交付值；
@@ -418,7 +529,8 @@ GC 根必须精确且封闭：
 
 ### 10.4 不变量
 
-- 捕获/恢复只在 safepoint/明确恢复点发生；活值在 live-map 描述的帧槽中；
+- 捕获/恢复只在 safepoint/明确恢复点发生；活值在 live-mask 描述的帧槽中，
+  寄存器不承载 GC root；
 - continuation 捕获的栈段只包含 scheme 帧；rt 不回调 scheme，故不出现 rt 帧；
 - frozen 段不可写；multi-shot 每次 resume 复制，不消耗原 continuation；
 - marks/winders/prompt chain 与 continuation 一起恢复/截断，不遗漏动态状态。
@@ -446,8 +558,10 @@ GC 根必须精确且封闭：
 
 - 每个 scheme 模块的值绑定分配全局槽：scheme 全局为 `value`（初始为 `undefined` immediate）；rt 全局/模块 init 由 rt 自己的 artifact/interface 描述；
 - 模块初始化按 provider-first 拓扑顺序执行；scheme 模块隐藏 `#%module-init` 初始化非字面量全局与顶层表达式；
-- `quote`/常量在 rodata 或初始化期构造，常量对象置 `immutable`；常量池是 GC 根；
-- scheme 镜像 section 至少区分：boot/scheme text、rodata（code-desc/code-map/type-desc/常量）、data、bss、scheme heap、scheme stack segments 空间；rt artifact/interface 的链接由 raw linker/image 处理；
+- `quote`/常量第一版在初始化期物化到 heap，并在 constants root 表占 value 槽
+  （见 `design/scheme-gc.md §7.4`）；若后续把无堆指针 immutable 对象放 rodata，
+  必须先在 ctx 登记静态对象区间并由 `copy_or_forward` 识别；常量池是 GC 根；
+- scheme 镜像 section 至少区分：boot/scheme text、rodata（code-desc/gc_info/live_mask/frame_layout/type-desc/object_layout/常量）、data、bss、scheme heap、scheme stack segments 空间；rt artifact/interface 的链接由 raw linker/image 处理；
 - 所有镜像内地址引用由 linker 解析为标签/相对偏移（或固定加载基址下的绝对地址）；生成结果确定、可打印、可复现；
 - 第一版目标可先跑 QEMU `virt` 裸机镜像；固定地址/加载方式在 boot/平台文档中确定。
 
@@ -455,7 +569,10 @@ GC 根必须精确且封闭：
 
 ## 13. ABI 单一来源与实现约束
 
-- scheme ABI 常量（tag 编码、对象头位域、type code、槽 class、frame-layout/code-map/type-desc）定义在 `compiler/abi/scheme.rkt`；rt raw ABI 常量（frame/segment/profile）定义在 `compiler/abi/raw.rkt` 与 `compiler/abi/riscv64.rkt`；`compiler/abi/layout.rkt` 为聚合 facade；
+- scheme ABI 常量（tag 编码、对象头位域、type code、槽 class、scheme frame header、frame-layout、gc_info、live_mask、type-desc/object_layout、ctx/exit code）定义在 `compiler/abi/scheme.rkt`；rt raw ABI 常量（rt frame/segment/profile）定义在 `compiler/abi/raw.rkt` 与 `compiler/abi/riscv64.rkt`；`compiler/abi/layout.rkt` 为聚合 facade；
+- `abi/raw.rkt` 的 `abi-frame-header-bytes = 16` 属于 rt/当前共享链路；scheme v2
+  的 24B 帧头必须使用 scheme 侧常量（如 `abi-scheme-frame-header-bytes = 24`），
+  不得直接改写 rt 的 raw 常量；
 - 禁止在多个文件手写重复魔数；生成的常量应与本文一致并可测试校验；
 - scheme/rt 后端/profile 不得引入本文或 `design/rt-abi.md` 之外的隐式 ABI（例如 C 调用约定、未登记的 callee-saved 规则、机器 `sp` 栈）；
 - 任何 ABI 修改必须同时更新：
@@ -471,7 +588,7 @@ GC 根必须精确且封闭：
 1. scheme ABI 常量/facade + tagged value 编码/测试（已建立 `compiler/abi/scheme.rkt` 与
    `lang/scheme` 最小前端/测试）；
 2. scheme 独立核心 AST/IR/对象布局/closure/调用约定；
-3. scheme 帧/live-map/code-map 与精确 GC；
+3. scheme 24B 帧头/gc_info/live-mask/frame-layout 与精确 GC；
 4. 完整定界延续（prompt/abort/composable multi-shot/marks/winders）；
 5. scheme 侧 FFI wrapper 消费 `rt-interface`、调用 rt raw 函数；
 6. 多值、flonum/完整数值塔、R7RS 标准库/`eval` 等后续扩展。

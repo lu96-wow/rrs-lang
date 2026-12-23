@@ -125,10 +125,7 @@
         (define bid (and ctx (hash-ref (fctx-visible ctx) name #f)))
         (cond
           [bid
-           (unless (hash-has-key? (fctx-param-set ctx) bid)
-             (parse-error who
-                          (format "set! of captured/non-parameter binding ~a is not supported yet" name)
-                          stx))
+           (record-binding-use! ctx bid)
            (sc-set! bid (expr (caddr els)))]
           [else
            (define gid (hash-ref globals name #f))

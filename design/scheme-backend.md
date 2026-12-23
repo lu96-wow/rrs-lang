@@ -1,6 +1,9 @@
 # scheme 精简后端与参考项目取舍
 
-> 状态：第一版垂直切片已落地（`compiler/backend/scheme/`）。
+> 状态：S0/S1 垂直切片、S2 scheme LIR 流水线与 S3 精确 semispace GC v2 已落地
+> （`compiler/backend/scheme/`）。GC metadata v2（24B frame header 直接携带
+> `return_gc_info`、O(1) 帧扫描、移除 GC 热路径 PC 查找）已按
+> `design/scheme-gc.md` 实现。
 > scheme 语义 ABI 见 `design/scheme-abi.md`，编译器定位见 `design/scheme-world.md`。
 
 ## 0. 从参考项目吸收什么
@@ -21,18 +24,63 @@
 scheme source/file
   -> reader/frontend selector + macro/expand-program
   -> lang/scheme (sc AST: binding-resolved, lifted lambdas)
-  -> backend/scheme/lower.rkt (scheme Core IR: local slot / free index / global)
-  -> backend/scheme/emit.rkt  (RV64 asm items + code-desc/frame-layout/type-desc)
+  -> backend/scheme/analysis.rkt (assigned/captured/boxed 绑定集合)
+  -> backend/scheme/lower.rkt (scheme Core IR: local/free/box/global + tail 标记)
+  -> backend/scheme/lower-lir.rkt (Core IR -> scheme LIR 基本块/vreg)
+  -> backend/scheme/optimize.rkt  (常量折叠/分支/死纯 def/同块传播/direct call)
+  -> backend/scheme/liveness.rkt -> regalloc.rkt -> assign.rkt
+  -> scheme-runtime source (lang-lib/scheme-runtime/*.sr) -> runtime-lower.rkt
+  -> backend/scheme/emit.rkt  (located LIR -> RV64 asm + metadata + entry stubs)
   -> backend/rv64/image.rkt   (flat RV64 image)
 ```
 
 - `ir.rkt`：`sc-core-program/function/global/module` + 表达式变体；
   `local slot 0` 固定为 hidden closure-self；`free index i` 读取
   closure `+16+8*i`；所有变量引用在 lowering 后不再按源名字查找。
-- `lower.rkt`：lexical → local/free 解析、closure 捕获值按目标函数
-  `free-ids` 顺序求值、合成模块 `sc_init_<i>` 与 `sc_start`。
-- `emit.rkt`：值驻留 frame slot（result + 按表达式峰值分配的临时槽），
-  emitter scratch `t0..t4` 展开模板；不暴露 vreg/分配器细节给前端。
+  显式 box 节点为 `sc-box-alloc(init)` / `sc-box-ref(box)` /
+  `sc-box-set!(box, value)`；尾位置动态调用为 `sc-tail-app`。
+- `analysis.rkt`：遍历 sc AST 计算 `assigned?`（`sc-set!`）、`captured?`
+  （出现在非 owner 函数的 free-ids）、`boxed? = assigned? && captured?`。
+  只对必要绑定装箱；`set!` 的 lexical place 使用也计入 free-ids。
+- `lower.rkt`：lexical → four-state（local/local-box/free/free-box）解析、
+  boxed 参数入口分配 box 并以 box 指针替换参数槽、closure 捕获 box 指针、
+  closure 捕获值按目标函数 `free-ids` 顺序求值、尾位置应用降为
+  `sc-tail-app`、合成模块 `sc_init_<i>` 与 `sc_start`（entry 调用为尾调用）。
+- `lir.rkt`：scheme LIR operand（vreg/imm/preg/slot/global/label）、指令、
+  terminator、program/function/block/global/module；`nparams` 为含 hidden
+  self 的总 ABI 参槽数，`call-direct`/`tailcall-direct` 的 args 以 self 为
+  元素 0。`lower-lir.rkt` 把 Core IR 展平为基本块和 dense vreg；参数仍是
+  可多次定义的 vreg（`mov` 实现 set!），隐藏 self 为 param vreg 0；cons 降为
+  `obj-alloc` + 两次 `store`。
+- `analyzer.rkt`：统一 `sl-info`（uses/defs/effects/clobbers/safepoint/site/
+  alloc/call/tailcall）；prim 的 pure/trap/read-memory 分类集中在此。
+  `liveness.rkt` 为块级整数 bitset fixpoint + 逐 item live 边界；
+  `regalloc.rkt` 为干涉图 Chaitin simplify/select + spill cost/move hint；
+  `assign.rkt` 分配 preg/slot home、复用 spill 槽、为每个 safepoint site
+  生成 `site-info(label, live-slots, save-map, kind)`；所有帧槽 class=value，
+  ABI 参槽 0..nparams-1 固定，spill/save 槽在后。
+- `optimize.rkt`：tagged fixnum 常量折叠（溢出/非 fixnum 不折叠）、同块
+  const/mov 传播与 self-mov 消除、常量分支折叠与不可达块裁剪、
+  closure-alloc->call-direct 去虚拟化、死纯 def 删除（只有 pure 可删）。
+- `emit.rkt`：只消费 located LIR；模板使用 scratch `t0..t4`，value 驻留
+  分配到的 preg 或 frame slot。call/call-direct 按 assign 的 save-map 在调用
+  前后保存/恢复跨调用寄存器存活值；v2 帧头 24B 写入 `return_gc_info = gc_info`；
+  每个 safepoint 发射 `gc_info` + `live_mask` rodata；所有 alloc 走 bump fast
+  path + per-site slow stub（24B header；helper frame 大小/静态 runtime 调用链
+  stack budget 由编译器计算检查）；boot 初始化
+  `sc_context`（含 type_desc_table / metadata version）、semispace A/B、root
+  表区间与 24B sentinel 帧，以及 fatal 出口；动态尾调用复用当前帧（staging
+  复制参数、尾部 overflow 新段复制 header 中 return_pc/return_gc_info + underflow
+  返回链）。
+- scheme-runtime / `lang-lib/scheme-runtime/gc.sr`：用 scheme 世界内部低层方言
+  实现 GC（`runtime-lower.rkt` 降到共享 raw LIR）：`sc_gc_alloc_raw` 从
+  `helper.return_gc_info` 开始回溯活动栈，每帧直接 O(1) 读取 frame header 的
+  `return_gc_info` → `gc_info` → `live_mask`/`frame_layout` 精确扫描
+  value/ptr 槽，跨段用 `seg.link`/`ur-ret`/`ur-parent` 回溯；扫描
+  globals/constants/extra-roots/context 固定值根；Cheney 扫描 to-space 对象
+  （`ctx.type_desc_table` → 56B type_desc 窗口或 object_layout bitmap）；交换
+  semispace 并按请求 size 分配；fatal 出口接共享 trap adapter。emitter 只保留
+  alloc slow-stub 建 helper frame/参数与机器入口 trampoline。
 
 ## 2. closure / 调用约定（实现选择）
 
@@ -44,7 +92,9 @@ scheme source/file
 - `code-desc+16` 的 nparam、`+8` 的 frame-size 直接驱动动态调用建帧，
   不引入额外 call-descriptor；后续可在此扩展多值与泛型调用缓存。
 - 调用者建帧、返回/尾调用/分段栈 overflow/underflow 严格遵循
-  `design/scheme-abi.md` 的帧头、段头与 `seg/slim/sfp` 固定寄存器角色。
+  `design/scheme-abi.md` 的帧头、段头与 `seg/slim/sfp` 固定寄存器角色；当前
+  当前代码/测试使用 scheme 独立 24B 帧头（`abi-scheme-frame-header-bytes`，
+  增加 `return_gc_info`），rt 仍保持 raw 16B 帧头。
 
 ## 3. 值与对象基线
 
@@ -52,12 +102,15 @@ scheme source/file
   `#f` 是唯一假值（`if` 只比较 `#f` immediate）。
 - closure/pair 对象按 `abi-make-object-header` 写头：
   closure size `16+8*nfree`、type 7；pair size 24、type 1。
-- 分配走 `ap/lim` bump 快路径（`rv64-scheme-heap-start..end`）；
-  耗尽/类型/元数/算术溢出分别进入明确 fatal 出口（当前无 GC 慢路径）。
+- 分配走 `ap/lim` bump 快路径；耗尽进入 per-site slow stub 调
+  `sc_gc_alloc_raw` 触发 semispace GC 后重试，GC 后仍不足/堆损坏/非法 tag/
+  类型/元数/算术溢出分别进入明确 fatal 出口（16/17/18/12/13/14）。
 - 模块 global 位于 data segment，初始值为 `undefined` immediate；
   provider-first 拓扑顺序由前端的模块图决定，`sc_start` 依次调用 init 后进入 `main`。
-- 已发射 ABI metadata：每函数 `code-desc`、`frame-layout`、`param_slots`、
-  `type-desc`/`type_desc_table`；`code-map` 结构已接入，当前为空（GC 前）。
+- 已发射 ABI metadata（v2）：每函数 64B `code-desc`（reserved/+40，无 code-map）、
+  112B `frame_layout`、`param_slots`、56B `type-desc`/`type_desc_table`（带
+  layout_ptr/reserved）、每 safepoint 48B `gc_info` + 精确 `live_mask`；
+  不再发射 GC 依赖的 `code_table`/`code_map`。
 
 ## 4. 原语（当前最小可用集）
 
@@ -71,16 +124,12 @@ scheme source/file
 
 ## 5. 已知边界与下一阶段
 
-1. **精确 GC**：semispace Cheney + 精确 roots；在调用点/分配点/捕获点生成
-   `code-map` 的精确 live value/ptr 槽位，扫描帧/全局/冻结段/prompt 链；
-   当前 bump 分配耗尽即 fatal，临时槽也未做初始化约定。
-2. **可写捕获变量**：目前 `set!` 只支持参数/local，捕获变量拒绝；需要
-   box cell 或 closure free 槽写回，随后打通 `letrec`/递归 `let`。
-3. **真尾调用**：当前所有调用都是普通调用；按 ABI §8.3 实现复用当前帧的
-   尾调用与参数重叠安全复制。
-4. **优化与分配**：在 Core IR 之上加小型 scheme LIR + 复用机器层
-   liveness/regalloc/常量折叠，保持 Core IR/ABI 不变。
-5. **标准库与 continuation**：R7RS 子集/数值塔/字符串/向量/端口；
-   prompt/abort/capture/resume/marks/winders。
-6. **FFI**：消费 `rt-interface`，生成 scheme→rt 参数转换/frame/栈切换 wrapper
-   与 init 依赖调用。
+1. **语言字面量/对象扩展（S1.3）**：char/string/symbol/vector/bytevector/
+   record/equal? 等按设计补齐；GC 扫描器已支持 pair/symbol/vector/closure/
+   box/record 的 type-desc 窗口与 string/bytevector 跳过，S1.3 接入对象构造与
+   常量根物化即可复用。
+2. **完整定界延续（S4）**：prompt/abort/capture/resume/marks/winders；冻结段
+   与 continuation 对象显式扫描协作（当前 explicit descriptor fatal）。
+3. **标准库与数值（S5）**：R7RS 子集/数值塔/字符串/向量/端口。
+4. **FFI（S6）**：消费 `rt-interface`，生成 scheme→rt 参数转换/frame/栈切换
+   wrapper 与 init 依赖调用。

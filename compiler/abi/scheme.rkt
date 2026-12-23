@@ -57,28 +57,53 @@
  ;; slot classes
  abi-slot-classes abi-slot-class?
 
- ;; code metadata descriptors (design/backend.md §4)
+ ;; scheme v2 frame header (design/scheme-abi.md §6.1, design/scheme-gc.md §3)
+ abi-scheme-frame-header-bytes
+ abi-scheme-frame-return-offset
+ abi-scheme-frame-parent-offset
+ abi-scheme-frame-return-gc-info-offset
+
+ ;; code metadata descriptors (design/scheme-abi.md §6.2/§6.3)
  abi-code-desc-bytes
  abi-code-desc-entry-offset
  abi-code-desc-frame-size-offset
  abi-code-desc-nparam-offset
  abi-code-desc-param-slots-offset
  abi-code-desc-flags-offset
- abi-code-desc-code-map-offset
+ abi-code-desc-flags-version-offset
+ abi-code-desc-reserved-offset
  abi-code-desc-name-offset
  abi-code-desc-frame-layout-offset
  abi-frame-layout-bytes
  abi-frame-layout-size-offset
+ abi-frame-layout-frame-size-offset
  abi-frame-layout-align-offset
+ abi-frame-layout-slot-count-offset
+ abi-frame-layout-nparam-offset
+ abi-frame-layout-param-slots-offset
+ abi-frame-layout-flags-offset
+ abi-frame-layout-flags-version-offset
  abi-frame-layout-ptr-base-offset
  abi-frame-layout-ptr-count-offset
  abi-frame-layout-raw-base-offset
  abi-frame-layout-raw-count-offset
  abi-frame-layout-value-base-offset
  abi-frame-layout-value-count-offset
- abi-frame-layout-nparam-offset
- abi-frame-layout-param-slots-offset
- abi-frame-layout-flags-offset
+ abi-frame-layout-class-bitmap-ptr-offset
+ abi-frame-layout-class-bitmap-offset
+ abi-frame-layout-reserved-offset
+ abi-gc-info-bytes
+ abi-gc-info-flags-version-offset
+ abi-gc-info-flags-offset
+ abi-gc-info-live-mask-ptr-offset
+ abi-gc-info-live-mask-offset
+ abi-gc-info-frame-layout-ptr-offset
+ abi-gc-info-frame-layout-offset
+ abi-gc-info-aux-ptr-offset
+ abi-gc-info-aux-offset
+ abi-gc-info-resume-pc-offset
+ abi-gc-info-reserved-offset
+ abi-live-mask-word-bytes
  abi-code-map-count-bytes
  abi-code-map-entry-bytes
  abi-code-map-entry-pc-offset
@@ -87,9 +112,17 @@
  abi-type-desc-bytes
  abi-type-desc-type-offset
  abi-type-desc-kind-offset
+ abi-type-desc-kind-flags-version-offset
  abi-type-desc-ptr-off-offset
  abi-type-desc-n-ptr-offset
  abi-type-desc-name-offset
+ abi-type-desc-layout-ptr-offset
+ abi-type-desc-layout-offset
+ abi-type-desc-reserved-offset
+ abi-object-layout-bytes
+ abi-object-layout-flags-version-offset
+ abi-object-layout-field-count-offset
+ abi-object-layout-bitmap-ptr-offset
  abi-type-desc-kinds
  abi-type-desc-kind?
  abi-type-desc-kind-code
@@ -97,7 +130,38 @@
  abi-type-desc-nptr-nfree
  abi-type-desc-nptr-fields
  abi-type-desc-nptr-explicit
- abi-type-desc-ptr-explicit)
+ abi-type-desc-ptr-explicit
+ abi-scheme-metadata-version
+ abi-gc-info-version
+ abi-type-desc-version
+ abi-object-layout-version
+ abi-gc-info-site-kind-call-return
+ abi-gc-info-site-kind-alloc-slow-resume
+ abi-gc-info-site-kind-continuation-capture
+ abi-gc-info-site-kind-interrupt-polling
+ abi-gc-info-site-kind-ffi-boundary
+ abi-make-gc-info-flags-version
+ abi-make-type-desc-kind-flags-version
+ abi-scheme-frame-slot-offset
+ abi-scheme-frame-size-for-slots
+
+ ;; runtime context / semispace / roots / fatal exits
+ abi-scheme-context-bytes
+ abi-ctx-from-start-offset abi-ctx-from-end-offset
+ abi-ctx-to-start-offset abi-ctx-to-end-offset
+ abi-ctx-globals-start-offset abi-ctx-globals-end-offset
+ abi-ctx-constants-start-offset abi-ctx-constants-end-offset
+ abi-ctx-extra-roots-start-offset abi-ctx-extra-roots-end-offset
+ abi-ctx-symbol-table-offset abi-ctx-current-exception-offset
+ abi-ctx-current-parameters-offset abi-ctx-gc-count-offset
+ abi-ctx-type-desc-table-offset abi-ctx-metadata-version-offset
+ abi-scheme-code-table-entry-bytes
+ abi-scheme-code-table-start-offset
+ abi-scheme-code-table-end-offset
+ abi-scheme-code-table-code-desc-offset
+ abi-scheme-code-table-flags-offset
+ abi-exit-type abi-exit-arity abi-exit-arithmetic-overflow
+ abi-exit-alloc-exhausted abi-exit-heap-corrupt abi-exit-invalid-tag)
 
 (define scheme-abi-version 'scheme-abi-v1)
 
@@ -285,33 +349,83 @@
 (define (abi-slot-class? x) (and (memq x abi-slot-classes) #t))
 
 ;; ---------------------------------------------------------------------------
-;; code metadata descriptors (design/backend.md §4)
+;; scheme v2 frame header (design/scheme-abi.md §6.1, design/scheme-gc.md §3.1)
+;; rt keeps abi-frame-header-bytes = 16; scheme uses these constants.
+(define abi-scheme-frame-header-bytes 24)
+(define abi-scheme-frame-return-offset 0)
+(define abi-scheme-frame-parent-offset 8)
+(define abi-scheme-frame-return-gc-info-offset 16)
 
+;; version tags for v2 metadata
+(define abi-scheme-metadata-version 2)
+(define abi-gc-info-version 2)
+(define abi-type-desc-version 2)
+(define abi-object-layout-version 2)
+
+;; code metadata descriptors (design/scheme-abi.md §6.2/§6.3)
 (define abi-code-desc-bytes 64)
 (define abi-code-desc-entry-offset 0)
 (define abi-code-desc-frame-size-offset 8)
 (define abi-code-desc-nparam-offset 16)
 (define abi-code-desc-param-slots-offset 24)
 (define abi-code-desc-flags-offset 32)
-(define abi-code-desc-code-map-offset 40)
+(define abi-code-desc-flags-version-offset 32)
+(define abi-code-desc-reserved-offset 40)
 (define abi-code-desc-name-offset 48)
 (define abi-code-desc-frame-layout-offset 56)
 
-;; frame-layout descriptor (design/scheme-abi.md §6.1, design/backend.md §4.3)
-;; +0 size, +8 align, +16 ptr-base, +24 ptr-n, +32 raw-base, +40 raw-n,
-;; +48 value-base, +56 value-n, +64 n-param, +72 param-slots ptr, +80 flags
-(define abi-frame-layout-bytes 88)
+;; frame-layout descriptor (design/scheme-gc.md §4.3, 112B)
+;; +0 frame-size, +8 align, +16 slot-count, +24 n-param, +32 param-slots ptr,
+;; +40 flags_version, +48 ptr-base, +56 ptr-count, +64 raw-base, +72 raw-count,
+;; +80 value-base, +88 value-count, +96 class-bitmap ptr, +104 reserved
+(define abi-frame-layout-bytes 112)
 (define abi-frame-layout-size-offset 0)
+(define abi-frame-layout-frame-size-offset abi-frame-layout-size-offset)
 (define abi-frame-layout-align-offset 8)
-(define abi-frame-layout-ptr-base-offset 16)
-(define abi-frame-layout-ptr-count-offset 24)
-(define abi-frame-layout-raw-base-offset 32)
-(define abi-frame-layout-raw-count-offset 40)
-(define abi-frame-layout-value-base-offset 48)
-(define abi-frame-layout-value-count-offset 56)
-(define abi-frame-layout-nparam-offset 64)
-(define abi-frame-layout-param-slots-offset 72)
-(define abi-frame-layout-flags-offset 80)
+(define abi-frame-layout-slot-count-offset 16)
+(define abi-frame-layout-nparam-offset 24)
+(define abi-frame-layout-param-slots-offset 32)
+(define abi-frame-layout-flags-offset 40)
+(define abi-frame-layout-flags-version-offset 40)
+(define abi-frame-layout-ptr-base-offset 48)
+(define abi-frame-layout-ptr-count-offset 56)
+(define abi-frame-layout-raw-base-offset 64)
+(define abi-frame-layout-raw-count-offset 72)
+(define abi-frame-layout-value-base-offset 80)
+(define abi-frame-layout-value-count-offset 88)
+(define abi-frame-layout-class-bitmap-ptr-offset 96)
+(define abi-frame-layout-class-bitmap-offset 96)
+(define abi-frame-layout-reserved-offset 104)
+
+;; gc_info descriptor (48B, per safepoint; design/scheme-gc.md §4.1)
+(define abi-gc-info-bytes 48)
+(define abi-gc-info-flags-version-offset 0)
+(define abi-gc-info-flags-offset 0)
+(define abi-gc-info-live-mask-ptr-offset 8)
+(define abi-gc-info-live-mask-offset 8)
+(define abi-gc-info-frame-layout-ptr-offset 16)
+(define abi-gc-info-frame-layout-offset 16)
+(define abi-gc-info-aux-ptr-offset 24)
+(define abi-gc-info-aux-offset 24)
+(define abi-gc-info-resume-pc-offset 32)
+(define abi-gc-info-reserved-offset 40)
+(define abi-live-mask-word-bytes 8)
+
+(define abi-gc-info-site-kind-call-return 1)
+(define abi-gc-info-site-kind-alloc-slow-resume 2)
+(define abi-gc-info-site-kind-continuation-capture 3)
+(define abi-gc-info-site-kind-interrupt-polling 4)
+(define abi-gc-info-site-kind-ffi-boundary 5)
+
+;; low 32 bits = metadata version, bits 32..39 = site kind, upper bits flags.
+(define (abi-make-gc-info-flags-version kind [flags 0])
+  (unless (and (exact-integer? kind) (<= 0 kind 255))
+    (raise-argument-error 'abi-make-gc-info-flags-version "site kind 0..255" kind))
+  (unless (and (exact-integer? flags) (<= 0 flags #xffffff))
+    (raise-argument-error 'abi-make-gc-info-flags-version "24-bit flags" flags))
+  (bitwise-ior abi-gc-info-version
+               (arithmetic-shift kind 32)
+               (arithmetic-shift flags 40)))
 
 (define abi-code-map-count-bytes 8)
 (define abi-code-map-entry-bytes 16)
@@ -319,13 +433,29 @@
 (define abi-code-map-entry-mask-offset 8)
 (define abi-code-map-mask-word-bytes 8)
 
-;; type-desc descriptor (design/scheme-abi.md §4.1, design/backend.md §4.4)
-(define abi-type-desc-bytes 40)
+;; type-desc descriptor (56B; design/scheme-gc.md §4.5)
+(define abi-type-desc-bytes 56)
 (define abi-type-desc-type-offset 0)
 (define abi-type-desc-kind-offset 8)
+(define abi-type-desc-kind-flags-version-offset 8)
 (define abi-type-desc-ptr-off-offset 16)
 (define abi-type-desc-n-ptr-offset 24)
 (define abi-type-desc-name-offset 32)
+(define abi-type-desc-layout-ptr-offset 40)
+(define abi-type-desc-layout-offset 40)
+(define abi-type-desc-reserved-offset 48)
+
+;; object_layout descriptor (24B; design/scheme-gc.md §4.5)
+(define abi-object-layout-bytes 24)
+(define abi-object-layout-flags-version-offset 0)
+(define abi-object-layout-field-count-offset 8)
+(define abi-object-layout-bitmap-ptr-offset 16)
+
+;; low 32 bits = kind code, upper 32 bits = type-desc version.
+(define (abi-make-type-desc-kind-flags-version kind)
+  (unless (and (exact-integer? kind) (<= 0 kind #xffffffff))
+    (raise-argument-error 'abi-make-type-desc-kind-flags-version "kind code" kind))
+  (bitwise-ior kind (arithmetic-shift abi-type-desc-version 32)))
 
 ;; kind encodings
 (define abi-type-desc-kinds
@@ -355,6 +485,58 @@
 (define abi-type-desc-nptr-fields -3)
 (define abi-type-desc-nptr-explicit -4)
 (define abi-type-desc-ptr-explicit -1)
+
+;; ---------------------------------------------------------------------------
+;; runtime context, semispace GC roots and code table (design/scheme-gc.md)
+
+(define abi-scheme-context-bytes 128)
+(define abi-ctx-from-start-offset 0)
+(define abi-ctx-from-end-offset 8)
+(define abi-ctx-to-start-offset 16)
+(define abi-ctx-to-end-offset 24)
+(define abi-ctx-globals-start-offset 32)
+(define abi-ctx-globals-end-offset 40)
+(define abi-ctx-constants-start-offset 48)
+(define abi-ctx-constants-end-offset 56)
+(define abi-ctx-extra-roots-start-offset 64)
+(define abi-ctx-extra-roots-end-offset 72)
+(define abi-ctx-symbol-table-offset 80)
+(define abi-ctx-current-exception-offset 88)
+(define abi-ctx-current-parameters-offset 96)
+(define abi-ctx-gc-count-offset 104)
+(define abi-ctx-type-desc-table-offset 112)
+(define abi-ctx-metadata-version-offset 120)
+
+;; scheme code table: count b64, then entries sorted by start PC.
+;; entry: +0 start_pc, +8 end_pc, +16 code_desc, +24 flags
+(define abi-scheme-code-table-entry-bytes 32)
+(define abi-scheme-code-table-start-offset 0)
+(define abi-scheme-code-table-end-offset 8)
+(define abi-scheme-code-table-code-desc-offset 16)
+(define abi-scheme-code-table-flags-offset 24)
+
+;; Fatal exit codes written through the boot trap adapter (R-rv = status).
+(define abi-exit-type 12)
+(define abi-exit-arity 13)
+(define abi-exit-arithmetic-overflow 14)
+(define abi-exit-alloc-exhausted 16)
+(define abi-exit-heap-corrupt 17)
+(define abi-exit-invalid-tag 18)
+
+;; scheme v2 frame slot addressing helpers (slot i = 24 + 8*i, frame 16-aligned)
+(define (abi-scheme-frame-slot-offset index)
+  (unless (exact-nonnegative-integer? index)
+    (raise-argument-error 'abi-scheme-frame-slot-offset
+                          "nonnegative frame slot index" index))
+  (+ abi-scheme-frame-header-bytes (* 8 index)))
+
+(define (abi-scheme-frame-size-for-slots slot-count)
+  (unless (exact-nonnegative-integer? slot-count)
+    (raise-argument-error 'abi-scheme-frame-size-for-slots
+                          "nonnegative slot count" slot-count))
+  (define raw (+ abi-scheme-frame-header-bytes (* 8 slot-count)))
+  (define r (modulo raw 16))
+  (if (zero? r) raw (+ raw (- 16 r))))
 
 
 ;; ---------------------------------------------------------------------------

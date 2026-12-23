@@ -14,10 +14,10 @@ compiler/reader/ + frontend/      共享策略 datum reader、rt/scheme 入口�
         ↓
 compiler/macro/                   scope/hygiene、phase 求值、宏展开、模块协议/图
         ↓
-compiler/lang/rt/                rt typed AST + rt-interface 产物（lang/scheme/ 独立 scheme 前端骨架）
+compiler/lang/rt/                rt typed AST + rt-interface 产物（lang/scheme/ 独立 scheme 前端 + rt-import）
         ↓
 compiler/backend/rt/             rt LIR → analyzer → liveness → regalloc → assign → emit
-compiler/backend/scheme/         scheme Core IR → lowering → RV64 emitter
+compiler/backend/scheme/         scheme Core IR → LIR → optimize/liveness/regalloc/assign → emit + GC
         ↓
 compiler/backend/rv64/           target/frame/metadata/jump/image 基础设施
         ↓
@@ -61,10 +61,21 @@ compiler/driver.rkt              rt/scheme source/file → flat RV64 image 驱�
   `frontend.rkt`（facade）。
 - `lang/scheme/`：scheme 独立前端（`ast.rkt`/`parse.rkt`/`frontend.rkt`）与
   `rt-import.rkt`（消费 `rt-interface` 的 raw 导出解析/init 拓扑；不含转换/GC）；
-  scheme ABI 编码由 `compiler/abi/scheme.rkt` 提供。
-- `backend/scheme/`：scheme 独立后端（`ir.rkt` Core IR、`lower.rkt` closure/free
-  解析与 init/start 合成、`emit.rkt` tagged 值/closure/动态调用/分段栈 emitter、
-  `compile.rkt` facade），语义不依赖 rt；详见 `design/scheme-backend.md`。
+  scheme ABI 编码由 `compiler/abi/scheme.rkt` 提供；`compiler/backend/scheme/`
+  已实现完整 scheme 后端。
+- `lang/scheme-runtime/`：scheme 低层方言 `scheme-runtime` 的 AST/parser
+  （raw u64、显式内存、external label、固定寄存器 intrinsic、raw globals、
+  直接 raw 函数；无 GC/分配/safepoint/closure）。
+- `backend/scheme/`：scheme 独立后端（`ir.rkt` Core IR、`analysis.rkt`
+  assigned/captured/boxed 分析与 box 决策、`lower.rkt` closure/free/box 解析、
+  尾位置标记与 init/start 合成、`lir.rkt` scheme LIR（含 raw 指令）、
+  `lower-lir.rkt` Core→LIR、`runtime-lower.rkt` scheme-runtime→raw LIR、
+  `runtime-program.rkt` 内置 `.sr` 运行时加载、`analyzer.rkt` 统一分析、
+  `liveness.rkt`、`regalloc.rkt`、`assign.rkt`（spill/save 槽、safepoint
+  site-info）、`optimize.rkt`、`emit.rkt` located LIR emitter/机器入口模板、
+  `compile.rkt` facade），语义不依赖 rt；GC 算法由 `lang-lib/scheme-runtime/gc.sr`
+  实现并随每次 scheme 编译合并进镜像，详见 `design/scheme-runtime.md`、
+  `design/scheme-backend.md` 与 `design/scheme-gc.md`。
 - `backend/rt/`：rt-only 后端（单一 LIR 链）：
   - `ir.rkt`：LIR 指令/终结符/operand/asm descriptor；
   - `analyzer.rkt` + `asm-analysis.rkt`：唯一 use/def/effects/clobbers/asm 分析源；
@@ -80,7 +91,9 @@ compiler/driver.rkt              rt/scheme source/file → flat RV64 image 驱�
 - `driver.rkt`：rt source/file → image / `rt-interface` 驱动（`compile-rt-*` 与
   `compile-rt-*/interface`）；scheme source/file → image 驱动（`compile-scheme-*`）。
 - `tests/`：测试 runner、ABI 常量测试、rt QEMU 垂直切片测试、rt 接口产物测试、
-  rt 后端 liveness/regalloc/optimizer/asm 单元测试、rt 前端类型/模块测试、宏前端与 scope 测试。
+  rt 后端 liveness/regalloc/optimizer/asm 单元测试、scheme 分析/lowering 与
+  LIR 分配/优化/metadata 单元测试、scheme QEMU 垂直切片与精确 GC 小半空间
+  压力测试、rt 前端类型/模块测试、宏前端与 scope 测试。
 
 ## 测试
 
@@ -95,8 +108,17 @@ racket compiler/tests/run.rkt --list
   类型检查（无隐式转换、prim 类型标注）→ LIR → optimize → liveness/图着色分配 →
   RV64 image → QEMU 验证。
 - scheme 垂直切片已打通：tagged fixnum/布尔/空表、pair/closure、自由变量捕获、
-  动态 closure 调用、词法/全局 set!、多模块 init、分段栈递归、ABI metadata
-  （code-desc/frame-layout/type-desc；GC/code-map/continuation/FFI 待做）。
+  动态 closure 调用、box 可变捕获（letrec/命名 let/互递归/父子共享 mutation）、
+  真尾调用（常数栈尾递归/不同 arity/staging 重叠/尾部 overflow 与 underflow）、
+  词法/全局 set!、多模块 init、分段栈递归、S2 scheme LIR 全链（优化/
+  liveness/regalloc/spill/caller-save/assign safepoint 表/call 返回点与
+  alloc slow-stub gc_info + live-mask）、scheme-runtime 低层方言与自举 GC：
+  24B 帧头直接携带 `return_gc_info`、`gc_info`/live_mask/112B frame_layout、
+  Cheney 复制、活动栈/跨段/全局/常量/context 扫描、alloc slow path 与 fatal
+  出口全部由 `lang-lib/scheme-runtime/gc.sr` 编译生成；小半空间 QEMU 压力
+  测试；ABI metadata（code-desc/frame-layout/type-desc/gc_info；continuation/
+  FFI 待做）。GC 每帧 O(1) 访问 metadata，已移除 GC 热路径的 code table/
+  code-map 查找。
 - 保留 rt 标量/控制流/尾调用/分段栈/多模块 init/全局 data-bss 基线；
   ABI 无 callee-saved scratch，跨调用 live 值由 caller-save 槽保存/恢复，
   spill 槽按干涉图复用；inline asm 已进入统一 analyzer/liveness/regalloc
@@ -104,6 +126,9 @@ racket compiler/tests/run.rkt --list
 - 已打通 rt-interface v1：导出函数/global/模块 init/frame ABI、版本化文件编解码、
   scheme 侧 raw export/init 解析；rt 类型面为基础整数/bool/addr/void/never +
   ptr/array/lambda-ptr/struct 声明，scheme literal form 在 parse 报错。
-- 后续按 `design/rt-backend.md` 与 `design/rt-world.md` 推进：load/store/aggregate/sret、
-  static data 物化、asm spilled 绑定 materialization、runtime helper/arena、raw link
-  artifact 与 rt-interface 布局扩展。
+- 后续按 `design/scheme-compiler.md` 推进：S1.3 字面量/对象扩展（string/symbol/
+  vector/bytevector/record）、S4 定界延续与冻结段 GC 协作、S5 标准库/数值、
+  S6 rt-interface FFI wrapper；rt 侧按 `design/rt-backend.md` 与
+  `design/rt-world.md` 推进 load/store/aggregate/sret、static data 物化、
+  asm spilled 绑定 materialization、runtime helper/arena、raw link artifact
+  与 rt-interface 布局扩展。

@@ -21,10 +21,14 @@
  (struct-out sc-global-ref)
  (struct-out sc-global-set!)
  (struct-out sc-set-local!)
+ (struct-out sc-box-alloc)
+ (struct-out sc-box-ref)
+ (struct-out sc-box-set!)
  (struct-out sc-if)
  (struct-out sc-begin)
  (struct-out sc-prim)
  (struct-out sc-app)
+ (struct-out sc-tail-app)
  (struct-out sc-closure)
  (struct-out sc-direct-app)
  sc-core-program->datum sc-core-function->datum sc-expr->datum)
@@ -55,10 +59,17 @@
 (struct sc-global-ref (id))
 (struct sc-global-set! (id value))
 (struct sc-set-local! (slot value))
+;; Allocate a box with its value field initialized from `init` (no safepoint
+;; between header/field initialization and publication).
+(struct sc-box-alloc (init))
+(struct sc-box-ref (box))
+(struct sc-box-set! (box value))
 (struct sc-if (test then alt))
 (struct sc-begin (exprs))
 (struct sc-prim (op args))
 (struct sc-app (callee args))
+;; Tail-position dynamic call: reuses the current frame (design/scheme-abi §8.3).
+(struct sc-tail-app (callee args))
 ;; free-vals is a vector of sc-local/sc-free refs evaluated in the *current*
 ;; closure environment and stored into the new closure object.
 (struct sc-closure (fn-id free-vals))
@@ -78,6 +89,10 @@
                                (sc-expr->datum (sc-global-set!-value e)))]
     [(sc-set-local!? e) (list 'set-local! (sc-set-local!-slot e)
                               (sc-expr->datum (sc-set-local!-value e)))]
+    [(sc-box-alloc? e) (list 'box-alloc (sc-expr->datum (sc-box-alloc-init e)))]
+    [(sc-box-ref? e) (list 'box-ref (sc-expr->datum (sc-box-ref-box e)))]
+    [(sc-box-set!? e) (list 'box-set! (sc-expr->datum (sc-box-set!-box e))
+                            (sc-expr->datum (sc-box-set!-value e)))]
     [(sc-if? e) (list 'if (sc-expr->datum (sc-if-test e))
                       (sc-expr->datum (sc-if-then e))
                       (sc-expr->datum (sc-if-alt e)))]
@@ -85,6 +100,8 @@
     [(sc-prim? e) (list 'prim (sc-prim-op e) (expr-list-datum (sc-prim-args e)))]
     [(sc-app? e) (list 'app (sc-expr->datum (sc-app-callee e))
                        (expr-list-datum (sc-app-args e)))]
+    [(sc-tail-app? e) (list 'tail-app (sc-expr->datum (sc-tail-app-callee e))
+                            (expr-list-datum (sc-tail-app-args e)))]
     [(sc-closure? e) (list 'closure (sc-closure-fn-id e)
                            (expr-list-datum (sc-closure-free-vals e)))]
     [(sc-direct-app? e) (list 'direct-app (sc-direct-app-fn-id e)

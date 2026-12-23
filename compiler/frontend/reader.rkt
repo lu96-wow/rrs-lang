@@ -27,7 +27,8 @@
          "../reader/datum.rkt"
          "../reader/module.rkt"
          (prefix-in rt- (file "../reader/rt.rkt"))
-         (prefix-in scheme- (file "../reader/scheme.rkt")))
+         (prefix-in scheme- (file "../reader/scheme.rkt"))
+         (prefix-in sr- (file "../reader/scheme-runtime.rkt")))
 
 (define-runtime-path lang-lib-dir "../../lang-lib")
 (define default-module-file-paths
@@ -44,7 +45,7 @@
 ;; language detection (shared datum reader)
 
 (define (language-symbol x)
-  (and (memq x '(rt scheme)) x))
+  (and (memq x '(rt scheme scheme-runtime)) x))
 
 (define (leading-language d)
   (and (identifier? d) (language-symbol (stx-e d))))
@@ -96,8 +97,10 @@
   (for ([p (in-list paths)])
     (case (file-language p)
       [(rt) (set! rt-rev (cons p rt-rev))]
-      [(scheme) (set! scheme-rev (cons p scheme-rev))]))
-  (hash 'rt (reverse rt-rev) 'scheme (reverse scheme-rev)))
+      [(scheme) (set! scheme-rev (cons p scheme-rev))]
+      [(scheme-runtime) (void)]))
+  (hash 'rt (reverse rt-rev) 'scheme (reverse scheme-rev)
+        'scheme-runtime '()))
 
 (define (reader-read-program-string lang str name module-path defaults
                                     [start-offset 0])
@@ -110,12 +113,16 @@
                                           #:module-path module-path
                                           #:default-paths defaults
                                           #:start-offset start-offset)]
+    [(scheme-runtime) (sr-read-program-string str name
+                                              #:module-path module-path
+                                              #:start-offset start-offset)]
     [else (selector-fail name 0 0 (format "unknown reader language: ~a" lang))]))
 
 (define (reader-read-module-file lang abs defaults)
   (case lang
     [(rt) (rt-read-module-file abs #:default-paths defaults)]
     [(scheme) (scheme-read-module-file abs #:default-paths defaults)]
+    [(scheme-runtime) (sr-read-module-file abs)]
     [else (selector-fail (path->string abs) 0 0
                          (format "unknown reader language: ~a" lang))]))
 

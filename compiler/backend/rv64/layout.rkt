@@ -8,6 +8,9 @@
 
 (provide frame-size-for-slots
          slot-offset
+         scheme-frame-slot-offset
+         scheme-frame-param-offset
+         scheme-frame-size-for-slots
          entry-label
          align-up)
 
@@ -28,6 +31,16 @@
     (raise-argument-error 'frame-size-for-slots
                           "exact-nonnegative-integer?" slot-count))
   (align-up (slot-offset slot-count) abi-frame-alignment))
+
+;; Scheme ABI v2: 24-byte frame header, slots start at 24 + 8*i, 16B aligned.
+(define (scheme-frame-slot-offset index)
+  (abi-scheme-frame-slot-offset index))
+
+(define (scheme-frame-param-offset index)
+  (scheme-frame-slot-offset index))
+
+(define (scheme-frame-size-for-slots slot-count)
+  (abi-scheme-frame-size-for-slots slot-count))
 
 (define (entry-label name)
   (string->symbol (format "rt_fn_~a" name)))

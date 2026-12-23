@@ -1,6 +1,10 @@
 # scheme 编译器后续设计（S1-S6）
 
-> 状态：设计基线；S0 垂直切片已实现（见 `design/scheme-backend.md`）。
+> 状态：设计基线；S0、S1.1（box 可变捕获）、S1.2（真尾调用）、S2（scheme LIR/
+> 优化/liveness/regalloc/assign/emit + safepoint 表）与 S3（精确 semispace GC
+> v1）已实现（见 `design/scheme-backend.md`）。GC metadata v2 设计已定稿于
+> `design/scheme-gc.md`：24B frame header 直接携带 `return_gc_info`、每帧 O(1)
+> metadata 访问、移除 GC 热路径 PC 查找；代码待按迁移清单更新。
 > ABI 见 `design/scheme-abi.md`，GC 见 `design/scheme-gc.md`，
 > 模块/宏协议见 `design/module-syntax.md`。
 
@@ -47,7 +51,8 @@ owner(bid)        : 定义该 bid 的 sc-function（param-ids 包含 bid）
 仍直接复制值。实现步骤：
 
 1. parser 删除 “set! of captured/non-parameter binding” 限制，任何可见 lexical
-   binding 都生成 `sc-set! bid`；自由变量记录与现在相同。
+   binding 都生成 `sc-set! bid`；`set!` 的 place 使用同样调用 free-variable
+   记录（只写不读的捕获变量也必须进入 free-ids）。
 2. 新增 `backend/scheme/analysis.rkt`：遍历 `sc-program` 计算 `assigned?`、
    `captured?`、`boxed?` 集合（按唯一 binding id）。
 3. lowering 的环境项从 `(local slot) / (free idx)` 扩展为四态：
@@ -67,10 +72,14 @@ owner(bid)        : 定义该 bid 的 sc-function（param-ids 包含 bid）
 4. Core IR 增加显式 box 节点（或对象 load/store 节点），不使用“隐式 magic slot”：
 
    ```text
-   (sc-box-alloc var)        ; 分配 box（value 字段随后立即初始化）
+   (sc-box-alloc init)       ; 分配 box 并用 init 初始化 value 字段
    (sc-box-ref box)          ; box 表达式 -> value
    (sc-box-set! box val)     ; 写 value，返回 unspecified
    ```
+
+   `init` 在构造时求值；emitter 必须完成 header/value 写入后才推进 `ap`，
+   保证半初始化对象不可见。boxed 参数入口的装箱用 `sc-set-local!` 把
+   参数槽内容替换为 box 指针。
 
    暂不做 write barrier：S3 为 stop-and-copy 全量扫描，无增量/分代屏障。
 5. 验证：`letrec`、命名 `let`、互递归、父子共享计数器、闭包捕获后父函数继续
@@ -96,16 +105,19 @@ Core IR 增加尾位置标记：lowering 在函数体尾部递归标记 tailexpr
    target-frame-size 是运行时值。
 3. 计算 staging 基址：`stage = sfp + max(self-frame-size, target-frame-size)`
    （`max` 需要 compare/select）。
-4. 栈检查 `stage + argc*8 <= slim`；不满足进入 tailcall overflow 路径。
+4. 栈检查 `stage + (1 + argc)*8 <= slim`（staging 同时放 closure-self 与
+   args）；不满足进入 tailcall overflow 路径。
 5. 正常路径：
-   - 保留当前帧头 `SFP[0]`（当前函数的返回地址）和 `SFP[1]`（父帧偏移）；
+   - 保留当前帧头三个 raw 字：`return_pc`、`parent_offset`、`return_gc_info`；
    - 把 closure-self/args 从当前临时槽写到 `stage` 的 staging 槽；
-   - 再从 staging 写到当前帧参数槽 `sfp + 16 + 8*i`（处理任意源/目标重叠）；
+   - 再从 staging 写到当前帧参数槽 `sfp + 24 + 8*i`（处理任意源/目标重叠）；
    - 保持 `sfp` 不变，跳到 target entry（不新建帧、不读/写返回地址）。
 6. 尾调用 overflow 路径（按 `design/scheme-abi.md` §8.4/§8.5 语义）：
    - 申请新段 `S'`，设置 `S'` 的 link/ur 记录为 **当前帧的调用者**：
-     `ur.ret-addr = SFP[0]`、`ur.parent-sfp = SFP[1]`（若当前帧是段首帧则继承
-     当前段的 ur 记录，见 rt 实现同构逻辑）；
+     `ur.ret-addr = 当前帧.return_pc`、`ur.parent-sfp = 当前帧.parent_offset`
+     （若当前帧是段首帧则继承当前段的 ur 记录，见 rt 实现同构逻辑）；
+   - 新段目标帧 header 的 `return_pc`/`return_gc_info` 复制当前帧 header，
+     `parent_offset = 0`；
    - 在 `S'` 首帧建目标帧并复制参数，`seg/slim/sfp` 切到 `S'`，跳到 target entry；
    - 目标返回时直接 underflow 回当前帧的调用者，不经过已丢弃的当前帧。
 7. staging 区域不保存 GC root；staging 仅用于纯值复制，期间无 safepoint，
@@ -123,9 +135,10 @@ Core IR 增加尾位置标记：lowering 在函数体尾部递归标记 tailexpr
 按 ABI 类型表补齐最小对象与打印无关的测试面：
 
 - `char` 直接 immediate；`quote` 字符；
-- `utf-string` / `utf-string-zero` immutable 常量：在 `.rodata` 存 raw bytes
-  或 boot/module init 期物化为堆字符串；首次实现选择 rodata 静态对象（无堆指针
-  字段），字符串不可变且不被 GC 搬移，作为常量对象特殊处理；
+- `utf-string` / `utf-string-zero` immutable 常量：第一版按 `design/scheme-gc.md §7.4`
+  在 init 期物化到 heap，并在 constants root 表占 value 槽；若后续改为 rodata
+  静态对象（无堆指针字段，immutable、不搬移），必须先在 ctx 登记静态对象区间，
+  让 `copy_or_forward` 识别 tag000 指向静态对象的合法地址，再更新常量根；
 - `symbol`：boot 初始化 intern 表；interned symbol 放堆，context 持有 symbol 表根；
 - `vector`/`bytevector`/`box`：堆对象；`vector-ref/set!`、`bytevector-*`；
 - 用户 `define-struct`：每个 struct 类型按确定性声明顺序分配 type code
@@ -144,7 +157,7 @@ Core IR 增加尾位置标记：lowering 在函数体尾部递归标记 tailexpr
 
 S0 emitter 用表达式树 + 帧槽临时量，正确但慢；S2 引入机器级 LIR，使：
 
-- 精确 liveness 可直接生成 S3 code-map；
+- 精确 liveness 直接生成 S3 safepoint live set（gc_info.live_mask）；
 - 寄存器分配/优化有单一分析源；
 - emitter 只消费 located LIR；Core IR 与前端不变。
 
@@ -153,12 +166,18 @@ S0 emitter 用表达式树 + 帧槽临时量，正确但慢；S2 引入机器级
 ```text
 program(entry, functions, globals, constants, modules)
 
-function(id, nparams, free-count, nvregs, blocks, frame-size?, ...)
+function(id, nparams, free-count, nvregs, blocks)   ; nparams 含 hidden self
 block(label, instrs, term)
 
 operand ::= vreg(id) | imm(tagged raw word) | preg(name) | slot(i)
           | global(gid) | label(sym) | code-desc(fnid)
 ```
+
+实现约定：`nparams` 是含 closure-self（slot 0）的总参槽数；
+`call-direct`/`tailcall-direct` 的 args vector 以 self 为元素 0；lexical
+参数/局部变量用可多次定义的 param vreg + `mov` 表示；`local-load/store`
+保留给固定帧槽访问；`cons` 在 lowering 降为 `obj-alloc` + 两次 `store`；
+所有 alloc/call/tailcall 指令带 per-function site id。
 
 指令（少而明确）：
 
@@ -193,7 +212,9 @@ terminator:
 - 所有 vreg 都是 scheme value（tagged word），除非 `obj-alloc` 的 raw size 或
   显式 raw load/store 的地址 vreg（用类型标注/独立 operand 类区分，不混入 GC root）；
 - `alloc`/`call`/`call-direct`/`tailcall` 带 `site` id；每个 site 在 assign 后
-  映射到 code-map 条目（返回点/恢复点 PC + live value 槽集合）；
+  记录 site-info（label、live value 槽集合、register save-map、kind）；
+  每个 safepoint 生成 `gc_info`，frame header 直接携带 `return_gc_info`，GC 不再
+  按 PC 查 code-map/code-table；
 - `tailcall*` 是 terminator；不产生返回 safepoint；
 - 一个 block 恰好一个 terminator；vreg dense `0..nvregs-1`；block label 唯一。
 
@@ -201,7 +222,7 @@ terminator:
 
 新增 `backend/scheme/analyzer.rkt`：`analyze-instr`/`analyze-term` 产出与 rt 同形
 `inst-info(uses, defs, all-vregs, effects, clobbers, safepoint?, alloc-size-raw?, ...)`。
-liveness、优化、干涉图、assign、code-map 生成只消费这一份分析结果，不各自写 case。
+liveness、优化、干涉图、assign、gc_info/live_mask 生成只消费这一份分析结果，不各自写 case。
 `prim` 的纯/可能 trap 分类集中在此（算术溢出检查是 trap effect，不阻止死代码
 删除仅在结果未被使用且无副作用时；trap 语义按语言策略检查）。
 
@@ -219,7 +240,8 @@ liveness、优化、干涉图、assign、code-map 生成只消费这一份分析
   - 永久 slot-home 的 vreg 直接在其 slot（class=value）中；
   - register-home 的 vreg 分配该 site 的 save 槽，emitter 在进入 safepoint
     慢路径前保存、恢复后重载；
-  - code-map 的 live slot 集合 = 永久 value 槽 ∪ 本 site save 槽；
+  - live 槽集合 = 永久 value 槽 ∪ 本 site save 槽；写入 site 的 live_mask，
+    v2 写入 `gc_info.live_mask`（由 frame header 的 `return_gc_info` 直接取得）；
 - 普通寄存器可分配集合沿用 scheme ABI：全部 scratch 去掉 emitter 保留寄存器
   （`rv64-emitter-scratch-registers`）；固定角色 `rv/ctx/seg/slim/lim/ap/sfp`
   永不分配；
@@ -231,11 +253,13 @@ liveness、优化、干涉图、assign、code-map 生成只消费这一份分析
 
 - 只消费 located LIR（无 vreg）；
 - 每条 LIR op 一个明确 RV64 模板；prim 模板含 tag/type/overflow 检查；
-- alloc 模板：fast path bump `ap/lim`；失败跳 per-function slow stub（见 GC 文档）；
+- alloc 模板：fast path bump `ap/lim`；失败跳 per-site slow stub（见 GC 文档）；
 - call 模板：标准 caller 建帧/分段栈 overflow/underflow；
 - tailcall 模板：S1 staging/overflow 算法；
-- metadata：每函数 code-desc + frame-layout + code-map（S3 精确填充）+
-  程序级 code table（PC 范围 → code-desc，供 GC 栈扫描）。
+- metadata（已实现 v2）：
+  - 每函数 64B code-desc + 112B frame-layout + param_slots + 56B type-desc；
+  - 每个 safepoint 独立 48B `gc_info` + `live_mask`，frame header（24B）直接
+    携带 `return_gc_info`；不发射 GC 依赖的 code-table/code-map。
 
 ### 2.6 小型优化（pass 顺序：lower -> optimize -> liveness -> regalloc -> assign -> emit）
 
@@ -251,20 +275,36 @@ liveness、优化、干涉图、assign、code-map 生成只消费这一份分析
 
 不做 CSE/LICM/逃逸分析/跨函数内联/remat；保持 pass 小且可测。
 
-### 2.7 验收
+### 2.7 验收（当前已实现）
 
-- LIR liveness/regalloc 单元测试（use/def、safepoint live、call-live、spill）；
-- QEMU：S0/S1 全部行为测试在 LIR 路径回归通过；
-- 高寄存器压力函数 spill 正确；跨 call/alloc 寄存器保存恢复正确；
-- 常量折叠/死代码/直接调用优化有正例+反例，确定性输出可比较。
+- `tests/backend/scheme-lir-test.rkt`：analyzer、liveness、regalloc、spill、
+  safepoint site table/save-map、优化规则正反例、pipeline 确定性、gc_info/live_mask
+  metadata；
+- QEMU：S0/S1 全部行为测试经 LIR 路径回归通过，另加高寄存器压力
+  spill/caller-save 测试；
+- 优化已实现：fixnum 常量折叠（溢出不折叠）、常量分支+不可达裁剪、
+  同块 const/mov 传播、closure-alloc->call-direct 去虚拟化、死纯 def 删除；
+  两支同值的 if 简化留待后续。
 
 ---
 
-## 3. S3 精确 GC（详见 `design/scheme-gc.md`）
+## 3. S3 精确 GC（v2 已实现）
 
-要点：semispace A/B、Cheney copy、精确 code-map live value 槽、code table
-PC→code-desc、栈段链扫描、全局/常量/context roots、alloc slow path 调
-`sc_gc_alloc_raw`；S3 验收以强制小半空间触发大量 GC 的压力测试为准。
+已落地（v2）：semispace A/B + ctx/root 表；24B frame header 直接携带
+`return_gc_info` → `gc_info` → `live_mask`/`frame_layout`，无 PC 查表；
+alloc slow-stub 24B helper frame + 48B gc_info/live_mask；Cheney copy +
+type-desc 扫描；活动段链/跨段 ur 回溯、globals/constants/extra-roots/context 根；
+alloc slow path 经 helper frame（大小 = runtime helper frame + 静态调用链
+stack budget，栈不足可 overflow 新段）调 scheme-runtime 实现的
+`sc_gc_alloc_raw`；fatal 出口区分 alloc-exhausted(16)/heap-corrupt(17)/
+invalid-tag(18)。
+`tests/backend/scheme-gc-test.rkt` 通过 `current-scheme-semispace-bytes` 强制
+小半空间覆盖 pair 链/closure+box/全局/分段栈/高压力与分配耗尽负例。
+
+v2 设计见 `design/scheme-gc.md`：24B frame header 直接携带
+`return_gc_info`，`gc_info`/`live_mask`/112B frame_layout、56B type_desc +
+object_layout，GC 热路径每帧 O(1) metadata 访问，不做 PC 查找；S4 冻结段协作
+（同一 24B 帧头/gc_info 扫描规则）留给下一阶段。
 
 ---
 
@@ -278,7 +318,8 @@ PC→code-desc、栈段链扫描、全局/常量/context roots、alloc slow path
    marks/winders；abort 截断活动段到边界并执行 winder post/pre 转移。
 3. **capture/freeze**：把 prompt 边界到当前段顶的帧切片复制为冻结段
    （段对象 `flags.frozen`，`owner=continuation`），不从段中间撕开帧；
-   continuation 记录 `resume-pc`、top-off、prompt 边界、marks/winders。
+   continuation 记录 `resume-pc`、`resume_gc_info`、top-off、prompt 边界、
+   marks/winders；冻结段帧保留各自 24B header（含 `return_gc_info`）。
 4. **resume/multi-shot**：frozen 段只读；每次 resume 从最老到最新复制回活动栈
    并按目标边界 re-link；non-composable 中止当前上下文；composable 与当前上下文
    组合；escape continuation 用 fresh prompt+abort 构造。

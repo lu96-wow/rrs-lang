@@ -22,10 +22,12 @@
          "common/api.rkt"
          "common/diagnostics.rkt"
          "frontend/reader.rkt"
+         "reader/module.rkt"
          "macro/expand-program.rkt"
          "macro/model.rkt"
          "lang/rt/frontend.rkt"
          "lang/scheme/frontend.rkt"
+         "lang/scheme-runtime/frontend.rkt"
          "backend/rt/compile.rkt"
          "backend/scheme/compile.rkt")
 
@@ -68,13 +70,21 @@
 ;; ---------------------------------------------------------------------------
 ;; scheme driver (sc-program -> scheme Core IR -> RV64 image)
 
+(define (scheme-runtime-module-form? f)
+  (and (module-form? f)
+       (eq? (module-form-language f) 'scheme-runtime)))
+
 (define (expand-and-compile-scheme forms entry-path)
   (with-diagnostic-boundary
    (lambda ()
-     (define macro-program (expand-program forms))
+     (define-values (rt-forms scheme-forms)
+       (partition scheme-runtime-module-form? forms))
+     (define runtime-program
+       (and (pair? rt-forms) (parse-scheme-runtime-program rt-forms)))
+     (define macro-program (expand-program scheme-forms))
      (define modules (macro-program-modules macro-program))
      (define scheme-program (parse-scheme-program modules entry-path))
-     (compile-scheme-program scheme-program))))
+     (compile-scheme-program scheme-program runtime-program))))
 
 (define (compile-scheme-forms forms [entry-path #f])
   (expand-and-compile-scheme forms entry-path))

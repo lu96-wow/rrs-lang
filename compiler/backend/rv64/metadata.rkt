@@ -9,7 +9,9 @@
          make-code-desc
          frame-desc->datum
          frame-desc-class-windows
+         param-slots-label-name
          frame-layout-label-name
+         code-desc-name-label-name
          code-desc-label-name
          code-map-entry->datum
          code-desc->datum
@@ -20,7 +22,20 @@
          type-desc-table-label
          builtin-type-desc-entries
          builtin-type-desc->rich-data
-         builtin-type-desc-labels)
+         builtin-type-desc-labels
+         scheme-code-table-label
+         scheme-code-table->rich-data
+         scheme-code-table-labels
+         ;; scheme v2 metadata helpers (design/scheme-gc.md)
+         scheme-gc-info-label-name
+         scheme-live-mask-label-name
+         live-mask-word-count
+         scheme-type-desc-label-name
+         scheme-type-desc-name-label-name
+         scheme-type-desc-table-label
+         scheme-type-desc-entries
+         scheme-type-desc->rich-data
+         scheme-type-desc-labels)
 
 (require racket/list
          racket/vector
@@ -255,6 +270,34 @@
    (for/list ([e (in-list entries)])
      (list 'b64 (type-desc-label-name (list-ref e 4))))))
 
+;; ---------------------------------------------------------------------------
+;; scheme code table (design/scheme-gc.md §2.3)
+;;
+;; entries: list of (list start-label end-label code-desc-label-chain)
+
+(define (scheme-code-table-label) (list 'sc_code_table))
+
+(define (scheme-code-table-labels)
+  (list (scheme-code-table-label)))
+
+(define (scheme-code-table->rich-data entries)
+  (append
+   (list (list 'align 8)
+         (cons 'label (scheme-code-table-label))
+         (list 'b64 (length entries)))
+   (append*
+    (for/list ([e (in-list entries)])
+      (unless (and (list? e) (= (length e) 3))
+        (error 'scheme-code-table->rich-data "bad entry: ~s" e))
+      (define start-label (first e))
+      (define end-label (second e))
+      (define desc-label (third e))
+      (list
+       (list 'b64 (if (list? start-label) start-label (list start-label)))
+       (list 'b64 (if (list? end-label) end-label (list end-label)))
+       (list 'b64 (if (list? desc-label) desc-label (list desc-label)))
+       (list 'b64 0))))))
+
 (define (live-slot-mask-words slots capacity)
   (define nwords (max 1 (quotient (+ capacity 63) 64)))
   (define words (make-vector nwords 0))
@@ -266,3 +309,63 @@
                    (bitwise-ior (vector-ref words w)
                                 (arithmetic-shift 1 b)))))
   (vector->list words))
+
+
+;; ---------------------------------------------------------------------------
+;; scheme v2 metadata helpers (design/scheme-gc.md §4)
+
+(define (scheme-gc-info-label-name fn-id site)
+  (list 'gc_info fn-id site))
+
+(define (scheme-live-mask-label-name fn-id site)
+  (list 'live_mask fn-id site))
+
+(define (live-mask-word-count slot-count)
+  (unless (and (exact-nonnegative-integer? slot-count))
+    (raise-argument-error 'live-mask-word-count
+                          "nonnegative slot count" slot-count))
+  (quotient (+ slot-count 63) 64))
+
+(define scheme-type-desc-label-name type-desc-label-name)
+(define scheme-type-desc-name-label-name type-desc-name-label-name)
+(define scheme-type-desc-table-label type-desc-table-label)
+
+(define (scheme-type-desc-entries)
+  (for/list ([e (in-list (builtin-type-desc-entries))])
+    e))
+
+(define (scheme-type-desc-labels)
+  (append
+   (append*
+    (for/list ([e (in-list (scheme-type-desc-entries))])
+      (define name (list-ref e 4))
+      (list (scheme-type-desc-name-label-name name)
+            (scheme-type-desc-label-name name))))
+   (list (scheme-type-desc-table-label))))
+
+(define (scheme-type-desc->rich-data)
+  (define entries (scheme-type-desc-entries))
+  (append
+   (append*
+    (for/list ([e (in-list entries)])
+      (define-values (code kind ptr-off n-ptr name)
+        (apply values e))
+      (list
+       (list 'align 8)
+       (cons 'label (scheme-type-desc-name-label-name name))
+       (list 'utf-stringz (symbol->string name))
+       (list 'align 8)
+       (cons 'label (scheme-type-desc-label-name name))
+       (list 'b64 code)
+       (list 'b64 (abi-make-type-desc-kind-flags-version kind))
+       (list 'b64 ptr-off)
+       (list 'b64 n-ptr)
+       (list 'b64 (scheme-type-desc-name-label-name name))
+       (list 'b64 0)             ; layout_ptr: simple object window
+       (list 'b64 0))))          ; reserved
+   (list
+    (list 'align 8)
+    (cons 'label (scheme-type-desc-table-label))
+    (list 'b64 (length entries)))
+   (for/list ([e (in-list entries)])
+     (list 'b64 (scheme-type-desc-label-name (list-ref e 4))))))

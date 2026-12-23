@@ -1,7 +1,8 @@
-# scheme 编译器设计（初稿）
+# scheme 编译器设计
 
-> 状态：设计起点；scheme 编译器与 rt 编译器语义独立，只在 raw ABI 接口产物
-> 层协作。rt 侧接口见 `design/rt-interface.md`；scheme ABI 见
+> 状态：设计基线；S0-S3 已落地；GC metadata v2 已实现。
+> scheme 编译器与 rt 编译器语义独立，只在 raw ABI 接口产物层协作。
+> rt 侧接口见 `design/rt-interface.md`；scheme ABI 见
 > `design/scheme-abi.md`，rt raw ABI 见 `design/rt-abi.md`。
 
 ## 0. 定位
@@ -87,18 +88,37 @@ rt 接口不含 `state-param / may-gc? / leaf`：
 - 已打通：tagged fixnum/布尔/空表、pair/closure 分配、自由变量捕获、
   动态 closure 调用（code-desc 元数/帧大小检查）、词法/全局 `set!`、
   多模块 provider-first init、分段栈递归 overflow/underflow、ABI metadata
-  （code-desc/frame-layout/type-desc，code-map 待 GC 填充）；
-- `tests/backend/scheme-slice-test.rkt` 覆盖 QEMU 垂直切片。
+  （code-desc/frame-layout/type-desc）；
+- S1.1 可变捕获：`backend/scheme/analysis.rkt` 计算 assigned/captured/boxed，
+  lowering 为 assigned+captured 绑定插入显式 box（`sc-box-alloc/ref/set!`），
+  `letrec`/命名 `let`/互递归/父子共享 mutation 已打通（QEMU 覆盖）；
+- S1.2 真尾调用：lowering 标记尾位置应用为 `sc-tail-app`，emitter 按 ABI §8.3
+  复用当前帧，staging 安全复制参数并处理尾部 overflow 新段 + underflow 返回链；
+  1,000,000 次尾递归常数栈空间、不同 arity、重叠参数、尾部 overflow 均有
+  QEMU 覆盖；
+- S2 scheme LIR：`backend/scheme/{lir,lower-lir,analyzer,liveness,regalloc,assign,optimize}.rkt`
+  与 located LIR emitter；含 spill/caller-save、safepoint site-info 表、call
+  返回点/alloc slow-stub gc_info/live-mask；优化实现常量折叠/分支裁剪/
+  死纯 def/同块传播/closure-alloc 去虚拟化；
+- S3 精确 GC（v2 实现）：GC 由 `lang-lib/scheme-runtime/gc.sr` 用
+  `scheme-runtime` 低层方言实现（`lang/scheme-runtime/`、`runtime-lower.rkt`）；
+  `backend/scheme/{assign,emit}.rkt` 与 `abi/scheme.rkt`；semispace A/B +
+  ctx/root 表、24B frame header 直接携带
+  `return_gc_info`，每帧 O(1) 读取 `gc_info` 的 `live_mask`/`frame_layout`，
+  Cheney copy、活动栈/跨段扫描、globals/constants/extra-roots/context 根、
+  alloc slow path（24B helper frame + gc_info）；`current-scheme-semispace-bytes`
+  支持小半空间压力测试；
+- `tests/backend/scheme-slice-test.rkt` 覆盖 QEMU 垂直切片，
+  `tests/backend/scheme-analysis-test.rkt` 覆盖分析与 Core lowering 单元行为，
+  `tests/backend/scheme-lir-test.rkt` 覆盖 LIR/分配/优化/metadata 单元行为，
+  `tests/backend/scheme-gc-test.rkt` 覆盖 GC host 元数据与小半空间 QEMU 压力。
 
 详细后续设计见 `design/scheme-compiler.md`（编译器/LIR/控制/库/FFI）与
 `design/scheme-gc.md`（精确 GC/live-map/栈扫描）。
 
-## 5. 下一步
+## 5. 下一步（按 `design/scheme-compiler.md` 路线顺序）
 
-1. 精确 GC/live-map：在 safepoint 生成 code-map 精确 value 槽位，semispace
-   Cheney + 精确 roots/段扫描；
-2. box cell 支持捕获变量 mutation 与 `letrec`/递归 `let`；
-3. 真尾调用（ABI §8.3）与参数重叠安全复制；
-4. 小型 scheme LIR/优化/寄存器分配（复用机器层 liveness/regalloc 实现）；
-5. 接入 `rt-interface` 生成 scheme→rt FFI wrapper；
-6. 完整定界延续（prompt/abort/multi-shot/marks/winders）与标准库。
+1. S1.3 可选语言字面量/对象扩展（string/symbol/vector/bytevector/record 等）；
+2. S4 完整定界延续（prompt/abort/multi-shot/marks/winders）与冻结段 GC 协作；
+3. S5 标准库与数值；
+4. S6 接入 `rt-interface` 生成 scheme→rt FFI wrapper。

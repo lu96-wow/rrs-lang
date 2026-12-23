@@ -107,7 +107,7 @@
 
 | 主题 | 设计取舍 |
 |---|---|
-| 帧头 | 16B：return/parent；帧大小 16B 对齐；rt/scheme 各自维护调用语义，跨世界不混排帧 |
+| 帧头 | rt 帧头 16B（return/parent）；scheme 独立 ABI 当前 v1 16B、v2 目标 24B（增加 return_gc_info）；帧大小均 16B 对齐，跨世界不混排帧 |
 | 固定寄存器 | `rv(x10)`、`seg(x23)`、`slim(x24)`、`lim(x25)`、`ap(x26)`、`sfp(x27)`；`x22` 为 scheme runtime ctx，不进入 rt 语言语义 |
 | 移位规则 | `shl/shr/sar` 左右同型、结果同型；不隐式提升 |
 | 运行期整数检查 | 不插除零/溢出/越界检查；`rt_trap`/fatal 仅用于显式运行期失败/helper/arena/segment 耗尽 |

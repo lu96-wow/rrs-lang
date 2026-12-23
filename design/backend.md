@@ -76,9 +76,12 @@ rt arena 与后续平台区域在 profile 中扩展；scheme heap/stack 属于 s
 
 ## 3. 帧与 slot
 
-- 帧头固定 16 字节：`SFP[0]` 返回地址，`SFP[1]` 父帧段内偏移；
+- rt 帧头 16 字节：`SFP[0]` 返回地址，`SFP[1]` 父帧段内偏移；
+  scheme v2 帧头 24 字节（新增 `return_gc_info`，见
+  `design/scheme-abi.md §6.1`、`design/scheme-gc.md §3.1`），使用 scheme 侧常量
+  `abi-scheme-frame-*`；
 - frame 大小按 16 字节对齐；
-- `slot index i` 字节偏移：`16 + i*8`；
+- `slot index i` 字节偏移：rt 为 `16 + i*8`；scheme v2 为 `24 + i*8`；
 - slot class 定义为 `raw | ptr | value`；
   - rt 当前所有 slot 都是 `raw`；
   - scheme 未来按 liveness/类型标注使用 `ptr/value`；
@@ -91,6 +94,12 @@ rt arena 与后续平台区域在 profile 中扩展；scheme heap/stack 属于 s
   `frame-builder` 保留为手工/测试构造接口。
 
 ## 4. 元数据描述符
+
+> 范围说明：§4.1–§4.4 描述 rt 侧当前发射的 v1 共享结构
+> （code-desc 64B 含 code-map、frame-layout 88B、type-desc 40B）。
+> scheme 侧已实现 v2（24B 帧头、48B `gc_info`、`live_mask`、112B
+> `frame_layout`、56B `type_desc` + `object_layout`、ctx metadata version），
+> 见 `design/scheme-abi.md §6` 与 `design/scheme-gc.md`。
 
 ### 4.1 `frame-desc`
 
@@ -120,7 +129,7 @@ scheme ABI 常量见 `compiler/abi/scheme.rkt`。
 rt 当前发射调用返回点 live slots 供工具/调试使用；scheme safepoint 语义由
 scheme 编译器定义，code-map 作为 ABI 结构可复用。
 
-### 4.3 `frame-layout`（rodata，固定 88 字节）
+### 4.3 `frame-layout`（rodata，v1 固定 88 字节）
 
 ```text
 +0  size        +8  align
@@ -135,7 +144,7 @@ scheme 编译器定义，code-map 作为 ABI 结构可复用。
 - 非连续 class 向量在编码前报错；
 - 精确偏移见 `compiler/abi/scheme.rkt`。
 
-### 4.4 `type-desc`（rodata，固定 40 字节）
+### 4.4 `type-desc`（rodata，v1 固定 40 字节）
 
 ```text
 +0   type                  (b64, object header type code)
