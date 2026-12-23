@@ -55,6 +55,13 @@
               (eq? (raw-symbol-kind s) 'function)))
 (check-true (for/or ([s (in-list symbols)])
               (eq? (raw-symbol-kind s) 'descriptor)))
+(define (has-symbol-name? name)
+  (for/or ([s (in-list symbols)])
+    (equal? (raw-symbol-label s) (list name))))
+(for ([n (in-list '(rt_boot rt_halt rt_stack_overflow rt_stack_underflow
+                    rt_memcpy rt_memmove rt_memset rt_trap
+                    rt_arena_alloc rt_arena_alloc_slow))])
+  (check-true (has-symbol-name? n)))
 
 (define inits (raw-artifact-module-inits artifact))
 (check-equal? (vector-length (rt-interface-modules iface))

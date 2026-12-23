@@ -1174,9 +1174,112 @@
       (add ,R-sfp ,R-t0 ,R-t3)
       (jalr ,R-zero ,R-t2 0)))
 
+  ;; Runtime helper subset (standard raw frame protocol: 16B header, params at
+  ;; sfp+16/24/32; scratch t0..t4 only; return via the normal frame exit).
+  (define (helper-exit-items)
+    (list (list 'ld R-t0 R-sfp abi-frame-return-offset)
+          (list 'ld R-t1 R-sfp abi-frame-parent-offset)
+          (branch-form 'beq R-t1 R-zero (chain underflow-label))
+          (list 'add R-sfp R-seg R-t1)
+          (list 'jalr R-zero R-t0 0)))
+
+  (define memset-items
+    (append
+     (list (list 'label (runtime-label 'memset))
+           (list 'ld R-t0 R-sfp 32) ; n
+           (list 'ld R-t1 R-sfp 16) ; dst
+           (list 'ld R-t2 R-sfp 24) ; byte
+           (list 'ld R-rv R-sfp 16) ; return dst
+           (list 'label 'rt_memset_loop)
+           (branch-form 'beq R-t0 R-zero (chain 'rt_memset_done))
+           (list 'sb 0 R-t1 R-t2)
+           (list 'addi R-t1 R-t1 1)
+           (list 'addi R-t0 R-t0 -1)
+           (jump-form (chain 'rt_memset_loop) R-t3)
+           (list 'label 'rt_memset_done))
+     (helper-exit-items)))
+
+  (define memcpy-items
+    (append
+     (list (list 'label (runtime-label 'memcpy))
+           (list 'ld R-t0 R-sfp 32) ; n
+           (list 'ld R-t1 R-sfp 16) ; dst
+           (list 'ld R-t2 R-sfp 24) ; src
+           (list 'ld R-rv R-sfp 16) ; return dst
+           (list 'label 'rt_memcpy_loop)
+           (branch-form 'beq R-t0 R-zero (chain 'rt_memcpy_done))
+           (list 'lbu R-t4 R-t2 0)
+           (list 'sb 0 R-t1 R-t4)
+           (list 'addi R-t1 R-t1 1)
+           (list 'addi R-t2 R-t2 1)
+           (list 'addi R-t0 R-t0 -1)
+           (jump-form (chain 'rt_memcpy_loop) R-t3)
+           (list 'label 'rt_memcpy_done))
+     (helper-exit-items)))
+
+  (define memmove-items
+    (append
+     (list (list 'label (runtime-label 'memmove))
+           (list 'ld R-t0 R-sfp 32) ; n
+           (list 'ld R-t1 R-sfp 16) ; dst
+           (list 'ld R-t2 R-sfp 24) ; src
+           (list 'ld R-rv R-sfp 16) ; return dst
+           (branch-form 'beq R-t0 R-zero (chain 'rt_memmove_done))
+           (branch-form 'bltu R-t1 R-t2 (chain 'rt_memmove_forward))
+           (list 'add R-t3 R-t2 R-t0)
+           (branch-form 'bgeu R-t1 R-t3 (chain 'rt_memmove_forward))
+           ;; overlapping with dst > src: copy backward
+           (list 'add R-t1 R-t1 R-t0)
+           (list 'add R-t2 R-t2 R-t0)
+           (list 'label 'rt_memmove_back_loop)
+           (branch-form 'beq R-t0 R-zero (chain 'rt_memmove_done))
+           (list 'addi R-t1 R-t1 -1)
+           (list 'addi R-t2 R-t2 -1)
+           (list 'lbu R-t4 R-t2 0)
+           (list 'sb 0 R-t1 R-t4)
+           (list 'addi R-t0 R-t0 -1)
+           (jump-form (chain 'rt_memmove_back_loop) R-t3)
+           (list 'label 'rt_memmove_forward)
+           (list 'label 'rt_memmove_fwd_loop)
+           (branch-form 'beq R-t0 R-zero (chain 'rt_memmove_done))
+           (list 'lbu R-t4 R-t2 0)
+           (list 'sb 0 R-t1 R-t4)
+           (list 'addi R-t1 R-t1 1)
+           (list 'addi R-t2 R-t2 1)
+           (list 'addi R-t0 R-t0 -1)
+           (jump-form (chain 'rt_memmove_fwd_loop) R-t3)
+           (list 'label 'rt_memmove_done))
+     (helper-exit-items)))
+
+  (define arena-alloc-items
+    (append
+     (list (list 'label (runtime-label 'arena-alloc))
+           (list 'ld R-t0 R-sfp 16) ; size
+           (list 'addi R-t0 R-t0 7)
+           (list 'andi R-t0 R-t0 -8)
+           (list 'la-pcrel R-t1 (chain 'rt_arena_cursor))
+           (list 'ld R-t2 R-t1 0)
+           (list 'add R-t3 R-t2 R-t0)
+           (list 'li R-t4 rv64-arena-end)
+           (branch-form 'bgeu R-t4 R-t3 (chain 'rt_arena_alloc_ok))
+           (list 'li R-rv 5)
+           (jump-form (chain (runtime-label 'trap)))
+           (list 'label 'rt_arena_alloc_ok)
+           (list 'sd 0 R-t1 R-t3)
+           (list 'addi R-rv R-t2 0))
+     (helper-exit-items)
+     (list (list 'label (runtime-label 'arena-alloc-slow))
+           (jump-form (chain (runtime-label 'arena-alloc)) R-t3))))
+
+  (define trap-items
+    (list (list 'label (runtime-label 'trap))
+          (jump-form (chain halt-label))))
+
   (define program-items
     (append boot-items body-items halt-items
-            overflow-helper-items underflow-helper-items))
+            overflow-helper-items underflow-helper-items
+            trap-items memset-items memcpy-items memmove-items
+            arena-alloc-items))
   (define defined-labels
     (for/list ([item (in-list program-items)]
                #:when (and (pair? item) (eq? (car item) 'label)))
