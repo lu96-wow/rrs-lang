@@ -97,7 +97,7 @@
     [else (emit-error "unsupported store width: ~a" w)]))
 
 (define (fits-simm12? n)
-  (and (exact-integer? n) (>= n -2048) (<= n 2047)))
+  (rv64-fits-s12? n))
 
 (define (canonical-preg x)
   (rv64-canonical-preg

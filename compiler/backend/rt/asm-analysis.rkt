@@ -6,6 +6,13 @@
 ;; binding direction, fixed-register constraints, raw instruction shapes,
 ;; declared-effect coverage, and computes vreg uses/defs plus all-vreg clique
 ;; membership for liveness/interference.
+;;
+;; Register/CSR read/write semantics are delegated to the reference
+;; instruction-effects library (refs/.../riscv-compiler/tools), which derives
+;; them from riscv-opcodes metadata plus its semantic role tables.  This module
+;; keeps only the rt-specific surface adaptation: structured load/store
+;; spelling, the historical "R-type with immediate last operand" extension,
+;; inline asm binding names, and memory/trap effect classification.
 
 (provide (struct-out asm-facts)
          analyze-asm-desc
@@ -17,7 +24,8 @@
          "../../abi/api.rkt"
          "../../lang/rt/types.rkt"
          "../../lang/rt/diagnostic.rkt"
-         "ir.rkt")
+         "ir.rkt"
+         "../rv64/instruction-effects.rkt")
 
 (struct asm-facts
   (uses defs all-vregs fixed-map precolored clobbers effects)
@@ -71,181 +79,265 @@
 (define (register-name? sym)
   (riscv64-register-name? sym))
 
-;; Interpreted raw operand kinds.
-(struct ao-reg (name) #:transparent)
-(struct ao-imm (value) #:transparent)
-(struct ao-zero () #:transparent)
-(struct ao-sym (name) #:transparent) ; possible CSR name / unknown name
+(define (physical-or-reserved-register? sym)
+  (and (symbol? sym)
+       (or (register-name? sym)
+           (rv64-asm-physical-register? sym))))
 
-(define (parse-raw-operand v by-name op index)
+(define (zero-symbol? sym)
+  (memq sym '(x0 zero)))
+
+(define (binding-name? by-name sym)
+  (and (symbol? sym) (hash-has-key? by-name sym)))
+
+;; ---------------------------------------------------------------------------
+;; raw instruction spelling / validation
+
+(define forbidden-asm-op?
+  (lambda (op)
+    (memq op
+          '(label j jal jalr jr ret call tail
+            mret sret uret dret mnret
+            beq bne blt bge bltu bgeu ble bgt beqz bnez
+            c.j c.jal c.jr c.jalr c.beqz c.bnez
+            la lla la-pcrel la-pcrel-li-add
+            branch-jal branch-auipc-jalr jump-auipc-jalr
+            wfi sfence.vma))))
+
+(define r-type-immediate-ops
+  '(add sub mul div divu rem remu mulh mulhsu mulhu
+    and or xor sll srl sra slt sltu
+    addw subw mulw divw divuw remw remuw
+    sllw srlw sraw))
+
+(define (strip-aqrl op)
+  (define s (symbol->string op))
+  (let loop ([s s])
+    (cond
+      [(string-suffix? s ".aqrl")
+       (loop (substring s 0 (- (string-length s) 5)))]
+      [(string-suffix? s ".aq")
+       (loop (substring s 0 (- (string-length s) 3)))]
+      [(string-suffix? s ".rl")
+       (loop (substring s 0 (- (string-length s) 3)))]
+      [else (string->symbol s)])))
+
+(define load-memory-ops
+  '(lb lbu lh lhu lw lwu ld
+    flw fld flh flq
+    c.lw c.ld c.lwsp c.ldsp
+    c.flw c.fld c.flwsp c.fldsp))
+
+(define store-memory-ops
+  '(sb sh sw sd
+    fsw fsd fsh fsq
+    c.sw c.sd c.swsp c.sdsp
+    c.fsw c.fsd c.fswsp c.fsdsp))
+
+(define unbound-zero-arity-ops
+  '(fence fence.tso fence.i c.nop))
+
+(define (instruction-platform-effects op)
+  (define base (strip-aqrl op))
+  (define s (symbol->string base))
+  (define mem
+    (cond
+      [(memq base load-memory-ops) '(memory-read)]
+      [(memq base store-memory-ops) '(memory-write)]
+      [(string-prefix? s "lr.") '(memory-read)]
+      [(string-prefix? s "sc.") '(memory-write)]
+      [(string-prefix? s "amo") '(memory-read memory-write)]
+      [(string-prefix? s "cbo.") '(memory-read memory-write)]
+      [(string-prefix? s "sfence.") '(memory-read memory-write)]
+      [(memq base '(fence fence.i fence.tso)) '(memory-read memory-write)]
+      [else '()]))
+  (define trap
+    (if (memq base '(ecall ebreak)) '(trap) '()))
+  (append mem trap))
+
+(define (call-reference who thunk)
+  (with-handlers
+      ([exn:fail?
+        (lambda (e)
+          (asm-error "~a: ~a" who (exn-message e)))])
+    (thunk)))
+
+(define (validate-register-operand! op token v by-name placeholder dest?)
+  (unless (symbol? v)
+    (asm-error "asm instruction ~a operand ~a must be a register asm-name, got ~s"
+               op token v))
   (cond
-    [(exact-integer? v) (ao-imm v)]
-    [(symbol? v)
-     (cond
-       [(hash-has-key? by-name v) (ao-reg v)]
-       [(memq v '(x0 zero)) (ao-zero)]
-       [(register-name? v)
-        (asm-error "asm instruction ~a operand ~a uses physical register ~a; use fixed-reg"
-                   op index v)]
-       [else (ao-sym v)])]
+    [(zero-symbol? v)
+     (when dest?
+       (asm-error "asm instruction ~a writes x0/zero" op))]
+    [(and placeholder (eq? v placeholder)) (void)]
+    [(binding-name? by-name v) (void)]
+    [(physical-or-reserved-register? v)
+     (asm-error
+      "asm instruction ~a operand ~a uses physical register ~a; use fixed-reg"
+      op token v)]
     [else
-     (asm-error "asm instruction ~a operand ~a has invalid raw value: ~s"
-                op index v)]))
+     (asm-error "asm instruction ~a operand ~a is not a bound asm-name: ~a"
+                op token v)]))
 
-(define (expect-arity op operands k)
-  (define n (vector-length operands))
-  (unless (= n k)
-    (asm-error "asm instruction ~a expects ~a operands, got ~a" op k n)))
+(define (validate-raw-token-operands! op tokens operands by-name placeholder)
+  (for ([tv (in-list tokens)])
+    (define token (car tv))
+    (define v (cdr tv))
+    (define dest? (rv64-asm-recognized-destination-token? token))
+    (define src? (rv64-asm-recognized-source-token? token))
+    (cond
+      [(or dest? src?)
+       (validate-register-operand! op token v by-name placeholder dest?)]
+      [(equal? token "csr")
+       (cond
+         [(symbol? v) (void)]
+         [(and (exact-integer? v) (<= 0 v 4095)) (void)]
+         [else
+          (asm-error
+           "asm instruction ~a CSR operand must be a name or 0..4095, got ~s"
+           op v)])]
+      [else
+       (unless (exact-integer? v)
+         (asm-error
+          "asm instruction ~a operand ~a must be an immediate integer, got ~s"
+          op token v))])))
 
-(define (read-reg op o idx)
+(define (make-placeholder op raw-ops by-name)
+  ;; Preserve the frozen surface extension that accepts an immediate last
+  ;; operand on R-type ALU mnemonics: analyze it as a non-register immediate
+  ;; rather than letting the reference tool interpret small integers as
+  ;; physical x-register aliases.
+  (and (memq op r-type-immediate-ops)
+       (= (vector-length raw-ops) 3)
+       (exact-integer? (vector-ref raw-ops 2))
+       (let loop ([i 0])
+         (define cand
+           (string->symbol (format " rt-asm-immediate-~a" i)))
+         (if (hash-has-key? by-name cand)
+             (loop (add1 i))
+             cand))))
+
+(define (resolve-and-validate! insn by-name placeholder)
+  (define tokens
+    (call-reference
+     (format "asm instruction ~a" (car insn))
+     (lambda () (rv64-asm-resolve-native insn))))
+  (when (pair? tokens)
+    (validate-raw-token-operands! (car insn) tokens (cdr insn)
+                                  by-name placeholder))
+  tokens)
+
+(define (effect-side-names eff side op)
+  (define side-data (cdr (assq side eff)))
+  (define fpr (cdr (assq 'fpr side-data)))
+  (define vec (cdr (assq 'vector side-data)))
+  (unless (null? fpr)
+    (asm-error "asm instruction ~a uses unsupported fpr operands" op))
+  (unless (null? vec)
+    (asm-error "asm instruction ~a uses unsupported vector operands" op))
+  (values (cdr (assq 'gpr side-data))
+          (cdr (assq 'csr side-data))))
+
+(define (effect-register->binding name op placeholder by-name)
   (cond
-    [(ao-reg? o) (ao-reg-name o)]
-    [(ao-zero? o) #f]
-    [(ao-sym? o) (asm-error "asm instruction ~a operand ~a is not a bound asm-name: ~a"
-                            op idx (ao-sym-name o))]
-    [else (asm-error "asm instruction ~a operand ~a must be a register asm-name"
-                     op idx)]))
-
-(define (write-reg op o idx)
-  (cond
-    [(ao-reg? o) (ao-reg-name o)]
-    [(ao-zero? o) (asm-error "asm instruction ~a writes x0/zero" op)]
-    [(ao-sym? o) (asm-error "asm instruction ~a operand ~a is not a bound asm-name: ~a"
-                            op idx (ao-sym-name o))]
-    [else (asm-error "asm instruction ~a operand ~a must be a register asm-name"
-                     op idx)]))
-
-(define (imm-value op o idx)
-  (unless (ao-imm? o)
-    (asm-error "asm instruction ~a operand ~a must be an immediate" op idx))
-  (ao-imm-value o))
-
-(define (csr-operand op o idx)
-  (cond
-    [(ao-sym? o) (void)]
-    [(ao-imm? o)
-     (unless (>= (ao-imm-value o) 0)
-       (asm-error "asm instruction ~a CSR number must be non-negative" op))]
+    [(and placeholder (eq? name placeholder)) #f]
+    [(binding-name? by-name name) name]
+    [(physical-or-reserved-register? name)
+     (asm-error
+      "asm instruction ~a implicitly accesses physical register ~a; use fixed-reg"
+      op name)]
     [else
-     (asm-error "asm instruction ~a operand ~a must be a CSR name/number" op idx)]))
+     (asm-error "asm instruction ~a references unbound asm-name ~a" op name)]))
 
-(define (width-value op o)
-  (define w (imm-value op o 0))
-  (unless (memq w '(1 2 4 8))
-    (asm-error "asm ~a width must be 1/2/4/8, got ~a" op w))
-  w)
-
-(define (filter-names xs)
-  (filter values xs))
-
-(define (forbidden-asm-op? op)
-  (memq op
-        '(label j jal jalr jr ret call tail mret sret
-          beq bne blt bge bltu bgeu ble bgt beqz bnez
-          c.j c.jal c.jr c.jalr c.beqz c.bnez
-          la lla wfi)))
-
-;; Returns (values reads writes effects) where reads/writes are lists of
-;; binding names and effects are effect symbols from asm-effect-tokens.
-(define (analyze-raw-op op operands)
-  (define (r i) (read-reg op (vector-ref operands i) i))
-  (define (w i) (write-reg op (vector-ref operands i) i))
-  (define (i i) (imm-value op (vector-ref operands i) i))
-  (cond
-    [(forbidden-asm-op? op)
-     (asm-error "forbidden asm instruction: ~a" op)]
-    [(memq op '(fence fence.i))
-     (expect-arity op operands 0)
-     (values '() '() '(memory-read memory-write))]
-    [(memq op '(ecall ebreak))
-     (expect-arity op operands 0)
-     (values '() '() '(trap))]
-    ;; R-type ALU.  The frozen surface example uses (add t a 1) with an
-    ;; immediate third operand; accept an immediate there as the immediate
-    ;; ALU form while still treating register operands as native R-type.
-    [(memq op '(add sub mul div divu rem remu mulh mulhsu mulhu
-                and or xor sll srl sra slt sltu
-                addw subw mulw divw divuw remw remuw
-                sllw srlw sraw))
-     (expect-arity op operands 3)
-     (define r1 (r 1))
-     (define o2 (vector-ref operands 2))
-     (define r2 (if (ao-imm? o2) #f (r 2)))
-     (values (filter-names (list r1 r2)) (list (w 0)) '())]
-    ;; I-type ALU
-    [(memq op '(addi andi ori xori slti sltiu slli srli srai
-                addiw andiw oriw xoriw sltiw sltiuw slliw srliw sraiw))
-     (expect-arity op operands 3)
-     (void (i 2))
-     (values (filter-names (list (r 1))) (list (w 0)) '())]
-    [(eq? op 'lui)
-     (expect-arity op operands 2)
-     (void (i 1))
-     (values '() (list (w 0)) '())]
-    [(eq? op 'li)
-     (expect-arity op operands 2)
-     (void (i 1))
-     (values '() (list (w 0)) '())]
-    [(eq? op 'mv)
-     (expect-arity op operands 2)
-     (values (filter-names (list (r 1))) (list (w 0)) '())]
-    [(eq? op 'nop)
-     (expect-arity op operands 0)
-     (values '() '() '())]
-    ;; native loads: (lb rd base offset)
-    [(memq op '(lb lbu lh lhu lw lwu ld))
-     (expect-arity op operands 3)
-     (void (i 2))
-     (values (filter-names (list (r 1))) (list (w 0)) '(memory-read))]
-    ;; native stores: (sb offset base value)
-    [(memq op '(sb sh sw sd))
-     (expect-arity op operands 3)
-     (void (i 0))
-     (values (filter-names (list (r 1) (r 2))) '() '(memory-write))]
-    ;; structured loads/stores from the rt syntax: width base offset reg
-    [(memq op '(load store))
-     (expect-arity op operands 4)
-     (void (width-value op (vector-ref operands 0)))
-     (void (i 2))
-     (if (eq? op 'load)
-         (values (filter-names (list (r 1))) (list (w 3)) '(memory-read))
-         (values (filter-names (list (r 1) (r 3))) '() '(memory-write)))]
-    ;; CSR subset
-    [(eq? op 'csrr)
-     (expect-arity op operands 2)
-     (csr-operand op (vector-ref operands 1) 1)
-     (values '() (list (w 0)) '(csr-read))]
-    [(eq? op 'csrw)
-     (expect-arity op operands 2)
-     (csr-operand op (vector-ref operands 0) 0)
-     (values (filter-names (list (r 1))) '() '(csr-write))]
-    [(memq op '(csrrw csrrs csrrc))
-     (expect-arity op operands 3)
-     (csr-operand op (vector-ref operands 1) 1)
-     (values (filter-names (list (r 2))) (list (w 0))
-             '(csr-read csr-write))]
-    [(memq op '(csrrwi csrrsi csrrci))
-     (expect-arity op operands 3)
-     (csr-operand op (vector-ref operands 1) 1)
-     (void (i 2))
-     (values '() (list (w 0)) '(csr-read csr-write))]
-    ;; A extension atomics
-    [(memq op '(lr.w lr.d))
-     (expect-arity op operands 2)
-     (values (filter-names (list (r 1))) (list (w 0)) '(memory-read))]
-    [(memq op '(sc.w sc.d))
-     (expect-arity op operands 3)
-     (values (filter-names (list (r 1) (r 2))) (list (w 0)) '(memory-write))]
-    [(or (memq op '(amoswap.w amoswap.d amoadd.w amoadd.d
-                    amoxor.w amoxor.d amoand.w amoand.d
-                    amoor.w amoor.d amomin.w amomin.d
-                    amomax.w amomax.d amominu.w amominu.d
-                    amomaxu.w amomaxu.d)))
-     (expect-arity op operands 3)
-     (values (filter-names (list (r 1) (r 2))) (list (w 0))
-             '(memory-read memory-write))]
-    [else
-     (asm-error "unsupported asm instruction: ~a" op)]))
+(define (analyze-raw-instr op raw-ops by-name)
+  (unless (symbol? op)
+    (asm-error "asm raw instruction opcode must be a symbol, got ~s" op))
+  (when (forbidden-asm-op? op)
+    (asm-error "forbidden asm instruction: ~a" op))
+  (define n (vector-length raw-ops))
+  (define-values (norm-op ref-ops placeholder)
+    (cond
+      [(eq? op 'load)
+       (unless (= n 4)
+         (asm-error "asm structured load expects 4 operands, got ~a" n))
+       (define width (vector-ref raw-ops 0))
+       (unless (memq width '(1 2 4 8))
+         (asm-error "asm load width must be 1/2/4/8, got ~a" width))
+       (define base (vector-ref raw-ops 1))
+       (define offset (vector-ref raw-ops 2))
+       (unless (exact-integer? offset)
+         (asm-error "asm load offset must be an immediate integer, got ~s"
+                    offset))
+       (define dst (vector-ref raw-ops 3))
+       (define lop (case width [(1) 'lb] [(2) 'lh] [(4) 'lw] [(8) 'ld]))
+       (define insn (list lop dst base offset))
+       (resolve-and-validate! insn by-name #f)
+       (values lop (cdr insn) #f)]
+      [(eq? op 'store)
+       (unless (= n 4)
+         (asm-error "asm structured store expects 4 operands, got ~a" n))
+       (define width (vector-ref raw-ops 0))
+       (unless (memq width '(1 2 4 8))
+         (asm-error "asm store width must be 1/2/4/8, got ~a" width))
+       (define base (vector-ref raw-ops 1))
+       (define offset (vector-ref raw-ops 2))
+       (unless (exact-integer? offset)
+         (asm-error "asm store offset must be an immediate integer, got ~s"
+                    offset))
+       (define value (vector-ref raw-ops 3))
+       (define sop (case width [(1) 'sb] [(2) 'sh] [(4) 'sw] [(8) 'sd]))
+       (define insn (list sop offset base value))
+       (resolve-and-validate! insn by-name #f)
+       (values sop (cdr insn) #f)]
+      [(eq? op 'li)
+       (unless (= n 2)
+         (asm-error "asm instruction li expects 2 operands, got ~a" n))
+       (define rd (vector-ref raw-ops 0))
+       (define imm (vector-ref raw-ops 1))
+       (validate-register-operand! 'li 'rd rd by-name #f #t)
+       (unless (exact-integer? imm)
+         (asm-error "asm instruction li immediate must be an integer, got ~s"
+                    imm))
+       (values 'li (list rd imm) #f)]
+      [(memq op unbound-zero-arity-ops)
+       (unless (= n 0)
+         (asm-error "asm instruction ~a expects 0 operands, got ~a" op n))
+       (values op '() #f)]
+      [else
+       (define placeholder (make-placeholder op raw-ops by-name))
+       (define ops
+         (for/list ([i (in-range n)])
+           (define v (vector-ref raw-ops i))
+           (if (and placeholder (= i 2)) placeholder v)))
+       (define insn (cons op ops))
+       (resolve-and-validate! insn by-name placeholder)
+       (values op ops placeholder)]))
+  (define ref-insn (cons norm-op ref-ops))
+  (define eff
+    (call-reference
+     (format "asm instruction ~a" norm-op)
+     (lambda () (rv64-asm-instruction-effect ref-insn))))
+  (define-values (read-gprs read-csrs)
+    (effect-side-names eff 'reads norm-op))
+  (define-values (write-gprs write-csrs)
+    (effect-side-names eff 'writes norm-op))
+  (define reads
+    (filter values
+            (for/list ([name (in-list read-gprs)])
+              (effect-register->binding name norm-op placeholder by-name))))
+  (define writes
+    (filter values
+            (for/list ([name (in-list write-gprs)])
+              (effect-register->binding name norm-op placeholder by-name))))
+  (define csr-effects
+    (append (if (pair? read-csrs) '(csr-read) '())
+            (if (pair? write-csrs) '(csr-write) '())))
+  (define actual-effects
+    (sort (remove-duplicates
+           (append (instruction-platform-effects norm-op) csr-effects))
+          symbol<?))
+  (values reads writes actual-effects))
 
 ;; ---------------------------------------------------------------------------
 ;; descriptor analysis
@@ -290,7 +382,7 @@
     (define name (binding-name b))
     (unless (symbol? name)
       (asm-error "asm binding name must be a symbol: ~s" name))
-    (when (register-name? name)
+    (when (physical-or-reserved-register? name)
       (asm-error "asm binding name ~a shadows a physical register" name))
     (when (hash-has-key? by-name name)
       (asm-error "duplicate asm binding name: ~a" name))
@@ -371,15 +463,10 @@
     (unless (lir-asm-instr? ri)
       (asm-error "invalid raw asm instruction: ~s" ri))
     (define op (lir-asm-instr-op ri))
-    (unless (symbol? op)
-      (asm-error "asm raw instruction opcode must be a symbol, got ~s" op))
     (define raw-ops (as-vector (lir-asm-instr-operands ri)
                                (format "asm instruction ~a operands" op)))
-    (define operands
-      (for/vector ([v (in-vector raw-ops)] [idx (in-naturals)])
-        (parse-raw-operand v by-name op idx)))
     (define-values (reads writes effects)
-      (analyze-raw-op op operands))
+      (analyze-raw-instr op raw-ops by-name))
     (for ([name (in-list reads)])
       (unless (hash-has-key? written name)
         (hash-set! read-before-write name #t)))

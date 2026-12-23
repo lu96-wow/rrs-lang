@@ -765,6 +765,10 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
 - `asm-analysis.rkt` 对 asm desc 做方向/效果/fixed/temp 定义/raw instr 校验与
   reads/writes 计算，结果包装为 inst-info；effects 必须覆盖实际 memory/CSR/trap 操作；
   fixed 只钉 temp；x0 只读零；禁止 control-flow/la；load/store size 与类型匹配。
+- raw 指令的寄存器/CSR reads/writes 由 `backend/rv64/instruction-effects.rkt` 适配到
+  参考实现 `refs/racket-s-compiler/riscv/riscv-compiler/tools/instruction-effects`（统一
+  使用 image target 的扩展集），不再在本项目维护 opcode 读写表；本层仅保留 rt 表面
+  适配（structured load/store、历史 R-type 立即数扩展、绑定名/方向与 memory/trap 分类）。
 - liveness/regalloc/assign/emit 不直接重新解释指令是否读写内存，只查 inst-info。
 
 ### 11.4 liveness
@@ -879,7 +883,9 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
   underflow 恢复父 seg/slim/sfp 与返回地址；初始段/stack reserve 固定 profile；
 - **长跳转/分支**：所有条件分支/跳转/调用使用显式长跳转形式（现有 `jump.rkt`
   branch-jal / jump-auipc-jalr 策略或等价确定性 relaxation），不依赖外部汇编器短跳
-  自动扩展；range/overflow 诊断；
+  自动扩展；range/overflow 诊断；`jump.rkt` 同时适配 `refs/.../riscv-help`：符号形式
+  保留待外部 layout/encode 解析，已知数值偏移的 helper（`jump-instructions` /
+  `branch-instructions`）与范围判断（`fits-*`）直接委托给 riscv-help；
 - **asm/emit**：located asm 已 materialize；raw instr 原样输出为 raw asm item；普通
   指令按模板展开（slot operand load/store、立即数、比较、算术宽度/符号规范化）；聚合
   `copy-bytes`/`zero-bytes` 全部由 emit 内联展开（小常量直接 load/store，大块生成本地
