@@ -63,6 +63,16 @@
   (define data-end rv64-image-data-end)
   (define bss-start rv64-image-bss-start)
   (define bss-end rv64-image-bss-end)
+  ;; The code-segment anchor is language-neutral: prefer the historical rt
+  ;; boot label when present, otherwise use the first defined code label (for
+  ;; example sc_boot from the scheme backend).
+  (define code-anchor
+    (let ([labels (asm-program-defined-labels asm)])
+      (cond
+        [(memq 'rt_boot labels) 'rt_boot]
+        [(and (pair? labels) (pair? (car labels))) (car labels)]
+        [(and (pair? labels) (symbol? (car labels))) (car labels)]
+        [else 'rt_boot])))
   (define layout-spec
     `((origin ,code-start)
       (segments
@@ -74,7 +84,7 @@
                 (start ,data-start) (end ,data-end) (align 8))
        (segment (name bss) (kind hole)
                 (start ,bss-start) (end ,bss-end) (align 8)))
-      (place c (rt_boot))
+      (place c ,code-anchor)
       ,@(place-clause 'rodata (asm-program-rodata-labels asm))
       ,@(place-clause 'data (asm-program-data-labels asm))
       ,@(place-clause 'bss (asm-program-bss-labels asm))))
