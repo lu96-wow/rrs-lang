@@ -122,8 +122,8 @@
         kind-who)]
       [(origin? loc)
        (define inherited (origin-loc loc))
-       (define origin-tag (format "~a/~a" (origin-phase loc) (origin-tag loc)))
-       (define code (format "~a; origin ~a" kind-who origin-tag))
+       (define origin-desc (format "~a/~a" (origin-phase loc) (origin-tag loc)))
+       (define code (format "~a; origin ~a" kind-who origin-desc))
        (with-location
         (and inherited
              (format "~a:~a-~a"

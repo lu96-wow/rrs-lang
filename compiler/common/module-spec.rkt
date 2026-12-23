@@ -106,7 +106,14 @@
       (req-only? x) (req-except? x) (req-for-phase? x)))
 
 (define (parse-path-stx stx)
-  (datum->module-path (stx->datum stx)))
+  (define d (stx->datum stx))
+  (with-handlers
+      ([exn:fail?
+        (lambda (_e)
+          (raise-syntax-error 'module-spec
+                              (format "bad module path: ~s" d)
+                              stx))])
+    (datum->module-path d)))
 
 (define require-operators
   '(rename-in prefix-in only-in except-in for-phase for-syntax))

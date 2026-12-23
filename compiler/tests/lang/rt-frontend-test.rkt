@@ -254,4 +254,18 @@
               (let (((void x) (begin))) 1))
             (entry main))")))
 
+;; diagnostic rendering with synthetic origin must not fail/shadow origin-tag
+(define origin-diag
+  (make-diagnostic* 'rt 'test "origin diagnostic"
+                    (origin 'rt 'test (srcloc '<t> 1 2)) #f #f))
+(check-true (regexp-match? #rx"origin diagnostic" (diagnostic->string origin-diag)))
+
+;; malformed nested require path is diagnosed, not a host contract exception
+(check-true
+ (pair? (compile-err
+         "(module (app) rt
+            (require (except-in (prefix-in x: (lib)) f))
+            (define (main) void (begin))
+            (entry main))")))
+
 (printf "tests/lang/rt-frontend: ok\n")
