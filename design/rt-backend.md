@@ -1,6 +1,6 @@
 # rt-only 精简后端设计（参考 Loko / Chez 的低层 IR 思路）
 
-> 状态：rt-only 后端设计基线（已按本实现落地；不含 scheme/GC/continuation）。
+> 状态：rt-only 后端设计基线（已按本实现落地；不含高层值模型/GC/continuation）。
 > 当前分配策略：ABI 无 callee-saved scratch；跨调用 live 值保持寄存器 home，
 > 由 `assign` 在 call 点分配跨调用复用的 caller-save 槽，`emit` 做 save/reload；
 > spilled vreg 通过干涉图 slot coloring 复用帧槽。
@@ -29,7 +29,7 @@
 
 ### 明确不做（第一版）
 
-- 不共享 scheme 后端；不处理 closure/tagged value/GC/safepoint/continuation；
+- 不与其他语言后端共享；不处理 closure/tagged value/GC/safepoint/continuation；
 - 不做通用 op-schema DSL、backend-profile、ra-problem/spill-plan/materialize 多层对象；
 - 不做 remat、跨基本块寄存器缓存段、复杂循环优化；
 - 不做隐式内存精确活跃性/别名分析；call/asm 的 memory effects 只作边界；

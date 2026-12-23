@@ -589,11 +589,11 @@
   (define rodata-items
     (append
      (append* (for/list ([cd (in-list code-descs)]) (code-desc->rich-data cd)))
-     (builtin-type-desc->rich-data)))
+     '()))
   (define rodata-labels
     (append
      (append* (for/list ([cd (in-list code-descs)]) (code-desc->labels cd)))
-     (builtin-type-desc-labels)))
+     '()))
 
   ;; globals: static nonzero literals in data, zero/runtime-initialized in bss
   (define data-rich-rev '())
@@ -655,7 +655,7 @@
       (li ,R-t1 ,stack-limit)
       (add ,R-slim ,R-seg ,R-t1)
       (addi ,R-sfp ,R-t0 ,rv64-boot-initial-sfp-offset)
-      (li ,R-ctx 0)
+      (li s6 0)
       (li ,R-t0 ,rv64-segment-arena-start)
       (la-pcrel ,R-t1 (rt_runtime segment_cursor))
       (sd 0 ,R-t1 ,R-t0)

@@ -74,7 +74,7 @@
 
 
 ;; ---------------------------------------------------------------------------
-;; scheme-only literal/type surface is rejected by the rt frontend
+;; unsupported literal/type surface is rejected by the rt frontend
 
 (check-reject
  "(module (app) rt (define (main) char (return #\\A)) (provide main))"

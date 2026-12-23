@@ -1,16 +1,16 @@
-# 模块与语法规范（`scheme` / `rt`）
+# 模块与语法规范（`rt`）
 
 > 状态：已确认第一版语法/模块走向。
-> scheme ABI/GC/控制见 `design/scheme-abi.md`；rt raw ABI 见 `design/rt-abi.md`；
-> ABI 索引见 `design/abi.md`。
+> rt raw ABI 见 `design/rt-abi.md`；ABI 索引见 `design/abi.md`。
+> rt 语言与运行时规范见 `design/rt-world.md`。
 > 宏前端与 scope/hygiene 基线来自 backa；本文规定新实现必须保持的对外语法与边界。
 
 ## 0. 已确认的决策
 
-1. **模块语言类型只有两种**：`scheme`、`rt`。不设独立 `asm` 模块类型；汇编通过 rt inline `asm` 或编译器生成 boot。
+1. **模块语言类型只有 `rt`**。不设独立 `asm` 模块类型；汇编通过 rt inline `asm` 或编译器生成 boot。
 2. **模块形式**：`(module <path> <type> form ...)`。
 3. **模块路径**：内部核心路径用列表路径：
-   ```scheme
+   ```text
    (a b c)        ; 相对路径分量
    (/ a b c)      ; 绝对路径分量
    ```
@@ -18,8 +18,7 @@
 4. **规范协议形式用 Racket 风格**：`require` / `provide`、`only-in` / `except-in` / `prefix-in` / `rename-in`、`for-phase` / `for-syntax`、`replace`。
 5. **命名 phase**：沿用 backa 的 `runtime` / `syntax` / `meta-syntax`，不引入整数 phase tower。
 6. **不静默遮蔽**：同名冲突默认报错；`(replace <form>)` 是唯一显式覆盖方式。
-7. **模块类型分离**：`scheme` 与 `rt` 各自有独立 reader/语言核心；文件扩展名不决定语言，以 module header 为准。
-8. **R7RS 目标**：先实现 R7RS 子集；运行时 `eval`/`load` 等后置；R7RS `import`/`define-library` 作为后续兼容层。
+7. **语言边界**：rt 有独立 reader/语言核心；文件扩展名不决定语言，以 module header 为准。
 
 ---
 
@@ -27,12 +26,7 @@
 
 ### 1.1 完整形式
 
-```scheme
-(module <path> scheme
-  (require ...)
-  (provide ...)
-  <form> ...)
-
+```text
 (module <path> rt
   (require ...)
   (provide ...)
@@ -41,7 +35,7 @@
 
 - `<path>` 为列表路径（或可规范化的单符号）；进入核心后统一为列表路径；
 - 文件模式下要求每个文件恰好一个 module；字符串/程序模式下允许多个 `(module ...)` 顺序出现（与 backa reader 约定一致）；
-- 可选 reader 简写：文件首 datum 为 `scheme` 或 `rt` 时，自动包装为 `(module <环境推导路径> scheme|rt ...)`，并注入默认语法模块 require；简写只是 reader 归一化，不是第二套模块语义；
+- 可选 reader 简写：文件首 datum 为 `rt` 时，自动包装为 `(module <环境推导路径> rt ...)`，并注入默认语法模块 require；简写只是 reader 归一化，不是第二套模块语义；
 - 顶层 module 只在程序/文件顶层合法；第一版不做 submodule/动态 `require`。
 
 ### 1.2 模块体 letrec 语义
@@ -58,7 +52,7 @@
 
 ### 2.1 核心路径
 
-```scheme
+```text
 (a b c)       ; 相对路径
 (/ a b c)     ; 绝对 Linux 路径 /a/b/c，文件唯一身份
 symbol        ; 规范化为 (symbol) 单组件路径（兼容/缩写）
@@ -82,8 +76,8 @@ symbol        ; 规范化为 (symbol) 单组件路径（兼容/缩写）
 ### 2.3 文件与语言选择
 
 - 文件扩展名不决定语言；由完整 module header 的 `<type>` 或首词简写决定；
-- scheme/rt reader 各自完整实现自己的词法/datum/module/loader；前端 selector 只检测 header 并委托，不共享语言策略参数；
-- 第一版文件扩展名约定仅作编辑器/loader 搜索辅助（如 `.scm` / `.rt`），不参与语言语义。
+- rt reader 实现自己的词法/datum/module/loader；前端 selector 只检测 header 并委托；
+- 第一版文件扩展名约定仅作编辑器/loader 搜索辅助（`.rt`），不参与语言语义。
 
 ---
 
@@ -93,7 +87,7 @@ symbol        ; 规范化为 (symbol) 单组件路径（兼容/缩写）
 
 支持的主要规范形式：
 
-```scheme
+```text
 (require <path>)
 (require (only-in <path> id ...))
 (require (except-in <path> id ...))
@@ -114,7 +108,7 @@ symbol        ; 规范化为 (symbol) 单组件路径（兼容/缩写）
 
 支持的主要规范形式：
 
-```scheme
+```text
 (provide id ...)
 (provide (rename-out [old new] ...))
 (provide (prefix-out <prefix> id ...))
@@ -128,7 +122,6 @@ symbol        ; 规范化为 (symbol) 单组件路径（兼容/缩写）
 
 - 裸 `id` 导出同名的各 space 绑定；
 - 可选显式 space selector `(value id)` / `(type id)` / `(macro id)` / `(label id)`；
-- `struct-out` 导出 record 类型名、构造器、谓词、访问器/修改器（具体导出集合在 scheme 核心中固定）；
 - re-export 必须保留原 `hname`/binding identity，不通过名字字符串重新绑定。
 
 ### 3.3 冲突与 `replace`
@@ -141,8 +134,6 @@ symbol        ; 规范化为 (symbol) 单组件路径（兼容/缩写）
 
 ### 3.4 R7RS 兼容层（后置）
 
-- R7RS `(import (scheme base))`、`(export ...)`、`define-library` 不在第一版规范形式中；
-- 后续可在 scheme reader/规范化层把 R7RS library name 映射为列表路径（如 `(scheme base)`），并把 `import`/`export` 归一化为 `require`/`provide`；
 - 兼容层不得引入第二套内部模块/绑定语义。
 
 ---
@@ -161,9 +152,9 @@ label
 ```
 
 - 用户视图中名字是一套名字，不需要写 space；
-- 各 consumer（宏前端、scheme 核心、rt 核心）只投影/处理自己的 space；
+- 各 consumer（宏前端、rt 核心）只投影/处理自己的 space；
 - 宏前端只拥有 transformer / phase-language value，不解释 value/type/label 语义；
-- 语言核心（scheme/rt）负责自己的 value/type/label 环境、接口和运行时依赖。
+- rt 语言核心负责自己的 value/type/label 环境、接口和运行时依赖。
 
 ### 4.2 语法对象、数据表示与打印能力
 
@@ -171,7 +162,7 @@ label
 以下 `(srcloc ...)` / `(stx ...)` 只是可打印视图（`printable->datum` / `stx->datum`），
 不是层间数据格式：
 
-```scheme
+```text
 (srcloc source start end)      ; 打印视图
 (stx e scopes srcloc props)    ; 打印视图；实际为 struct
 ```
@@ -261,81 +252,16 @@ meta-syntax        | meta-syntax           | meta-syntax
 
 ---
 
-## 6. `scheme` 语言规范
-
-### 6.1 职责
-
-`scheme` 是动态类型 Scheme 语言核心，对应 R7RS 子集 + Racket 风格模块/语法核心：
-
-- 值/对象/closure/GC/控制由 scheme 语言核心与 scheme ABI 处理；
-- 语法糖全部由默认语法模块/prelude 宏提供，编译器核心不内建专用语法糖路径。
-
-### 6.2 语言核心 core forms（第一版）
-
-沿用 backa 的 13 个 language-facing core forms：
-
-```text
-module
-#%define-values  #%define-syntaxes  begin-for-syntax
-#%app  #%datum  #%top
-quote  quote-syntax
-if  begin  lambda  set!
-```
-
-- 宏展开后只允许出现这些 core forms、变量引用和字面量；
-- 第一版不引入 Racket `#%plain-*` 第二层 kernel 形式；
-- `#%define-values` 支持单值/多值定义扩展点；第一版子集先按单值实现，多值后补；
-- `lambda` 支持 proper/dotted/bare formals 的 ABI 作为后续扩展点；
-- `if` 仅 `#f` 为假；
-- `set!` 仅作用于 variable binding；被闭包捕获且被 `set!` 的变量由 closure/box 处理；
-- `quote` / `#%datum` 生成常量；`quote-syntax` 仅在展开期。
-
-### 6.3 默认语法模块 / prelude 宏
-
-默认语法模块本身是普通 `scheme` 模块，经同一 reader/expander 处理，不硬编码进编译器。第一版 prelude 宏集合以 backa 为准并逐步补齐 R7RS：
-
-```text
-define let let* letrec letrec* begin0 case-lambda case cond when unless
-and or with-continuation-mark append list vector
-define-struct struct
-...
-```
-
-- `define`/`let`/`let*` 等展开为 `#%define-values`/`lambda`/`begin`；
-- 控制和 R7RS 库宏（`call/cc`、`dynamic-wind`、`values`、`let-values` 等）在运行时/控制原语准备好后通过模块实现；
-- 默认语法模块自动注入同语言模块（reader 注入 require；默认模块自身不注入）；
-- 默认模块也可由用户显式提供/替换，但必须是普通 scheme 模块。
-
-### 6.4 值与标准库范围（第一版子集）
-
-第一版目标为 R7RS 子集，优先级建议：
-
-1. 核心值：boolean、fixnum/精确整数、char、pair/list、symbol、string、vector、bytevector、closure、record；
-2. 核心控制：`if`/`lambda`/`begin`/`set!`/尾调用；完整定界延续 API（ABI 已预留）；
-3. 模块/宏：Racket 风格 `module`/`require`/`provide`、`syntax-rules`、命名 phase；
-4. 库：逐步实现 `(scheme base)` 等 R7RS library 的列表路径版本；
-5. 后置：flonum/完整数值塔、多值、完整 Unicode、ports、exceptions、`eval`/`load`、`define-library` 兼容。
-
-### 6.5 scheme 与 rt 的依赖
-
-- 两个编译器语义独立；rt 编译器输出 `rt-interface`（raw 导出/函数 ABI/frame/
-  init/global 信息），scheme 编译器消费它并生成自己的 FFI/wrapper；
-- scheme 模块可以引用 rt 导出，但 rt 名字不投影进 scheme 的 value/type/macro 环境；
-- rt 模块不得 `require` scheme 模块，也不理解 scheme 值转换/GC/boundary；
-- scheme 模块可以正常 require 其他 scheme 模块；模块间依赖图按路径/phase 解析。
-
----
-
-## 7. `rt` 语言规范
+## 6. `rt` 语言规范
 
 > 完整 rt 语言/类型/布局/运行时设计见 `design/rt-world.md`；rt 接口见
 > `design/rt-interface.md`；
 > 本节只保留模块表面语法摘要。
 
-### 7.1 定位
+### 6.1 定位
 
 `rt` 是独立静态强类型、显式内存/布局的 raw 低层语言，可单独运行，并通过
-`rt-interface` 供 scheme 编译器生成 wrapper 调用：
+`rt-interface` 导出 raw 接口产物：
 
 - 复用 backa 的 rt 表面语法/类型系统/layout/核心 IR 方向；
 - 无 closure、`apply`、`case-lambda`、GC、continuation、prompt；
@@ -343,7 +269,7 @@ define-struct struct
 - 支持 inline `(asm ...)`（不设独立 asm 模块类型）；
 - 第一版不提供独立 asm module、完整 layout module、动态链接。
 
-### 7.2 类型（沿用 backa rt）
+### 6.2 类型（沿用 backa rt）
 
 ```text
 τ ::= b8 | b16 | b32 | b64
@@ -362,18 +288,17 @@ define-struct struct
   字符串/字节等由 rt 库以 raw 内存实现；rt reader 归一的
   `#%utf8`/`#%string`/`#%bytes`/`#%vector` 在 rt parse 直接报错。
 
-### 7.3 模块与协议
+### 6.3 模块与协议
 
 - 模块形式同为 `(module <path> rt (require ...) (provide ...) form ...)`；
 - `require`/`provide` 使用同样的 Racket 风格规范形式与 space 选择器；
-- rt 模块不能 require scheme；
-- rt 默认语法模块（如 backa 的 `#%rt-default-syntax`）也是普通 rt 模块，reader 注入机制同 scheme；
+- rt 默认语法模块（`#%rt-default-syntax`）也是普通 rt 模块，由 reader 注入；
 - 模块级值定义语法：`(define (type name) init)`（全局 raw 槽，可被读/`set!`）；
 - rt 编译器为导出函数/全局/模块 init 产出通用 raw `rt-interface`（签名/frame/
-  section/依赖）；不包含 scheme 转换/GC/boundary 语义；
+  section/依赖）；
 - rt 内部多模块按 provider-first 拓扑分析并合并 core；各模块生成 init，按拓扑顺序在 entry 前执行。
 
-### 7.4 inline asm
+### 6.4 inline asm
 
 - inline `(asm ...)` 是 rt 表达式级形式，属于一个 core instruction，不跨基本块；
 - asm 通过 `fixed-reg` 可接触任意 GPR（包括固定角色寄存器）时必须遵守 `design/rt-abi.md`；
@@ -382,24 +307,23 @@ define-struct struct
 
 ---
 
-## 8. Reader / Loader
+## 7. Reader / Loader
 
-### 8.1 独立 reader
+### 7.1 独立 reader
 
-- `scheme` reader 与 `rt` reader 各自完整实现词法/datum/module/loader；
-- 前端 selector 只扫描顶层 chunk 的 module header/首词，决定委托哪个 reader；不实现第三套 datum reader，不共享语言策略核心；
+- `rt` reader 实现词法/datum/module/loader，使用显式 reader policy；
+- 前端 selector 扫描顶层 chunk 的 module header/首词并委托 rt reader；
 - 扩展名不决定语言；语言由 module header 决定；
 - reader 产出的初始 syntax scope 为空；宏前端建立模块 scope；
-- rt reader 拒绝 quote 语法（其语言无 quote 语义）；scheme reader 支持 R7RS/Racket quote/quasiquote/unquote 等表面语法。
+- rt reader 拒绝 quote/quasiquote/unquote 语法（rt 语言无 quote 语义）。
 
-### 8.2 字面量归一化
+### 7.2 字面量归一化
 
-- scheme reader 处理字符串/字符/bytes/vector/数值/quote 等字面量语法，保留 srcloc 与规范化字节/字符数据；
-- rt reader 共享词法/归一化基础设施，但 rt parse/前端拒绝 `#%utf8`/`#%string`/
-  `#%bytes`/`#%vector` 等 scheme literal form；异常/未知 literal 报诊断；
-- 字面量最终值由语言层 literal translator/核心决定，reader 不执行语言求值。
+- rt reader 读取整数/布尔/列表等核心字面量，保留 srcloc；字符串/字符/向量/
+  字节向量在 reader 归一化后由 rt parse 直接拒绝；
+- 字面量最终值由 rt 前端 literal translator/核心决定，reader 不执行语言求值。
 
-### 8.3 依赖加载
+### 7.3 依赖加载
 
 - `read-module-file` 返回规范化 module path、dependencies、entry-module；
 - 递归加载依赖按 postorder；`seen` 按绝对文件路径去重；
@@ -409,7 +333,7 @@ define-struct struct
 
 ---
 
-## 9. 诊断与确定性
+## 8. 诊断与确定性
 
 - 所有阶段诊断使用统一数据形状：`(diagnostic kind who message srcloc form)`；
 - 错误只在 driver/CLI 边界转成异常；
@@ -419,11 +343,11 @@ define-struct struct
 
 ---
 
-## 10. 第一版实现顺序（语法/模块相关）
+## 9. 第一版实现顺序（语法/模块相关）
 
 1. 从 git 历史恢复 backa 的 `common/scope.rkt`、`common/syntax.rkt`、`common/phase.rkt`、`common/module-spec.rkt`、`common/module-path.rkt`、`common/protocol-path.rkt`、`common/module-graph.rkt`、`macro/*`，跑通其现有测试；
-2. 收敛模块语言为 `scheme`/`rt`，列表路径/规范化/默认模块注入；
-3. 恢复 backa scheme/rt reader 与 default syntax module，保持两套 reader 独立；
-4. 建立 scheme/rt 核心 forms 与 prelude 宏基线；
+2. 收敛模块语言为 `rt`，列表路径/规范化/默认模块注入；
+3. 恢复 backa rt reader 与 default syntax module；
+4. 建立 rt 核心 forms 与 prelude 宏基线；
 5. 接入 ABI 常量/布局生成与最小垂直切片；
-6. 后续补 R7RS 库/兼容层、多值、完整数值塔、运行时 `eval` 等。
+6. 后续补 rt 标准库、显式内存/聚合与 runtime helper。

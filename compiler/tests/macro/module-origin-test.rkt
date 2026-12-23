@@ -20,8 +20,8 @@
 ;; macro-generated nested require propagates origin to the edge
 (define prog
   (expand-program-string
-   "(module (lib) scheme (define (g) 1) (provide g))
-    (module (app) scheme
+   "(module (lib) rt (define (g) 1) (provide g))
+    (module (app) rt
       (define-syntax req (syntax-rules () [(_) (begin (require (lib)))]))
       (req)
       (define (f) (g)))"))
@@ -37,7 +37,7 @@
 ;; macro-generated define-syntax is discovered in env pass
 (define prog2
   (expand-program-string
-   "(module (gen) scheme
+   "(module (gen) rt
       (define-syntax make-m
         (syntax-rules ()
           [(_ name) (define-syntax name (syntax-rules () [(_ x) (quote x)]))]))
@@ -48,7 +48,7 @@
 ;; macro-generated begin-for-syntax definition
 (define prog3
   (expand-program-string
-   "(module (phasegen) scheme
+   "(module (phasegen) rt
       (define-syntax def-phase
         (syntax-rules () [(_ name val) (begin-for-syntax (define name val))]))
       (def-phase pv 7)
@@ -56,27 +56,27 @@
         (lambda (stx)
           (if (= pv 7)
               (syntax (quote ok))
-              (raise-syntax-error 'use-pv \"bad phase value\" stx))))
+              (raise-syntax-error (quote use-pv) \"bad phase value\" stx))))
       (use-pv))"))
 (check-equal? (last (module-datum prog3 '(phasegen))) '(quote ok))
 
 ;; macro transformer is invoked once (env pass does not re-expand in body pass)
 (define prog4
   (expand-program-string
-   "(module (once) scheme
+   "(module (once) rt
       (begin-for-syntax (define hits (box 0)))
       (define-syntax once
         (lambda (stx)
           (if (= (unbox hits) 0)
               (begin (set-box! hits 1) (syntax (quote ok)))
-              (raise-syntax-error 'once \"invoked twice\" stx))))
+              (raise-syntax-error (quote once) \"invoked twice\" stx))))
       (once))"))
 (check-equal? (last (module-datum prog4 '(once))) '(quote ok))
 
 ;; forward macro use still works
 (define prog5
   (expand-program-string
-   "(module (fwd) scheme
+   "(module (fwd) rt
       (define (f) (m 1))
       (define-syntax m (syntax-rules () [(_ x) (quote expanded)])))"))
 (check-equal? (last (module-datum prog5 '(fwd))) '(define (f) (quote expanded)))

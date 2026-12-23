@@ -59,7 +59,7 @@ rt source / module forms
   写入 `rt-program-entry`，`%rt-start` 通过它调用。
 - 后续扩展：struct/layout/type namespace 与 `replace` 进 declare；rt 导出
   函数/全局/模块 init 的 raw 信息由 `rt-interface` 汇总（同一 binding id 与签名），
-  不包含 scheme boundary manifest。
+  不包含任何高层 boundary manifest。
 
 ## 3. 静态类型与隐式转换规则
 
@@ -92,7 +92,7 @@ rt source / module forms
    - 比较：操作数的具体类型（结果为 `bool`）；
    - bool 运算：`bool`；
    - typed AST 的 `rt-int` 携带最终具体类型；
-   - reader 归一的 scheme literal 形式 `#%utf8`/`#%string`/`#%bytes`/`#%vector`
+   - reader 归一的字符串/字节/向量 literal 形式 `#%utf8`/`#%string`/`#%bytes`/`#%vector`
      在 rt parse 直接拒绝；raw bytes/data 后续由 rt 库/静态数据声明处理；
      复合类型内的 integer ivar 由统一/收口逻辑递归处理。
 5. **LIR 携带类型**：`lir-unop` / `lir-binop` 的 `type` 字段来自上述标注；
@@ -103,8 +103,8 @@ rt source / module forms
      移位计数按目标宽度低位掩码；
    - `=`/`!=` 与位运算不区分符号；`shr` 为逻辑右移，`sar` 为算术右移。
 6. 类型规则未来扩展（内存/聚合读写、显式 cast）必须保持“显式对应”，不在
-   check 或 lowering 中插入隐式 cast；跨类型操作引入显式 primitive；对 scheme
-   的 raw 接口由 `rt-interface` 描述，不引入 scheme 转换/GC 规则。
+   check 或 lowering 中插入隐式 cast；跨类型操作引入显式 primitive；对外 raw
+   接口由 `rt-interface` 描述。
 
 > 后端实现约定见 `design/rt-backend.md`：所有指令（含 asm）由
 > `compiler/backend/rt/analyzer.rkt` 统一给出 use/def/effects/clobbers；
@@ -132,10 +132,9 @@ rt source / module forms
 - **inline asm**：表达式级 core instruction，固定寄存器使用受 ABI 约束；
 - **runtime helper / rt-interface**：用 rt 子集实现 helper；rt 编译器为导出
   函数/全局/模块 init 生成通用 raw `rt-interface`（签名、参数槽、frame、
-  section、依赖，见 `design/rt-interface.md`）；scheme 编译器消费该接口并
-  自行生成转换/GC/生命周期 wrapper；
-- **GC/continuation**：完全属于 scheme 编译器/运行时设计，rt 帧 raw/no-scan，
-  rt 编译器不生成 GC/safepoint/live-map，也不含 boundary manifest。
+  section、依赖，见 `design/rt-interface.md`）；
+- **GC/continuation**：不属于 rt 语言/编译器，rt 帧 raw/no-scan，
+  rt 编译器不生成 GC/safepoint/live-map。
 
 ## 6. 测试约定
 

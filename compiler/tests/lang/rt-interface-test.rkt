@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; rt-interface artifact tests: raw compiler-to-compiler metadata only.
-;; No scheme conversion/GC semantics may appear in the interface.
+;; No high-level conversion/GC semantics may appear in the interface.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
@@ -68,16 +68,16 @@
                 (g1 base__g1 global)
                 (plus base__add function)))
 
-;; function descriptors carry raw ABI info, not scheme conversion rules
+;; function descriptors carry raw ABI info, not high-level conversion rules
 (define fn-by-id
   (for/hash ([f (in-vector (rt-interface-functions iface))])
     (values (rt-interface-function-binding-id f) f)))
 (define add-fn (hash-ref fn-by-id 'base__add))
 (check-equal? (rt-interface-function-link-label add-fn) 'rt_fn_base__add)
 (define iface-datum (rt-interface->datum iface))
-(for ([forbidden (in-list '(scheme fixnum may-gc? state-param boundary-manifest))])
+(for ([forbidden (in-list '(fixnum may-gc? state-param boundary-manifest))])
   (check-false (member forbidden iface-datum equal?)
-               (format "interface must not contain scheme-specific token ~a"
+               (format "interface must not contain high-level token ~a"
                        forbidden)))
 (define add-params (rt-interface-function-params add-fn))
 (check-equal? (length (vector->list add-params)) 2)

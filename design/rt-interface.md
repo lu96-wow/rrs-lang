@@ -1,33 +1,29 @@
 # rt 编译器接口产物（`rt-interface`）
 
 > 状态：v1 最小实现已落地（`compiler/lang/rt/interface.rkt`）。
-> rt 语言/运行时规范见 `design/rt-world.md`；rt raw ABI 见 `design/rt-abi.md`；
-> scheme 编译器设计见 `design/scheme-world.md`。
+> rt 语言/运行时规范见 `design/rt-world.md`；rt raw ABI 见 `design/rt-abi.md`。
 
 ## 0. 定位
 
-rt 与 scheme 是两个独立语言/编译器。rt 可以独立编译、启动和测试；当 scheme
-需要调用 rt 函数时，两个编译器通过显式的 **raw 接口产物** 协作：
+rt 是独立语言/编译器，可以独立编译、启动和测试。`rt-interface` 是 rt
+编译器输出的 **raw 接口产物**，描述导出符号的机器级 raw 调用契约：
 
 ```text
 rt source --(rt compiler)--> rt-artifact + rt-interface
                                           |
                                           v
-scheme source --(scheme compiler)--> scheme-artifact + wrapper
-                                          |
-                                          v
-                                  generic raw linker/image
+                                  raw linker/image / 外部消费方
 ```
 
-`rt-interface` 只描述 rt 导出符号的**机器级 raw 调用契约**。它不包含 scheme
-值转换、GC、continuation 或边界状态协议。
+`rt-interface` 只描述 rt 导出符号的**机器级 raw 调用契约**，不包含高层值模型、
+GC、continuation 或边界状态协议。
 
 明确不属于 `rt-interface`：
 
-- `fixnum / boolean / void` 等 scheme conversion type；
+- 高层 conversion type（fixnum/boolean/void 等）；
 - `state-param / leaf / may-gc?`；
-- scheme 对象布局、tagged value、GC live-map；
-- scheme AST/typed IR/模块语义；
+- 高层对象布局、tagged value、GC live-map；
+- 高层 AST/typed IR/模块语义；
 - `world-context / boundary-state / init-desc`。
 
 ## 1. 当前数据结构
@@ -100,7 +96,7 @@ rt-interface-return
 
 当前实现中 `void` 对应 `class=void, type=void, width=0`；非 void 标量返回在
 `rv` 中返回 8B 机器值，`width` 给出语义类型宽度。聚合/sret 尚未在后端实现，
-接口先保留分类扩展点，不用 scheme 语义编码返回值。
+接口先保留分类扩展点，不用高层语言语义编码返回值。
 
 ### 1.3 global
 
@@ -162,23 +158,18 @@ compile-rt-file/interface   -> (values image interface)
   `read-rt-interface`），读取时校验版本、重复 identity、导出引用完整性和
   模块依赖图需要的字段。
 
-## 4. scheme 编译器如何使用
+## 4. 消费方如何使用
 
-scheme 编译器消费 `rt-interface` 来：
+外部消费方/链接层消费 `rt-interface` 来：
 
 1. 按模块路径 + 导出名解析到稳定 `binding-id`；
-2. 校验 scheme 侧 FFI 声明与 raw 参数/返回/帧 ABI 相容；
+2. 校验调用声明与 raw 参数/返回/帧 ABI 相容；
 3. 生成调用序列：参数槽布局、栈检查所需 `frame-size`、返回值处理；
 4. 生成模块 init 调用顺序（依据 `dependencies`/`init-label`）；
 5. 读取导出 global 的 section/大小/类型用于链接声明。
 
-scheme 侧仍完全拥有：
-
-- scheme 值到 raw 参数的转换规则；
-- 返回值转换；
-- 对象 pin/copy/arena 与生命周期；
-- 栈/arena 切换与 GC 根保存；
-- runtime 失败策略。
+消费方语言层仍完全拥有自己的值转换、对象生命周期、栈/arena 切换与失败策略；
+这些规则不进入 `rt-interface`。
 
 ## 5. 当前 v1 范围与后续
 
@@ -188,10 +179,7 @@ scheme 侧仍完全拥有：
 - 函数 raw 参数、返回值分类、frame-size/link-label；
 - global 类型、section、链接标签/可变性；
 - platform/ABI 版本信息、确定性 datum 视图与版本化文件编解码；
-- scheme 侧消费视图 `compiler/lang/scheme/rt-import.rkt`：按模块/导出名
-  解析 raw binding、生成 provider-first 模块 init 顺序（不含转换/GC）；
-- 单元测试 `tests/lang/rt-interface-test.rkt`、
-  `tests/lang/scheme-rt-import-test.rkt`。
+- 单元测试 `tests/lang/rt-interface-test.rkt`。
 
 rt 前端类型面只包含整数/bool/void/never/addr/ptr/array/lambda-ptr/struct；
 `val/char/string/bytes/vector` 及 `#%utf8/#%string/#%bytes/#%vector` 不在 rt

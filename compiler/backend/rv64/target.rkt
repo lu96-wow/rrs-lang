@@ -2,7 +2,7 @@
 
 ;; RV64 backend target profile: register aliases, boot memory map, trap output.
 
-(provide R-sfp R-seg R-slim R-lim R-ap R-ctx R-rv R-zero
+(provide R-sfp R-seg R-slim R-lim R-ap R-rv R-zero
          R-t0 R-t1 R-t2 R-t3 R-t4 R-t5 R-t6
          rv64-boot-stack-address
          rv64-boot-stack-limit
@@ -18,12 +18,6 @@
          rv64-boot-first-frame-parent-offset
          rv64-boot-initial-sfp-offset
          rv64-boot-initial-parent-sfp-offset
-         rv64-scheme-boot-first-frame-offset
-         rv64-scheme-boot-first-frame-parent-offset
-         rv64-scheme-boot-first-frame-return-gc-info-offset
-         rv64-scheme-boot-initial-sfp-offset
-         rv64-scheme-boot-initial-parent-offset
-         rv64-scheme-boot-initial-return-gc-info-offset
          rv64-image-code-start
          rv64-image-code-end
          rv64-image-rodata-start
@@ -31,14 +25,7 @@
          rv64-image-data-start
          rv64-image-data-end
          rv64-image-bss-start
-         rv64-image-bss-end
-         rv64-scheme-semispace-bytes
-         rv64-scheme-heap-start
-         rv64-scheme-heap-end
-         rv64-scheme-heap-a-start
-         rv64-scheme-heap-a-end
-         rv64-scheme-heap-b-start
-         rv64-scheme-heap-b-end)
+         rv64-image-bss-end)
 
 (require "../../abi/api.rkt")
 
@@ -72,7 +59,6 @@
 (define R-slim (role-register 'slim))
 (define R-lim (role-register 'lim))
 (define R-ap (role-register 'ap))
-(define R-ctx (role-register 'ctx))
 (define R-rv (role-register 'rv))
 (define R-zero (role-register 'zero))
 
@@ -109,19 +95,6 @@
 (define rv64-boot-initial-parent-sfp-offset
   (+ abi-segment-first-frame-offset abi-frame-header-bytes 8))
 
-;; Scheme ABI v2 uses a 24-byte frame header carrying return_gc_info.
-(define rv64-scheme-boot-first-frame-offset abi-segment-first-frame-offset)
-(define rv64-scheme-boot-first-frame-parent-offset
-  (+ rv64-scheme-boot-first-frame-offset abi-scheme-frame-parent-offset))
-(define rv64-scheme-boot-first-frame-return-gc-info-offset
-  (+ rv64-scheme-boot-first-frame-offset abi-scheme-frame-return-gc-info-offset))
-(define rv64-scheme-boot-initial-sfp-offset
-  (+ rv64-scheme-boot-first-frame-offset abi-scheme-frame-header-bytes))
-(define rv64-scheme-boot-initial-parent-offset
-  (+ rv64-scheme-boot-initial-sfp-offset abi-scheme-frame-parent-offset))
-(define rv64-scheme-boot-initial-return-gc-info-offset
-  (+ rv64-scheme-boot-initial-sfp-offset abi-scheme-frame-return-gc-info-offset))
-
 (define rv64-boot-trap-address #x100000)
 (define rv64-boot-trap-magic #x5555)
 
@@ -135,17 +108,3 @@
 (define rv64-image-data-end #x80030000)
 (define rv64-image-bss-start #x80030000)
 (define rv64-image-bss-end #x80040000)
-
-;; Scheme heap region: two equal semispaces for stop-and-copy GC
-;; (design/scheme-gc.md §1.1).  Kept outside the segmented-stack arena
-;; (0x80200000..0x80600000).
-(define rv64-scheme-semispace-bytes #x800000)
-(define rv64-scheme-heap-a-start #x80700000)
-(define rv64-scheme-heap-a-end
-  (+ rv64-scheme-heap-a-start rv64-scheme-semispace-bytes))
-(define rv64-scheme-heap-b-start rv64-scheme-heap-a-end)
-(define rv64-scheme-heap-b-end
-  (+ rv64-scheme-heap-b-start rv64-scheme-semispace-bytes))
-(define rv64-scheme-heap-start rv64-scheme-heap-a-start)
-(define rv64-scheme-heap-end rv64-scheme-heap-b-end)
-

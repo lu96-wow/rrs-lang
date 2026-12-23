@@ -8,17 +8,9 @@
          reader-policy-language
          reader-policy-allow-quote?
          reader-policy-integer-mode
-         rt-policy
-         scheme-policy
-         scheme-runtime-policy)
+         rt-policy)
 
 (struct reader-policy (language allow-quote? integer-mode))
 
 (define rt-policy
   (reader-policy 'rt #f 'exact-integer))
-
-(define scheme-policy
-  (reader-policy 'scheme #t 'exact-integer))
-
-(define scheme-runtime-policy
-  (reader-policy 'scheme-runtime #f 'exact-integer))

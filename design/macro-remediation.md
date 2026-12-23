@@ -13,7 +13,7 @@
 明确不做：
 
 - 不改 `compiler/backend/rv64` 对 `refs/racket-s-compiler` 的外部依赖（用户已明确忽略该 P0）；
-- 不在本轮实现完整 scheme 语言核心/GC/continuation；
+- 不在本轮实现完整高层语言核心/GC/continuation；
 - 不以兼容旧内部 API 为目标，内部结构可以调整，但功能结果必须保持/更接近 Racket。
 
 ---
@@ -174,11 +174,11 @@ even? odd?
 复现：
 
 ```racket
-(module (lib) scheme
+(module (lib) rt
   (define-syntax helper (syntax-rules () [(_ x) (+ x 1)]))
   (provide helper))
 
-(module (app) scheme
+(module (app) rt
   (require (for-syntax (lib)))
   (define (f) (helper 1)))
 ```
@@ -201,8 +201,8 @@ even? odd?
 复现：
 
 ```racket
-(module (lib) scheme (define (g) 1) (provide g))
-(module (app) scheme
+(module (lib) rt (define (g) 1) (provide g))
+(module (app) rt
   (define-syntax req (syntax-rules () [(_) (begin (require (lib)))]))
   (req)
   (define (f) (g)))
@@ -232,7 +232,7 @@ even? odd?
 
 其中 `defctx` 是整个 `(syntax-rules ...)` form，导致所有模板引入标识符 srcloc 指向整个 syntax-rules span。
 
-实测 `scheme-default-syntax.scm` 的 `define` 展开，`#%define-values` loc 是整个 `(syntax-rules ...)` span `(256 524)`，实际模板节点位置约为 `316`。
+实测默认语法模块的 `define` 展开，`#%define-values` loc 是整个 `(syntax-rules ...)` span `(256 524)`，实际模板节点位置约为 `316`。
 
 同样问题存在于 `syntax-case.rkt::transformer-syntax`（用整个 `(syntax ...)` form 作为 context）。
 
@@ -252,13 +252,13 @@ even? odd?
  (if test test (cond rest ...))]
 ```
 
-会求值 test 两次。`lang-lib/scheme-default-syntax.scm` 的 `cond` 同样如此。
+会求值 test 两次。默认语法模块的 `cond` 同样如此。
 
 目标：
 
 - `(cond (test))` 只求值一次并返回 test 值；
 - 用 `fresh-syntax-symbol` 或 hygienic 临时变量；
-- 同时补 `=>` 子句支持（phase-prelude 与 default syntax 对齐 Racket/R7RS）。
+- 同时补 `=>` 子句支持（phase-prelude 与默认语法模块对齐）。
 
 ### 2.8 `local-expand` 语义/签名不一致
 
@@ -638,9 +638,9 @@ Loko psyntax 在展开过程中：
 - 宏前端输出仍是 language-facing syntax；
 - `lang/rt/frontend.rkt` / `parse.rkt` 会 `stx->datum` 后按原始 symbol 名重新解析，
   直接丢失宏卫生信息；
-- 未来 scheme 语言核心如果沿用该方式，会把整个宏系统的卫生成果丢掉。
+- 未来高层语言核心如果沿用该方式，会把整个宏系统的卫生成果丢掉。
 
-建议后续新增一个“binding-resolved core IR”层（可以在 scheme 核心开始时做）：
+建议后续新增一个“binding-resolved core IR”层（可以在语言核心开始时做）：
 
 ```text
 macro-expanded syntax
@@ -660,7 +660,7 @@ target IR
 对当前 macro frontend 可先做到：
 
 - `macro-module` 输出允许携带 `binding-resolved` 或 `syntax-props`；但不要破坏现有 rt 切片；
-- 等 scheme 核心落地时，rt frontend 也应改为消费 resolved core 或保留 syntax 解析。
+- rt frontend 后续应改为消费 resolved core 或保留 syntax 解析。
 
 ### 3.5.6 可借鉴点 5：Loko rib 的 seal/cache 与 resolve 性能模型
 
@@ -751,7 +751,6 @@ lib/init-7.scm (~250 行 syntax-rules 部分):
    - 跑 `phase-prims` 安装一致性断言。
 4. 修 `cond` test-only 重复求值：
    - `phase-prelude.rkt`；
-   - `lang-lib/scheme-default-syntax.scm`；
    - 补 `=>`（如时间允许）。
 5. 修模板 srcloc/props：
    - `syntax-rules.rkt::expand-template` 使用模板节点自身 context；
@@ -832,11 +831,11 @@ racket compiler/tests/run.rkt
 
 ### 批次 E：卫生结构与性能（后续）
 
-1. 评估/引入 use-site scope / definition context（在 scheme 语言核心需要 value 定义时优先）；
+1. 评估/引入 use-site scope / definition context（在语言核心需要 value 定义时优先）；
 2. `resolve` 缓存（参考 Loko sealed rib + cache 思路）；
 3. scope-set 前缀共享/list 或保留 vector 但加 cache；
 4. multi-scope / phase-specific representative scope（若计划扩展 `for-phase` 多 phase）；
-5. 规划 binding-resolved core IR / core builders（参考 Loko `psyntax/builders.ss`），避免 scheme/rt frontend 丢弃宏卫生信息；
+5. 规划 binding-resolved core IR / core builders（参考 Loko `psyntax/builders.ss`），避免 rt frontend 丢弃宏卫生信息；
 6. 更新 `design/module-syntax.md` 的 phase/宏顺序说明。
 
 ---

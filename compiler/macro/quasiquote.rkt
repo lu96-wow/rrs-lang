@@ -2,13 +2,13 @@
 
 ;; Phase quasiquote.
 ;;
-;; Scheme-style datum construction:
+;; Datum construction for quasiquote:
 ;;
 ;;   (quasiquote (a (unquote x) (unquote-splicing xs)))
 ;;
 ;; The transformer returns ordinary phase code.  Unquoted expressions are
 ;; evaluated at phase 1; the result is a datum (it may contain syntax objects),
-;; just like Scheme's quasiquote.
+;; preserving quasiquote nesting semantics.
 
 (provide transformer-quasiquote)
 

@@ -9,11 +9,11 @@
          "../../frontend/reader.rkt"
          "../../macro/api.rkt")
 
-(define-runtime-path scheme-default-syntax
-  "../../../lang-lib/scheme-default-syntax.scm")
+(define-runtime-path rt-default-syntax
+  "../../../lang-lib/rt-default-syntax.rt")
 
 (define (expand-body body)
-  (define src (format "(module (app) scheme ~a)" body))
+  (define src (format "(module (app) rt ~a)" body))
   (define forms (read-program-string src #:default-paths '()))
   (define prog (expand-program forms))
   (define mod (macro-program-module prog '(app)))
@@ -32,13 +32,13 @@
 
 ;; basics, literals, wildcard
 (check-equal? (expand-last
-               "(define-syntax m (syntax-rules () [(_ x) (list 'one x)] [(_ x y) (list 'two x y)])) (m 1)")
+               "(define-syntax m (syntax-rules () [(_ x) (list (quote one) x)] [(_ x y) (list (quote two) x y)])) (m 1)")
               '(list 'one 1))
 (check-equal? (expand-last
-               "(define-syntax m (syntax-rules () [(_ x) (list 'one x)] [(_ x y) (list 'two x y)])) (m 1 2)")
+               "(define-syntax m (syntax-rules () [(_ x) (list (quote one) x)] [(_ x y) (list (quote two) x y)])) (m 1 2)")
               '(list 'two 1 2))
 (check-equal? (expand-last
-               "(define-syntax m (syntax-rules (=>) [(_ x => y) (list x y)] [(_ x y) (list 'bad x y)])) (m 1 => 2)")
+               "(define-syntax m (syntax-rules (=>) [(_ x => y) (list x y)] [(_ x y) (list (quote bad) x y)])) (m 1 => 2)")
               '(list 1 2))
 
 ;; improper list and vector
@@ -110,11 +110,11 @@
                  (<= (srcloc-start loc) (+ foo-pos 3))))
 
 
-;; default scheme cond test-only clause evaluates test once
+;; default rt cond test-only clause evaluates test once
 (define cond-forms
   (read-program-string
-   "(module (app) scheme (cond (x)))"
-   #:default-paths (list scheme-default-syntax)))
+   "(module (app) rt (cond (x)))"
+   #:default-paths (list rt-default-syntax)))
 (define cond-prog (expand-program cond-forms))
 (define cond-out
   (last (map stx->datum

@@ -9,7 +9,7 @@
          "../../macro/api.rkt")
 
 (define (expand-last body)
-  (define src (format "(module (app) scheme ~a)" body))
+  (define src (format "(module (app) rt ~a)" body))
   (define forms (read-program-string src #:default-paths '()))
   (define prog (expand-program forms))
   (define mod (macro-program-module prog '(app)))
@@ -29,10 +29,10 @@
                "(define-syntax m (lambda (stx) (syntax-case stx (=>) [(_ a => b) (syntax b)] [(_ a b) (syntax a)]))) (m 7 => 9)")
               9)
 (check-equal? (expand-last
-               "(define-syntax m (lambda (stx) (syntax-case stx () [(_ x) (identifier? (syntax x)) (syntax 'id)] [(_ x) (syntax 'other)]))) (m foo)")
+               "(define-syntax m (lambda (stx) (syntax-case stx () [(_ x) (identifier? (syntax x)) (syntax (quote id))] [(_ x) (syntax (quote other))]))) (m foo)")
               '(quote id))
 (check-equal? (expand-last
-               "(define-syntax m (lambda (stx) (syntax-case stx () [(_ x) (identifier? (syntax x)) (syntax 'id)] [(_ x) (syntax 'other)]))) (m 1)")
+               "(define-syntax m (lambda (stx) (syntax-case stx () [(_ x) (identifier? (syntax x)) (syntax (quote id))] [(_ x) (syntax (quote other))]))) (m 1)")
               '(quote other))
 
 ;; nested ellipsis via syntax template

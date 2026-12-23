@@ -20,15 +20,15 @@
 ;; for-syntax imports a transformer into phase 1, not runtime
 (define prog
   (expand-program-string
-   "(module (lib) scheme
+   "(module (lib) rt
       (define-syntax helper (syntax-rules () [(_ x) (syntax x)]))
       (provide helper))
-    (module (app) scheme
+    (module (app) rt
       (require (for-syntax (lib)))
       (define-syntax use
         (lambda (stx) (helper 42)))
       (use))
-    (module (runtime-use) scheme
+    (module (runtime-use) rt
       (require (for-syntax (lib)))
       (helper 1))"))
 (check-equal? (last (module-datum prog '(app))) 42)
@@ -37,16 +37,16 @@
 ;; phase value export/import
 (define prog2
   (expand-program-string
-   "(module (plib) scheme
+   "(module (plib) rt
       (begin-for-syntax (define x 42))
       (provide (for-syntax x)))
-    (module (papp) scheme
+    (module (papp) rt
       (require (for-syntax (plib)))
       (define-syntax use
         (lambda (stx)
           (if (= x 42)
               (syntax (quote ok))
-              (raise-syntax-error 'use \"bad phase value\" stx))))
+              (raise-syntax-error (quote use) \"bad phase value\" stx))))
       (use))"))
 (check-equal? (last (module-datum prog2 '(papp))) '(quote ok))
 
@@ -54,10 +54,10 @@
 (define err
   (with-handlers ([exn? exn-message])
     (expand-program-string
-     "(module (slib) scheme
+     "(module (slib) rt
         (begin-for-syntax (define x 1))
         (provide (for-syntax x)))
-      (module (sapp) scheme
+      (module (sapp) rt
         (require (only-in (slib) (macro x)))
         (x))")))
 (check-true (regexp-match? #rx"phase mismatch" err))
@@ -66,14 +66,14 @@
 ;; a macro imported for-syntax runs in the syntax phase context
 (define prog3
   (expand-program-string
-   "(module (plib2) scheme
+   "(module (plib2) rt
       (define-syntax phase-check
         (lambda (stx)
           (if (= (syntax-local-phase-level) 1)
               (syntax (syntax 77))
-              (raise-syntax-error 'phase-check \"not phase 1\" stx))))
+              (raise-syntax-error (quote phase-check) \"not phase 1\" stx))))
       (provide phase-check))
-    (module (papp2) scheme
+    (module (papp2) rt
       (require (for-syntax (plib2)))
       (define-syntax use (lambda (stx) (phase-check)))
       (use))"))

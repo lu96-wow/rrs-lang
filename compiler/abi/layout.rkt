@@ -1,45 +1,22 @@
 #lang racket/base
 
-;; Compatibility ABI facade: raw machine ABI + scheme ABI.
-;;
-;; New code should import abi/raw.rkt (rt side) or abi/scheme.rkt (scheme
-;; side) directly.  This module keeps existing rt backend/tests working while
-;; they migrate to the explicit side-specific ABI facades.
+;; ABI facade: raw machine ABI + rt frame metadata constants.
 
 (provide (all-from-out "raw.rkt")
-         (all-from-out "scheme.rkt")
          abi-layout-summary)
 
-(require "raw.rkt"
-         "scheme.rkt")
+(require "raw.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; printable summary
 
 (define (abi-layout-summary)
   (list
-   (cons 'tags
-         (list (cons 'heap-pointer abi-tag-heap-pointer)
-               (cons 'fixnum abi-tag-fixnum)
-               (cons 'char abi-tag-char)
-               (cons 'immediate abi-tag-immediate)
-               (cons 'foreign-pointer abi-tag-foreign-pointer)))
-   (cons 'immediates abi-immediates)
-   (cons 'object-header
-         (list (cons 'bytes abi-object-header-bytes)
-               (cons 'size-shift abi-object-header-size-shift)
-               (cons 'type-shift abi-object-header-type-shift)
-               (cons 'gc-shift abi-object-header-gc-shift)
-               (cons 'flags-shift abi-object-header-flags-shift)))
-   (cons 'types abi-type-codes)
    (cons 'frame-header
          (list (cons 'bytes abi-frame-header-bytes)
                (cons 'alignment abi-frame-alignment)
                (cons 'return-offset abi-frame-return-offset)
-               (cons 'parent-offset abi-frame-parent-offset)
-               (cons 'scheme-bytes abi-scheme-frame-header-bytes)
-               (cons 'scheme-return-gc-info-offset
-                     abi-scheme-frame-return-gc-info-offset)))
+               (cons 'parent-offset abi-frame-parent-offset)))
    (cons 'segment-header
          (list (cons 'bytes abi-segment-header-bytes)
                (cons 'link abi-segment-link-offset)
@@ -76,13 +53,4 @@
                (cons 'value-base abi-frame-layout-value-base-offset)
                (cons 'value-count abi-frame-layout-value-count-offset)
                (cons 'class-bitmap-ptr abi-frame-layout-class-bitmap-ptr-offset)
-               (cons 'reserved abi-frame-layout-reserved-offset)))
-   (cons 'type-desc
-         (list (cons 'bytes abi-type-desc-bytes)
-               (cons 'type abi-type-desc-type-offset)
-               (cons 'kind abi-type-desc-kind-offset)
-               (cons 'ptr-off abi-type-desc-ptr-off-offset)
-               (cons 'n-ptr abi-type-desc-n-ptr-offset)
-               (cons 'name abi-type-desc-name-offset)
-               (cons 'layout-ptr abi-type-desc-layout-ptr-offset)
-               (cons 'reserved abi-type-desc-reserved-offset)))))
+               (cons 'reserved abi-frame-layout-reserved-offset)))))

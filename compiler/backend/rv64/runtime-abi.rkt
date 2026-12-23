@@ -2,8 +2,7 @@
 
 ;; Runtime helper label/name contract.  Codegen must not hardcode helper names.
 ;; Stack overflow/underflow adapters live in backend/rt/emit.rkt; remaining
-;; raw runtime helpers (arena allocation, mem*, trap) are rt-owned.  Scheme
-;; GC/boundary helpers are not part of the rt runtime contract.
+;; raw runtime helpers (arena allocation, mem*, trap) are rt-owned.
 
 (provide runtime-label
          runtime-label?

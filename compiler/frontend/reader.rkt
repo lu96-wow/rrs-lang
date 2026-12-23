@@ -1,9 +1,9 @@
 #lang racket/base
 
-;; Mixed-language frontend reader selector.
+;; rt frontend reader selector.
 ;;
-;; Splits top-level source spans, selects the rt/scheme reader by each module
-;; header, and combines normalized modules.  Duplicate user module paths are
+;; Splits top-level source spans, verifies each module header selects the rt
+;; reader, and combines normalized modules.  Duplicate user module paths are
 ;; diagnosed; default syntax modules are deduplicated by canonical path.
 ;;
 ;; Splitting and header inspection reuse the shared datum reader
@@ -26,14 +26,11 @@
          "../reader/error.rkt"
          "../reader/datum.rkt"
          "../reader/module.rkt"
-         (prefix-in rt- (file "../reader/rt.rkt"))
-         (prefix-in scheme- (file "../reader/scheme.rkt"))
-         (prefix-in sr- (file "../reader/scheme-runtime.rkt")))
+         (prefix-in rt- (file "../reader/rt.rkt")))
 
 (define-runtime-path lang-lib-dir "../../lang-lib")
 (define default-module-file-paths
-  (list (build-path lang-lib-dir "rt-default-syntax.rt")
-        (build-path lang-lib-dir "scheme-default-syntax.scm")))
+  (list (build-path lang-lib-dir "rt-default-syntax.rt")))
 
 (define (selector-fail name start end msg)
   (raise-reader-error msg (srcloc name start end)))
@@ -45,7 +42,7 @@
 ;; language detection (shared datum reader)
 
 (define (language-symbol x)
-  (and (memq x '(rt scheme scheme-runtime)) x))
+  (and (eq? x 'rt) x))
 
 (define (leading-language d)
   (and (identifier? d) (language-symbol (stx-e d))))
@@ -93,14 +90,11 @@
 
 (define (defaults-by-language paths)
   (define rt-rev '())
-  (define scheme-rev '())
   (for ([p (in-list paths)])
     (case (file-language p)
       [(rt) (set! rt-rev (cons p rt-rev))]
-      [(scheme) (set! scheme-rev (cons p scheme-rev))]
-      [(scheme-runtime) (void)]))
-  (hash 'rt (reverse rt-rev) 'scheme (reverse scheme-rev)
-        'scheme-runtime '()))
+      [else (void)]))
+  (hash 'rt (reverse rt-rev)))
 
 (define (reader-read-program-string lang str name module-path defaults
                                     [start-offset 0])
@@ -109,20 +103,11 @@
                                   #:module-path module-path
                                   #:default-paths defaults
                                   #:start-offset start-offset)]
-    [(scheme) (scheme-read-program-string str name
-                                          #:module-path module-path
-                                          #:default-paths defaults
-                                          #:start-offset start-offset)]
-    [(scheme-runtime) (sr-read-program-string str name
-                                              #:module-path module-path
-                                              #:start-offset start-offset)]
     [else (selector-fail name 0 0 (format "unknown reader language: ~a" lang))]))
 
 (define (reader-read-module-file lang abs defaults)
   (case lang
     [(rt) (rt-read-module-file abs #:default-paths defaults)]
-    [(scheme) (scheme-read-module-file abs #:default-paths defaults)]
-    [(scheme-runtime) (sr-read-module-file abs)]
     [else (selector-fail (path->string abs) 0 0
                          (format "unknown reader language: ~a" lang))]))
 

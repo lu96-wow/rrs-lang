@@ -54,9 +54,9 @@
 ;; ---------------------------------------------------------------------------
 ;; quasiquote template walking
 ;;
-;; `quasiquote` is a scheme reader form, not a macro-frontend core form.  Leave
+;; `quasiquote` is a reader form, not a macro-frontend core form.  Leave
 ;; template data opaque while still expanding runtime expressions under
-;; `unquote`/`unquote-splicing` at depth 1.  The scheme parser lowers the
+;; `unquote`/`unquote-splicing` at depth 1.  The frontend parser lowers the
 ;; resulting quasi-template into cons/%append2 expressions.
 
 (define (split-syntax-template s)

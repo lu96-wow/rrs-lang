@@ -1,11 +1,10 @@
 #lang racket/base
 
-;; rt compiler -> scheme compiler raw interface artifact.
+;; rt compiler raw interface artifact.
 ;;
 ;; The interface is deliberately language-neutral: it describes raw exported
 ;; function/global identities, raw parameter/return ABI, frame sizes and module
-;; init dependencies.  It contains no scheme value conversion, GC or boundary
-;; semantics; those belong entirely to the scheme compiler/FFI layer.
+;; init dependencies.  It contains only raw call/link metadata.
 
 (provide (struct-out rt-interface)
          (struct-out rt-interface-platform)

@@ -115,7 +115,7 @@
                    (list->vector (for/list ([e (in-list (cddr els))]) (expr e))))]
        [(#%utf8 #%string #%bytes #%vector)
         (parse-error who
-                     (format "scheme literal form ~a is not part of rt" head)
+                     (format "unsupported literal form ~a is not part of rt" head)
                      stx)]
        [(let) (parse-let who stx ctx)]
        [(set!)

@@ -4,7 +4,7 @@
 > `rebuild/design/rt-language-core.md`、`mini-clean-rebuild/design/*`）。
 > 本文记录从参考设计提取、并落入当前 rt 设计的不变量与取舍。
 > 当前契约以 `design/rt-world.md`、`design/rt-abi.md`、
-> `design/rt-interface.md`、`design/scheme-abi.md`、`design/scheme-world.md` 为准。
+> `design/rt-interface.md` 为准。
 
 ## 1. 表示分层与 pass 边界
 
@@ -68,7 +68,7 @@
 ## 3. 后端核心
 
 1. **rt 自有 LIR 链**：`typed AST -> LIR -> optimize -> liveness/allocate ->
-   assign -> emit`；不引入 scheme profile/共享语义 IR。
+   assign -> emit`；不引入多语言 profile/共享语义 IR。
 2. **单一指令分析器**：`analyzer.rkt` 统一提供每条指令（含 inline asm）的
    uses/defs/effects/clobbers/fixed；liveness、DCE、干涉、分配共用。
 3. **块级 liveness + bitset**：dense block id/扁平 pos；块级 live-in/out、
@@ -93,26 +93,26 @@
    `replace` 显式覆盖；require/provide 支持 Racket 风格投影与 phase。
 2. **rt 编译器接口**：`rt-interface` 导出模块导出/依赖/init、函数 raw 参数槽/
    返回/frame-size/link-label、global 类型/section/链接标签、platform/ABI 版本；
-   rt 不包含 scheme 转换/GC/boundary 语义。
-3. **scheme 侧消费**：scheme 编译器读取 `rt-interface`（可跨进程文件编解码），
-   解析 raw binding 与 init 拓扑；scheme 值转换、对象 pin/copy、GC 根、栈/arena
-   切换和 wrapper 由 scheme 编译器负责。
+   rt 接口只包含机器级 raw 契约。
+3. **外部消费**：外部消费方读取 `rt-interface`（可跨进程文件编解码），
+   解析 raw binding 与 init 拓扑；语言层值转换、对象生命周期、栈/arena 切换
+   由消费方自己负责。
 4. **初始化与链接**：模块按 provider-first 拓扑 init；rt 启动 wrapper 调用模块
-   init 后进入 entry；raw linker 处理 symbol/section/reloc/init，不理解 scheme 语义。
+   init 后进入 entry；raw linker 处理 symbol/section/reloc/init，不理解高层语义。
 5. **reader/module**：rt reader 拒绝 quote/quasiquote/unquote；`#%` 为保留前缀；
-   rt parse 拒绝 `#%utf8`/`#%string`/`#%bytes`/`#%vector` 等 scheme literal form；
+   rt parse 拒绝 `#%utf8`/`#%string`/`#%bytes`/`#%vector` 等不支持 literal form；
    模块路径/文件解析只在 reader/loader 层。
 
 ## 5. 本项目取舍
 
 | 主题 | 设计取舍 |
 |---|---|
-| 帧头 | rt 帧头 16B（return/parent）；scheme 独立 ABI 当前 v1 16B、v2 目标 24B（增加 return_gc_info）；帧大小均 16B 对齐，跨世界不混排帧 |
-| 固定寄存器 | `rv(x10)`、`seg(x23)`、`slim(x24)`、`lim(x25)`、`ap(x26)`、`sfp(x27)`；`x22` 为 scheme runtime ctx，不进入 rt 语言语义 |
+| 帧头 | rt 帧头 16B（return/parent），帧大小 16B 对齐 |
+| 固定寄存器 | `rv(x10)`、`seg(x23)`、`slim(x24)`、`lim(x25)`、`ap(x26)`、`sfp(x27)`；`x22` 为平台保留寄存器，不进入 rt 语言语义 |
 | 移位规则 | `shl/shr/sar` 左右同型、结果同型；不隐式提升 |
 | 运行期整数检查 | 不插除零/溢出/越界检查；`rt_trap`/fatal 仅用于显式运行期失败/helper/arena/segment 耗尽 |
-| 字符串/字节等 | 不进入 rt 核心类型；由 rt 库以 raw 内存实现；scheme 对象模型独立 |
-| rt 元数据 | rt 帧 raw/no-scan；`rt-interface` 是跨编译器 raw ABI 契约；type-desc 等 scheme 对象元数据由 scheme ABI 定义 |
+| 字符串/字节等 | 不进入 rt 核心类型；由 rt 库以 raw 内存实现 |
+| rt 元数据 | rt 帧 raw/no-scan；`rt-interface` 是 raw ABI 契约；raw code-desc/frame-layout/code-map metadata |
 | 语法名 | `truncate/zext/sext/bitcast`、`ptr-add/...`、`load/store` 立即数 off 作为核心 primitive 设计名；当前子集逐步补齐 |
 | 身份标识 | 稳定 binding ID/label chain 为目标；当前实现以 `path__name` scoped symbol 表示绑定 id |
 | 后端实现 | rt 使用自有 LIR 链（analyzer/liveness/regalloc/assign/emit）；通用机器层算法可按需抽离复用 |

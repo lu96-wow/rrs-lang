@@ -1,9 +1,8 @@
 # rt raw ABI（RV64）
 
 > 状态：与 `compiler/abi/raw.rkt`、`compiler/backend/rt/` 当前实现一致的 rt 侧机器 ABI。
-> rt 语言/运行时规范见 `design/rt-world.md`；rt 编译器对 scheme 的接口产物见
-> `design/rt-interface.md`；scheme 自己的值/GC/continuation ABI 见
-> `design/scheme-abi.md`。
+> rt 语言/运行时规范见 `design/rt-world.md`；rt 编译器 raw 接口产物见
+> `design/rt-interface.md`。
 
 ## 0. 定位
 
@@ -16,11 +15,8 @@ rt 是独立 raw 语言。本 ABI 只定义：
 
 不包含：
 
-- scheme tagged value、对象头、GC、live-map、continuation；
-- scheme `world-context` / `boundary-state` / `boundary-manifest`；
-- scheme 专用寄存器 `ctx` 语义。
-
-scheme 调用 rt 时由 scheme 侧 wrapper 按 `rt-interface` 与本文 ABI 生成调用序列。
+- 高层 tagged value、对象头、GC、live-map、continuation；
+- 高层 `world-context` / `boundary-state` / `boundary-manifest`。
 
 ## 1. 平台 profile
 
@@ -117,8 +113,7 @@ jr r
 - 溢出：调用 runtime `rt_stack_overflow` 从 segment arena 分配新段、写 underflow
   记录、在新段首帧建帧；
 - 段底返回：跳到 `rt_stack_underflow`，恢复父段 seg/slim/sfp 和返回地址；
-- rt 栈段不参与 scheme GC；scheme 若使用 rt 需由 scheme wrapper 管理 rt 栈/
-  arena 切换，rt 不感知 scheme context。
+- rt 栈段是 raw/no-scan；rt 不感知任何外部 context。
 
 ## 4. 导出符号与链接
 
@@ -127,7 +122,7 @@ jr r
 - 模块 init 标签：`rt_fn_<rt_module_init_name>`；
 - `%rt-start` 由 rt 启动包装按 provider-first 调用各模块 init 后进入程序 entry；
 - 导出函数/全局的 raw ABI、frame-size、参数槽、section 与 init 依赖由
-  `rt-interface` 输出；rt 编译器不在 rt 语言里实现 scheme boundary manifest。
+  `rt-interface` 输出。
 
 ## 5. 运行时失败
 
@@ -141,5 +136,5 @@ jr r
 
 - rt raw frame/segment 常量：`compiler/abi/raw.rkt`；
 - 机器 profile/寄存器：`compiler/abi/riscv64.rkt`；
-- 聚合 facade：`compiler/abi/layout.rkt`（聚合 `abi/raw.rkt` + `abi/scheme.rkt`；
-  新代码直接使用 `abi/raw.rkt` 或 `abi/scheme.rkt`）。
+- raw ABI facade：`compiler/abi/layout.rkt`（聚合 `abi/raw.rkt` 与 summary；
+  新代码直接使用 `abi/raw.rkt`）。
