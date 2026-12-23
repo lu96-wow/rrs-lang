@@ -21,7 +21,8 @@
          "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
          "analyzer.rkt"
-         "liveness.rkt")
+         "liveness.rkt"
+         "vreg-compact.rkt")
 
 (define (opt-error fmt . args)
   (rt-error 'rt-optimize (apply format fmt args)
@@ -236,192 +237,7 @@
                      #:when (vector-ref seen i))
           b))))
 
-(define (remap-op o mapping)
-  (cond
-    [(lir-vreg? o)
-     (define old (lir-vreg-id o))
-     (define new (hash-ref mapping old
-                           (lambda ()
-                             (opt-error "unmapped vreg ~a" old))))
-     (lir-vreg new)]
-    [else o]))
-
-(define (remap-op/opt o mapping)
-  (and o (remap-op o mapping)))
-
-(define (remap-call-arg a mapping)
-  (cond
-    [(lir-call-arg-raw? a)
-     (lir-call-arg-raw (remap-op (lir-call-arg-raw-operand a) mapping)
-                       (lir-call-arg-raw-type a)
-                       (lir-call-arg-raw-width a)
-                       (lir-call-arg-raw-align a)
-                       (lir-call-arg-raw-index a))]
-    [(lir-call-arg-aggregate? a)
-     (lir-call-arg-aggregate
-      (remap-op (lir-call-arg-aggregate-addr-operand a) mapping)
-      (lir-call-arg-aggregate-type a)
-      (lir-call-arg-aggregate-size a)
-      (lir-call-arg-aggregate-align a)
-      (lir-call-arg-aggregate-index a))]
-    [else a]))
-
-(define (remap-asm-desc desc mapping)
-  (define binds
-    (for/vector ([b (in-vector (lir-asm-descriptor-bindings desc))])
-      (cond
-        [(lir-asm-in? b)
-         (lir-asm-in (remap-op (lir-asm-in-vreg b) mapping)
-                     (lir-asm-in-asm-name b) (lir-asm-in-type b))]
-        [(lir-asm-out? b)
-         (lir-asm-out (remap-op (lir-asm-out-vreg b) mapping)
-                      (lir-asm-out-asm-name b) (lir-asm-out-type b))]
-        [(lir-asm-inout? b)
-         (lir-asm-inout (remap-op (lir-asm-inout-vreg b) mapping)
-                        (lir-asm-inout-asm-name b) (lir-asm-inout-type b))]
-        [(lir-asm-temp? b)
-         (lir-asm-temp (remap-op (lir-asm-temp-vreg b) mapping)
-                       (lir-asm-temp-asm-name b) (lir-asm-temp-type b))]
-        [else b])))
-  (define fixed
-    (for/vector ([fr (in-vector (lir-asm-descriptor-fixed desc))])
-      (lir-asm-fixed (remap-op (lir-asm-fixed-vreg fr) mapping)
-                     (lir-asm-fixed-preg fr))))
-  (lir-asm-descriptor binds fixed
-                      (lir-asm-descriptor-effects desc)
-                      (lir-asm-descriptor-instrs desc)))
-
-(define (remap-instr inst mapping)
-  (cond
-    [(lir-param? inst)
-     (lir-param (remap-op (lir-param-dst inst) mapping)
-                (lir-param-index inst) (lir-param-loc inst))]
-    [(lir-const? inst)
-     (lir-const (remap-op (lir-const-dst inst) mapping)
-                (lir-const-value inst) (lir-const-loc inst))]
-    [(lir-mov? inst)
-     (lir-mov (remap-op (lir-mov-dst inst) mapping)
-              (remap-op (lir-mov-src inst) mapping)
-              (lir-mov-loc inst))]
-    [(lir-unop? inst)
-     (lir-unop (lir-unop-op inst) (lir-unop-type inst)
-               (remap-op (lir-unop-dst inst) mapping)
-               (remap-op (lir-unop-src inst) mapping)
-               (lir-unop-loc inst))]
-    [(lir-binop? inst)
-     (lir-binop (lir-binop-op inst) (lir-binop-type inst)
-                (remap-op (lir-binop-dst inst) mapping)
-                (remap-op (lir-binop-a inst) mapping)
-                (remap-op (lir-binop-b inst) mapping)
-                (lir-binop-loc inst))]
-    [(lir-cast? inst)
-     (lir-cast (lir-cast-op inst) (lir-cast-src-type inst)
-               (lir-cast-dst-type inst)
-               (remap-op (lir-cast-dst inst) mapping)
-               (remap-op (lir-cast-src inst) mapping)
-               (lir-cast-loc inst))]
-    [(lir-load? inst)
-     (lir-load (lir-load-type inst)
-               (remap-op (lir-load-dst inst) mapping)
-               (remap-op (lir-load-addr inst) mapping)
-               (lir-load-offset inst) (lir-load-loc inst))]
-    [(lir-store? inst)
-     (lir-store (lir-store-type inst)
-                (remap-op (lir-store-value inst) mapping)
-                (remap-op (lir-store-addr inst) mapping)
-                (lir-store-offset inst) (lir-store-loc inst))]
-    [(lir-global-load? inst)
-     (lir-global-load (remap-op (lir-global-load-dst inst) mapping)
-                      (lir-global-load-global inst)
-                      (lir-global-load-type inst)
-                      (lir-global-load-loc inst))]
-    [(lir-global-store? inst)
-     (lir-global-store (lir-global-store-global inst)
-                       (remap-op (lir-global-store-value inst) mapping)
-                       (lir-global-store-type inst)
-                       (lir-global-store-loc inst))]
-    [(lir-addr-of? inst)
-     (lir-addr-of (remap-op (lir-addr-of-dst inst) mapping)
-                  (remap-op (lir-addr-of-target inst) mapping)
-                  (lir-addr-of-loc inst))]
-    [(lir-copy-bytes? inst)
-     (lir-copy-bytes (remap-op (lir-copy-bytes-dst-addr inst) mapping)
-                     (remap-op (lir-copy-bytes-src-addr inst) mapping)
-                     (lir-copy-bytes-size inst)
-                     (lir-copy-bytes-loc inst))]
-    [(lir-zero-bytes? inst)
-     (lir-zero-bytes (remap-op (lir-zero-bytes-dst-addr inst) mapping)
-                     (lir-zero-bytes-size inst)
-                     (lir-zero-bytes-loc inst))]
-    [(lir-call? inst)
-     (lir-call (remap-op/opt (lir-call-dst inst) mapping)
-               (lir-call-callee inst)
-               (for/vector ([a (in-vector (lir-call-args inst))])
-                 (remap-call-arg a mapping))
-               (remap-op/opt (lir-call-sret inst) mapping)
-               (lir-call-loc inst))]
-    [(lir-call-ptr? inst)
-     (lir-call-ptr (remap-op/opt (lir-call-ptr-dst inst) mapping)
-                   (remap-op (lir-call-ptr-target inst) mapping)
-                   (lir-call-ptr-sig inst)
-                   (for/vector ([a (in-vector (lir-call-ptr-args inst))])
-                     (remap-call-arg a mapping))
-                   (remap-op/opt (lir-call-ptr-sret inst) mapping)
-                   (lir-call-ptr-loc inst))]
-    [(lir-asm? inst)
-     (lir-asm (remap-asm-desc (lir-asm-desc inst) mapping)
-              (lir-asm-loc inst))]
-    [else inst]))
-
-(define (remap-term term mapping)
-  (cond
-    [(term-branch? term)
-     (term-branch (term-branch-op term)
-                  (remap-op (term-branch-a term) mapping)
-                  (remap-op (term-branch-b term) mapping)
-                  (term-branch-true-label term)
-                  (term-branch-false-label term)
-                  (term-branch-loc term))]
-    [(term-ret? term)
-     (term-ret (remap-op/opt (term-ret-value term) mapping)
-               (term-ret-loc term))]
-    [(term-tailcall? term)
-     (term-tailcall (term-tailcall-callee term)
-                    (for/vector ([a (in-vector (term-tailcall-args term))])
-                      (remap-call-arg a mapping))
-                    (remap-op/opt (term-tailcall-sret term) mapping)
-                    (term-tailcall-loc term))]
-    [(term-tailcall-ptr? term)
-     (term-tailcall-ptr (remap-op (term-tailcall-ptr-target term) mapping)
-                        (term-tailcall-ptr-sig term)
-                        (for/vector
-                         ([a (in-vector (term-tailcall-ptr-args term))])
-                          (remap-call-arg a mapping))
-                        (remap-op/opt (term-tailcall-ptr-sret term) mapping)
-                        (term-tailcall-ptr-loc term))]
-    [else term]))
-
-(define (compact-vregs blocks)
-  (define used (make-hash))
-  (for ([b (in-vector blocks)])
-    (for ([inst (in-vector (lir-block-instrs b))])
-      (define info (analyze-instr inst))
-      (for ([v (in-list (inst-info-all-vregs info))])
-        (hash-set! used v #t)))
-    (define tinfo (analyze-term (lir-block-term b)))
-    (for ([v (in-list (inst-info-all-vregs tinfo))])
-      (hash-set! used v #t)))
-  (define old-ids (sort (hash-keys used) <))
-  (define mapping (make-hash))
-  (for ([id (in-list old-ids)] [i (in-naturals)])
-    (hash-set! mapping id i))
-  (define new-blocks
-    (for/vector ([b (in-vector blocks)])
-      (lir-block (lir-block-label b)
-                 (for/vector ([inst (in-vector (lir-block-instrs b))])
-                   (remap-instr inst mapping))
-                 (remap-term (lir-block-term b) mapping))))
-  (values new-blocks (length old-ids)))
+;; Vreg remapping/compaction is shared with lowering.
 
 (define (make-lir-function-like fn blocks)
   (lir-function (lir-function-name fn)
@@ -480,7 +296,8 @@
   (define after-dce
     (lir-function-blocks
      (eliminate-dead-pure (make-lir-function-like fn pruned))))
-  (define-values (compact-blocks nvregs) (compact-vregs after-dce))
+  (define-values (compact-blocks nvregs)
+    (compact-lir-vregs after-dce 'rt-optimize))
   (lir-function (lir-function-name fn)
                 (lir-function-nparams fn)
                 (lir-function-ret-type fn)

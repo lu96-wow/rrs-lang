@@ -17,17 +17,13 @@
          compile-rt-file/artifact
          compile-rt-file/all)
 
-(require racket/list
-         "common/api.rkt"
+(require "common/api.rkt"
          "common/diagnostics.rkt"
          "frontend/reader.rkt"
          "macro/expand-program.rkt"
          "macro/model.rkt"
          "lang/rt/declare.rkt"
          "lang/rt/frontend.rkt"
-         "lang/rt/interface.rkt"
-         "backend/rv64/artifact.rkt"
-         "backend/rv64/link.rkt"
          "backend/rt/compile.rkt")
 
 (define (ensure-ok! diags)
@@ -40,28 +36,12 @@
                            (origin 'rt-driver 'internal #f) #f #f))))
 
 (define (compile-declared-all+map declared typed)
-  (define iface (compile-rt-typed-interface typed declared))
-  (define artifact (compile-rt-typed-artifact typed declared))
-  (define-values (image source-map)
-    (link-raw-artifacts->image/source-map (list artifact)))
-  (values image iface artifact source-map))
+  (compile-rt-typed-all typed declared))
 
 (define (compile-declared-all declared typed)
   (define-values (image iface artifact _source-map)
     (compile-declared-all+map declared typed))
   (values image iface artifact))
-
-(define (compile-source-all source [name '<rt>]
-                            #:entry [entry-path #f]
-                            #:default-paths [default-paths #f])
-  (define-values (declared typed diags)
-    (compile-rt-source/stages source name
-                              #:entry entry-path
-                              #:default-paths default-paths))
-  (ensure-ok! diags)
-  (unless (and declared typed)
-    (driver-error "frontend produced no program"))
-  (compile-declared-all declared typed))
 
 (define (compile-source-all+map source [name '<rt>]
                                  #:entry [entry-path #f]
@@ -74,6 +54,15 @@
   (unless (and declared typed)
     (driver-error "frontend produced no program"))
   (compile-declared-all+map declared typed))
+
+(define (compile-source-all source [name '<rt>]
+                            #:entry [entry-path #f]
+                            #:default-paths [default-paths #f])
+  (define-values (image iface artifact _source-map)
+    (compile-source-all+map source name
+                            #:entry entry-path
+                            #:default-paths default-paths))
+  (values image iface artifact))
 
 (define (compile-rt-source/all source [name '<rt>]
                                #:entry [entry-path #f]

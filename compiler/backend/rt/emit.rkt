@@ -106,6 +106,9 @@
      [(symbol? x) x]
      [else (emit-error "not a register: ~s" x)])))
 
+;; Source-map context captured by deferred stubs at their original site.
+(struct emit-context (block item loc) #:transparent)
+
 ;; ---------------------------------------------------------------------------
 ;; per-function emitter
 
@@ -133,7 +136,7 @@
   (define deferred-rev '())
   (define source-entries-rev '())
   (define source-counter 0)
-  (define current-src-context (list 'entry #f fn-loc))
+  (define current-src-context (emit-context 'entry #f fn-loc))
 
   (define (emit-source-anchor! block item loc)
     (define l (or loc fn-loc))
@@ -150,8 +153,11 @@
     (set! deferred-rev
           (cons (lambda ()
                   (when ctx
-                    (emit-source-anchor! (car ctx) (cadr ctx) (caddr ctx)))
-                  (parameterize ([current-emit-loc (and ctx (caddr ctx))])
+                    (emit-source-anchor! (emit-context-block ctx)
+                                         (emit-context-item ctx)
+                                         (emit-context-loc ctx)))
+                  (parameterize ([current-emit-loc
+                                  (and ctx (emit-context-loc ctx))])
                     (thunk)))
                 deferred-rev)))
 
@@ -754,6 +760,35 @@
     (emit! (list 'li R-t0 rv64-segment-size))
     (emit! (list 'add R-slim newseg R-t0)))
 
+  ;; Shared overflow stub for in-place tail calls.  The overflow helper leaves
+  ;; the new segment base in R-t1; this code links the new segment's first
+  ;; frame back to the current frame's caller (or the enclosing segment
+  ;; underflow record), then invokes FINISH! with the first-frame base register.
+  (define (emit-tail-overflow-stub! overflow-l cont-l edge-l join-l
+                                    frame-base-reg finish!)
+    (emit-label! overflow-l)
+    (emit! (list 'la-pcrel R-t4 (chain cont-l)))
+    (emit! (jump-form (chain overflow-helper-label)))
+    (emit-label! cont-l)
+    (emit! (list 'addi R-t2 R-t1 0))
+    (emit! (list 'ld R-t0 R-sfp abi-frame-parent-offset))
+    (emit! (branch-form 'beq R-t0 R-zero (chain edge-l)))
+    (emit! (list 'addi R-t4 R-seg 0))
+    (emit! (list 'ld R-t3 R-sfp abi-frame-return-offset))
+    (emit! (jump-form (chain join-l)))
+    (emit-label! edge-l)
+    (emit! (list 'ld R-t4 R-seg abi-segment-link-offset))
+    (emit! (list 'ld R-t3 R-seg abi-segment-ur-ret-addr-offset))
+    (emit! (list 'ld R-t0 R-seg abi-segment-ur-parent-sfp-offset))
+    (emit-label! join-l)
+    (emit-init-segment-header! R-t2 R-t4 R-t3 R-t0)
+    (emit-situate-segment! R-t2)
+    (emit! (list 'li R-t1 abi-segment-first-frame-offset))
+    (emit! (list 'add frame-base-reg R-t2 R-t1))
+    (emit-store-width! 8 R-t3 frame-base-reg abi-frame-return-offset R-t4)
+    (emit-store-width! 8 R-zero frame-base-reg abi-frame-parent-offset R-t4)
+    (finish!))
+
   (define (emit-asm-instruction! ins)
     (define op (lir-asm-instr-op ins))
     (define raw-ops (lir-asm-instr-operands ins))
@@ -825,32 +860,12 @@
           (emit! (jump-form (chain callee)))
           (defer!
            (lambda ()
-             (emit-label! overflow-l)
-             (emit! (list 'la-pcrel R-t4 (chain cont-l)))
-             (emit! (jump-form (chain overflow-helper-label)))
-             (emit-label! cont-l)
-             ;; R-t1 = new segment base; chain this tail call's return to the
-             ;; current frame's caller (or the enclosing segment's underflow).
-             (emit! (list 'addi R-t2 R-t1 0))
-             (emit! (list 'ld R-t0 R-sfp abi-frame-parent-offset))
-             (emit! (branch-form 'beq R-t0 R-zero (chain edge-l)))
-             (emit! (list 'addi R-t4 R-seg 0))
-             (emit! (list 'ld R-t3 R-sfp abi-frame-return-offset))
-             (emit! (jump-form (chain join-l)))
-             (emit-label! edge-l)
-             (emit! (list 'ld R-t4 R-seg abi-segment-link-offset))
-             (emit! (list 'ld R-t3 R-seg abi-segment-ur-ret-addr-offset))
-             (emit! (list 'ld R-t0 R-seg abi-segment-ur-parent-sfp-offset))
-             (emit-label! join-l)
-             (emit-init-segment-header! R-t2 R-t4 R-t3 R-t0)
-             (emit-situate-segment! R-t2)
-             (emit! (list 'li R-t1 abi-segment-first-frame-offset))
-             (emit! (list 'add R-t1 R-t2 R-t1))
-             (emit-store-width! 8 R-t3 R-t1 abi-frame-return-offset R-t4)
-             (emit-store-width! 8 R-zero R-t1 abi-frame-parent-offset R-t4)
-             (emit-copy-args-to-frame! args sret callee-fl R-t1)
-             (emit! (list 'addi R-sfp R-t1 0))
-             (emit! (jump-form (chain callee))))))
+             (emit-tail-overflow-stub!
+              overflow-l cont-l edge-l join-l R-t1
+              (lambda ()
+                (emit-copy-args-to-frame! args sret callee-fl R-t1)
+                (emit! (list 'addi R-sfp R-t1 0))
+                (emit! (jump-form (chain callee))))))))
         ;; Conservative fallback: ordinary call + return preserves semantics.
         (emit-direct-call-flow!
          callee args sret '()
@@ -877,30 +892,11 @@
           (emit-call-ptr-entry-and-jump! target R-sfp)
           (defer!
            (lambda ()
-             (emit-label! overflow-l)
-             (emit! (list 'la-pcrel R-t4 (chain cont-l)))
-             (emit! (jump-form (chain overflow-helper-label)))
-             (emit-label! cont-l)
-             ;; R-t1 = new segment base; preserve tail-call return chain.
-             (emit! (list 'addi R-t2 R-t1 0))
-             (emit! (list 'ld R-t0 R-sfp abi-frame-parent-offset))
-             (emit! (branch-form 'beq R-t0 R-zero (chain edge-l)))
-             (emit! (list 'addi R-t4 R-seg 0))
-             (emit! (list 'ld R-t3 R-sfp abi-frame-return-offset))
-             (emit! (jump-form (chain join-l)))
-             (emit-label! edge-l)
-             (emit! (list 'ld R-t4 R-seg abi-segment-link-offset))
-             (emit! (list 'ld R-t3 R-seg abi-segment-ur-ret-addr-offset))
-             (emit! (list 'ld R-t0 R-seg abi-segment-ur-parent-sfp-offset))
-             (emit-label! join-l)
-             (emit-init-segment-header! R-t2 R-t4 R-t3 R-t0)
-             (emit-situate-segment! R-t2)
-             (emit! (list 'li R-t1 abi-segment-first-frame-offset))
-             (emit! (list 'add R-t2 R-t2 R-t1))
-             (emit-store-width! 8 R-t3 R-t2 abi-frame-return-offset R-t4)
-             (emit-store-width! 8 R-zero R-t2 abi-frame-parent-offset R-t4)
-             (emit-copy-call-ptr-args-to-frame! target args sret R-t2)
-             (emit-call-ptr-entry-and-jump! target R-t2))))
+             (emit-tail-overflow-stub!
+              overflow-l cont-l edge-l join-l R-t2
+              (lambda ()
+                (emit-copy-call-ptr-args-to-frame! target args sret R-t2)
+                (emit-call-ptr-entry-and-jump! target R-t2))))))
         ;; Conservative fallback for aggregate/slot/aliasing arguments:
         ;; ordinary indirect call followed by the current return sequence.
         (emit-call-ptr-flow!
@@ -996,13 +992,13 @@
     (emit-label! (block-label blbl))
     (for ([inst (in-vector (lir-block-instrs b))] [ii (in-naturals)])
       (define iloc (or (lir-instruction-loc inst) fn-loc))
-      (set! current-src-context (list blbl ii iloc))
+      (set! current-src-context (emit-context blbl ii iloc))
       (parameterize ([current-emit-loc iloc])
         (emit-source-anchor! blbl ii iloc)
         (emit-instr! inst bi ii)))
     (define term (lir-block-term b))
     (define tloc (or (lir-terminator-loc term) fn-loc))
-    (set! current-src-context (list blbl 'term tloc))
+    (set! current-src-context (emit-context blbl 'term tloc))
     (parameterize ([current-emit-loc tloc])
       (emit-source-anchor! blbl 'term tloc)
       (emit-term! term)))
@@ -1013,11 +1009,10 @@
       (thunk)))
 
   ;; Function return sequence.
-  (set! current-src-context (list 'exit 'exit fn-loc))
+  (set! current-src-context (emit-context 'exit 'exit fn-loc))
   (parameterize ([current-emit-loc fn-loc])
     (emit-source-anchor! 'exit 'exit fn-loc))
   (emit-label! exit-label)
-  (emit-call-restore! '()) ; no-op; keeps symmetry
   (emit-load-type! 'addr R-t0 R-sfp abi-frame-return-offset R-t4)
   (emit-load-type! 'addr R-t1 R-sfp abi-frame-parent-offset R-t4)
   (emit! (branch-form 'beq R-t1 R-zero (chain underflow-label)))
@@ -1105,29 +1100,27 @@
   (define body-source-entries (append* (map cadr emitted-parts)))
 
   ;; Globals split into rich data sections and hole/bss core items.
-  (define data-entries
+  (define data-globals
     (for/list ([g (in-vector (located-program-globals program))]
-               #:when (memq (lir-global-section g) '(data rodata)))
+               #:when (eq? (lir-global-section g) 'data))
+      g))
+  (define rodata-globals
+    (for/list ([g (in-vector (located-program-globals program))]
+               #:when (eq? (lir-global-section g) 'rodata))
       g))
   (define data-rich-data
-    (let ([gs (filter (lambda (g) (eq? (lir-global-section g) 'data))
-                      data-entries)])
-      (if (null? gs)
-          '()
-          (append
-           (list (list 'label 'rt_data_start))
-           (append* (for/list ([g (in-list gs)]) (global->rich-items g)))))))
+    (if (null? data-globals)
+        '()
+        (append
+         (list (list 'label 'rt_data_start))
+         (append* (for/list ([g (in-list data-globals)])
+                    (global->rich-items g))))))
   (define data-labels
     (if (null? data-rich-data)
         '()
-        (let ([gs (filter (lambda (g) (eq? (lir-global-section g) 'data))
-                          data-entries)])
-          (append (list (list 'rt_data_start))
-                  (for/list ([g (in-list gs)])
-                    (list (as-name (lir-global-label g))))))))
-  (define rodata-globals
-    (filter (lambda (g) (eq? (lir-global-section g) 'rodata))
-            data-entries))
+        (append (list (list 'rt_data_start))
+                (for/list ([g (in-list data-globals)])
+                  (list (as-name (lir-global-label g)))))))
   (define descriptor-entries
     (for/list ([lf (in-vector functions)])
       (define fn (located-function-function lf))
