@@ -317,7 +317,12 @@
        (cond
          [(place-addr? loc) (place-addr-operand loc)]
          [else (predicate-fail 'rt-lower "field-ref on vreg place")]))
-     (define addr (addr-add-imm! lf base-op (field-decl-offset fd)
+     ;; A frame/global slot operand denotes a place address here; convert it
+     ;; to a pointer value before address arithmetic or value consumers would
+     ;; treat it as a stored scalar value.
+     (define base-addr
+       (materialize-address! lf base-op (rt-place-field-loc p)))
+     (define addr (addr-add-imm! lf base-addr (field-decl-offset fd)
                                  (rt-place-field-loc p)))
      (values (place-addr addr (field-decl-type fd)) (field-decl-type fd))]
     [(rt-place-index? p)
@@ -326,8 +331,10 @@
        (predicate-fail 'rt-lower "index-ref base is not an array place"))
      (define base-op (if (place-addr? loc) (place-addr-operand loc)
                          (predicate-fail 'rt-lower "index-ref on vreg place")))
+     (define base-addr
+       (materialize-address! lf base-op (rt-place-index-loc p)))
      (define-values (idx-op idx-ty) (lower-expr lf (rt-place-index-index p)))
-     (when (eq? idx-ty 'never) (values (place-addr base-op base-ty) base-ty))
+     (when (eq? idx-ty 'never) (values (place-addr base-addr base-ty) base-ty))
      (define stride (type-size* (lfunc-info lf) (array-type-elem base-ty)))
      (define off-op
        (if (and (lir-imm? idx-op) (exact-integer? (lir-imm-value idx-op)))
@@ -338,9 +345,9 @@
              dst)))
      (define addr
        (if (and (lir-imm? off-op) (zero? (lir-imm-value off-op)))
-           base-op
+           base-addr
            (let ([dst (new-vreg-op! lf 'addr)])
-             (emit! lf (lir-binop '+ 'b64 dst base-op off-op
+             (emit! lf (lir-binop '+ 'b64 dst base-addr off-op
                                   (rt-place-index-loc p)))
              dst)))
      (define ety (array-type-elem base-ty))
@@ -494,8 +501,12 @@
     [(rt-call-ptr? e) (lower-call-ptr lf e)]
     [(rt-lambda-ptr-ref? e)
      (define ty (rt-lambda-ptr-ref-type e))
+     (define fid (rt-lambda-ptr-ref-function-id e))
+     (define fi (hash-ref (decl-info-funcs (lfunc-info lf)) fid #f))
+     (unless fi
+       (predicate-fail 'rt-lower "lambda-ptr-ref target function not found"))
      (define dst (new-vreg-op! lf ty))
-     (emit! lf (lir-addr-of dst (lir-code-ref (rt-lambda-ptr-ref-function-id e))
+     (emit! lf (lir-addr-of dst (lir-code-ref (func-info-label fi))
                             (rt-lambda-ptr-ref-loc e)))
      (values dst ty)]
     [(rt-prim? e) (lower-prim lf e)]
@@ -1150,6 +1161,62 @@
 ;; ---------------------------------------------------------------------------
 ;; function / program lowering
 
+(define (rewrite-terminator-labels term remap)
+  (define (map-label lbl)
+    (or (hash-ref remap lbl #f) lbl))
+  (cond
+    [(term-jump? term)
+     (term-jump (map-label (term-jump-target term)) (term-jump-loc term))]
+    [(term-branch? term)
+     (term-branch (term-branch-op term)
+                  (term-branch-a term) (term-branch-b term)
+                  (map-label (term-branch-true-label term))
+                  (map-label (term-branch-false-label term))
+                  (term-branch-loc term))]
+    [else term]))
+
+;; Prune blocks not reachable from the first (entry) block, then renumber
+;; reachable block labels deterministically: entry, b0, b1, ...
+(define (prune-and-renumber-blocks blocks)
+  (cond
+    [(zero? (vector-length blocks)) blocks]
+    [else
+     (define label->block (make-hash))
+     (for ([b (in-vector blocks)])
+       (hash-set! label->block (lir-block-label b) b))
+     (define visited (make-hash))
+     (define entry-label (lir-block-label (vector-ref blocks 0)))
+     (let walk ([lbl entry-label])
+       (unless (hash-has-key? visited lbl)
+         (hash-set! visited lbl #t)
+         (define b (hash-ref label->block lbl))
+         (for ([s (in-list (terminator-successors (lir-block-term b)))])
+           (walk s))))
+     (define kept
+       (for/vector ([b (in-vector blocks)]
+                    #:when (hash-has-key? visited (lir-block-label b)))
+         b))
+     (define remap (make-hash))
+     (for ([b (in-vector kept)] [i (in-naturals)])
+       (define new-lbl
+         (if (= i 0)
+             'entry
+             (string->symbol (format "b~a" (sub1 i)))))
+       (hash-set! remap (lir-block-label b) new-lbl))
+     (for/vector ([b (in-vector kept)] [i (in-naturals)])
+       (define new-lbl (hash-ref remap (lir-block-label b)))
+       (lir-block new-lbl
+                  (lir-block-instrs b)
+                  (rewrite-terminator-labels (lir-block-term b) remap)))]))
+
+(define (lfunc->blocks lf loc)
+  (prune-and-renumber-blocks
+   (for/vector ([lbl (in-list (reverse (lfunc-order-rev lf)))])
+     (define mb (hash-ref (lfunc-blocks lf) lbl))
+     (lir-block lbl
+                (list->vector (reverse (mblock-instrs mb)))
+                (or (mblock-term mb) (term-unreachable loc))))))
+
 (define (lower-one-function info f plan name)
   (define body (rt-function-body f))
   (define ret (rt-function-ret f))
@@ -1172,13 +1239,7 @@
        (terminate! lf (term-ret #f loc))]
       [else
        (terminate! lf (term-ret op loc))]))
-  (define blocks
-    (for/vector ([lbl (in-list (reverse (lfunc-order-rev lf)))])
-      (define mb (hash-ref (lfunc-blocks lf) lbl))
-      (lir-block lbl
-                 (list->vector (reverse (mblock-instrs mb)))
-                 (or (mblock-term mb)
-                     (term-unreachable loc)))))
+  (define blocks (lfunc->blocks lf loc))
   (lir-function name
                 (vector-length params)
                 ret
@@ -1241,11 +1302,7 @@
                 (lfunc-next-vreg lf)
                 (list->vector (reverse (lfunc-slots-rev lf)))
                 #f
-                (for/vector ([lbl (in-list (reverse (lfunc-order-rev lf)))])
-                  (define mb (hash-ref (lfunc-blocks lf) lbl))
-                  (lir-block lbl
-                             (list->vector (reverse (mblock-instrs mb)))
-                             (or (mblock-term mb) (term-unreachable loc))))))
+                (lfunc->blocks lf loc)))
 
 (define (lower-start info module-init-labels loc)
   (define plan (storage-plan-function #f 0 'void #f #() #() #() '()))
@@ -1281,11 +1338,7 @@
                 (lfunc-next-vreg lf)
                 (list->vector (reverse (lfunc-slots-rev lf)))
                 #f
-                (for/vector ([lbl (in-list (reverse (lfunc-order-rev lf)))])
-                  (define mb (hash-ref (lfunc-blocks lf) lbl))
-                  (lir-block lbl
-                             (list->vector (reverse (mblock-instrs mb)))
-                             (or (mblock-term mb) (term-unreachable loc))))))
+                (lfunc->blocks lf loc)))
 
 (define (lower-rt-program/impl typed declared storage)
   (define info (collect-decl-info declared))

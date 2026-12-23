@@ -88,6 +88,8 @@
 (struct lir-slot-op (id) #:transparent)
 (struct lir-global-op (label) #:transparent)
 (struct lir-label-op (label) #:transparent)
+;; code-ref names a function link label (matching lir-function-name) so emit
+;; can find its frame layout and synthesize the call descriptor in rodata.
 (struct lir-code-ref (function-id) #:transparent)
 
 (define (lir-operand? x)
