@@ -254,69 +254,63 @@
 ;; ---------------------------------------------------------------------------
 ;; struct declarations
 
-(struct raw-field-spec (name-stx name type-stx off-stx loc) #:transparent)
+(struct raw-field-spec (name-stx name type-stx loc) #:transparent)
+(struct raw-pad-spec (type-stx loc) #:transparent)
 (struct raw-struct-spec
-  (name name-stx type-id kind fields size-stx align-stx loc form index replace?)
+  (name name-stx type-id items align-stx loc form index replace?)
   #:transparent)
 
-(define (parse-struct-form who ev type-env)
+(define (parse-struct-form who ev)
   (define form (event-form ev))
   (define els (stx-elems who form))
-  (define kind (if (eq? (head-sym form) 'struct) 'natural 'explicit))
+  (define count (length els))
+  ;; Single struct form with optional explicit alignment and unnamed padding:
+  ;;   (struct S ((type field) ... (type) ...))
+  ;;   (struct S (align N) ((type field) ... (type) ...))
+  (unless (memq count '(3 4))
+    (parse-error who
+                 "struct must be (struct S ((type name) ... (type) ...)) with optional (align N)"
+                 form))
   (define name-stx (cadr els))
   (unless (identifier? name-stx)
     (parse-error who "struct name must be an identifier" name-stx))
   (define name (stx-e name-stx))
-  (define (parse-fields field-els want-off?)
-    (for/list ([fs (in-list field-els)])
+  (define align-stx
+    (cond
+      [(= count 3) #f]
+      [else
+       (define align-clause (stx-elems who (caddr els)))
+       (unless (and (= (length align-clause) 2)
+                    (eq? (head-sym (caddr els)) 'align))
+         (parse-error who "struct align clause must be (align N)" (caddr els)))
+       (cadr align-clause)]))
+  (define fields-stx (if (= count 3) (caddr els) (cadddr els)))
+  (define items
+    (for/list ([fs (in-list (stx-elems who fields-stx))])
       (define fe (stx-elems who fs))
-      (unless (= (length fe) (if want-off? 3 2))
-        (parse-error who
-                     (if want-off?
-                         "layout field must be (type name offset)"
-                         "struct field must be (type name)")
-                     fs))
-      (define fname-stx (cadr fe))
-      (unless (identifier? fname-stx)
-        (parse-error who "field name must be an identifier" fname-stx))
-      (raw-field-spec fname-stx (stx-e fname-stx) (car fe)
-                      (and want-off? (caddr fe))
-                      (stx-srcloc fs))))
-  (case kind
-    [(natural)
-     (unless (= (length els) 3)
-       (parse-error who "struct must be (struct S ((type field) ...))" form))
-     (raw-struct-spec name name-stx #f kind
-                      (parse-fields (stx-elems who (caddr els)) #f)
-                      #f #f (stx-srcloc form) form (event-index ev)
-                      (event-replace? ev))]
-    [else
-     (unless (= (length els) 5)
-       (parse-error who
-                    "layout-struct must be (layout-struct S (size N) (align N) ((type field off) ...))"
-                    form))
-     (define size-clause (stx-elems who (caddr els)))
-     (define align-clause (stx-elems who (cadddr els)))
-     (unless (and (= (length size-clause) 2)
-                  (eq? (head-sym (caddr els)) 'size))
-       (parse-error who "layout-struct size clause must be (size N)" (caddr els)))
-     (unless (and (= (length align-clause) 2)
-                  (eq? (head-sym (cadddr els)) 'align))
-       (parse-error who "layout-struct align clause must be (align N)" (cadddr els)))
-     (raw-struct-spec name name-stx #f kind
-                      (parse-fields (stx-elems who (car (cddddr els))) #t)
-                      (cadr size-clause) (cadr align-clause)
-                      (stx-srcloc form) form (event-index ev)
-                      (event-replace? ev))]))
+      (case (length fe)
+        [(1) (raw-pad-spec (car fe) (stx-srcloc fs))]
+        [(2)
+         (define fname-stx (cadr fe))
+         (unless (identifier? fname-stx)
+           (parse-error who "field name must be an identifier" fname-stx))
+         (raw-field-spec fname-stx (stx-e fname-stx) (car fe) (stx-srcloc fs))]
+        [else
+         (parse-error who "struct item must be (type name) or unnamed padding (type)"
+                      fs)])))
+  (raw-struct-spec name name-stx #f items align-stx
+                   (stx-srcloc form) form (event-index ev)
+                   (event-replace? ev)))
 
 (define (check-unique-fields! who sp)
   (define seen (make-hash))
-  (for ([f (in-list (raw-struct-spec-fields sp))])
-    (define nm (raw-field-spec-name f))
-    (when (hash-has-key? seen nm)
-      (parse-error who (format "duplicate struct field: ~a" nm)
-                   (raw-field-spec-name-stx f)))
-    (hash-set! seen nm #t)))
+  (for ([f (in-list (raw-struct-spec-items sp))])
+    (when (raw-field-spec? f)
+      (define nm (raw-field-spec-name f))
+      (when (hash-has-key? seen nm)
+        (parse-error who (format "duplicate struct field: ~a" nm)
+                     (raw-field-spec-name-stx f)))
+      (hash-set! seen nm #t))))
 
 (define (build-struct-decls who path specs visible entries-box fresh-symbol!)
   ;; Apply replace/conflicts, allocate type-ids and resolve effective specs.
@@ -363,13 +357,17 @@
       [else
        (hash-set! state tid 'visiting)
        (check-unique-fields! who sp)
-       (define field-types
-         (for/vector ([fs (in-list (raw-struct-spec-fields sp))])
-           (define ft (parse-type who (raw-field-spec-type-stx fs)
+       (define layout-items
+         (for/vector ([item (in-list (raw-struct-spec-items sp))])
+           (define ty-stx
+             (if (raw-pad-spec? item)
+                 (raw-pad-spec-type-stx item)
+                 (raw-field-spec-type-stx item)))
+           (define ft (parse-type who ty-stx
                                   (raw-struct-spec-form sp) type-name->tid))
            (unless (rt-storable-type? ft)
              (parse-error who "struct field type cannot store a value"
-                          (raw-field-spec-type-stx fs)))
+                          ty-stx))
            ft))
        (define lookup
          (lambda (want-tid)
@@ -380,41 +378,41 @@
            (and target
                 (let ([d (compute! target)])
                   (cons (struct-decl-size d) (struct-decl-align d))))))
-       (define-values (size align offsets)
-         (if (eq? (raw-struct-spec-kind sp) 'natural)
-             (compute-natural-layout field-types lookup)
-             (let* ([size-stx (raw-struct-spec-size-stx sp)]
-                    [align-stx (raw-struct-spec-align-stx sp)]
-                    [size-val (and (stx? size-stx) (stx-e size-stx))]
-                    [align-val (and (stx? align-stx) (stx-e align-stx))])
-               (unless (and (exact-integer? size-val) (>= size-val 0))
-                 (parse-error who "layout-struct size must be a non-negative integer literal"
-                              size-stx))
-               (unless (and (exact-integer? align-val) (>= align-val 1))
-                 (parse-error who "layout-struct align must be a positive integer literal"
-                              align-stx))
-               (define offs
-                 (for/vector ([fs (in-list (raw-struct-spec-fields sp))])
-                   (define o-stx (raw-field-spec-off-stx fs))
-                   (define o (and (stx? o-stx) (stx-e o-stx)))
-                   (unless (and (exact-integer? o) (>= o 0))
-                     (parse-error who "layout field offset must be a non-negative integer literal"
-                                  o-stx))
-                   o))
-               (define errs
-                 (validate-explicit-layout size-val align-val field-types offs lookup))
-               (unless (null? errs)
-                 (parse-error who (car errs) (raw-struct-spec-form sp)))
-               (values size-val align-val offs))))
-       (define fields
-         (for/vector ([fs (in-list (raw-struct-spec-fields sp))]
-                      [ty (in-vector field-types)]
-                      [off (in-vector offsets)])
-           (field-decl (field-id tid (raw-field-spec-name fs))
-                       (raw-field-spec-name fs) ty off
-                       (raw-field-spec-loc fs))))
+       (define-values (natural-size natural-align offsets)
+         (compute-natural-layout layout-items lookup))
+       (define-values (size align)
+         (let ([align-stx (raw-struct-spec-align-stx sp)])
+           (if (not align-stx)
+               (values natural-size natural-align)
+               (let ([align-val (and (stx? align-stx) (stx-e align-stx))])
+                 (unless (and (exact-integer? align-val) (>= align-val 1))
+                   (parse-error who "struct align must be a positive integer literal"
+                                align-stx))
+                 (unless (= (bitwise-and align-val (sub1 align-val)) 0)
+                   (parse-error who "struct align must be a power of two"
+                                align-stx))
+                 (unless (>= align-val natural-align)
+                   (parse-error who
+                                (format "struct align ~a is smaller than field max align ~a"
+                                        align-val natural-align)
+                                align-stx))
+                 (values (align-up natural-size align-val) align-val)))))
+       ;; Offsets are parallel to raw items; unnamed padding items are skipped
+       ;; when producing user-visible field declarations.
+       (define field-list '())
+       (for ([item (in-list (raw-struct-spec-items sp))]
+             [i (in-naturals)])
+         (when (raw-field-spec? item)
+           (define ft (vector-ref layout-items i))
+           (set! field-list
+                 (cons (field-decl (field-id tid (raw-field-spec-name item))
+                                   (raw-field-spec-name item)
+                                   ft
+                                   (vector-ref offsets i)
+                                   (raw-field-spec-loc item))
+                       field-list))))
+       (define fields (list->vector (reverse field-list)))
        (define d (struct-decl tid (raw-struct-spec-name sp) size align fields
-                              (raw-struct-spec-kind sp)
                               (raw-struct-spec-loc sp)))
        (hash-set! structs tid d)
        (hash-set! state tid 'done)
@@ -633,7 +631,7 @@
       (macro-binding-name b)))
   (for ([ev (in-list events)]
         #:unless (memq (event-kind ev)
-                       '(require provide struct layout-struct define lambda-ptr entry)))
+                       '(require provide struct define lambda-ptr entry)))
     (parse-error who
                  (format "unsupported rt top-level form (expressions are not allowed): ~a"
                          (event-kind ev))
@@ -707,12 +705,12 @@
          (parse-error who "label-space require is reserved and has no v1 bindings" form)]
         [else (void)])))
 
-  ;; 2. struct/layout declarations
+  ;; 2. struct declarations
   (define struct-specs
-    (for/list ([ev (in-list events)] #:when (memq (event-kind ev) '(struct layout-struct)))
+    (for/list ([ev (in-list events)] #:when (eq? (event-kind ev) 'struct))
       ;; Use a temporary type-env for non-struct field type checks later; parse
       ;; shape first, types resolved during layout computation.
-      (parse-struct-form who ev (make-hash))))
+      (parse-struct-form who ev)))
   (define-values (struct-order structs type-name->tid)
     (build-struct-decls who path struct-specs visible entries-box fresh-symbol!))
   (for ([sp (in-list struct-order)])

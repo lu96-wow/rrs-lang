@@ -495,25 +495,45 @@ RTREADER
 (define body-empty (rt-function-body f-empty))
 (check-true (rt-block? body-empty))
 
-;; layout-struct positive and negative validation
+;; explicit-align struct positive and negative validation
 (void
  (compile-ok
   "(module (app) rt
-     (layout-struct L (size 24) (align 8) ((b8 flag 0) (b64 val 8) (b64 tail 16)))
+     (struct L (align 8) ((b8 flag) (b64 val) (b64 tail)))
      (define (main) b64 (+ (sizeof L) (alignof L) (offsetof L val)))
+     (entry main))")
+ ;; explicit align participates in struct size/alignment and supports empty fields
+ (compile-ok
+  "(module (app) rt
+     (struct L (align 16) ((b8 flag) (b64 val) (b64 tail)))
+     (struct E (align 16) ())
+     (define (main) b64 (+ (sizeof L) (alignof L) (sizeof E) (alignof E)))
+     (entry main))")
+ ;; unnamed padding items use ordinary types and are not fields
+ (compile-ok
+  "(module (app) rt
+     (struct H ((b8 flag) ((array b8 7)) (b64 val)))
+     (struct P ((b8 flag) ((ptr void)) (b64 val)))
+     (define (main) b64 (+ (sizeof H) (offsetof H val) (sizeof P)))
      (entry main))"))
-(compile-err (mod "(layout-struct L (size 8) (align 3) ((b64 x 0)))")
+(compile-err (mod "(struct L (align 3) ((b64 x)))")
              '(app) #rx"power of two")
-(compile-err (mod "(layout-struct L (size 8) (align 8) ((b64 x 1)))")
-             '(app) #rx"aligned")
-(compile-err (mod "(layout-struct L (size 8) (align 8) ((b64 x 0) (b8 y 0)))")
-             '(app) #rx"overlap")
-(compile-err (mod "(layout-struct L (size 8) (align 8) ((b64 x 0) (b64 y 8)))")
-             '(app) #rx"exceeds")
-(compile-err (mod "(layout-struct L (size 16) (align 4) ((b64 x 0)))")
-             '(app) #rx"align")
-(compile-err (mod "(layout-struct L (size -1) (align 8) ((b64 x 0)))")
-             '(app) #rx"size")
+(compile-err (mod "(struct L (align 0) ((b64 x)))")
+             '(app) #rx"positive integer")
+(compile-err (mod "(struct L (align -1) ((b64 x)))")
+             '(app) #rx"positive integer")
+(compile-err (mod "(struct L (align 4) ((b64 x)))")
+             '(app) #rx"smaller than field max align")
+;; the old separate layout form and per-field offsets are rejected
+(compile-err (mod "(layout-struct L (size 8) (align 8) ((b64 x 0)))")
+             '(app) #rx"unsupported")
+(compile-err (mod "(struct S (size 8) ((b64 x)))") '(app) #rx"align clause")
+(compile-err (mod "(struct S (align 8) (size 8) ((b64 x)))")
+             '(app) #rx"struct must be")
+(compile-err (mod "(struct S ((b64 x 0)))") '(app) #rx"struct item must be")
+(compile-err (mod "(struct S ((nope)))") '(app) #rx"unknown rt type")
+(compile-err (mod "(struct S ((void)))") '(app) #rx"cannot store a value")
+(compile-err (mod "(struct S ((b8 1)))") '(app) #rx"field name must be an identifier")
 (compile-err (mod "(struct S ((b64 x) (b64 x)))") '(app) #rx"duplicate")
 (compile-err (mod "(struct S ((b64 x) (S y)))") '(app) #rx"recursive")
 (void (compile-ok (mod "(struct Node ((b64 v) ((ptr Node) next)))")))
@@ -982,8 +1002,9 @@ RTREADER
 (compile-err (fn-mod "(land #t 1)") '(app) #rx"bool")
 (compile-err (fn-mod "(lnot 1)") '(app) #rx"bool")
 (compile-err (fn-mod "(+ 1 #t)") '(app))
-(compile-err (fn-mod "(and #t #f)") '(app) #rx"unbound")
-(compile-err (fn-mod "(or #t #f)") '(app) #rx"unbound")
+;; and/or are default-syntax short-circuit macros, not core primitives
+(compile-err (fn-mod "(and #t 1)") '(app) #rx"bool")
+(compile-err (fn-mod "(or 1 #f)") '(app) #rx"bool")
 ;; constant division by zero is rejected when reached during lowering
 (full-err (fn-mod "(/ 4 0)") '(app) #rx"zero|div")
 
@@ -1137,5 +1158,138 @@ RTREADER
                '<no-default> #:entry '(app) #:default-paths '())])
   (check-false p)
   (check-true (pair? d)))
+
+(let-values ([(p d)
+              (compile-rt-source/diags
+               "(module (app) rt (define (main) b64 (let ((((ptr b64) p) (bitcast (ptr b64) (ptr-null)))) (ptr-field p x))) (entry main))"
+               '<no-default> #:entry '(app) #:default-paths '())])
+  (check-false p)
+  (check-true (pair? d)))
+
+;; ---------------------------------------------------------------------------
+;; 11. convenience macros: pointer/place/address shorthands + letrec
+
+(void
+ (compile-ok
+  #<<RTConveniencePlace
+(module (app) rt
+  (struct Box ((s64 v) ((array s64 2) xs)))
+  (define (main) s64
+    (let (((s64 x) 7)
+          (((ptr s64) p1) (addr-of x))
+          (((ptr (ptr s64)) pp) (addr-of p1))
+          (((ptr (ptr s64)) nullpp) (null-ptr (ptr s64)))
+          (((ptr s64) p1b) (addr->ptr s64 (ptr->addr p1)))
+          ((Box b) (make Box (v 5) (xs (array-of s64 10 20))))
+          (((ptr Box) pb) (addr-of b))
+          (((ptr (ptr Box)) ppb) (addr-of pb))
+          (((ptr s64) pv) (addr-field (deref (deref ppb)) v))
+          (((ptr (array s64 2)) pxs) (addr-field (deref (deref ppb)) xs))
+          (((ptr s64) px) (addr-index (field-ref (deref (deref ppb)) xs) 1)))
+      (set! (deref (deref pp)) 15)
+      (set-field! (deref (deref ppb)) v 5)
+      (set-index! (field-ref (deref (deref ppb)) xs) 0 2)
+      (+ (load s64 p1b 0)
+         (ptr-field (deref ppb) v)
+         (ptr-index pxs 0)
+         (deref px)
+         (load s64 pv 0)
+         (if (ptr-null? nullpp) 0 100))))
+  (entry main))
+RTConveniencePlace
+  ))
+
+;; letrec: sequential init, shadowing and forward typing
+(void
+ (compile-ok
+  #<<RTLetrec
+(module (app) rt
+  (define (main) s64
+    (let (((s64 x) 100))
+      (letrec (((s64 x) 1)
+               ((s64 y) (+ x 2))
+               ((s64 z) (+ y 3)))
+        (+ x y z))))
+  (entry main))
+RTLetrec
+  ))
+
+(void
+ (compile-ok
+  "(module (app) rt
+     (define (main) s64
+       (letrec (((s64 a) (+ b 1))
+                ((s64 b) 41))
+         a))
+     (entry main))"))
+
+;; convenience macro hygiene: pattern-variable-like user names do not capture
+(void
+ (compile-ok
+  "(module (app) rt
+     (struct S ((s64 v)))
+     (define (main) s64
+       (let (((S place) (make S (v 3)))
+             (((ptr S) p) (addr-of place))
+             ((s64 f) 1)
+             ((s64 ty) 2))
+         (set-field! (deref p) v (+ f ty))
+         (+ (ptr-field p v) f)))
+     (entry main))"))
+
+;; macro negative examples
+(compile-err (fn-mod "(ptr-field 1 x)") '(app) #rx"deref|ptr|place")
+(compile-err "(module (app) rt (define (main) b64 (let ((((ptr s64) p) (bitcast (ptr s64) (ptr-null)))) (ptr-index p 0))) (entry main))"
+             '(app) #rx"array|index")
+(compile-err (fn-mod "(addr-field 1 x)") '(app) #rx"place")
+(compile-err (fn-mod "(set-field! (begin) x 1)") '(app) #rx"place")
+(compile-err (fn-mod "(null-ptr Nope)") '(app) #rx"unknown rt type")
+(compile-err (fn-mod "(ptr->addr #t)") '(app) #rx"bitcast|equal|size")
+(compile-err (fn-mod "(addr->ptr s64 #t)") '(app) #rx"bitcast|equal|size")
+(compile-err (fn-mod "(letrec (((s64 x) 1)))") '(app))
+(compile-err (fn-mod "(letrec (((s64 x) 1) ((s64 x) 2)) x)") '(app) #rx"duplicate")
+(compile-err (fn-mod "(letrec (((s64 x)) 1) x)") '(app))
+
+;; short-circuit boolean macros: all arities and bool operand rules
+(void (compile-ok (fn-mod "(and)" 'bool)))
+(void (compile-ok (fn-mod "(or)" 'bool)))
+(void (compile-ok (fn-mod "(and #t)" 'bool)))
+(void (compile-ok (fn-mod "(or #f)" 'bool)))
+(void (compile-ok (fn-mod "(and #t #t #f)" 'bool)))
+(void (compile-ok (fn-mod "(or #f #f #t)" 'bool)))
+(compile-err (fn-mod "(and #t (begin))") '(app) #rx"bool")
+(compile-err (fn-mod "(or #f (begin))") '(app) #rx"bool")
+(compile-err (fn-mod "(and 1)") '(app) #rx"bool")
+
+;; counting loop macros: typed loop variable, single eval of bounds, hygiene
+(void
+ (compile-ok
+  #<<RTCountLoops
+(module (app) rt
+  (define (main) s64
+    (let (((s64 acc) 0)
+          ((s64 limit-v) 5)
+          ((s64 start-v) 2))
+      (begin
+        (dotimes ((s64 i) limit-v)
+          (set! acc (+ acc i)))
+        (for-range ((s64 j) start-v limit-v)
+          (set! acc (+ acc j)))
+        (dotimes ((b64 k) 3) (begin))
+        acc)))
+  (entry main))
+RTCountLoops
+  ))
+
+;; empty body is allowed (result void)
+(void (compile-ok (fn-mod "(dotimes ((s64 i) 3))" 'void)))
+(void (compile-ok (fn-mod "(for-range ((s64 i) 0 3))" 'void)))
+
+(compile-err (fn-mod "(dotimes ((s64 i) #t) (begin))" 'void) '(app) #rx"type")
+(compile-err (fn-mod "(dotimes ((bool i) 3) (begin))" 'void) '(app) #rx"type|integer|bool")
+(compile-err (fn-mod "(for-range ((s64 i) 0 #t) (begin))" 'void) '(app) #rx"type")
+(compile-err (fn-mod "(dotimes (s64 i 3) (begin))" 'void) '(app))
+(compile-err (fn-mod "(for-range ((s64 i) 0) (begin))" 'void) '(app))
+(compile-err (fn-mod "(dotimes ((s64 i) 3 4) (begin))" 'void) '(app))
 
 (printf "tests/lang/rt-syntax-individual: ok\n")

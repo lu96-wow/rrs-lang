@@ -111,8 +111,8 @@ symbol     ; 标识符/保留形式名
 (require <require-spec> ...)
 (provide <provide-spec> ...)
 (replace <top-level-form>)
-(struct S ((τ f) ...))
-(layout-struct S (size N) (align N) ((τ f off) ...))
+(struct S ((τ f) ... (τ) ...))             ; 自然对齐 + 可选无名 padding 字段
+(struct S (align N) ((τ f) ... (τ) ...))   ; 显式 struct 对齐 + 可选无名 padding 字段
 (define (f (τ x) ...) ret body ...)
 (define (τ x) [init])
 (lambda-ptr p f)
@@ -231,7 +231,7 @@ require 由宏前端消费并做 phase 匹配诊断，rt declare 对非 runtime 
     | (ptr τ)
     | (array τ n)                 ; n >= 1 的十进制整数字面量
     | (lambda-ptr (τ ...) τ)
-    | S                           ; 已声明 nominal struct/layout-struct 的裸名
+    | S                           ; 已声明 nominal struct 的裸名
 ```
 
 - 不允许 `val`、`char`、`string`、`bytes`、`vector`、`bytevector`、`float` 等类型名。
@@ -287,16 +287,24 @@ require 由宏前端消费并做 phase 匹配诊断，rt declare 对非 runtime 
 ### 3.4 聚合类型与布局
 
 ```scheme
-(struct S ((τ f) ...))
-(layout-struct S (size N) (align N) ((τ f off) ...))
+(struct S ((τ f) ... (τ) ...))             ; 自然对齐 + 可选无名 padding 字段
+(struct S (align N) ((τ f) ... (τ) ...))   ; 显式 struct 对齐 + 可选无名 padding 字段
 ```
 
-- `struct`：自然布局；字段按声明顺序，每个字段对齐到自身 align；struct align 为字段
-  最大 align；size 向上对齐到 struct align；空字段列表合法，size=0、align=1。
-- `layout-struct`：
-  - `N` 为非负十进制整数字面量；`align` 为 2 的幂且 >= 1；
-  - 每个字段 `off` 必须对齐到字段 align；字段区域不得重叠且不得越界；
-  - `size` 不得小于最后一个字段末尾；`align` 不得小于字段最大自然 align；
+- 只有一种 struct 声明形式 `(struct S ...)`；字段始终按声明顺序排布，不存在独立的
+  `layout-struct` 顶层形式，也不提供逐字段 offset/size 语法。
+- 字段布局：每个字段按自身 align 对齐；struct align 默认为字段最大 align；
+  size 向上对齐到 struct align；空字段列表合法，size=0、自然 align=1。
+- 无名 padding 字段 `(τ)`：字段列表项为单元素 `(τ)` 时表示无名字段，不是可访问的
+  命名成员，不产生 field-id，也不参与字段名重复检查；它按 `τ` 自身的 size/align
+  参与布局（先对齐、再占用 size 字节）。任意合法可存储类型（标量、`(ptr τ)`、
+  `(array E n)`、struct 等）都可用于无名 padding；精确 N 字节空洞可写
+  `((array b8 N))`。布局项一律用 `(τ name)`（命名）或 `(τ)`（无名），列表长度
+  分别为 2/1，解析无歧义。
+- 显式对齐 `(struct S (align N) ((τ f) ...))`：
+  - `N` 为 2 的幂且 >= 1 的十进制整数字面量；
+  - `N` 不得小于字段最大自然 align；
+  - struct align 使用 `N`，size 向上对齐到 `N`；
   - 仍是 nominal struct，仍是值聚合，可整体复制/传参/返回。
 - 字段名在同一 struct 内唯一；重复字段诊断。
 - by-value 递归 struct 非法；通过 `(ptr S)` 的递归合法。
@@ -620,7 +628,7 @@ place                ; place 作为表达式即为读取（内部归一为 read�
 - 参数是类型/字段语法，不是运行期表达式；结果是编译期常量 `b64`。
 - `sizeof τ`：`τ` 的字节大小（含 struct padding/array stride）。
 - `alignof τ`：`τ` 的对齐字节数。
-- `offsetof S f`：struct 字段 `f` 的字节偏移；`S` 必须是 struct/layout-struct，
+- `offsetof S f`：struct 字段 `f` 的字节偏移；`S` 必须是已声明的 struct，
   `f` 必须存在。
 - `array-bytes τ`：`τ` 必须是 `(array E n)`；结果 `n * stride(E)`（即数组总字节数）。
 - 这些查询在 check/optimize 阶段求值或折叠为立即数；不产生运行期调用。
@@ -726,6 +734,15 @@ land lor lnot
 ```scheme
 cond
 unless
+
+;; 便利宏（纯语法糖）
+ptr-field ptr-index
+addr-field addr-index
+set-field! set-index!
+null-ptr ptr->addr addr->ptr
+and or
+dotimes for-range
+letrec
 ```
 
 宏只做语法展开，不做常量求值/类型判断；常量分支优化由 optimize/lower 统一完成。
@@ -786,6 +803,47 @@ unless
 - `cond` 不进入核心 AST：parse/check/storage/lower/后端不需要认识 `cond`，只认识展开
   后的核心形式。
 
+### 7.3 便利宏（纯语法糖）
+
+便利宏同样只做语法展开，必须完全展开为既有核心形式，不进入 parse/check 的 AST；
+关闭默认语法模块注入时不可用。
+
+| 宏 | 展开 | 说明 |
+|---|---|---|
+| `(ptr-field p f)` | `(field-ref (deref p) f)` | 返回 `p : (ptr S)` 指向结构体字段的 place；单层解引用 |
+| `(ptr-index p i)` | `(index-ref (deref p) i)` | 返回 `p : (ptr (array τ n))` 指向元素的 place；`i` 仍须收口为 `b64` |
+| `(addr-field place f)` | `(addr-of (field-ref place f))` | 取结构体字段地址，结果 `(ptr field-type)` |
+| `(addr-index place i)` | `(addr-of (index-ref place i))` | 取数组元素地址，结果 `(ptr elem-type)` |
+| `(set-field! place f v)` | `(set! (field-ref place f) v)` | 写字段；求值顺序与 `set!` 相同：先 `v`，再 place 子表达式 |
+| `(set-index! place i v)` | `(set! (index-ref place i) v)` | 写数组元素；求值顺序同上 |
+| `(null-ptr τ)` | `(bitcast (ptr τ) (ptr-null))` | 构造 `(ptr τ)` 空指针；`τ` 可为嵌套指针类型 |
+| `(ptr->addr p)` | `(bitcast addr p)` | 8B pointer 转裸地址 |
+| `(addr->ptr τ a)` | `(bitcast (ptr τ) a)` | 裸地址显式转 `(ptr τ)`；`τ` 可为嵌套指针类型 |
+| `(and)` / `(and e ...)` | `()`→`#t`；`(e)`→`(if e #t #f)`；`(e1 e2 ...)`→`(if e1 (and e2 ...) #f)` | 短路 `bool` 宏；所有操作数静态检查为 `bool`，从左到右只求值必要分支，结果 `bool` |
+| `(or)` / `(or e ...)` | `()`→`#f`；`(e)`→`(if e #t #f)`；`(e1 e2 ...)`→`(if e1 #t (or e2 ...))` | 短路 `bool` 宏；规则同 `and` |
+| `(dotimes ((τ i) n) body ...)` | `(let (((τ limit) n) ((τ i) 0)) (while (< i limit) body ... (set! i (+ i 1))))` | `i` 从 0 到 `n-1`；`τ` 必须是整数标量类型，`n` 类型为 `τ`；结果 `void` |
+| `(for-range ((τ i) start limit) body ...)` | `(let (((τ start-v) start) ((τ limit-v) limit) ((τ i) start-v)) (while (< i limit-v) body ... (set! i (+ i 1))))` | `i` 从 `start` 到 `limit-1`；`start`/`limit` 求值一次且顺序为 `start` 后 `limit`；结果 `void` |
+| `(letrec (((τ x) init) ...) body body* ...)` | `(begin (define (τ x) init) ... body body* ...)` | 局部 letrec 绑定语法糖；`body` 非空；绑定名在整个块预绑定，init 按源码顺序执行，可遮蔽外层 |
+
+规则：
+
+- `ptr-field` / `ptr-index` 是**单步**宏，不自动推断多级指针层级；多级指针显式组合，
+  例如 `(ptr-field (deref pp) f)` 展开为 `(field-ref (deref (deref pp)) f)`。
+- `set-field!` / `set-index!` 展开就是核心 `set!`，不得改变求值顺序。
+- `null-ptr` / `ptr->addr` / `addr->ptr` 的合法性与宽度检查由 `bitcast` 规则决定
+  （8B 等宽；聚合 bitcast 仍禁止）。
+- `and` / `or` 是默认语法模块的短路宏，与核心严格原语 `land` / `lor` 并存：
+  `land` / `lor` 仍按从左到右求值全部操作数且不短路；`and` / `or` 只求值必要分支，
+  但所有操作数仍必须静态通过 `bool` 类型检查（未执行分支也会检查类型）。
+- `dotimes` / `for-range` 中的 `τ` 必须是整数标量类型（`b*`/`s*`），绑定初值、比较、
+  自增均按 `τ` 收口；上界/起点表达式只求值一次，循环体按 `while` discard 语义执行，
+  结果 `void`；不提供 `break`/`continue`。宏引入的临时变量必须使用 hygiene，不能捕获
+  用户的同名变量。窄整数类型可能因回绕导致循环不终止，调用者应选择足够宽的整数类型。
+- `letrec` 展开为表达式内 `begin` + 直接 `define`；模块顶层的互递归/前向引用仍直接
+  使用模块 `define`。
+- 所有便利宏的参数只出现一次或通过核心形式求值，宏本身不得复制带副作用表达式或
+  引入临时运行时 helper；临时标识符（如需）必须使用 hygiene 生成。
+
 ---
 
 ## 8. 求值顺序与副作用边界
@@ -802,7 +860,8 @@ unless
 - 编译器不跨越 call/asm/global store/place 写重排内存访问；v1 中所有 inline asm
   都是保守的内存/副作用/调度边界；`effects` 用于校验/记录覆盖，不用来允许 DCE、
   重排或跨 asm 传播。
-- 无短路布尔运算：需要短路用 `if`/`when`。
+- `land`/`lor` 核心原语严格求值全部操作数、不短路；需要短路布尔运算用默认语法
+  模块的 `and`/`or` 宏，或显式 `if`/`when`。
 
 ---
 
@@ -893,14 +952,15 @@ unless
 
 | 项 | v1 冻结决定 |
 |---|---|
-| struct 类型引用 | 类型位置写裸名 `S`（声明为 `(struct S ...)` / `(layout-struct S ...)`） |
+| struct 类型引用 | 类型位置写裸名 `S`（声明统一为 `(struct S ...)`） |
 | place / 读名 | `(field-ref place f)`、`(index-ref place i)`、`(deref p)`、`(deref raw τ p)`、`(addr-of place)`；`(set! place e)` |
 | lambda-ptr | `(lambda-ptr-ref f)` 表达式；模块级 `(lambda-ptr p f)` 声明糖；`(lambda-ptr-call target ...)` |
-| layout-struct | `(layout-struct S (size N) (align N) ((τ f off) ...))` |
+| struct 对齐/空洞 | `(struct S (align N) ((τ f) ... (τ) ...))`；`align` 可选；无名项 `(τ)` 是 padding 字段，不产生 field-id |
 | define init | `(define (τ x) [init])` 可省略 init，语义见 §4.2 |
 | ptr-null | `(ptr-null)` 固定返回 `addr` 0；typed null 用 `bitcast` |
 | 移位 | `shl/shr/sar` 左右同型、结果同型；计数按目标宽度掩码 |
 | cond | 默认语法模块宏，不进核心 AST；展开到核心 `if/let/begin/lambda-ptr-call`；全常量 test 由 optimize/lower 变无条件 jump + 不可达裁剪 |
+| 便利宏 | 默认语法模块提供的纯语法糖（§7.3）：`ptr-field`/`ptr-index`/`addr-field`/`addr-index`/`set-field!`/`set-index!`/`null-ptr`/`ptr->addr`/`addr->ptr`/`and`/`or`/`dotimes`/`for-range`/`letrec`；单步指针宏与显式 `deref` 可组合成多级指针访问；`and`/`or` 是短路宏，`land`/`lor` 仍是严格原语 |
 | 核心控制形式 | `if/when/while/begin/let/define-var/set!/return/call/lambda-ptr-call` |
 | 核心类型 | 整数/bool/void/never/addr/ptr/array/lambda-ptr/nominal struct；不含高层类型；`(ptr void)` 合法但 void place 取/存非法 |
 | 模块协议 | require/provide 支持 Racket 风格任意嵌套（prefix-in/only-in/except-in/rename-in/combine-in、prefix-out/except-out/rename-out/combine-out）；禁止隐式遮蔽，显式遮蔽只用 `replace` |
@@ -926,6 +986,9 @@ unless
 - asm：bind/in/out/inout/temp/fixed/effects 正负例、控制流/la 拒绝、spill 场景；
 - cond/unless 宏：所有 clause 形态、else 规则、=> 类型/惰性求值、hygiene、常量 cond
   优化后 LIR/asm 无条件 branch（golden）；
+- 便利宏：`ptr-field`/`ptr-index`/`addr-field`/`addr-index`/`set-field!`/`set-index!`/
+  `null-ptr`/`ptr->addr`/`addr->ptr`/`and`/`or`/`dotimes`/`for-range`/`letrec` 的正负例、
+  hygiene、求值顺序继承、短路语义、单次求值边界、多级指针组合与单步展开边界；
 - 确定性：相同输入各 pass 输出/诊断顺序/dense id/标签/镜像字节一致；不同 hash seed
   下命令结果不变。
 

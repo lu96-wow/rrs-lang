@@ -197,10 +197,11 @@ RTBAD
   #<<RTLayout
 (module (app) rt
   (struct Inner ((b8 tag) (b64 v)))
-  (layout-struct Outer (size 56) (align 8)
-    ((Inner inner 0)
-     ((array Inner 2) arr 16)
-     (b8 tail 48)))
+  (struct Outer (align 16)
+    ((Inner inner)
+     ((array Inner 2) arr)
+     ((array b8 2))
+     (b8 tail)))
   (define (main) b64
     (+ (sizeof Inner)
        (sizeof Outer)
@@ -215,16 +216,16 @@ RTLayout
 
 (define layout-opt (frontend-ok layout-src))
 (define body-layout (unwrap-single-block (main-body layout-opt)))
-;; Inner=16; Outer=56; align=8; Inner.v=8; Outer.arr=16; Outer.tail=48;
-;; array-bytes = 2 * 16 = 32 => total 184.
+;; Inner=16; Outer=64 (align 16); align=16; Inner.v=8; Outer.arr=16;
+;; Outer.tail=50 (after 2-byte hole); array-bytes = 2 * 16 = 32 => total 202.
 (check-true (rt-int? body-layout))
-(check-equal? (rt-int-value body-layout) 184)
+(check-equal? (rt-int-value body-layout) 202)
 (check-equal? (rt-int-type body-layout) 'b64)
 
 ;; malformed layout nested in a struct field still diagnoses
 (frontend-err
  "(module (app) rt
-    (layout-struct L (size 8) (align 8) ((L self 0)))
+    (struct L (align 8) ((L self)))
     (define (main) b64 1) (entry main))"
  '(app) #rx"recursive")
 
@@ -236,10 +237,10 @@ RTLayout
   #<<RTAgg
 (module (app) rt
   (struct Inner ((b8 tag) (b64 v)))
-  (layout-struct Outer (size 56) (align 8)
-    ((Inner inner 0)
-     ((array Inner 2) arr 16)
-     (b8 tail 48)))
+  (struct Outer (align 16)
+    ((Inner inner)
+     ((array Inner 2) arr)
+     (b8 tail)))
   (define (mk-inner (b64 v)) Inner (make Inner (tag 1) (v v)))
   (define (mk-outer (b64 x)) Outer
     (make Outer
@@ -609,5 +610,40 @@ RTBadPlace2
   (entry main))
 RTBadPlace3
  '(app) #rx"b64|type")
+
+;; ---------------------------------------------------------------------------
+;; 8. convenience macros + multi-level pointers/aggregates
+
+(void
+ (full-ok
+  #<<RTConvenienceCombo
+(module (app) rt
+  (struct Box ((s64 v) ((array s64 2) xs)))
+  (define (main) s64
+    (letrec (((s64 x) 7)
+             ((s64 check) (+ x 1)))
+      (let ((((ptr s64) p1) (addr-of x))
+            (((ptr (ptr s64)) pp) (addr-of p1))
+            (((ptr (ptr s64)) nullpp) (null-ptr (ptr s64)))
+            (((ptr s64) p1b) (addr->ptr s64 (ptr->addr p1)))
+            ((Box b) (make Box (v 5) (xs (array-of s64 10 20))))
+            (((ptr Box) pb) (addr-of b))
+            (((ptr (ptr Box)) ppb) (addr-of pb))
+            (((ptr s64) pv) (addr-field (deref (deref ppb)) v))
+            (((ptr (array s64 2)) pxs) (addr-field (deref (deref ppb)) xs))
+            (((ptr s64) px) (addr-index (field-ref (deref (deref ppb)) xs) 1)))
+        (set! (deref (deref pp)) 15)
+        (set-field! (deref (deref ppb)) v 5)
+        (set-index! (field-ref (deref (deref ppb)) xs) 0 2)
+        (+ (load s64 p1b 0)
+           (ptr-field (deref ppb) v)
+           (ptr-index pxs 0)
+           (deref px)
+           (load s64 pv 0)
+           (if (ptr-null? nullpp) 0 100)
+           (if (= check 8) 0 100)))))
+  (entry main))
+RTConvenienceCombo
+ ))
 
 (printf "tests/lang/rt-syntax-combination: ok\n")

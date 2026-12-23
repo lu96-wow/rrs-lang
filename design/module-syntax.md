@@ -279,7 +279,7 @@ meta-syntax        | meta-syntax           | meta-syntax
     | (ptr τ)
     | bool | void | never
     | (lambda-ptr (τ ...) τ)
-    | S                         ; 已声明 nominal struct/layout-struct 的裸名
+    | S                         ; 已声明 nominal struct 的裸名
     | (array τ n)
 ```
 

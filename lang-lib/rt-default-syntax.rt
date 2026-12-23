@@ -134,4 +134,117 @@
       [(_ test body ...)
        (when (lnot test) body ...)]))
 
-  (provide cond unless))
+  ;; -------------------------------------------------------------------------
+  ;; Convenience macros: pure syntax sugar over existing core forms.
+  ;;
+  ;; Pointer/place shorthands are single-step by design; multi-level pointer
+  ;; access composes explicitly, e.g. (ptr-field (deref pp) f) expands to
+  ;; (field-ref (deref (deref pp)) f).
+
+  ;; (ptr-field p f) / (ptr-index p i) return a place reached through one
+  ;; pointer dereference.
+  (define-syntax ptr-field
+    (syntax-rules ()
+      [(_ p f)
+       (field-ref (deref p) f)]))
+
+  (define-syntax ptr-index
+    (syntax-rules ()
+      [(_ p i)
+       (index-ref (deref p) i)]))
+
+  ;; Address-of shorthands over nested places.
+  (define-syntax addr-field
+    (syntax-rules ()
+      [(_ place f)
+       (addr-of (field-ref place f))]))
+
+  (define-syntax addr-index
+    (syntax-rules ()
+      [(_ place i)
+       (addr-of (index-ref place i))]))
+
+  ;; Assignment shorthands.  Expansion is literally core `set!`, so the
+  ;; evaluation order is unchanged: value first, then the place subexpressions.
+  (define-syntax set-field!
+    (syntax-rules ()
+      [(_ place f v)
+       (set! (field-ref place f) v)]))
+
+  (define-syntax set-index!
+    (syntax-rules ()
+      [(_ place i v)
+       (set! (index-ref place i) v)]))
+
+  ;; Typed pointer construction/conversion shorthands.  The type argument is a
+  ;; normal rt type, so nested pointer types compose naturally.
+  (define-syntax null-ptr
+    (syntax-rules ()
+      [(_ ty)
+       (bitcast (ptr ty) (ptr-null))]))
+
+  (define-syntax ptr->addr
+    (syntax-rules ()
+      [(_ p)
+       (bitcast addr p)]))
+
+  (define-syntax addr->ptr
+    (syntax-rules ()
+      [(_ ty a)
+       (bitcast (ptr ty) a)]))
+
+  ;; Short-circuit boolean macros.  The core `land`/`lor` primitives are
+  ;; strict and non-short-circuit; these expand to `if` and evaluate only the
+  ;; needed operands while still requiring every operand to type-check as bool.
+  (define-syntax and
+    (syntax-rules ()
+      [(_) #t]
+      [(_ e) (if e #t #f)]
+      [(_ e1 e2 ...)
+       (if e1 (and e2 ...) #f)]))
+
+  (define-syntax or
+    (syntax-rules ()
+      [(_) #f]
+      [(_ e) (if e #t #f)]
+      [(_ e1 e2 ...)
+       (if e1 #t (or e2 ...))]))
+
+  ;; Bounded counting loops.  The user writes the loop variable type
+  ;; explicitly; bound expressions are evaluated once, in source order, and
+  ;; the loop body is discarded (the macro result is void).
+  (define-syntax dotimes
+    (syntax-rules ()
+      [(_ ((ty i) n) body ...)
+       (let (((ty limit-v) n)
+             ((ty i) 0))
+         (while (< i limit-v)
+           body ...
+           (set! i (+ i 1))))]))
+
+  (define-syntax for-range
+    (syntax-rules ()
+      [(_ ((ty i) start limit) body ...)
+       (let (((ty start-v) start)
+             ((ty limit-v) limit)
+             ((ty i) start-v))
+         (while (< i limit-v)
+           body ...
+           (set! i (+ i 1))))]))
+
+  ;; Block-scoped letrec sugar.  rt block `define` already has letrec
+  ;; prebinding; this just gives the binding group an explicit local scope.
+  (define-syntax letrec
+    (syntax-rules ()
+      [(_ (((ty x) init) ...) body body* ...)
+       (begin
+         (define (ty x) init) ...
+         body body* ...)]))
+
+  (provide cond unless
+           ptr-field ptr-index
+           addr-field addr-index
+           set-field! set-index!
+           null-ptr ptr->addr addr->ptr
+           and or dotimes for-range
+           letrec))

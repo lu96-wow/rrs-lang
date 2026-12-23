@@ -77,18 +77,10 @@
   (compute-natural-layout (vector) #f))
 (check-equal? (list esize ealign (vector->list eoffs)) '(0 1 ()))
 
-;; explicit layout validation
-(check-equal? (validate-explicit-layout 24 8 (vector 'b8 'b64 's16) (vector 0 8 16) #f)
-              '())
-(check-true (pair? (validate-explicit-layout 24 8 (vector 'b8 'b64 's16)
-                                             (vector 1 4 16) #f)))
-(check-true (pair? (validate-explicit-layout 16 8 (vector 'b8 'b64 's16)
-                                             (vector 0 8 16) #f)))
-(check-true (pair? (validate-explicit-layout 24 4 (vector 'b8 'b64 's16)
-                                             (vector 0 8 16) #f)))
-(check-true (pair? (validate-explicit-layout 24 8 (vector 'b64 'b64)
-                                             (vector 0 4) #f)))
-(check-true (pair? (validate-explicit-layout 24 3 (vector 'b8) (vector 0) #f)))
+;; unnamed padding uses ordinary field types: b8 @0, array b8 7 @1, b64 @8
+(define-values (hsize halign hoffs)
+  (compute-natural-layout (vector 'b8 (array-type 'b8 7) 'b64) #f))
+(check-equal? (list hsize halign (vector->list hoffs)) '(16 8 (0 1 8)))
 
 ;; ---------------------------------------------------------------------------
 ;; integer literal unification / branch join

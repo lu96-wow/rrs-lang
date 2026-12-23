@@ -40,7 +40,6 @@
  label-module-init
  label-call-desc
  compute-natural-layout
- validate-explicit-layout
  layout-lookup-from-structs
  layout-pair-of-struct-decl
  field-type-size/align)
@@ -171,8 +170,7 @@
 
 (struct field-decl (id name type offset loc) #:transparent)
 
-;; layout-kind is `natural` or `explicit`.
-(struct struct-decl (id name size align fields layout-kind loc)
+(struct struct-decl (id name size align fields loc)
   #:transparent)
 
 (struct function-decl
@@ -194,8 +192,9 @@
 ;; ---------------------------------------------------------------------------
 ;; layout computation / validation
 
-;; field-types is a vector of rt types.  Returns (values size align offsets)
-;; where offsets is a vector of byte offsets in the same order.
+;; field-types is a vector of rt types, including unnamed padding fields.
+;; Returns (values size align offsets) where offsets is a vector of byte
+;; offsets in the same order.  Every item participates in natural alignment.
 (define (compute-natural-layout field-types layout-lookup)
   (unless (vector? field-types)
     (raise-argument-error 'compute-natural-layout "vector?" field-types))
@@ -211,63 +210,6 @@
     (vector-set! offsets i cursor)
     (set! cursor (+ cursor size)))
   (values (align-up cursor max-align) max-align offsets))
-
-;; Validate an explicit layout.  Returns a list of diagnostic message strings
-;; (empty means valid).
-(define (validate-explicit-layout size align field-types offsets layout-lookup)
-  (define errors '())
-  (define (err! fmt . args)
-    (set! errors (cons (apply format fmt args) errors)))
-  (unless (and (exact-integer? size) (>= size 0))
-    (err! "layout size must be a non-negative integer, got ~s" size))
-  (unless (and (exact-integer? align)
-               (>= align 1)
-               (= (bitwise-and align (sub1 align)) 0))
-    (err! "layout align must be a power of two >= 1, got ~s" align))
-  (unless (and (vector? field-types) (vector? offsets)
-               (= (vector-length field-types) (vector-length offsets)))
-    (rt-error 'rt-declare
-              "field-types and offsets must be equal-length vectors"
-              (origin 'rt-declare 'layout #f)))
-  (when (and (exact-integer? size) (exact-integer? align) (>= align 1))
-    (define n (vector-length field-types))
-    (define intervals '())
-    (define max-end 0)
-    (define max-align 1)
-    (for ([i (in-range n)])
-      (define t (vector-ref field-types i))
-      (define off (vector-ref offsets i))
-      (define-values (fsize falign) (type-size-align t layout-lookup))
-      (set! max-align (max max-align falign))
-      (cond
-        [(not (and (exact-integer? off) (>= off 0)))
-         (err! "field ~a offset must be a non-negative integer, got ~s" i off)]
-        [else
-         (unless (= (modulo off falign) 0)
-           (err! "field ~a offset ~a is not aligned to ~a (align ~a)"
-                 i off falign falign))
-         (define end (+ off fsize))
-         (set! max-end (max max-end end))
-         (when (> end size)
-           (err! "field ~a range [~a, ~a) exceeds layout size ~a"
-                 i off end size))
-         (when (> fsize 0)
-           (set! intervals (cons (list off end i) intervals)))]))
-    (when (and (exact-integer? size) (< size max-end))
-      (err! "layout size ~a is smaller than fields end ~a" size max-end))
-    (when (and (exact-integer? align) (< align max-align))
-      (err! "layout align ~a is smaller than field max align ~a" align max-align))
-    ;; Non-overlap check on positive-size field intervals.
-    (define sorted (sort intervals < #:key car))
-    (let loop ([rest sorted])
-      (when (and (pair? rest) (pair? (cdr rest)))
-        (define a (car rest))
-        (define b (cadr rest))
-        (when (> (cadr a) (car b))
-          (err! "fields ~a and ~a overlap: [~a, ~a) and [~a, ~a)"
-                (caddr a) (caddr b) (car a) (cadr a) (car b) (cadr b)))
-        (loop (cdr rest)))))
-  (reverse errors))
 
 (define (layout-pair-of-struct-decl d)
   (and (struct-decl? d) (cons (struct-decl-size d) (struct-decl-align d))))

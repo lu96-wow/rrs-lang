@@ -66,7 +66,7 @@
   (compile-ok
    "(module (app) rt
       (struct Pair ((b64 a) (b8 b)))
-      (layout-struct Box (size 24) (align 8) ((b8 flag 0) (b64 val 8)))
+      (struct Box (align 8) ((b8 flag) (b64 val)))
       (define (main) b64
         (let (((Pair p) (make Pair (a 7) (b 9)))
               (((array b64 3) arr) (array-of b64 1 2 3))

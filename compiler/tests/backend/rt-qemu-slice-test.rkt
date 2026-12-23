@@ -409,4 +409,64 @@
       (entry main))"))
 (exit-code img23 11 "tailcall-ptr aggregate sret forwarding")
 
+;; 24. convenience macros + multi-level pointers -> 42
+(define img24
+  (compile-source-image
+   "(module (app) rt
+      (struct Box ((s64 v) ((array s64 2) xs)))
+      (define (main) s64
+        (letrec (((s64 x) 7)
+                 ((s64 check) (+ x 1)))
+          (let ((((ptr s64) p1) (addr-of x))
+                (((ptr (ptr s64)) pp) (addr-of p1))
+                (((ptr (ptr s64)) nullpp) (null-ptr (ptr s64)))
+                (((ptr s64) p1b) (addr->ptr s64 (ptr->addr p1)))
+                ((Box b) (make Box (v 5) (xs (array-of s64 10 20))))
+                (((ptr Box) pb) (addr-of b))
+                (((ptr (ptr Box)) ppb) (addr-of pb))
+                (((ptr s64) pv) (addr-field (deref (deref ppb)) v))
+                (((ptr (array s64 2)) pxs) (addr-field (deref (deref ppb)) xs))
+                (((ptr s64) px) (addr-index (field-ref (deref (deref ppb)) xs) 1)))
+            (set! (deref (deref pp)) 15)
+            (set-field! (deref (deref ppb)) v 5)
+            (set-index! (field-ref (deref (deref ppb)) xs) 0 2)
+            (return (+ (load s64 p1b 0)
+                       (ptr-field (deref ppb) v)
+                       (ptr-index pxs 0)
+                       (deref px)
+                       (if (ptr-null? nullpp) 0 100)
+                       (if (= check 8) 0 100))))))
+      (entry main))"))
+(exit-code img24 42 "convenience macros + multi-level pointers")
+
+;; 25. short-circuit and/or + dotimes/for-range + hygiene -> 42
+(define img25
+  (compile-source-image
+   "(module (app) rt
+      (define (s64 counter) 0)
+      (define (bool flag) #f)
+      (define (bump) bool
+        (begin (set! counter (+ counter 1)) #t))
+      (define (main) s64
+        (let (((s64 acc) 0)
+              ((s64 limit-v) 1)
+              ((s64 start-v) 2))
+          (begin
+            (set! flag #f)
+            (if (and flag (bump)) (set! acc (+ acc 100)) (begin))
+            (set! flag #t)
+            (if (and flag (bump)) (set! acc (+ acc 1)) (begin))
+            (if (or flag (bump)) (set! acc (+ acc 2)) (begin))
+            (set! flag #f)
+            (if (or flag (bump)) (set! acc (+ acc 4)) (begin))
+            (dotimes ((s64 i) 5)
+              (set! acc (+ acc i limit-v)))
+            (for-range ((s64 j) start-v 6)
+              (set! acc (+ acc j)))
+            (return (+ acc (if (= counter 2) 6 100)
+                       (if (and) 0 100)
+                       (if (or) 100 0))))))
+      (entry main))"))
+(exit-code img25 42 "short-circuit and/or + counting loops + hygiene")
+
 (printf "tests/backend/rt-qemu-slice: ok\n")

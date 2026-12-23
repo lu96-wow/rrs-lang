@@ -20,7 +20,7 @@ source text/files (.rt)
   │    -> syntax modules + module path + entry-module + dependencies
   │
   ├─ macro frontend（保留的 compiler/macro）
-  │    -> expanded macro modules（cond/unless 等宏已展开）
+  │    -> expanded macro modules（cond/unless 与便利宏已展开）
   │       require/provide/replace 等协议形式保留给 rt declare 投影
   │
   ├─ rt declare
@@ -137,7 +137,7 @@ compiler/
     image.rkt            多段布局 -> flat image 适配外部编码器
   driver.rkt             source/file -> image / interface / artifact
 lang-lib/
-  rt-default-syntax.rt   默认语法模块：cond/unless
+  rt-default-syntax.rt   默认语法模块：cond/unless 与便利宏
 tests/
   ...                    分层测试（见 §14）
 ```
@@ -192,10 +192,11 @@ materialize）返回 `(values output diagnostics)`；内部辅助可抛仅代表
   `syntax-rules`、`syntax-case`、`quasiquote`（宏 phase 内）、模块 letrec 宏预绑定、
   provider-first 展开、宏 require/provide 投影、`replace` 宏投影。
 - 宏前端不拥有 rt value/type/label 绑定语义；它只把宏展开完，保留 `define`、
-  `require`、`provide`、`replace`、`struct`、`layout-struct`、`lambda-ptr`、`entry`
-  等未知语言形式为 opaque syntax。
+  `require`、`provide`、`replace`、`struct`、`lambda-ptr`、`entry` 等未知语言形式
+  为 opaque syntax。
 - `cond`/`unless` 在默认语法模块中展开为 `if`/`when`/`let`/`begin`/
-  `lambda-ptr-call`；rt 后续 pass 不识别 `cond`/`unless`。
+  `lambda-ptr-call`；§7.3 便利宏展开为 `field-ref`/`index-ref`/`addr-of`/`set!`/
+  `bitcast`/`if`/`let`/`while`/`define` 等核心形式；rt 后续 pass 不识别这些宏名。
 - 宏展开产生的 `begin`/`replace` 顶层容器由 declare 归一化；宏生成的标识符已带
   hygiene 身份，不靠显示名重新绑定。
 
@@ -226,7 +227,9 @@ declared-module(
 ```
 
 - `struct-decl`：`type-id, name, size, align, fields[(field-id, name, type, offset, srcloc)]`；
-  `layout-struct` 校验对齐/重叠/越界；`struct` 计算自然布局。
+  单一 `(struct S ...)` 形式：命名字段 `(τ name)` 与无名 padding 字段 `(τ)` 按顺序
+  计算偏移，可选 `(align N)` 显式指定并校验 struct 对齐；无名 padding 不产生
+  field-decl。
 - 函数声明：`function-id, source-name, binding-id, link-label, params[(type,id,name,srcloc)],
   ret-type, body-syntax, srcloc`。
 - global 声明：`global-id, binding-id, link-label, type, init-syntax, init-kind, srcloc`；
@@ -1079,4 +1082,4 @@ tests/interface/ + tests/link/
 - 分离编译优化、动态链接、增量缓存、完整 remat/spill-plan/循环高级优化；
 - 独立 asm/layout 模块语法、layout-bind/layout-* 外部布局地址系统；
 - 未在 `design/rt-syntax.md` 冻结的额外表面形式/宏（宏扩展只能使用标准核心形式与
-  默认语法模块的 cond/unless，其他糖需先改语法文档）。
+  默认语法模块的 cond/unless 与 §7.3 便利宏，其他糖需先改语法文档）。
