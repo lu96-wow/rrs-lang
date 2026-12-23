@@ -409,12 +409,27 @@
                   new-slots
                   (lir-function-sret-param? fn)
                   new-blocks))
+  ;; Keep the recorded allocation consistent with the post-demotion homes.
+  (define final-allocation
+    (allocation (allocation-function alloc)
+                (allocation-liveness alloc)
+                (allocation-nvregs alloc)
+                (allocation-available-registers alloc)
+                spilled
+                colors
+                (allocation-fixed-map alloc)
+                (allocation-precolored alloc)
+                (allocation-interference alloc)
+                (allocation-move-hints alloc)
+                (allocation-ref-weight alloc)
+                (allocation-call-save-weight alloc)
+                (allocation-spill-weight alloc)))
 
   (located-function new-fn home nparams total-slot-count
                     spill-slot-map
                     call-live-map call-save-map
                     liveness
-                    allocation))
+                    final-allocation))
 
 (define (assign-program program liveness-by-name alloc-by-name)
   (define located-fns

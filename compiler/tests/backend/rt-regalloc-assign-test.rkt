@@ -135,6 +135,20 @@
   (for ([s (in-vector slots)] [i (in-naturals)])
     (check-equal? (lir-slot-id s) i)))
 
+;; The recorded allocation must describe the final homes, including vregs
+;; demoted to spill slots after register allocation.
+(define (check-home-allocation-consistent! lf)
+  (define fn (located-function-function lf))
+  (define alloc (located-function-allocation lf))
+  (define home (located-function-home lf))
+  (for ([v (in-range (lir-function-nvregs fn))])
+    (define h (vector-ref home v))
+    (if (allocation-spilled? alloc v)
+        (check-true (lir-slot-op? h))
+        (begin
+          (check-true (lir-preg? h))
+          (check-equal? (lir-preg-name h) (allocation-color alloc v))))))
+
 ;; ---------------------------------------------------------------------------
 ;; available registers and simple allocation
 
@@ -155,6 +169,7 @@
                                             "rt_fn_rel_app__runtime__main"))
 (check-located-no-vregs! simple-main)
 (check-slots-dense! simple-main)
+(check-home-allocation-consistent! simple-main)
 ;; The main function only needs its argument constant in a register.
 (define simple-alloc (hash-ref _sa "rt_fn_rel_app__runtime__main"))
 (check-equal? (bitset-members (allocation-spilled simple-alloc)) '())
@@ -180,6 +195,7 @@
                                          "rt_fn_rel_app__runtime__main"))
 (check-located-no-vregs! asm-main)
 (check-slots-dense! asm-main)
+(check-home-allocation-consistent! asm-main)
 (define asm-alloc (hash-ref asm-allocs "rt_fn_rel_app__runtime__main"))
 (define asm-fixed-ids (hash-keys (allocation-fixed-map asm-alloc)))
 (check-equal? (length asm-fixed-ids) 1)
@@ -218,6 +234,7 @@
                                           "rt_fn_rel_app__runtime__main"))
 (check-located-no-vregs! call-main)
 (check-slots-dense! call-main)
+(check-home-allocation-consistent! call-main)
 (define call-save-map (located-function-call-save-map call-main))
 (check-true (> (hash-count call-save-map) 0))
 (define call-save-lists (hash-values call-save-map))
@@ -266,6 +283,7 @@
                                            "rt_fn_rel_app__runtime__main"))
 (check-located-no-vregs! reuse-main)
 (check-slots-dense! reuse-main)
+(check-home-allocation-consistent! reuse-main)
 (define reuse-alloc (hash-ref reuse-allocs "rt_fn_rel_app__runtime__main"))
 (define spilled-count (bitset-count (allocation-spilled reuse-alloc)))
 (check-true (> spilled-count 0))

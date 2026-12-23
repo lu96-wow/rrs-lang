@@ -520,7 +520,10 @@
         (define op (place-addr-operand loc))
         (values (materialize-address! lf op (rt-addr-of-loc e) pty) pty)]
        [else
-        (values (lir-vreg (place-vreg-id loc)) pty)])]
+        ;; Storage planning must keep address-taken scalars in slots; a
+        ;; vreg-backed place has no addressable storage.
+        (predicate-fail 'rt-lower
+                        "addr-of on vreg-backed place (storage plan bug)")])]
     [(rt-make? e) (lower-make lf e)]
     [(rt-zero? e)
      (define ty (rt-zero-type e))
@@ -629,11 +632,13 @@
         (define join-l (fresh-block-label! lf))
         (terminate! lf (term-branch 'bne test-op (lir-imm 0) body-l join-l loc))
         (begin-block! lf body-l)
-        (define-values (_op bty) (lower-expr lf body-e))
+        (define-values (_op _bty) (lower-expr lf body-e))
         (unless (term-set? lf)
           (terminate! lf (term-jump join-l loc)))
         (begin-block! lf join-l)
-        (values #f (if (eq? bty 'never) 'void 'void))])]))
+        ;; `when` result is always void: the test may take the false path even
+        ;; if the body itself never completes.
+        (values #f 'void)])]))
 
 (define (lower-while lf e)
   (define test-e (rt-while-test e))

@@ -109,7 +109,6 @@
   (define slots (lir-function-slots fn))
   (define fl (build-frame-layout fn))
   (define frame-size (frame-layout-size fl))
-  (define call-live-map (located-function-call-live-map lf))
   (define call-save-map (located-function-call-save-map lf))
   (define exit-label (string->symbol (format "~a__exit" fname-sym)))
   (define overflow-helper-label (runtime-label 'stack-overflow))

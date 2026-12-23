@@ -279,10 +279,21 @@
     [(lir-call-arg-aggregate? arg) (lir-call-arg-aggregate-type arg)]
     [else #f]))
 
+(define (function-signature fn)
+  (define slots (lir-function-slots fn))
+  (rt-signature
+   (for/vector ([i (in-range (lir-function-nparams fn))])
+     (lir-slot-type (vector-ref slots i)))
+   (lir-function-ret-type fn)))
+
 (define (validate-call-shape args sret ret-ty dst ctx where
                              #:sig [sig #f])
   (unless (vector? args)
     (vfail "~a: call args must be a vector" where))
+  ;; Validate each arg before comparing types so malformed args produce a
+  ;; structural diagnostic rather than a confusing type mismatch.
+  (for ([arg (in-vector args)] [i (in-naturals)])
+    (validate-call-arg arg i ctx where))
   (when sig
     (define params (rt-signature-param-types sig))
     (unless (= (vector-length args) (vector-length params))
@@ -293,8 +304,6 @@
       (unless (rt-type=? aty pty)
         (vfail "~a: call arg ~a type ~s does not match signature param ~s"
                where i aty pty))))
-  (for ([arg (in-vector args)] [i (in-naturals)])
-    (validate-call-arg arg i ctx where))
   (when (aggregate-type? ret-ty)
     (unless sret
       (vfail "~a: aggregate-returning call requires sret operand" where))
@@ -493,15 +502,10 @@
      (unless callee-fn
        (vfail "~a: call to undefined function ~a" where callee))
      (define args (lir-call-args inst))
-     (unless (vector? args)
-       (vfail "~a: call args must be a vector" where))
-     (unless (= (vector-length args) (lir-function-nparams callee-fn))
-       (vfail "~a: call to ~a expects ~a args, got ~a"
-              where callee (lir-function-nparams callee-fn)
-              (vector-length args)))
      (validate-call-shape args (lir-call-sret inst)
                           (lir-function-ret-type callee-fn)
-                          (lir-call-dst inst) ctx where)]
+                          (lir-call-dst inst) ctx where
+                          #:sig (function-signature callee-fn))]
     [(lir-call-ptr? inst)
      (op (lir-call-ptr-target inst))
      (define sig (lir-call-ptr-sig inst))
@@ -570,21 +574,22 @@
      (define callee-fn (hash-ref (context-function-table ctx) callee #f))
      (unless callee-fn
        (vfail "~a: tailcall to undefined function ~a" where callee))
-     (define args (term-tailcall-args term))
-     (unless (vector? args)
-       (vfail "~a: tailcall args must be a vector" where))
-     (unless (= (vector-length args) (lir-function-nparams callee-fn))
-       (vfail "~a: tailcall to ~a expects ~a args, got ~a"
-              where callee (lir-function-nparams callee-fn)
-              (vector-length args)))
-     (validate-call-shape args (term-tailcall-sret term)
-                          (lir-function-ret-type callee-fn)
-                          #f ctx where)]
+     (define callee-ret (lir-function-ret-type callee-fn))
+     (unless (rt-type=? callee-ret (context-ret-type ctx))
+       (vfail "~a: tailcall return type ~s does not match caller return ~s"
+              where callee-ret (context-ret-type ctx)))
+     (validate-call-shape (term-tailcall-args term)
+                          (term-tailcall-sret term)
+                          callee-ret #f ctx where
+                          #:sig (function-signature callee-fn))]
     [(term-tailcall-ptr? term)
      (op (term-tailcall-ptr-target term))
      (define sig (term-tailcall-ptr-sig term))
      (unless (rt-signature? sig)
        (vfail "~a: tailcall-ptr signature invalid ~s" where sig))
+     (unless (rt-type=? (rt-signature-ret sig) (context-ret-type ctx))
+       (vfail "~a: tailcall-ptr return type ~s does not match caller return ~s"
+              where (rt-signature-ret sig) (context-ret-type ctx)))
      (validate-call-shape (term-tailcall-ptr-args term)
                           (term-tailcall-ptr-sret term)
                           (rt-signature-ret sig)

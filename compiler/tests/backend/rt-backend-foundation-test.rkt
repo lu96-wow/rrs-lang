@@ -231,6 +231,63 @@
                                          (term-ret (lir-vreg 0) #f)))))
               #()))
 
+;; direct call argument type must match the callee parameter slot type
+(verify-fail!
+ (lir-program
+  'main
+  (vector
+   (lir-function 'callee 1 's64 1
+                 (vector (lir-slot 0 'param 's64 8 8 "x"))
+                 #f
+                 (vector
+                  (lir-block 'entry
+                             (vector (lir-param (lir-vreg 0) 0 #f))
+                             (term-ret (lir-vreg 0) #f))))
+   (lir-function 'main 0 's64 2 #() #f
+                 (vector
+                  (lir-block 'entry
+                             (vector
+                              (lir-const (lir-vreg 0) 1 #f)
+                              (lir-call (lir-vreg 1) 'callee
+                                        (vector
+                                         (lir-call-arg-raw
+                                          (lir-vreg 0) 'b64 8 8 0))
+                                        #f #f))
+                             (term-ret (lir-vreg 1) #f)))))
+  #()))
+
+;; tailcall return type must match caller return type
+(verify-fail!
+ (lir-program
+  'main
+  (vector
+   (lir-function 'callee 0 's64 1 #() #f
+                 (vector
+                  (lir-block 'entry
+                             (vector (lir-const (lir-vreg 0) 1 #f))
+                             (term-ret (lir-vreg 0) #f))))
+   (lir-function 'main 0 'void 0 #() #f
+                 (vector
+                  (lir-block 'entry
+                             (vector)
+                             (term-tailcall 'callee #() #f #f)))))
+  #()))
+
+;; tailcall-ptr signature return type must match caller return type
+(verify-fail!
+ (lir-program
+  'main
+  (vector
+   (lir-function 'main 0 'void 1 #() #f
+                 (vector
+                  (lir-block 'entry
+                             (vector (lir-const (lir-vreg 0) 0 #f))
+                             (term-tailcall-ptr
+                              (lir-vreg 0)
+                              (rt-signature #() 's64)
+                              #() #f #f)))))
+  #()))
+
 ;; ---------------------------------------------------------------------------
 ;; analyzer: uses/defs/effects/clobbers for scalar, call args, aggregate memory
 

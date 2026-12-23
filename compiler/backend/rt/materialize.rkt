@@ -103,20 +103,37 @@
              fn-name (canonical-preg-name home) p)))
 
   ;; Assign one disjoint scratch register to every spill-home binding.
+  ;;
+  ;; Post-asm slot stores may need an address temp (large frame offsets), and
+  ;; emit-mov! chooses t3/t4 as that temp.  Do not assign both t3 and t4 to
+  ;; externally visible output bindings, otherwise spilling one would clobber
+  ;; another pending output value.  If t4 is used by an output, its post-mov
+  ;; is emitted first while t3 is guaranteed free.
   (define pre-movs '())
-  (define post-movs '())
+  (define post-entries '()) ; list of (cons scratch mov)
+  (define external-output-pregs '())
   (for ([b (in-list slot-bindings)])
     (define nm (binding-name b))
     (define ln (binding-loc b))
+    (define external-output?
+      (and (not (lir-asm-temp? b))
+           (or (lir-asm-out? b) (lir-asm-inout? b))))
     (define scratch
       (for/first ([r (in-list rv64-emitter-scratch-registers)]
-                  #:unless (member r used-rev))
+                  #:unless (member r used-rev)
+                  #:unless
+                  (and external-output?
+                       (let ([other (if (eq? r R-t3) R-t4 R-t3)])
+                         (and (or (eq? r R-t3) (eq? r R-t4))
+                              (member other external-output-pregs)))))
         r))
     (unless scratch
       (error 'materialize
              "~a: not enough scratch registers to materialize asm binding ~a"
              fn-name nm))
     (set! used-rev (cons scratch used-rev))
+    (when external-output?
+      (set! external-output-pregs (cons scratch external-output-pregs)))
     (hash-set! name->reg nm scratch)
     (define sid (lir-slot-op-id ln))
     (define in? (or (lir-asm-in? b) (lir-asm-inout? b)))
@@ -130,11 +147,18 @@
                                    (lir-slot-op sid)
                                    loc)))))
     (when (and out? (not (lir-asm-temp? b)))
-      (set! post-movs
-            (append post-movs
-                    (list (lir-mov (lir-slot-op sid)
-                                   (lir-preg scratch)
-                                   loc))))))
+      (set! post-entries
+            (append post-entries
+                    (list (cons scratch
+                                (lir-mov (lir-slot-op sid)
+                                         (lir-preg scratch)
+                                         loc)))))))
+  (define post-movs
+    (append
+     (for/list ([e (in-list post-entries)] #:when (eq? (car e) R-t4))
+       (cdr e))
+     (for/list ([e (in-list post-entries)] #:unless (eq? (car e) R-t4))
+       (cdr e))))
 
   (define new-instrs
     (for/vector ([ri (in-vector (lir-asm-descriptor-instrs desc))])
