@@ -13,10 +13,11 @@
  name-spec? name-spec name-spec-space name-spec-name name-spec->datum
 
  req-path? req-path req-path-path
- req-rename? req-rename req-rename-path req-rename-pairs
+ req-rename? req-rename req-rename-inner req-rename-pairs
  req-prefix? req-prefix req-prefix-prefix req-prefix-inner
- req-only? req-only req-only-path req-only-names
- req-except? req-except req-except-path req-except-names
+ req-only? req-only req-only-inner req-only-names
+ req-except? req-except req-except-inner req-except-names
+ req-combine? req-combine req-combine-specs
  req-for-phase? req-for-phase req-for-phase-phase req-for-phase-specs
  require-spec?
  parse-require-spec parse-require-form
@@ -32,6 +33,7 @@
  provide-rename? provide-rename provide-rename-pairs
  provide-prefix? provide-prefix provide-prefix-prefix provide-prefix-specs
  provide-except? provide-except provide-except-inner provide-except-names
+ provide-combine? provide-combine provide-combine-specs
  provide-for-phase? provide-for-phase provide-for-phase-phase provide-for-phase-specs
  provide-spec? parse-provide-form parse-provide-spec provide-spec->datum)
 
@@ -81,7 +83,7 @@
   (lambda (self)
     (list 'req-path (module-path->datum (req-path-path self)))))
 
-(struct req-rename (path pairs)
+(struct req-rename (inner pairs)
   #:property prop:printable
   (lambda (self) (require-spec->datum self)))
 
@@ -89,11 +91,15 @@
   #:property prop:printable
   (lambda (self) (require-spec->datum self)))
 
-(struct req-only (path names)
+(struct req-only (inner names)
   #:property prop:printable
   (lambda (self) (require-spec->datum self)))
 
-(struct req-except (path names)
+(struct req-except (inner names)
+  #:property prop:printable
+  (lambda (self) (require-spec->datum self)))
+
+(struct req-combine (specs)
   #:property prop:printable
   (lambda (self) (require-spec->datum self)))
 
@@ -103,7 +109,8 @@
 
 (define (require-spec? x)
   (or (req-path? x) (req-rename? x) (req-prefix? x)
-      (req-only? x) (req-except? x) (req-for-phase? x)))
+      (req-only? x) (req-except? x) (req-combine? x)
+      (req-for-phase? x)))
 
 (define (parse-path-stx stx)
   (define d (stx->datum stx))
@@ -116,7 +123,7 @@
     (datum->module-path d)))
 
 (define require-operators
-  '(rename-in prefix-in only-in except-in for-phase for-syntax))
+  '(rename-in prefix-in only-in except-in combine-in for-phase for-syntax))
 
 (define (proper-elements stx who)
   (define els (syntax-list-elements stx))
@@ -134,7 +141,7 @@
         (unless (>= (length els) 2)
           (raise-syntax-error 'module-spec "bad rename-in" spec))
         (req-rename
-         (parse-path-stx (cadr els))
+         (parse-require-spec (cadr els))
          (for/list ([pr (in-list (cddr els))])
            (define pe (proper-elements pr 'module-spec))
            (unless (and (= (length pe) 2)
@@ -151,13 +158,15 @@
        [(only-in)
         (unless (>= (length els) 2)
           (raise-syntax-error 'module-spec "bad only-in" spec))
-        (req-only (parse-path-stx (cadr els))
+        (req-only (parse-require-spec (cadr els))
                   (map parse-name-spec (cddr els)))]
        [(except-in)
         (unless (>= (length els) 2)
           (raise-syntax-error 'module-spec "bad except-in" spec))
-        (req-except (parse-path-stx (cadr els))
+        (req-except (parse-require-spec (cadr els))
                     (map parse-name-spec (cddr els)))]
+       [(combine-in)
+        (req-combine (map parse-require-spec (cdr els)))]
        [(for-phase)
         (unless (>= (length els) 3)
           (raise-syntax-error 'module-spec "bad for-phase require" spec))
@@ -191,14 +200,23 @@
   (define s (if (require-spec? spec) spec (parse-require-spec spec)))
   (cond
     [(req-path? s) (list (req-path-path s))]
-    [(req-rename? s) (list (req-rename-path s))]
+    [(req-rename? s) (require-spec-paths (req-rename-inner s))]
     [(req-prefix? s) (require-spec-paths (req-prefix-inner s))]
-    [(req-only? s) (list (req-only-path s))]
-    [(req-except? s) (list (req-except-path s))]
+    [(req-only? s) (require-spec-paths (req-only-inner s))]
+    [(req-except? s) (require-spec-paths (req-except-inner s))]
+    [(req-combine? s)
+     (append* (map require-spec-paths (req-combine-specs s)))]
     [(req-for-phase? s)
      (append* (map require-spec-paths (req-for-phase-specs s)))]))
 
+;; Push phase wrappers and combinator structure down to leaf paths.  Each
+;; returned item carries the effective phase and a spec whose leaves are
+;; single module paths; this keeps path-based graph/projection passes simple
+;; for arbitrarily nested Racket-style require specs.
 (define (require-spec-items spec [base-phase phase-runtime])
+  (define (wrap-item item f)
+    (require-item (require-item-phase item)
+                  (f (require-item-spec item))))
   (let loop ([s (if (require-spec? spec) spec (parse-require-spec spec))]
              [phase base-phase])
     (cond
@@ -206,6 +224,30 @@
        (append*
         (for/list ([inner (in-list (req-for-phase-specs s))])
           (loop inner (req-for-phase-phase s))))]
+      [(req-prefix? s)
+       (for/list ([item (in-list (loop (req-prefix-inner s) phase))])
+         (wrap-item item
+                    (lambda (inner)
+                      (req-prefix (req-prefix-prefix s) inner))))]
+      [(req-only? s)
+       (for/list ([item (in-list (loop (req-only-inner s) phase))])
+         (wrap-item item
+                    (lambda (inner)
+                      (req-only inner (req-only-names s)))))]
+      [(req-except? s)
+       (for/list ([item (in-list (loop (req-except-inner s) phase))])
+         (wrap-item item
+                    (lambda (inner)
+                      (req-except inner (req-except-names s)))))]
+      [(req-rename? s)
+       (for/list ([item (in-list (loop (req-rename-inner s) phase))])
+         (wrap-item item
+                    (lambda (inner)
+                      (req-rename inner (req-rename-pairs s)))))]
+      [(req-combine? s)
+       (append*
+        (for/list ([inner (in-list (req-combine-specs s))])
+          (loop inner phase)))]
       [else (list (require-item phase s))])))
 
 (define (name-spec-may-be-macro? n)
@@ -217,13 +259,18 @@
   (cond
     [(req-path? s) #t]
     [(req-rename? s)
-     (for/or ([pr (in-list (req-rename-pairs s))])
-       (name-spec-may-be-macro? (car pr)))]
+     (and (require-spec-may-import-macro? (req-rename-inner s))
+          (for/or ([pr (in-list (req-rename-pairs s))])
+            (name-spec-may-be-macro? (car pr))))]
     [(req-prefix? s) (require-spec-may-import-macro? (req-prefix-inner s))]
     [(req-only? s)
-     (for/or ([n (in-list (req-only-names s))])
-       (name-spec-may-be-macro? n))]
-    [(req-except? s) #t]
+     (or (require-spec-may-import-macro? (req-only-inner s))
+         (for/or ([n (in-list (req-only-names s))])
+           (name-spec-may-be-macro? n)))]
+    [(req-except? s) (require-spec-may-import-macro? (req-except-inner s))]
+    [(req-combine? s)
+     (for/or ([inner (in-list (req-combine-specs s))])
+       (require-spec-may-import-macro? inner))]
     [(req-for-phase? s)
      (for/or ([inner (in-list (req-for-phase-specs s))])
        (require-spec-may-import-macro? inner))]))
@@ -242,7 +289,7 @@
      (module-path->datum (req-path-path spec))]
     [(req-rename? spec)
      (list 'rename-in
-           (module-path->datum (req-rename-path spec))
+           (require-spec->datum (req-rename-inner spec))
            (for/list ([pr (in-list (req-rename-pairs spec))])
              (list (name-spec->datum (car pr)) (cadr pr))))]
     [(req-prefix? spec)
@@ -250,12 +297,14 @@
            (require-spec->datum (req-prefix-inner spec)))]
     [(req-only? spec)
      (cons 'only-in
-           (cons (module-path->datum (req-only-path spec))
+           (cons (require-spec->datum (req-only-inner spec))
                  (map name-spec->datum (req-only-names spec))))]
     [(req-except? spec)
      (cons 'except-in
-           (cons (module-path->datum (req-except-path spec))
+           (cons (require-spec->datum (req-except-inner spec))
                  (map name-spec->datum (req-except-names spec))))]
+    [(req-combine? spec)
+     (cons 'combine-in (map require-spec->datum (req-combine-specs spec)))]
     [(req-for-phase? spec)
      (cons 'for-phase
            (cons (req-for-phase-phase spec)
@@ -293,6 +342,10 @@
   #:property prop:printable
   (lambda (self) (provide-spec->datum self)))
 
+(struct provide-combine (specs)
+  #:property prop:printable
+  (lambda (self) (provide-spec->datum self)))
+
 (struct provide-for-phase (phase specs)
   #:property prop:printable
   (lambda (self) (provide-spec->datum self)))
@@ -300,7 +353,7 @@
 (define (provide-spec? x)
   (or (provide-name? x) (provide-all-defined? x) (provide-struct-out? x)
       (provide-all-from? x) (provide-rename? x) (provide-prefix? x)
-      (provide-except? x) (provide-for-phase? x)))
+      (provide-except? x) (provide-combine? x) (provide-for-phase? x)))
 
 (define (provide-form-specs form)
   (define els (proper-elements form 'provide))
@@ -363,6 +416,8 @@
           (raise-syntax-error 'provide "bad except-out" spec))
         (provide-except (parse-provide-spec (cadr els))
                         (map parse-name-spec (cddr els)))]
+       [(combine-out)
+        (provide-combine (map parse-provide-spec (cdr els)))]
        [(for-phase)
         (unless (>= (length els) 3)
           (raise-syntax-error 'provide "bad for-phase provide" spec))
@@ -402,6 +457,8 @@
      (cons 'except-out
            (cons (provide-spec->datum (provide-except-inner spec))
                  (map name-spec->datum (provide-except-names spec))))]
+    [(provide-combine? spec)
+     (cons 'combine-out (map provide-spec->datum (provide-combine-specs spec)))]
     [(provide-for-phase? spec)
      (cons 'for-phase
            (cons (provide-for-phase-phase spec)
@@ -461,8 +518,16 @@
   (define abs (if (absolute-path? p) p (build-path source-dir p)))
   (file-path->module-path (simplify-path abs #f)))
 
+(define default-syntax-module-path
+  (datum->module-path '#%rt-default-syntax))
+
 (define (resolve-relative-module-path source-dir mp)
-  (if (or (module-path-absolute? mp) (not source-dir))
+  ;; The injected default-syntax module path is reserved/canonical and must
+  ;; never be resolved against a source directory (e.g. for absolute module
+  ;; paths, whose source-dir is the filesystem root).
+  (if (or (module-path-absolute? mp)
+          (not source-dir)
+          (module-path=? mp default-syntax-module-path))
       mp
       (file-path->module-path
        (apply build-path source-dir
@@ -505,7 +570,7 @@
          (rebuild-form
           spec
           (cons (car els)
-                (cons (resolve-path-node (cadr els) source-dir deps-box 'require)
+                (cons (rewrite-require-spec (cadr els) source-dir deps-box)
                       (cddr els))))
          spec)]
     [(prefix-in)
@@ -515,6 +580,14 @@
           (list (car els)
                 (cadr els)
                 (rewrite-require-spec (caddr els) source-dir deps-box)))
+         spec)]
+    [(combine-in)
+     (if els
+         (rebuild-form
+          spec
+          (cons (car els)
+                (for/list ([s (in-list (cdr els))])
+                  (rewrite-require-spec s source-dir deps-box))))
          spec)]
     [(for-phase)
      (if (and els (>= (length els) 3))
@@ -590,6 +663,14 @@
           (cons (car els)
                 (cons (rewrite-provide-spec (cadr els) source-dir deps-box)
                       (cddr els))))
+         spec)]
+    [(combine-out)
+     (if els
+         (rebuild-form
+          spec
+          (cons (car els)
+                (for/list ([s (in-list (cdr els))])
+                  (rewrite-provide-spec s source-dir deps-box))))
          spec)]
     [(for-phase)
      (if (and els (>= (length els) 3))

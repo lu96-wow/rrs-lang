@@ -49,6 +49,16 @@
 
 (define (head-sym x) (syntax-head-symbol x))
 
+(define (reserved-value-name? sym)
+  (memq sym '(else =>)))
+
+(define (ensure-bindable-name! who name-stx)
+  (when (and (identifier? name-stx)
+             (reserved-value-name? (stx-e name-stx)))
+    (parse-error who
+                 (format "reserved rt keyword cannot be bound: ~a" (stx-e name-stx))
+                 name-stx)))
+
 (define (module-candidates ctx space)
   (for/list ([b (in-vector (parse-ctx-module-bindings ctx))]
              #:when (eq? (rt-binding-space b) space))
@@ -250,6 +260,7 @@
                 who (parse-type* ctx (car hels) item) (car hels)
                 "block define"))
     (define name-stx (cadr hels))
+    (ensure-bindable-name! who name-stx)
     (define name (stx-e name-stx))
     (define key (cons name (scope-set-ids (stx-scopes name-stx))))
     (when (hash-has-key? seen key)
@@ -310,6 +321,7 @@
     (define name-stx (cadr lhs))
     (unless (identifier? name-stx)
       (parse-error who "let binding name must be an identifier" name-stx))
+    (ensure-bindable-name! who name-stx)
     (define name (stx-e name-stx))
     (define key (cons name (scope-set-ids (stx-scopes name-stx))))
     (when (hash-has-key? seen key)

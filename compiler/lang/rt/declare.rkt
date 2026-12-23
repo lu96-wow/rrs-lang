@@ -32,6 +32,16 @@
   els)
 
 (define (head-sym x) (syntax-head-symbol x))
+
+(define (reserved-value-name? sym)
+  (memq sym '(else =>)))
+
+(define (ensure-bindable-name! who name-stx)
+  (when (and (identifier? name-stx)
+             (reserved-value-name? (stx-e name-stx)))
+    (parse-error who
+                 (format "reserved rt keyword cannot be bound: ~a" (stx-e name-stx))
+                 name-stx)))
 (define (normalize-path p) (datum->module-path p))
 (define (name-key space name) (cons space name))
 
@@ -103,6 +113,7 @@
   (define name-stx (cadr els))
   (unless (identifier? name-stx)
     (parse-error who "parameter name must be an identifier" name-stx))
+  (ensure-bindable-name! who name-stx)
   (param-decl index #f (stx-e name-stx) ty (stx-scopes name-stx) (stx-srcloc stx)))
 
 ;; ---------------------------------------------------------------------------
@@ -172,74 +183,73 @@
                            (module-path->datum (normalize-path path)))
                    form)))
 
-(define (project-require-spec who spec exports-by-key [prefix-sym #f])
-  ;; returns list (list space local-name provider-binding)
-  (define (rename name)
-    (if prefix-sym (string->symbol (format "~a~a" prefix-sym name)) name))
-  (define (matches? e space name)
-    (and (or (not space) (eq? space (module-export-space e)))
-         (eq? name (module-export-name e))))
-  (define (find-exports who exs space name explicit-space? form)
+(define (project-require-spec who spec exports-by-key)
+  ;; Returns a list of (list space local-name provider-binding).  Specs compose
+  ;; like Racket require specs: prefix-in / only-in / except-in / rename-in may
+  ;; wrap any inner require-spec, and combine-in concatenates projections.
+  (define (find-hits entries name-spec form)
+    (define sp (name-spec-space name-spec))
+    (define nm (name-spec-name name-spec))
     (define hits
-      (for/list ([e (in-vector exs)]
-                 #:when (matches? e space name))
-        e))
+      (for/list ([x (in-list entries)]
+                 #:when (and (or (not sp) (eq? sp (car x)))
+                             (eq? nm (cadr x))))
+        x))
+    (when (null? hits)
+      (parse-error who
+                   (if sp
+                       (format "module export not found: ~a ~a" sp nm)
+                       (format "module export not found: ~a" nm))
+                   form))
+    hits)
+  (define (project s)
     (cond
-      [(pair? hits) hits]
-      [(and explicit-space? (not (memq space '(macro label))))
-       (parse-error who (format "module export not found: ~a ~a" space name) form)]
-      [else (parse-error who (format "module export not found: ~a" name) form)]))
-  (cond
-    [(req-path? spec)
-     (define exs (provider-exports exports-by-key (req-path-path spec) who spec))
-     (for/list ([e (in-vector exs)])
-       (list (module-export-space e)
-             (rename (module-export-name e))
-             (module-export-binding e)))]
-    [(req-rename? spec)
-     (define exs (provider-exports exports-by-key (req-rename-path spec) who spec))
-     (append*
-      (for/list ([pr (in-list (req-rename-pairs spec))])
-        (define old (car pr))
-        (define new (cadr pr))
-        (define sp (name-spec-space old))
-        (define nm (name-spec-name old))
-        (for/list ([e (in-list (find-exports who exs sp nm (and sp #t) spec))])
-          (list (module-export-space e) (rename new) (module-export-binding e)))))]
-    [(req-prefix? spec)
-     (define pfx (req-prefix-prefix spec))
-     (define pstr (if prefix-sym
-                      (string-append prefix-sym (symbol->string pfx))
-                      (symbol->string pfx)))
-     (project-require-spec who (req-prefix-inner spec) exports-by-key
-                           (string->symbol pstr))]
-    [(req-only? spec)
-     (define exs (provider-exports exports-by-key (req-only-path spec) who spec))
-     (append*
-      (for/list ([n (in-list (req-only-names spec))])
-        (define sp (name-spec-space n))
-        (define nm (name-spec-name n))
-        (for/list ([e (in-list (find-exports who exs sp nm (and sp #t) spec))])
-          (list (module-export-space e) (rename (module-export-name e))
-                (module-export-binding e)))))]
-    [(req-except? spec)
-     (define exs (provider-exports exports-by-key (req-except-path spec) who spec))
-     (define drop
-       (for/list ([n (in-list (req-except-names spec))])
-         (cons (name-spec-space n) (name-spec-name n))))
-     (for/list ([e (in-vector exs)]
-                #:unless (for/or ([d (in-list drop)])
-                           (and (or (not (car d)) (eq? (car d) (module-export-space e)))
-                                (eq? (cdr d) (module-export-name e)))))
-       (list (module-export-space e) (rename (module-export-name e))
-             (module-export-binding e)))]
-    [(req-for-phase? spec)
-     (if (phase=? (req-for-phase-phase spec) phase-runtime)
-         (append*
-          (for/list ([inner (in-list (req-for-phase-specs spec))])
-            (project-require-spec who inner exports-by-key prefix-sym)))
-         '())]
-    [else (parse-error who "unsupported require spec" spec)]))
+      [(req-path? s)
+       (define exs (provider-exports exports-by-key (req-path-path s) who s))
+       (for/list ([e (in-vector exs)])
+         (list (module-export-space e)
+               (module-export-name e)
+               (module-export-binding e)))]
+      [(req-combine? s)
+       (append* (for/list ([inner (in-list (req-combine-specs s))])
+                  (project inner)))]
+      [(req-prefix? s)
+       (define pfx (req-prefix-prefix s))
+       (for/list ([x (in-list (project (req-prefix-inner s)))])
+         (list (car x)
+               (string->symbol (format "~a~a" pfx (cadr x)))
+               (caddr x)))]
+      [(req-only? s)
+       (define inner (project (req-only-inner s)))
+       (append*
+        (for/list ([n (in-list (req-only-names s))])
+          (find-hits inner n s)))]
+      [(req-except? s)
+       (define inner (project (req-except-inner s)))
+       (define drops
+         (for/list ([n (in-list (req-except-names s))])
+           (find-hits inner n s)
+           (cons (name-spec-space n) (name-spec-name n))))
+       (for/list ([x (in-list inner)]
+                  #:unless (for/or ([d (in-list drops)])
+                             (and (or (not (car d)) (eq? (car d) (car x)))
+                                  (eq? (cdr d) (cadr x)))))
+         x)]
+      [(req-rename? s)
+       (define inner (project (req-rename-inner s)))
+       (append*
+        (for/list ([pr (in-list (req-rename-pairs s))])
+          (define old (car pr))
+          (define new (cadr pr))
+          (for/list ([x (in-list (find-hits inner old s))])
+            (list (car x) new (caddr x)))))]
+      [(req-for-phase? s)
+       (if (phase=? (req-for-phase-phase s) phase-runtime)
+           (append* (for/list ([inner (in-list (req-for-phase-specs s))])
+                      (project inner)))
+           '())]
+      [else (parse-error who "unsupported require spec" s)]))
+  (project spec))
 
 ;; ---------------------------------------------------------------------------
 ;; struct declarations
@@ -431,6 +441,7 @@
      (define f-stx (caddr els))
      (unless (and (identifier? p-stx) (identifier? f-stx))
        (parse-error who "lambda-ptr names must be identifiers" form))
+     (ensure-bindable-name! who p-stx)
      (def-item 'lambda-ptr form p-stx (event-replace? ev) (event-index ev)
                (event-loc ev) (list f-stx))]
     [(eq? h 'define)
@@ -449,6 +460,7 @@
         (when (< (length els) 4)
           (parse-error who "function define requires return type and non-empty body" form))
         (define name-stx (car head-els))
+        (ensure-bindable-name! who name-stx)
         (define params
           (for/list ([p (in-list (cdr head-els))] [i (in-naturals)])
             (parse-param who i p type-env)))
@@ -473,6 +485,7 @@
                        "expected (define (f (type x) ...) ret body ...) or (define (type x) [init])"
                        form))
         (define name-stx (cadr head-els))
+        (ensure-bindable-name! who name-stx)
         (define ty (parse-type who (car head-els) form type-env))
         (unless (rt-storable-type? ty)
           (parse-error who "global type cannot store a value" (car head-els)))
@@ -506,7 +519,7 @@
 ;; ---------------------------------------------------------------------------
 ;; provide selection
 
-(define (select-provide-spec who spec phase visible entries-box imports replace? form)
+(define (select-provide-spec who spec phase visible entries-box imports replace? form macro-names)
   (define (own-bindings)
     (filter (lambda (b) (eq? (rt-binding-origin b) 'defined))
             (unbox entries-box)))
@@ -528,9 +541,13 @@
           (for/list ([sp* (in-list '(value type))]
                      #:when (visible-find visible sp* nm))
             (list sp* nm (visible-find visible sp* nm))))
-        (if (pair? vals)
-            vals
-            (parse-error who (format "provide of undefined binding: ~a" nm) form))])]
+        (cond
+          [(pair? vals) vals]
+          ;; Macro-only exports are resolved/checked by the macro frontend;
+          ;; they have no runtime binding record in rt declare.
+          [(set-member? macro-names nm) '()]
+          [else
+           (parse-error who (format "provide of undefined binding: ~a" nm) form)])])]
     [(provide-all-defined? spec)
      (for/list ([b (in-list (own-bindings))])
        (list (rt-binding-space b) (rt-binding-name b) b))]
@@ -559,21 +576,23 @@
         (define inner (car pr))
         (define new-name (cadr pr))
         (for/list ([x (in-list (select-provide-spec who inner phase visible
-                                                    entries-box imports replace? form))])
+                                                    entries-box imports replace? form
+                                                    macro-names))])
           (list (car x) new-name (caddr x)))))]
     [(provide-prefix? spec)
      (define pfx (provide-prefix-prefix spec))
      (append*
       (for/list ([sub (in-list (provide-prefix-specs spec))])
         (for/list ([x (in-list (select-provide-spec who sub phase visible
-                                                    entries-box imports replace? form))])
+                                                    entries-box imports replace? form
+                                                    macro-names))])
           (list (car x)
                 (string->symbol (format "~a~a" pfx (cadr x)))
                 (caddr x)))))]
     [(provide-except? spec)
      (define selected
        (select-provide-spec who (provide-except-inner spec) phase visible
-                            entries-box imports replace? form))
+                            entries-box imports replace? form macro-names))
      (define drop
        (for/list ([n (in-list (provide-except-names spec))])
          (cons (name-spec-space n) (name-spec-name n))))
@@ -582,12 +601,17 @@
                            (and (or (not (car d)) (eq? (car d) (car x)))
                                 (eq? (cdr d) (cadr x)))))
        x)]
+    [(provide-combine? spec)
+     (append*
+      (for/list ([sub (in-list (provide-combine-specs spec))])
+        (select-provide-spec who sub phase visible entries-box imports
+                             replace? form macro-names)))]
     [(provide-for-phase? spec)
      (if (phase=? (provide-for-phase-phase spec) phase-runtime)
          (append*
           (for/list ([sub (in-list (provide-for-phase-specs spec))])
             (select-provide-spec who sub phase visible entries-box imports
-                                 replace? form)))
+                                 replace? form macro-names)))
          '())]
     [else (parse-error who "unsupported provide spec" spec)]))
 
@@ -602,6 +626,11 @@
   (define entries-box (box '()))
   (define imports '())
   (define dependencies '())
+  (define macro-export-names
+    (for*/set ([b (in-vector (macro-module-bindings module))]
+               #:when (and (eq? (macro-binding-kind b) 'transformer)
+                           (phase=? (macro-binding-phase b) phase-runtime)))
+      (macro-binding-name b)))
   (for ([ev (in-list events)]
         #:unless (memq (event-kind ev)
                        '(require provide struct layout-struct define lambda-ptr entry)))
@@ -609,6 +638,17 @@
                  (format "unsupported rt top-level form (expressions are not allowed): ~a"
                          (event-kind ev))
                  (event-form ev)))
+  ;; entry forms are validated shape/uniqueness in every module, even when the
+  ;; module is not selected as the program entry module.
+  (define entry-events
+    (for/list ([ev (in-list events)] #:when (eq? (event-kind ev) 'entry))
+      ev))
+  (for ([ev (in-list entry-events)])
+    (define els (stx-elems who (event-form ev)))
+    (unless (and (= (length els) 2) (identifier? (cadr els)))
+      (parse-error who "entry form must be (entry function)" (event-form ev))))
+  (when (> (length entry-events) 1)
+    (parse-error who "multiple (entry ...) forms in module" #f))
   (define defined-counter 0)
   (define (fresh-symbol! name replace?)
     (if replace?
@@ -620,12 +660,16 @@
   (for ([ev (in-list events)] #:when (eq? (event-kind ev) 'require))
     (define form (event-form ev))
     (define specs (parse-require-form form))
+    ;; Only runtime-phase leaves are runtime module dependencies; syntax/meta
+    ;; require leaves belong to the macro frontend.
     (for ([spec (in-list specs)])
-      (for ([dep (in-list (require-spec-paths spec))])
-        (unless (or (module-path=? dep default-module-path)
-                    (module-path=? dep path)
-                    (member dep dependencies module-path=?))
-          (set! dependencies (append dependencies (list dep))))))
+      (for ([item (in-list (require-spec-items spec phase-runtime))]
+            #:when (phase=? (require-item-phase item) phase-runtime))
+        (for ([dep (in-list (require-spec-paths (require-item-spec item)))])
+          (unless (or (module-path=? dep default-module-path)
+                      (module-path=? dep path)
+                      (member dep dependencies module-path=?))
+            (set! dependencies (append dependencies (list dep)))))))
     (define flat
       (append*
        (for/list ([spec (in-list specs)]
@@ -647,8 +691,18 @@
                        space
                        empty-scope-set
                        (event-loc ev)))
-         (visible-add! who visible entries-box b (event-replace? ev) form)
-         (set! imports (append imports (list (list space local-name b))))]
+         (define old (visible-find visible space local-name))
+         (cond
+           ;; Re-importing the same provider binding identity is idempotent.
+           ;; A different identity with the same local name is a conflict and
+           ;; requires an explicit (replace ...).
+           [(and old
+                 (not (event-replace? ev))
+                 (binding-id=? (rt-binding-id old) (rt-binding-id b)))
+            (void)]
+           [else
+            (visible-add! who visible entries-box b (event-replace? ev) form)
+            (set! imports (append imports (list (list space local-name b))))])]
         [(eq? space 'label)
          (parse-error who "label-space require is reserved and has no v1 bindings" form)]
         [else (void)])))
@@ -813,7 +867,7 @@
       (append*
        (for/list ([spec (in-list specs)])
          (select-provide-spec who spec phase-runtime visible entries-box imports
-                              (event-replace? ev) form))))
+                              (event-replace? ev) form macro-export-names))))
     (for ([x (in-list selected)])
       (define space (car x))
       (define nm (cadr x))
@@ -822,7 +876,8 @@
       (define old (hash-ref exports k #f))
       (cond
         [(and old (not (event-replace? ev))
-              (not (binding-id=? (module-export-binding old) (rt-binding-id b))))
+              (not (binding-id=? (rt-binding-id (module-export-binding old))
+                                 (rt-binding-id b))))
          (parse-error who (format "conflicting rt exports for ~a" nm) form)]
         [else
          (when old (hash-remove! exports k))
@@ -957,8 +1012,19 @@
        (define m (hash-ref path->mod (module-path-key p)))
        (define dm (declare-one-module who m exports-by-key))
        (hash-set! declared (module-path-key p) dm)
+       ;; Protocol projection needs both runtime value/type exports and
+       ;; macro-space exports: require specs may legally mention (macro id) or
+       ;; nest prefix-in/rename-in around macro names.  Macro entries are
+       ;; ignored by runtime import binding creation below.
+       (define macro-exports
+         (for/list ([e (in-vector (macro-interface-exports
+                                   (macro-module-interface m)))])
+           (module-export 'macro (macro-export-name e) #f
+                          (origin 'rt-declare 'export #f))))
        (hash-set! exports-by-key (module-path-key p)
-                  (declared-module-exports dm)))
+                  (list->vector
+                   (append (vector->list (declared-module-exports dm))
+                           macro-exports))))
      (define entry-key
        (if entry-path
            (let ([ep (normalize-path entry-path)])

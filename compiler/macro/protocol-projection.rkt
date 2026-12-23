@@ -24,31 +24,44 @@
     e))
 
 (define (resolve-require-spec spec entries)
-  (define (explicit? sp) (and sp #t))
-  (define (find name space)
-    (for/list ([e (in-list entries)]
+  ;; Entries are (list local-name space export ...).  Nested specs compose:
+  ;; the inner spec first projects entries, then the outer prefix/only/except/
+  ;; rename transform is applied to the resulting local names.
+  (define (find-in es name space)
+    (for/list ([e (in-list es)]
                #:when (and (eq? (car e) name)
-                           (or (not space) (eq? space 'macro))))
+                           (or (not space) (eq? space (cadr e)))))
       e))
+  (define (missing-for n hits)
+    (if (and (name-spec-space n) (null? hits))
+        (list n)
+        '()))
   (cond
     [(req-path? spec)
      (values (for/list ([e (in-list entries)])
                (list (car e) (cadr e) (caddr e) #f))
              '())]
+    [(req-combine? spec)
+     (define-values (selected missing)
+       (for/fold ([srev '()] [mrev '()])
+                 ([inner (in-list (req-combine-specs spec))])
+         (define-values (s m) (resolve-require-spec inner entries))
+         (values (append (reverse s) srev) (append (reverse m) mrev))))
+     (values (reverse selected) (reverse missing))]
     [(req-rename? spec)
+     (define-values (inner missing-inner)
+       (resolve-require-spec (req-rename-inner spec) entries))
      (define-values (selected-rev missing-rev)
-       (for/fold ([selected-rev '()] [missing-rev '()])
+       (for/fold ([selected-rev '()] [missing-rev missing-inner])
                  ([pr (in-list (req-rename-pairs spec))])
          (define old (car pr))
          (define new (cadr pr))
-         (define sp (name-spec-space old))
-         (define hits (find (name-spec-name old) sp))
+         (define hits (find-in inner (name-spec-name old)
+                               (name-spec-space old)))
          (values
           (for/fold ([acc selected-rev]) ([e (in-list hits)])
             (cons (list new (cadr e) (caddr e) #t) acc))
-          (if (and (null? hits) sp)
-              (cons old missing-rev)
-              missing-rev))))
+          (append (missing-for old hits) missing-rev))))
      (values (reverse selected-rev) (reverse missing-rev))]
     [(req-prefix? spec)
      (define-values (selected missing)
@@ -59,35 +72,34 @@
               (cadr x) (caddr x) (cadddr x)))
       missing)]
     [(req-only? spec)
+     (define-values (inner missing-inner)
+       (resolve-require-spec (req-only-inner spec) entries))
      (define-values (selected-rev missing-rev)
-       (for/fold ([selected-rev '()] [missing-rev '()])
+       (for/fold ([selected-rev '()] [missing-rev missing-inner])
                  ([n (in-list (req-only-names spec))])
-         (define sp (name-spec-space n))
-         (define hits (find (name-spec-name n) sp))
+         (define hits (find-in inner (name-spec-name n) (name-spec-space n)))
          (values
           (for/fold ([acc selected-rev]) ([e (in-list hits)])
             (cons (list (car e) (cadr e) (caddr e) #t) acc))
-          (if (and (null? hits) sp)
-              (cons n missing-rev)
-              missing-rev))))
+          (append (missing-for n hits) missing-rev))))
      (values (reverse selected-rev) (reverse missing-rev))]
     [(req-except? spec)
-     (define drop
-       (for/list ([n (in-list (req-except-names spec))])
-         (cons (name-spec-name n) (name-spec-space n))))
-     (define selected
-       (for/list ([e (in-list entries)]
-                  #:unless (for/or ([d (in-list drop)])
-                             (and (eq? (car e) (car d))
-                                  (or (not (cdr d)) (eq? (cadr e) (cdr d))))))
-         (list (car e) (cadr e) (caddr e) #f)))
-     (define missing
-       (for/list ([n (in-list (req-except-names spec))]
-                  #:when (and (name-spec-space n)
-                              (null? (find (name-spec-name n)
-                                           (name-spec-space n)))))
-         n))
-     (values selected missing)]
+     (define-values (inner missing-inner)
+       (resolve-require-spec (req-except-inner spec) entries))
+     (define-values (selected missing-rev)
+       (for/fold ([es inner] [mrev missing-inner])
+                 ([n (in-list (req-except-names spec))])
+         (define hits (find-in es (name-spec-name n) (name-spec-space n)))
+         (define drop-name (name-spec-name n))
+         (define drop-space (name-spec-space n))
+         (values
+          (for/list ([e (in-list es)]
+                     #:unless (and (eq? (car e) drop-name)
+                                   (or (not drop-space)
+                                       (eq? (cadr e) drop-space))))
+            e)
+          (append (missing-for n hits) mrev))))
+     (values selected (reverse missing-rev))]
     [(req-for-phase? spec)
      (define-values (selected-rev missing-rev)
        (for/fold ([selected-rev '()] [missing-rev '()])
@@ -257,6 +269,11 @@
                           #:unless (memq (macro-export-name e) drop))
                  e)
                ds)]
+      [(provide-combine? spec)
+       (for/fold ([exports '()] [diags '()])
+                 ([sub (in-list (provide-combine-specs spec))])
+         (define-values (es ds) (materialize sub phase*))
+         (values (append exports es) (append diags ds)))]
       [(provide-for-phase? spec)
        (for/fold ([exports '()] [diags '()])
                  ([sub (in-list (provide-for-phase-specs spec))])

@@ -88,8 +88,11 @@ symbol     ; 标识符/保留形式名
   - 单符号路径规范化为单元素列表。
 - 文件路径/相对 `require` 解析、默认语法模块注入、依赖文件加载只在 reader/loader
   边界处理；进入宏前端/rt declare 后只使用规范 list path。
-- 源文件可以省略 `(module ...)` 外壳，首词为 `rt` 时 reader 按文件路径补全模块；这只
-  是 reader 归一化，不产生第二套模块语义。
+- 源文件支持两种写法：
+  1. 完整 `(module <path> rt form ...)`；
+  2. 文件头标记写法：首个 datum 为裸符号 `rt`，其后直接是模块顶层 form，reader 按
+     `#:module-path`（或文件路径/默认名）补全模块路径。
+- 两种写法只产生同一套归一化模块语义；`(rt ...)` 不是合法简写。
 
 ---
 
@@ -125,7 +128,9 @@ symbol     ; 标识符/保留形式名
 - `begin` 在顶层按顺序展开为多个顶层 form（由宏前端/declare 归一化）。
 - 模块级函数、全局、类型/结构体名字是 **letrec 预绑定**：在解析 body 前全部名字
   已建立，允许前向引用；运行期初始化按源码顺序执行。
-- 同名冲突（同 phase、同命名空间、同本地名）默认诊断；只有 `(replace ...)` 覆盖。
+- 模块禁止隐式遮蔽：同 phase、同命名空间、同本地名的不同绑定身份（导入/定义/导出）
+  冲突一律诊断；同一 provider 绑定身份的重复导入/导出是幂等的。
+- 显式遮蔽只通过 `(replace <top-level-form>)` 完成。
 - 模块路径在一个程序中只能定义一次。
 
 ### 2.2 命名空间与身份
@@ -145,17 +150,23 @@ symbol     ; 标识符/保留形式名
 
 ```text
 <module-path>
-(rename-in <path> (<old> <new>) ...)
+(rename-in <require-spec> (<old> <new>) ...)
 (prefix-in <prefix> <require-spec>)
-(only-in <path> <name-spec> ...)
-(except-in <path> <name-spec> ...)
+(only-in <require-spec> <name-spec> ...)
+(except-in <require-spec> <name-spec> ...)
+(combine-in <require-spec> ...)
 (for-phase <phase> <require-spec> ...)
 (for-syntax <require-spec> ...)      ; (for-phase syntax ...) 的糖
 ```
 
 `<name-spec>` 为裸名字或 `(value id)` / `(type id)` / `(macro id)` / `(label id)`。
-支持嵌套组合；未定义模块/未导出名字/phase 不匹配/冲突导入均报诊断；import 是
-别名，不复制 global/code。
+require spec 按 Racket 风格任意嵌套组合（例如
+`(rename-in (prefix-in p: (except-in (lib) b)) (p:a c))`）；`only-in` / `except-in` /
+`rename-in` 中的名字作用于其内层 spec 投影后的本地名，缺失名字报诊断。
+未定义模块/未导出名字/冲突导入均报诊断；import 是别名，不复制 global/code。
+
+phase 约定：runtime 阶段只消费 `runtime` phase 导入；`syntax`/`meta-syntax` 的
+require 由宏前端消费并做 phase 匹配诊断，rt declare 对非 runtime 投影忽略。
 
 ### 2.4 `provide`
 
@@ -167,6 +178,7 @@ symbol     ; 标识符/保留形式名
 (rename-out (<old> <new>) ...)
 (prefix-out <prefix> <provide-spec> ...)
 (except-out <provide-spec> <name-spec> ...)
+(combine-out <provide-spec> ...)
 (for-phase <phase> <provide-spec> ...)
 (struct-out S)
 ```
@@ -175,7 +187,10 @@ symbol     ; 标识符/保留形式名
 - re-export 保留 provider 原绑定身份。
 - `(struct-out S)` 导出 type 空间的 `S`；rt 不生成构造函数/访问器函数，字段访问由
   `field-ref`/`addr-of` 完成。
-- 冲突导出报诊断；`replace` 是唯一覆盖方式。
+- 冲突导出（同名不同绑定身份）报诊断；同一绑定身份重复导出幂等；`replace` 是唯一
+  显式覆盖/遮蔽方式。
+- provide spec 支持任意嵌套的 `rename-out` / `prefix-out` / `except-out` /
+  `combine-out`；`for-phase`/`for-syntax` 的 runtime 侧忽略，syntax 侧由宏前端消费。
 
 ### 2.5 `replace`
 
@@ -186,11 +201,14 @@ symbol     ; 标识符/保留形式名
 - 只包裹一个模块顶层 form；替换同 phase/同 space/同本地名的旧定义/导入/导出。
 - 被替换项从有效绑定/定义/导出表中移除；后续引用绑定到新身份。
 - 嵌套在表达式/函数体内非法。
+- `replace` 同时是模块协议唯一的显式遮蔽操作：被替换名字可以是本地定义、导入或导出。
 
 ### 2.6 入口与模块初始化
 
 - 入口模块由 reader/文件 loader 标注；程序中其他模块由 `require` 依赖 provider-first
   拓扑初始化。
+- 所有模块中的 `(entry f)` 都必须形状合法且每个模块至多一个；只有入口模块的
+  `entry` 决定程序入口。
 - 入口函数按以下顺序确定：
   1. 若入口模块有 `(entry f)`，使用 `f`；
   2. 否则使用入口模块第一个函数声明。
@@ -217,6 +235,9 @@ symbol     ; 标识符/保留形式名
 ```
 
 - 不允许 `val`、`char`、`string`、`bytes`、`vector`、`bytevector`、`float` 等类型名。
+- `(ptr void)` 合法（不透明/void 指针）；但 `void` 本身没有值，任何读取/存储/解引用
+  产生 `void` place 的操作（如对 `(ptr void)` 做 `(deref p)`、`load/store void`）
+  一律非法。
 - `(array τ n)` 的 `n` 必须是正整数字面量；不支持运行期长度数组类型。
 - `(lambda-ptr (τ ...) τ)` 只携带静态签名；同签名结构相等，不绑定具体目标函数。
 - 类型参数/查询中的类型位置使用同一 `τ` 语法；类型不是表达式值。
@@ -430,7 +451,9 @@ x                ; 读取局部/全局/导入变量
 ```
 
 - test 类型必须为 `bool`；body 是 block（可为空，空 body 为 void）。
-- `when` 是单臂 guard 区域：test 为真时按 discard 上下文执行 body；整体类型为 `void`。
+- `when` 是单臂 guard 区域：test 为真时按 discard 上下文执行 body；整体类型通常为
+  `void`；若 test 类型为 `never`，或 test 是字面量 `#t` 且 body 类型为 `never`，则
+  整体类型为 `never`（与 `return`/不可达路径传播一致）。
 - `while` 是循环区域：每次判断 test，为真时执行 body 并回到 test；整体类型：
   - 一般 `while` 为 `void`；
   - **test 是字面量 `#t` 的 `(while #t body ...)` 为 `never`**（没有可达的正常退出），
@@ -487,9 +510,10 @@ place                ; place 作为表达式即为读取（内部归一为 read�
   - index 表达式必须收口为 `b64`（无隐式转换，整数字面量可由上下文定型为 b64）；
   - 结果 place 类型为元素类型；不插入运行期越界检查，越界访问 UB。
 - `deref`：
-  - `(deref p)`：`p` 必须是 `(ptr τ)`，结果 place 类型为 `τ`；
+  - `(deref p)`：`p` 必须是 `(ptr τ)`，结果 place 类型为 `τ`；`τ` 必须可存储
+    （因此 `(ptr void)` 不能普通 deref）；
   - `(deref raw τ p)`：`p` 必须是 `addr` 或 `(ptr σ)`，按显式 `τ` 解释同一地址；
-    这是显式逃生口，不进行隐式转换。
+    `τ` 必须可存储（`void`/`never` 非法）；这是显式逃生口，不进行隐式转换。
 - `addr-of`：
   - 结果类型 `(ptr place-type)`；
   - 标量变量被取地址后由 storage-plan 放入帧槽；聚合本就在槽中；
@@ -537,9 +561,9 @@ place                ; place 作为表达式即为读取（内部归一为 read�
 - `sext`：源必须是有符号整数 `s*`；目标为更宽有符号或无符号整数类型（目标位宽 >
   源位宽）；结果按源符号位扩展后写入目标位宽表示。
 - `bitcast`：源/目标必须同宽（1/2/4/8B）：允许整数↔整数、`bool -> b8`、
-  `addr`/`(ptr τ)`/`lambda-ptr` 与 64-bit 整数/指针互转；保留 bit 模式；不允许聚合
-  bitcast。禁止 `b8 -> bool` 位重解释（会破坏 bool 0/1 规范）；需要转换时用显式
-  比较 `(!= x 0)` 得到 bool。
+  `addr`/`(ptr τ)`/`lambda-ptr` 与 64-bit 整数/指针互转（含不同 pointee 的等宽
+  `(ptr A) <-> (ptr B)`）；保留 bit 模式；不允许聚合 bitcast。禁止 `b8 -> bool`
+  位重解释（会破坏 bool 0/1 规范）；需要转换时用显式比较 `(!= x 0)` 得到 bool。
 - 其他类型/宽度组合报类型诊断。
 
 ### 5.11 指针与地址原语
@@ -678,7 +702,9 @@ land lor lnot
   CSR 名、或 `x0`；物理寄存器只能出现在 `fixed-reg`。
 - raw 指令保持 native 顺序，原样交外部汇编器；asm 是直线块，禁止 label/branch/jump/
   call/ret/mret/sret 以及 `la` 伪指令。支持 GPR、A 扩展（AMO/LR/SC）、Zicsr、
-  `fence/fence.i/ecall/ebreak`；load/store size ∈ `{1,2,4,8}` 且类型匹配。
+  `fence/fence.i/ecall/ebreak`；结构化 `(load size base off dst)` /
+  `(store size base off src)` 的 size ∈ `{1,2,4,8}`，且 analyzer 校验 `dst`/`src`
+  绑定声明的类型字节宽度等于 size（如 `load 8` 只能写入 8B 类型）。
 - asm 表达式类型 = 第一个 `out`/`inout` 绑定的变量类型；没有则 `void`；多个
   out/inout 时结果取第一个（所有绑定仍参与读写）。
 - `in/out/inout` 变量直接复用其 vreg，不做边界复制；全局变量由 lower 在 asm 前/后
@@ -728,6 +754,8 @@ unless
 
 规则：
 
+- `else` 与 `=>` 是 cond 保留关键字，不能用作 rt 值绑定名（形参、let、block define、
+  function/global/lambda-ptr 变量）。
 - `else` 只能作为最后一个 clause；`else` 后不能再有 clause；`else` 不能与 `=>` 连用；
   `else` body 必须非空；否则宏展开诊断（带 srcloc）。
 - 普通 clause `(cond [test e ...] rest ...)` 展开为：
@@ -874,7 +902,9 @@ unless
 | 移位 | `shl/shr/sar` 左右同型、结果同型；计数按目标宽度掩码 |
 | cond | 默认语法模块宏，不进核心 AST；展开到核心 `if/let/begin/lambda-ptr-call`；全常量 test 由 optimize/lower 变无条件 jump + 不可达裁剪 |
 | 核心控制形式 | `if/when/while/begin/let/define-var/set!/return/call/lambda-ptr-call` |
-| 核心类型 | 整数/bool/void/never/addr/ptr/array/lambda-ptr/nominal struct；不含高层类型 |
+| 核心类型 | 整数/bool/void/never/addr/ptr/array/lambda-ptr/nominal struct；不含高层类型；`(ptr void)` 合法但 void place 取/存非法 |
+| 模块协议 | require/provide 支持 Racket 风格任意嵌套（prefix-in/only-in/except-in/rename-in/combine-in、prefix-out/except-out/rename-out/combine-out）；禁止隐式遮蔽，显式遮蔽只用 `replace` |
+| 简写写法 | 完整 `(module <path> rt ...)` 与裸符号 `rt` 文件头标记两种写法等价 |
 
 ---
 

@@ -305,6 +305,9 @@
          (let ([ty (and (ptr-type? pty) (ptr-type-elem pty))])
            (unless ty
              (type-error "deref expects (ptr τ)" place))
+           ;; (ptr void) is a legal pointer type, but void has no storable
+           ;; value: a deref place of type void cannot be read or written.
+           (ensure-storable-type! ty "deref place" place)
            (values (rt-place-deref pexpr #f ty (raw-place-deref-loc place)) ty)))]
     [else (type-error "invalid place" place)]))
 

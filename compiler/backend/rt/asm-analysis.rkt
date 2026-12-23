@@ -250,6 +250,24 @@
     [else
      (asm-error "asm instruction ~a references unbound asm-name ~a" op name)]))
 
+(define (asm-binding-type-size b)
+  (define ty (binding-type b))
+  (cond
+    [(eq? ty 'bool) 1]
+    [(rt-int-type? ty) (quotient (rt-int-width ty) 8)]
+    [(or (eq? ty 'addr) (ptr-type? ty) (lambda-ptr-type? ty)) 8]
+    [else (asm-error "asm binding has non-scalar type ~s" ty)]))
+
+(define (check-structured-mem-type! op width operand by-name)
+  (define b (hash-ref by-name operand #f))
+  (unless b
+    (asm-error "asm instruction ~a operand ~a is not a bound asm-name: ~a"
+               op (if (eq? op 'load) "rd" "rs2") operand))
+  (define actual (asm-binding-type-size b))
+  (unless (= actual width)
+    (asm-error "asm instruction ~a width ~a does not match operand ~a type size ~a"
+               op width operand actual)))
+
 (define (analyze-raw-instr op raw-ops by-name)
   (unless (symbol? op)
     (asm-error "asm raw instruction opcode must be a symbol, got ~s" op))
@@ -273,6 +291,7 @@
        (define lop (case width [(1) 'lb] [(2) 'lh] [(4) 'lw] [(8) 'ld]))
        (define insn (list lop dst base offset))
        (resolve-and-validate! insn by-name #f)
+       (check-structured-mem-type! 'load width dst by-name)
        (values lop (cdr insn) #f)]
       [(eq? op 'store)
        (unless (= n 4)
@@ -289,6 +308,7 @@
        (define sop (case width [(1) 'sb] [(2) 'sh] [(4) 'sw] [(8) 'sd]))
        (define insn (list sop offset base value))
        (resolve-and-validate! insn by-name #f)
+       (check-structured-mem-type! 'store width value by-name)
        (values sop (cdr insn) #f)]
       [(eq? op 'li)
        (unless (= n 2)
