@@ -1,77 +1,53 @@
 #lang racket/base
 
-;; rt declaration pass: module interface, binding identity, struct/signature
-;; declarations, exports/imports and entry.  It consumes macro-module syntax and
-;; produces a declared program whose function/global bodies are still syntax;
-;; parse.rkt then lowers bodies to raw AST and check.rkt to typed AST.
+;; rt declaration pass: expanded macro-modules -> declared rt program.
+;;
+;; Owns module binding identities, require/provide/replace projection,
+;; nominal struct/layout declarations, function/global signatures, lambda-ptr
+;; sugar, entry selection, init-kind classification, and deterministic labels.
 
-(provide (struct-out binding-decl-function)
-         (struct-out binding-decl-global)
-         (struct-out decl-global)
-         (struct-out decl-function)
-         (struct-out declared-module)
-         (struct-out declared-program)
-         (struct-out rt-binding)
-         parse-type
+(provide declare-rt-program
          declare-rt-module
-         declare-rt-program)
+         parse-type
+         parse-param
+         classify-global-init-kind)
 
 (require racket/list
          racket/string
          racket/vector
+         racket/set
          "../../common/api.rkt"
-         "../../common/topo.rkt"
+         "../../common/diagnostics.rkt"
          "../../macro/model.rkt"
-         "raw-ast.rkt"
          "types.rkt"
+         "declarations.rkt"
          "diagnostic.rkt")
 
-;; ---------------------------------------------------------------------------
-;; raw module/definition records
-
-(struct raw-function-def (name formals ret body-stx source-stx) #:transparent)
-(struct raw-global-def (name type init-stx source-stx) #:transparent)
-(struct raw-module-info
-  (path source-stx require-specs provide-specs functions globals decls def-order)
-  #:transparent)
-
-;; Module-level declared items carry their resolved module-scoped binding id
-;; together with the source spelling used only for diagnostics/export lookup.
-(struct decl-function (id source-name params ret body-stx source-stx) #:transparent)
-(struct decl-global (id source-name type init-stx source-stx) #:transparent)
-(struct declared-module (path init-name functions globals visible sigs exports dependencies)
-  #:transparent)
-(struct declared-program (entry modules) #:transparent)
-
-;; A resolved runtime binding: `id` is the unique module-scoped symbol emitted
-;; into AST/LIR/image labels; `decl` is the source-level declaration metadata
-;; used by the type checker.
-;; Declaration metadata is a variant struct, never a tagged list like
-;; `(function params ret)`; printable views are only produced at dump time.
-(struct binding-decl-function (params ret) #:transparent)
-(struct binding-decl-global (type) #:transparent)
-
-(struct rt-binding (id decl origin source-path) #:transparent)
+(define default-module-path (datum->module-path '#%rt-default-syntax))
 
 (define (stx-elems who x)
-  (define e (syntax-list-elements x))
-  (unless e (parse-error who "expected proper syntax list" x))
-  e)
+  (define els (syntax-list-elements x))
+  (unless els
+    (parse-error who "expected proper syntax list" x))
+  els)
 
-(define (normalize-module-path d)
-  (cond
-    [(module-path? d) d]
-    [(or (symbol? d) (list? d)) (datum->module-path d)]
-    [else (raise-argument-error 'normalize-module-path "module path" d)]))
+(define (head-sym x) (syntax-head-symbol x))
+(define (normalize-path p) (datum->module-path p))
+(define (name-key space name) (cons space name))
 
-(define (parse-type who ty-stx form)
+;; ---------------------------------------------------------------------------
+;; type syntax
+
+(define (parse-type who ty-stx form [type-env (make-hash)])
   (cond
     [(identifier? ty-stx)
-     (define d (stx-e ty-stx))
+     (define sym (stx-e ty-stx))
      (cond
-       [(memq d rt-primitive-type-names) d]
+       [(memq sym rt-primitive-type-names) sym]
+       [(hash-ref type-env sym #f)
+        => (lambda (tid) (struct-type tid))]
        [else
-        (parse-error who (format "unsupported rt type: ~s" d) ty-stx)])]
+        (parse-error who (format "unknown rt type: ~a" sym) ty-stx)])]
     [(syntax-pair? ty-stx)
      (define els (stx-elems who ty-stx))
      (define head (and (pair? els) (identifier? (car els)) (stx-e (car els))))
@@ -79,508 +55,909 @@
        [(ptr)
         (unless (= (length els) 2)
           (parse-error who "ptr type must be (ptr type)" ty-stx))
-        (ptr-type (parse-type who (cadr els) form))]
+        (ptr-type (parse-type who (cadr els) form type-env))]
        [(array)
         (unless (= (length els) 3)
           (parse-error who "array type must be (array type n)" ty-stx))
-        (define count (stx-e (caddr els)))
-        (unless (and (exact-integer? count) (> count 0))
-          (parse-error who "array length must be a positive integer" ty-stx))
-        (array-type (parse-type who (cadr els) form) count)]
+        (define n-stx (caddr els))
+        (define n (stx-e n-stx))
+        (unless (and (exact-integer? n) (> n 0))
+          (parse-error who "array length must be a positive integer literal" ty-stx))
+        (array-type (parse-type who (cadr els) form type-env) n)]
        [(lambda-ptr)
-        (unless (>= (length els) 3)
-          (parse-error who "lambda-ptr type must be (lambda-ptr (type ...) ret)"
-                       ty-stx))
+        (unless (and (= (length els) 3) (syntax-list? (cadr els)))
+          (parse-error who "lambda-ptr type must be (lambda-ptr (type ...) ret)" ty-stx))
         (define param-els (stx-elems who (cadr els)))
         (lambda-ptr-type
          (for/vector ([p (in-list param-els)])
-           (parse-type who p form))
-         (parse-type who (caddr els) form))]
+           (parse-type who p form type-env))
+         (parse-type who (caddr els) form type-env))]
        [(struct)
-        (unless (= (length els) 2)
-          (parse-error who "struct type must be (struct name)" ty-stx))
-        (define id-stx (cadr els))
-        (unless (identifier? id-stx)
-          (parse-error who "struct type name must be a symbol" ty-stx))
-        (struct-type (stx-e id-stx))]
+        (parse-error who "v1 struct type syntax is a bare declared struct name" ty-stx)]
        [else
-        (parse-error who (format "unsupported rt type form: ~s"
-                                 (stx->datum ty-stx))
+        (parse-error who
+                     (format "unsupported rt type form: ~s" (stx->datum ty-stx))
                      ty-stx)])]
     [else
-     (parse-error who (format "expected type, got ~s" (stx->datum ty-stx))
+     (parse-error who
+                  (format "expected rt type, got ~s" (stx->datum ty-stx))
                   ty-stx)]))
 
-(define (parse-param who id stx)
+(define (parse-param who index stx type-env)
   (define els (stx-elems who stx))
   (unless (= (length els) 2)
     (parse-error who "parameter must be (type name)" stx))
-  (define ty (parse-type who (car els) stx))
-  (define name-id (cadr els))
-  (unless (identifier? name-id)
-    (parse-error who "parameter name must be a symbol" stx))
-  (define name (stx-e name-id))
-  (raw-param ty id name))
+  (define ty (parse-type who (car els) stx type-env))
+  (define name-stx (cadr els))
+  (unless (identifier? name-stx)
+    (parse-error who "parameter name must be an identifier" name-stx))
+  (param-decl index #f (stx-e name-stx) ty (stx-scopes name-stx) (stx-srcloc stx)))
 
 ;; ---------------------------------------------------------------------------
-;; scoped names / helper maps
+;; top-level events
 
-(define (path-prefix path)
-  (define datum (module-path->datum path))
-  (string-join
-   (for/list ([p (in-list datum)])
-     (if (symbol? p) (symbol->string p) (format "~a" p)))
-   "_"))
+(struct event (kind form replace? index loc) #:transparent)
 
-(define (scoped-id path name)
-  (string->symbol (format "~a__~a" (path-prefix path) name)))
-
-(define (module-init-name path)
-  (define datum (module-path->datum path))
-  (define parts
-    (for/list ([p (in-list datum)])
-      (if (symbol? p) (symbol->string p) (format "~a" p))))
-  (string->symbol (string-append "rt_module_init_" (string-join parts "_"))))
-
-(define default-path (datum->module-path '#%rt-default-syntax))
-
-(define (default-path? p)
-  (and (module-path? p) (module-path=? p default-path)))
-
-(define (runtime-require-items specs)
-  (filter (lambda (item) (phase=? (require-item-phase item) phase-runtime))
-          (append*
-           (for/list ([spec (in-list specs)])
-             (require-spec-items spec phase-runtime)))))
-
-(define (spec-paths spec)
-  (require-spec-paths spec))
-
-(define (spec-default-only? spec)
-  (define ps (spec-paths spec))
-  (and (pair? ps) (andmap default-path? ps)))
-
-(define (binding-wrap-import path b)
-  (rt-binding (rt-binding-id b) (rt-binding-decl b) 'imported path))
-
+(define (flatten-module-forms who forms)
+  (define counter (box 0))
+  (define out '())
+  (define (walk f replace?)
+    (define h (head-sym f))
+    (cond
+      [(eq? h 'replace)
+       (define els (stx-elems who f))
+       (unless (= (length els) 2)
+         (parse-error who "replace must wrap exactly one top-level form" f))
+       (walk (cadr els) #t)]
+      [(eq? h 'begin)
+       (define els (stx-elems who f))
+       (for ([sub (in-list (cdr els))])
+         (walk sub replace?))]
+      [else
+       (define i (unbox counter))
+       (set-box! counter (add1 i))
+       (set! out (cons (event h f replace? i (stx-srcloc f)) out))]))
+  (for ([f (in-list forms)]) (walk f #f))
+  (reverse out))
 
 ;; ---------------------------------------------------------------------------
-;; definitions and modules
+;; visible bindings and protocol projection
 
-(define (parse-define who stx)
-  (define els (stx-elems who stx))
-  (unless (and (>= (length els) 3)
-               (identifier? (car els))
-               (eq? (stx-e (car els)) 'define))
-    (parse-error who "expected (define ...)" stx))
-  (define head (cadr els))
-  (define head-els (if (syntax-pair? head) (stx-elems who head) #f))
+(define (visible-find visible space name)
+  (hash-ref visible (name-key space name) #f))
+
+(define (visible-remove! visible entries-box space name)
+  (define k (name-key space name))
+  (define old (hash-ref visible k #f))
+  (when old
+    (hash-remove! visible k)
+    (define old-id (rt-binding-id old))
+    (define old-name (rt-binding-name old))
+    (set-box! entries-box
+              (filter (lambda (b)
+                        (not (and (eq? (rt-binding-space b) space)
+                                  (eq? (rt-binding-name b) old-name)
+                                  (binding-id=? (rt-binding-id b) old-id))))
+                      (unbox entries-box)))))
+
+(define (visible-add! who visible entries-box binding replace? form)
+  (define space (rt-binding-space binding))
+  (define name (rt-binding-name binding))
+  (define k (name-key space name))
+  (define old (hash-ref visible k #f))
   (cond
-    ;; value global: (define (type name) init)
-    [(and head-els
-          (= (length head-els) 2)
-          (= (length els) 3)
-          (identifier? (cadr head-els)))
-     (define ty (parse-type who (car head-els) head))
-     (define name-id (cadr head-els))
-     (unless (identifier? name-id)
-       (parse-error who "global name must be a symbol" head))
-     (raw-global-def (stx-e name-id) ty (caddr els) stx)]
-    ;; function: (define (name (type arg) ...) ret body ...)
-    [(and head-els
-          (pair? head-els)
-          (identifier? (car head-els))
-          (>= (length els) 4))
-     (define name (stx-e (car head-els)))
-     (define formals (for/list ([p (in-list (cdr head-els))] [i (in-naturals)]) (parse-param who i p)))
-     (define seen-formals (make-hash))
-     (for ([p (in-list formals)])
-       (when (hash-has-key? seen-formals (raw-param-name p))
-         (parse-error who (format "duplicate rt parameter: ~a" (raw-param-name p))
-                      stx))
-       (hash-set! seen-formals (raw-param-name p) #t))
-     (define ret (parse-type who (caddr els) (caddr els)))
-     (define body-stx (cdddr els))
-     (unless (pair? body-stx)
-       (parse-error who "function body must be non-empty" stx))
-     (raw-function-def name (list->vector formals) ret body-stx stx)]
+    [(and old (not replace?))
+     (parse-error who (format "conflicting rt ~a binding: ~a" space name) form)]
     [else
-     (parse-error who "expected (define (name formals) ret body ...) or (define (type name) init)"
-                  stx)]))
+     (when old (visible-remove! visible entries-box space name))
+     (hash-set! visible k binding)
+     (set-box! entries-box (append (unbox entries-box) (list binding)))]))
 
-;; ---------------------------------------------------------------------------
-;; module protocol resolution (value bindings)
+(define (provider-exports exports-by-key path who form)
+  (or (hash-ref exports-by-key (module-path-key (normalize-path path)) #f)
+      (parse-error who
+                   (format "require of unknown rt module ~a"
+                           (module-path->datum (normalize-path path)))
+                   form)))
 
-(define (export-lookup exports name)
-  (hash-ref exports name #f))
-
-(define (lookup-exports who exports-by-key path)
-  (define exports (hash-ref exports-by-key (module-path-key path) #f))
-  (unless exports
-    (parse-error who
-                 (format "module ~a requires unknown rt module ~a"
-                         who (module-path->datum path))
-                 #f))
-  exports)
-
-(define (project-require-spec who spec exports-by-key)
+(define (project-require-spec who spec exports-by-key [prefix-sym #f])
+  ;; returns list (list space local-name provider-binding)
+  (define (rename name)
+    (if prefix-sym (string->symbol (format "~a~a" prefix-sym name)) name))
+  (define (matches? e space name)
+    (and (or (not space) (eq? space (module-export-space e)))
+         (eq? name (module-export-name e))))
+  (define (find-exports who exs space name explicit-space? form)
+    (define hits
+      (for/list ([e (in-vector exs)]
+                 #:when (matches? e space name))
+        e))
+    (cond
+      [(pair? hits) hits]
+      [(and explicit-space? (not (memq space '(macro label))))
+       (parse-error who (format "module export not found: ~a ~a" space name) form)]
+      [else (parse-error who (format "module export not found: ~a" name) form)]))
   (cond
     [(req-path? spec)
-     (define path (req-path-path spec))
-     (define exports (lookup-exports who exports-by-key path))
-     (for/list ([(name binding) (in-hash exports)])
-       (cons name (binding-wrap-import path binding)))]
+     (define exs (provider-exports exports-by-key (req-path-path spec) who spec))
+     (for/list ([e (in-vector exs)])
+       (list (module-export-space e)
+             (rename (module-export-name e))
+             (module-export-binding e)))]
     [(req-rename? spec)
-     (define path (req-rename-path spec))
-     (define exports (lookup-exports who exports-by-key path))
-     (for/list ([pr (in-list (req-rename-pairs spec))])
-       (define old (car pr))
-       (define new (cadr pr))
-       (define old-name (name-spec-name old))
-       (define binding (export-lookup exports old-name))
-       (unless binding
-         (parse-error who
-                      (format "module ~a has no export ~a"
-                              (module-path->datum path) old-name)
-                      #f))
-       (cons new (binding-wrap-import path binding)))]
+     (define exs (provider-exports exports-by-key (req-rename-path spec) who spec))
+     (append*
+      (for/list ([pr (in-list (req-rename-pairs spec))])
+        (define old (car pr))
+        (define new (cadr pr))
+        (define sp (name-spec-space old))
+        (define nm (name-spec-name old))
+        (for/list ([e (in-list (find-exports who exs sp nm (and sp #t) spec))])
+          (list (module-export-space e) (rename new) (module-export-binding e)))))]
     [(req-prefix? spec)
-     (define prefix (req-prefix-prefix spec))
-     (for/list ([p (in-list (project-require-spec who (req-prefix-inner spec)
-                                                   exports-by-key))])
-       (define name (string->symbol (format "~a~a" prefix (car p))))
-       (cons name (cdr p)))]
+     (define pfx (req-prefix-prefix spec))
+     (define pstr (if prefix-sym
+                      (string-append prefix-sym (symbol->string pfx))
+                      (symbol->string pfx)))
+     (project-require-spec who (req-prefix-inner spec) exports-by-key
+                           (string->symbol pstr))]
     [(req-only? spec)
-     (define path (req-only-path spec))
-     (define exports (lookup-exports who exports-by-key path))
-     (for/list ([n (in-list (req-only-names spec))])
-       (define name (name-spec-name n))
-       (define binding (export-lookup exports name))
-       (unless binding
-         (parse-error who
-                      (format "module ~a has no export ~a"
-                              (module-path->datum path) name)
-                      #f))
-       (cons name (binding-wrap-import path binding)))]
+     (define exs (provider-exports exports-by-key (req-only-path spec) who spec))
+     (append*
+      (for/list ([n (in-list (req-only-names spec))])
+        (define sp (name-spec-space n))
+        (define nm (name-spec-name n))
+        (for/list ([e (in-list (find-exports who exs sp nm (and sp #t) spec))])
+          (list (module-export-space e) (rename (module-export-name e))
+                (module-export-binding e)))))]
     [(req-except? spec)
-     (define path (req-except-path spec))
-     (define exports (lookup-exports who exports-by-key path))
+     (define exs (provider-exports exports-by-key (req-except-path spec) who spec))
      (define drop
        (for/list ([n (in-list (req-except-names spec))])
-         (name-spec-name n)))
-     (for/list ([(name binding) (in-hash exports)]
-                #:unless (memq name drop))
-       (cons name (binding-wrap-import path binding)))]
+         (cons (name-spec-space n) (name-spec-name n))))
+     (for/list ([e (in-vector exs)]
+                #:unless (for/or ([d (in-list drop)])
+                           (and (or (not (car d)) (eq? (car d) (module-export-space e)))
+                                (eq? (cdr d) (module-export-name e)))))
+       (list (module-export-space e) (rename (module-export-name e))
+             (module-export-binding e)))]
     [(req-for-phase? spec)
      (if (phase=? (req-for-phase-phase spec) phase-runtime)
          (append*
           (for/list ([inner (in-list (req-for-phase-specs spec))])
-            (project-require-spec who inner exports-by-key)))
+            (project-require-spec who inner exports-by-key prefix-sym)))
          '())]
-    [else (raise-argument-error 'project-require-spec "require-spec?" spec)]))
+    [else (parse-error who "unsupported require spec" spec)]))
 
-(define (select-provide-spec who spec phase visible own-order import-order imported)
-  (define (lookup-local name form)
-    (define b (hash-ref visible name #f))
-    (unless b
-      (parse-error who (format "module provides undefined binding ~a" name) form))
-    b)
+;; ---------------------------------------------------------------------------
+;; struct declarations
+
+(struct raw-field-spec (name-stx name type-stx off-stx loc) #:transparent)
+(struct raw-struct-spec
+  (name name-stx type-id kind fields size-stx align-stx loc form index replace?)
+  #:transparent)
+
+(define (parse-struct-form who ev type-env)
+  (define form (event-form ev))
+  (define els (stx-elems who form))
+  (define kind (if (eq? (head-sym form) 'struct) 'natural 'explicit))
+  (define name-stx (cadr els))
+  (unless (identifier? name-stx)
+    (parse-error who "struct name must be an identifier" name-stx))
+  (define name (stx-e name-stx))
+  (define (parse-fields field-els want-off?)
+    (for/list ([fs (in-list field-els)])
+      (define fe (stx-elems who fs))
+      (unless (= (length fe) (if want-off? 3 2))
+        (parse-error who
+                     (if want-off?
+                         "layout field must be (type name offset)"
+                         "struct field must be (type name)")
+                     fs))
+      (define fname-stx (cadr fe))
+      (unless (identifier? fname-stx)
+        (parse-error who "field name must be an identifier" fname-stx))
+      (raw-field-spec fname-stx (stx-e fname-stx) (car fe)
+                      (and want-off? (caddr fe))
+                      (stx-srcloc fs))))
+  (case kind
+    [(natural)
+     (unless (= (length els) 3)
+       (parse-error who "struct must be (struct S ((type field) ...))" form))
+     (raw-struct-spec name name-stx #f kind
+                      (parse-fields (stx-elems who (caddr els)) #f)
+                      #f #f (stx-srcloc form) form (event-index ev)
+                      (event-replace? ev))]
+    [else
+     (unless (= (length els) 5)
+       (parse-error who
+                    "layout-struct must be (layout-struct S (size N) (align N) ((type field off) ...))"
+                    form))
+     (define size-clause (stx-elems who (caddr els)))
+     (define align-clause (stx-elems who (cadddr els)))
+     (unless (and (= (length size-clause) 2)
+                  (eq? (head-sym (caddr els)) 'size))
+       (parse-error who "layout-struct size clause must be (size N)" (caddr els)))
+     (unless (and (= (length align-clause) 2)
+                  (eq? (head-sym (cadddr els)) 'align))
+       (parse-error who "layout-struct align clause must be (align N)" (cadddr els)))
+     (raw-struct-spec name name-stx #f kind
+                      (parse-fields (stx-elems who (car (cddddr els))) #t)
+                      (cadr size-clause) (cadr align-clause)
+                      (stx-srcloc form) form (event-index ev)
+                      (event-replace? ev))]))
+
+(define (check-unique-fields! who sp)
+  (define seen (make-hash))
+  (for ([f (in-list (raw-struct-spec-fields sp))])
+    (define nm (raw-field-spec-name f))
+    (when (hash-has-key? seen nm)
+      (parse-error who (format "duplicate struct field: ~a" nm)
+                   (raw-field-spec-name-stx f)))
+    (hash-set! seen nm #t)))
+
+(define (build-struct-decls who path specs visible entries-box fresh-symbol!)
+  ;; Apply replace/conflicts, allocate type-ids and resolve effective specs.
+  (define effective (make-hash)) ; name -> raw-struct-spec with type-id
+  (define order '())
+  (for ([sp (in-list specs)])
+    (define nm (raw-struct-spec-name sp))
+    (define old (hash-ref effective nm #f))
+    (cond
+      [(and old (not (raw-struct-spec-replace? sp)))
+       (parse-error who (format "duplicate rt type definition: ~a" nm)
+                    (raw-struct-spec-form sp))]
+      [else
+       (when old
+         (set! order (filter (lambda (s) (not (eq? (raw-struct-spec-name s) nm)))
+                             order)))
+       (define defined-sym
+         (if (raw-struct-spec-replace? sp) (fresh-symbol! nm #t) nm))
+       (define tid (type-id (binding-id path 'runtime defined-sym)))
+       (define sp* (struct-copy raw-struct-spec sp [type-id tid]))
+       (hash-set! effective nm sp*)
+       (set! order (append order (list sp*)))]))
+  (define type-name->tid (make-hash))
+  ;; Seed with imported type bindings visible in this module.
+  (for ([(k b) (in-hash visible)]
+        #:when (eq? (car k) 'type))
+    (define decl (rt-binding-decl b))
+    (when (binding-decl-type? decl)
+      (hash-set! type-name->tid (cdr k)
+                 (binding-decl-type-type-id decl))))
+  (for ([(nm sp) (in-hash effective)])
+    (hash-set! type-name->tid nm (raw-struct-spec-type-id sp)))
+  (define structs (make-hash))
+  (define state (make-hash))
+  (define (compute! sp)
+    (define tid (raw-struct-spec-type-id sp))
+    (case (hash-ref state tid 'new)
+      [(done) (hash-ref structs tid)]
+      [(visiting)
+       (parse-error who
+                    (format "by-value recursive struct is illegal: ~a"
+                            (raw-struct-spec-name sp))
+                    (raw-struct-spec-form sp))]
+      [else
+       (hash-set! state tid 'visiting)
+       (check-unique-fields! who sp)
+       (define field-types
+         (for/vector ([fs (in-list (raw-struct-spec-fields sp))])
+           (parse-type who (raw-field-spec-type-stx fs)
+                       (raw-struct-spec-form sp) type-name->tid)))
+       (define lookup
+         (lambda (want-tid)
+           (define target
+             (for/first ([s (in-list order)]
+                         #:when (type-id=? (raw-struct-spec-type-id s) want-tid))
+               s))
+           (and target
+                (let ([d (compute! target)])
+                  (cons (struct-decl-size d) (struct-decl-align d))))))
+       (define-values (size align offsets)
+         (if (eq? (raw-struct-spec-kind sp) 'natural)
+             (compute-natural-layout field-types lookup)
+             (let* ([size-stx (raw-struct-spec-size-stx sp)]
+                    [align-stx (raw-struct-spec-align-stx sp)]
+                    [size-val (and (stx? size-stx) (stx-e size-stx))]
+                    [align-val (and (stx? align-stx) (stx-e align-stx))])
+               (unless (and (exact-integer? size-val) (>= size-val 0))
+                 (parse-error who "layout-struct size must be a non-negative integer literal"
+                              size-stx))
+               (unless (and (exact-integer? align-val) (>= align-val 1))
+                 (parse-error who "layout-struct align must be a positive integer literal"
+                              align-stx))
+               (define offs
+                 (for/vector ([fs (in-list (raw-struct-spec-fields sp))])
+                   (define o-stx (raw-field-spec-off-stx fs))
+                   (define o (and (stx? o-stx) (stx-e o-stx)))
+                   (unless (and (exact-integer? o) (>= o 0))
+                     (parse-error who "layout field offset must be a non-negative integer literal"
+                                  o-stx))
+                   o))
+               (define errs
+                 (validate-explicit-layout size-val align-val field-types offs lookup))
+               (unless (null? errs)
+                 (parse-error who (car errs) (raw-struct-spec-form sp)))
+               (values size-val align-val offs))))
+       (define fields
+         (for/vector ([fs (in-list (raw-struct-spec-fields sp))]
+                      [ty (in-vector field-types)]
+                      [off (in-vector offsets)])
+           (field-decl (field-id tid (raw-field-spec-name fs))
+                       (raw-field-spec-name fs) ty off
+                       (raw-field-spec-loc fs))))
+       (define d (struct-decl tid (raw-struct-spec-name sp) size align fields
+                              (raw-struct-spec-kind sp)
+                              (raw-struct-spec-loc sp)))
+       (hash-set! structs tid d)
+       (hash-set! state tid 'done)
+       d]))
+  (for ([sp (in-list order)]) (compute! sp))
+  (values order structs type-name->tid))
+
+;; ---------------------------------------------------------------------------
+;; definitions
+
+(struct def-item
+  (kind form name-stx replace? index loc payload) ; kind-specific list
+  #:transparent)
+
+(define (parse-def-item who ev type-env)
+  (define form (event-form ev))
+  (define h (event-kind ev))
+  (cond
+    [(eq? h 'lambda-ptr)
+     (define els (stx-elems who form))
+     (unless (= (length els) 3)
+       (parse-error who "lambda-ptr declaration must be (lambda-ptr p f)" form))
+     (define p-stx (cadr els))
+     (define f-stx (caddr els))
+     (unless (and (identifier? p-stx) (identifier? f-stx))
+       (parse-error who "lambda-ptr names must be identifiers" form))
+     (def-item 'lambda-ptr form p-stx (event-replace? ev) (event-index ev)
+               (event-loc ev) (list f-stx))]
+    [(eq? h 'define)
+     (define els (stx-elems who form))
+     (unless (and (>= (length els) 2) (eq? (head-sym form) 'define))
+       (parse-error who "expected define form" form))
+     (define head (cadr els))
+     (define head-els (and (syntax-list? head) (stx-elems who head)))
+     (unless (and head-els (pair? head-els))
+       (parse-error who "define header must be a non-empty list" head))
+     (cond
+       ;; function: (define (f (τ x) ...) ret body ...)
+       [(and (identifier? (car head-els))
+             (or (= (length head-els) 1)
+                 (not (identifier? (cadr head-els)))))
+        (when (< (length els) 4)
+          (parse-error who "function define requires return type and non-empty body" form))
+        (define name-stx (car head-els))
+        (define params
+          (for/list ([p (in-list (cdr head-els))] [i (in-naturals)])
+            (parse-param who i p type-env)))
+        (define seen (make-hash))
+        (for ([p (in-list params)])
+          (when (hash-has-key? seen (param-decl-name p))
+            (parse-error who (format "duplicate rt parameter: ~a" (param-decl-name p)) form))
+          (hash-set! seen (param-decl-name p) #t))
+        (define ret (parse-type who (caddr els) form type-env))
+        (define body-stxs (cdddr els))
+        (def-item 'function form name-stx (event-replace? ev) (event-index ev)
+                  (event-loc ev) (list params ret body-stxs))]
+       ;; global: (define (τ x) [init])
+       [else
+        (unless (and (= (length head-els) 2)
+                     (identifier? (cadr head-els))
+                     (memq (length els) '(2 3)))
+          (parse-error who
+                       "expected (define (f (type x) ...) ret body ...) or (define (type x) [init])"
+                       form))
+        (define name-stx (cadr head-els))
+        (define ty (parse-type who (car head-els) form type-env))
+        (define init-stx (and (= (length els) 3) (caddr els)))
+        (def-item 'global form name-stx (event-replace? ev) (event-index ev)
+                  (event-loc ev) (list ty init-stx))])]
+    [else (parse-error who "not a definition form" form)]))
+
+(define (classify-global-init-kind init-stx)
+  (cond
+    [(not init-stx) init-kind-loader-zero]
+    [else
+     (define v (and (stx? init-stx) (stx-e init-stx)))
+     (cond
+       [(and (exact-integer? v) (= v 0)) init-kind-loader-zero]
+       [(eq? v #f) init-kind-loader-zero]
+       [else init-kind-runtime-init])]))
+
+(define (remove-own-by-id! functions globals bid)
+  (values (filter (lambda (f) (not (binding-id=? (function-decl-id f) bid))) functions)
+          (filter (lambda (g) (not (binding-id=? (global-decl-id g) bid))) globals)))
+
+(define (find-function-signature visible name-stx)
+  (define b (visible-find visible 'value (stx-e name-stx)))
+  (and b
+       (binding-decl-function? (rt-binding-decl b))
+       (rt-signature
+        (binding-decl-function-params (rt-binding-decl b))
+        (binding-decl-function-ret (rt-binding-decl b)))))
+
+;; ---------------------------------------------------------------------------
+;; provide selection
+
+(define (select-provide-spec who spec phase visible entries-box imports replace? form)
+  (define (own-bindings)
+    (filter (lambda (b) (eq? (rt-binding-origin b) 'defined))
+            (unbox entries-box)))
   (cond
     [(provide-name? spec)
-     (define space (provide-name-space spec))
-     (define name (provide-name-id spec))
+     (define sp (provide-name-space spec))
+     (define nm (provide-name-id spec))
      (cond
-       [(eq? space 'macro) '()]
-       [else (list (cons name (lookup-local name spec)))])]
+       [(and sp (eq? sp 'macro)) '()]
+       [(and sp (eq? sp 'label))
+        (parse-error who "label-space provide is reserved and has no v1 bindings" form)]
+       [sp
+        (define b (visible-find visible sp nm))
+        (if b
+            (list (list sp nm b))
+            (parse-error who (format "provide of undefined ~a binding: ~a" sp nm) form))]
+       [else
+        (define vals
+          (for/list ([sp* (in-list '(value type))]
+                     #:when (visible-find visible sp* nm))
+            (list sp* nm (visible-find visible sp* nm))))
+        (if (pair? vals)
+            vals
+            (parse-error who (format "provide of undefined binding: ~a" nm) form))])]
     [(provide-all-defined? spec)
-     (for/list ([name (in-list own-order)])
-       (cons name (hash-ref visible name)))]
+     (for/list ([b (in-list (own-bindings))])
+       (list (rt-binding-space b) (rt-binding-name b) b))]
     [(provide-all-from? spec)
-     (define wanted (provide-all-from-paths spec))
-     (define (wanted-source? p)
-       (or (null? wanted)
-           (for/or ([x (in-list wanted)]) (module-path=? x p))))
-     (for/list ([name (in-list import-order)]
-                #:when (let ([b (hash-ref visible name)])
-                         (and (eq? (rt-binding-origin b) 'imported)
-                              (wanted-source? (rt-binding-source-path b)))))
-       (cons name (hash-ref visible name)))]
+     (define paths (provide-all-from-paths spec))
+     (define wanted (and (pair? paths) (map normalize-path paths)))
+     (for/list ([imp (in-list imports)]
+                #:when
+                (let* ([b (caddr imp)]
+                       [src (rt-binding-source-path b)])
+                  (and (eq? (rt-binding-origin b) 'imported)
+                       (or (not wanted)
+                           (for/or ([w (in-list wanted)])
+                             (module-path=? w src))))))
+       (define b (caddr imp))
+       (list (rt-binding-space b) (rt-binding-name b) b))]
     [(provide-struct-out? spec)
-     (parse-error who "struct-out is not supported by rt v0" spec)]
+     (define nm (provide-struct-out-id spec))
+     (define b (visible-find visible 'type nm))
+     (if b
+         (list (list 'type nm b))
+         (parse-error who (format "struct-out of undefined type: ~a" nm) form))]
     [(provide-rename? spec)
      (append*
       (for/list ([pr (in-list (provide-rename-pairs spec))])
-        (define selected (select-provide-spec who (car pr) phase visible
-                                              own-order import-order imported))
+        (define inner (car pr))
         (define new-name (cadr pr))
-        (unless (= (length selected) 1)
-          (parse-error who
-                       (format "rename-out expects exactly one binding, got ~a"
-                               (length selected))
-                       spec))
-        (list (cons new-name (cdar selected)))))]
+        (for/list ([x (in-list (select-provide-spec who inner phase visible
+                                                    entries-box imports replace? form))])
+          (list (car x) new-name (caddr x)))))]
     [(provide-prefix? spec)
-     (define prefix (provide-prefix-prefix spec))
+     (define pfx (provide-prefix-prefix spec))
      (append*
       (for/list ([sub (in-list (provide-prefix-specs spec))])
-        (for/list ([p (in-list (select-provide-spec who sub phase visible
-                                                     own-order import-order imported))])
-          (cons (string->symbol (format "~a~a" prefix (car p))) (cdr p)))))]
+        (for/list ([x (in-list (select-provide-spec who sub phase visible
+                                                    entries-box imports replace? form))])
+          (list (car x)
+                (string->symbol (format "~a~a" pfx (cadr x)))
+                (caddr x)))))]
     [(provide-except? spec)
-     (define selected (select-provide-spec who (provide-except-inner spec) phase
-                                           visible own-order import-order imported))
+     (define selected
+       (select-provide-spec who (provide-except-inner spec) phase visible
+                            entries-box imports replace? form))
      (define drop
        (for/list ([n (in-list (provide-except-names spec))])
-         (name-spec-name n)))
-     (for/list ([p (in-list selected)] #:unless (memq (car p) drop)) p)]
+         (cons (name-spec-space n) (name-spec-name n))))
+     (for/list ([x (in-list selected)]
+                #:unless (for/or ([d (in-list drop)])
+                           (and (or (not (car d)) (eq? (car d) (car x)))
+                                (eq? (cdr d) (cadr x)))))
+       x)]
     [(provide-for-phase? spec)
      (if (phase=? (provide-for-phase-phase spec) phase-runtime)
          (append*
           (for/list ([sub (in-list (provide-for-phase-specs spec))])
-            (select-provide-spec who sub phase visible own-order import-order imported)))
+            (select-provide-spec who sub phase visible entries-box imports
+                                 replace? form)))
          '())]
-    [else (raise-argument-error 'select-provide-spec "provide-spec?" spec)]))
-
-(define (materialize-provides who provide-specs visible own-order import-order
-                              imported)
-  (define out (make-hash))
-  (for ([spec (in-list provide-specs)])
-    (for ([p (in-list (select-provide-spec who spec phase-runtime visible
-                                           own-order import-order imported))])
-      (define name (car p))
-      (define b (cdr p))
-      (define old (hash-ref out name #f))
-      (when (and old (not (eq? (rt-binding-id old) (rt-binding-id b))))
-        (parse-error who (format "conflicting rt exports for ~a" name) spec))
-      (hash-set! out name b)))
-  out)
-
-(define (parse-module-raw module)
-  (define who 'rt-parse)
-  (unless (macro-module? module)
-    (rt-error who (format "expected macro-module, got ~s" module) #f))
-  (unless (eq? (macro-module-lang module) 'rt)
-    (parse-error who (format "expected rt module, got ~a" (macro-module-lang module))
-                 (macro-module-source-form module)))
-  (define path (normalize-module-path (macro-module-path module)))
-  (define forms (vector->list (macro-module-syntax module)))
-  (define requires-rev '())
-  (define provides-rev '())
-  (define functions-rev '())
-  (define globals-rev '())
-  (define def-order-rev '())
-  (for ([f (in-list forms)])
-    (define h (syntax-head-symbol f))
-    (cond
-      [(eq? h 'require)
-       (for ([s (in-list (parse-require-form f))])
-         (set! requires-rev (cons s requires-rev)))]
-      [(eq? h 'provide)
-       (for ([s (in-list (parse-provide-form f))])
-         (set! provides-rev (cons s provides-rev)))]
-      [(eq? h 'define)
-       (define d (parse-define who f))
-       (cond
-         [(raw-function-def? d)
-          (set! functions-rev (cons d functions-rev))
-          (set! def-order-rev (cons (raw-function-def-name d) def-order-rev))]
-         [else
-          (set! globals-rev (cons d globals-rev))
-          (set! def-order-rev (cons (raw-global-def-name d) def-order-rev))])]
-      [(memq h '(layout-bind bind-rt-entry))
-       (parse-error who (format "unsupported rt protocol form: ~a" h) f)]
-      [else
-       (parse-error who (format "unsupported rt module form: ~a" h) f)]))
-  (define functions (reverse functions-rev))
-  (define globals (reverse globals-rev))
-  (define decls (make-hash))
-  (for ([d (in-list functions)])
-    (define name (raw-function-def-name d))
-    (when (hash-has-key? decls name)
-      (parse-error who (format "duplicate rt definition: ~a" name)
-                   (raw-function-def-source-stx d)))
-    (hash-set! decls name
-               (binding-decl-function
-                (for/vector ([p (in-vector (raw-function-def-formals d))])
-                  (raw-param-type p))
-                (raw-function-def-ret d))))
-  (for ([d (in-list globals)])
-    (define name (raw-global-def-name d))
-    (when (hash-has-key? decls name)
-      (parse-error who (format "duplicate rt definition: ~a" name)
-                   (raw-global-def-source-stx d)))
-    (hash-set! decls name (binding-decl-global (raw-global-def-type d))))
-  (raw-module-info path
-                   (macro-module-source-form module)
-                   (remove-duplicates (reverse requires-rev))
-                   (reverse provides-rev)
-                   (list->vector functions)
-                   (list->vector globals)
-                   decls
-                   (reverse def-order-rev)))
+    [else (parse-error who "unsupported provide spec" spec)]))
 
 ;; ---------------------------------------------------------------------------
-;; module graph ordering and declared-program assembly
+;; single module declaration
 
-(define (declared-raw-program raw-infos entry-key)
-  (define who 'rt-parse)
-  (define by-key (make-hash))
-  (for ([info (in-list raw-infos)])
-    (define key (raw-module-info-path info))
-    (when (hash-has-key? by-key key)
-      (parse-error who (format "duplicate rt module: ~a" key)
-                   (raw-module-info-source-stx info)))
-    (hash-set! by-key key info))
-  ;; Runtime dependencies only; macro-phase requires are resolved by the macro
-  ;; frontend and do not contribute rt value imports here.
-  (define deps-by-key (make-hash))
-  (for ([info (in-list raw-infos)])
-    (define key (raw-module-info-path info))
-    (define deps
-      (for/list ([item (in-list (runtime-require-items
-                                 (raw-module-info-require-specs info)))]
-                 #:when (not (spec-default-only? (require-item-spec item)))
-                 [dep (in-list (spec-paths (require-item-spec item)))]
-                 #:unless (default-path? dep))
-        (define dk (module-path-key dep))
-        (cond
-          [(hash-has-key? by-key dk)
-           (unless (equal? dk key) dk)]
-          [else
+(define (declare-one-module who module exports-by-key)
+  (define path (normalize-path (macro-module-path module)))
+  (define forms (vector->list (macro-module-syntax module)))
+  (define events (flatten-module-forms who forms))
+  (define visible (make-hash))
+  (define entries-box (box '()))
+  (define imports '())
+  (define dependencies '())
+  (for ([ev (in-list events)]
+        #:unless (memq (event-kind ev)
+                       '(require provide struct layout-struct define lambda-ptr entry)))
+    (parse-error who
+                 (format "unsupported rt top-level form (expressions are not allowed): ~a"
+                         (event-kind ev))
+                 (event-form ev)))
+  (define defined-counter 0)
+  (define (fresh-symbol! name replace?)
+    (if replace?
+        (begin (set! defined-counter (add1 defined-counter))
+               (string->symbol (format "~a$r~a" name defined-counter)))
+        name))
+
+  ;; 1. requires
+  (for ([ev (in-list events)] #:when (eq? (event-kind ev) 'require))
+    (define form (event-form ev))
+    (define specs (parse-require-form form))
+    (for ([spec (in-list specs)])
+      (for ([dep (in-list (require-spec-paths spec))])
+        (unless (or (module-path=? dep default-module-path)
+                    (module-path=? dep path)
+                    (member dep dependencies module-path=?))
+          (set! dependencies (append dependencies (list dep))))))
+    (define flat
+      (append*
+       (for/list ([spec (in-list specs)]
+                  #:unless (for/and ([p (in-list (require-spec-paths spec))])
+                             (module-path=? (normalize-path p) default-module-path)))
+         (project-require-spec who spec exports-by-key))))
+    (for ([imp (in-list flat)])
+      (define space (car imp))
+      (define local-name (cadr imp))
+      (define pb (caddr imp))
+      (cond
+        [(memq space '(value type))
+         (define b
+           (rt-binding (rt-binding-id pb)
+                       local-name
+                       (rt-binding-decl pb)
+                       'imported
+                       (rt-binding-source-path pb)
+                       space
+                       empty-scope-set
+                       (event-loc ev)))
+         (visible-add! who visible entries-box b (event-replace? ev) form)
+         (set! imports (append imports (list (list space local-name b))))]
+        [(eq? space 'label)
+         (parse-error who "label-space require is reserved and has no v1 bindings" form)]
+        [else (void)])))
+
+  ;; 2. struct/layout declarations
+  (define struct-specs
+    (for/list ([ev (in-list events)] #:when (memq (event-kind ev) '(struct layout-struct)))
+      ;; Use a temporary type-env for non-struct field type checks later; parse
+      ;; shape first, types resolved during layout computation.
+      (parse-struct-form who ev (make-hash))))
+  (define-values (struct-order structs type-name->tid)
+    (build-struct-decls who path struct-specs visible entries-box fresh-symbol!))
+  (for ([sp (in-list struct-order)])
+    (define nm (raw-struct-spec-name sp))
+    (define tid (raw-struct-spec-type-id sp))
+    (define bid (type-id-binding tid))
+    (define b
+      (rt-binding bid nm (binding-decl-type tid) 'defined path 'type
+                  (stx-scopes (raw-struct-spec-name-stx sp))
+                  (raw-struct-spec-loc sp)))
+    (define old (visible-find visible 'type nm))
+    (when (and old (not (raw-struct-spec-replace? sp)))
+      (parse-error who (format "type name conflicts with imported binding: ~a" nm)
+                   (raw-struct-spec-form sp)))
+    (when old (visible-remove! visible entries-box 'type nm))
+    (hash-set! visible (name-key 'type nm) b)
+    (set-box! entries-box (append (unbox entries-box) (list b))))
+
+  ;; 3. definitions (type environment includes imported and local structs)
+  (define full-type-env (make-hash))
+  (for ([(k b) (in-hash visible)]
+        #:when (eq? (car k) 'type))
+    (define decl (rt-binding-decl b))
+    (when (binding-decl-type? decl)
+      (hash-set! full-type-env (cdr k) (binding-decl-type-type-id decl))))
+  (for ([(nm tid) (in-hash type-name->tid)])
+    (hash-set! full-type-env nm tid))
+  (define def-items
+    (for/list ([ev (in-list events)]
+               #:when (memq (event-kind ev) '(define lambda-ptr)))
+      (parse-def-item who ev full-type-env)))
+  ;; function signature prepass for forward lambda-ptr targets
+  (define function-prepass (make-hash))
+  (for ([di (in-list def-items)] #:when (eq? (def-item-kind di) 'function))
+    (define payload (def-item-payload di))
+    (define params (car payload))
+    (define ret (cadr payload))
+    ;; Last definition wins for target lookup; duplicates are diagnosed later.
+    (hash-set! function-prepass (stx-e (def-item-name-stx di))
+               (rt-signature (for/vector ([p (in-list params)]) (param-decl-type p))
+                             ret)))
+
+  (define own-functions '())
+  (define own-globals '())
+  (define order-index (make-hash))
+  (for ([di (in-list def-items)])
+    (define form (def-item-form di))
+    (define name (stx-e (def-item-name-stx di)))
+    (define replace? (def-item-replace? di))
+    (define old (visible-find visible 'value name))
+    (cond
+      [(and old (not replace?))
+       (parse-error who (format "duplicate rt value definition/import: ~a" name) form)]
+      [else
+       (when (and old replace?)
+         (when (eq? (rt-binding-origin old) 'defined)
+           (define-values (fs* gs*)
+             (remove-own-by-id! own-functions own-globals (rt-binding-id old)))
+           (set! own-functions fs*)
+           (set! own-globals gs*))
+         (visible-remove! visible entries-box 'value name))
+       (define defined-sym (if replace? (fresh-symbol! name #t) name))
+       (define bid (binding-id path 'runtime defined-sym))
+       (hash-set! order-index bid (def-item-index di))
+       (case (def-item-kind di)
+         [(function)
+          (define payload (def-item-payload di))
+          (define params (car payload))
+          (define ret (cadr payload))
+          (define body-stxs (caddr payload))
+          (define decl
+            (function-decl bid name bid (label-function bid)
+                           (list->vector params) ret
+                           (list->vector body-stxs)
+                           (def-item-loc di)))
+          (set! own-functions (append own-functions (list decl)))
+          (visible-add!
+           who visible entries-box
+           (rt-binding bid name
+                       (binding-decl-function
+                        (for/vector ([p (in-list params)]) (param-decl-type p))
+                        ret)
+                       'defined path 'value
+                       (stx-scopes (def-item-name-stx di))
+                       (def-item-loc di))
+           #f form)]
+         [(global)
+          (define payload (def-item-payload di))
+          (define ty (car payload))
+          (define init-stx (cadr payload))
+          (define ik (classify-global-init-kind init-stx))
+          (define decl
+            (global-decl bid name bid (label-global bid) ty init-stx ik
+                         (def-item-loc di)))
+          (set! own-globals (append own-globals (list decl)))
+          (visible-add! who visible entries-box
+                        (rt-binding bid name (binding-decl-global ty ik)
+                                    'defined path 'value
+                                    (stx-scopes (def-item-name-stx di))
+                                    (def-item-loc di))
+                        #f form)]
+         [(lambda-ptr)
+          (define payload (def-item-payload di))
+          (define f-stx (car payload))
+          (define target-name (stx-e f-stx))
+          (define sig
+            (or (hash-ref function-prepass target-name #f)
+                (find-function-signature visible f-stx)
+                (parse-error who
+                             (format "lambda-ptr target is not a declared function: ~a"
+                                     target-name)
+                             f-stx)))
+          (define ty
+            (lambda-ptr-type (rt-signature-param-types sig)
+                             (rt-signature-ret sig)))
+          (define init-stx
+            (make-syntax-list
+             (list (datum->syntax/context form 'lambda-ptr-ref) f-stx)
+             (stx-scopes form) (stx-srcloc form) (hash)))
+          (define decl
+            (global-decl bid name bid (label-global bid) ty init-stx
+                         init-kind-runtime-init (def-item-loc di)))
+          (set! own-globals (append own-globals (list decl)))
+          (visible-add! who visible entries-box
+                        (rt-binding bid name
+                                    (binding-decl-global ty init-kind-runtime-init)
+                                    'defined path 'value
+                                    (stx-scopes (def-item-name-stx di))
+                                    (def-item-loc di))
+                        #f form)])]))
+
+  (define visible-value-ids
+    (for/set ([b (in-list (unbox entries-box))]
+              #:when (and (eq? (rt-binding-space b) 'value)
+                          (eq? (rt-binding-origin b) 'defined)))
+      (rt-binding-id b)))
+  (define functions
+    (sort (filter (lambda (f) (set-member? visible-value-ids (function-decl-id f)))
+                  own-functions)
+          < #:key (lambda (f) (hash-ref order-index (function-decl-id f)))))
+  (define globals
+    (sort (filter (lambda (g) (set-member? visible-value-ids (global-decl-id g)))
+                  own-globals)
+          < #:key (lambda (g) (hash-ref order-index (global-decl-id g)))))
+
+  ;; 4. provides
+  (define exports (make-hash))
+  (for ([ev (in-list events)] #:when (eq? (event-kind ev) 'provide))
+    (define form (event-form ev))
+    (define specs (parse-provide-form form))
+    (define selected
+      (append*
+       (for/list ([spec (in-list specs)])
+         (select-provide-spec who spec phase-runtime visible entries-box imports
+                              (event-replace? ev) form))))
+    (for ([x (in-list selected)])
+      (define space (car x))
+      (define nm (cadr x))
+      (define b (caddr x))
+      (define k (name-key space nm))
+      (define old (hash-ref exports k #f))
+      (cond
+        [(and old (not (event-replace? ev))
+              (not (binding-id=? (module-export-binding old) (rt-binding-id b))))
+         (parse-error who (format "conflicting rt exports for ~a" nm) form)]
+        [else
+         (when old (hash-remove! exports k))
+         (hash-set! exports k (module-export space nm b form))])))
+
+  (define export-vec
+    (list->vector
+     (sort (hash-values exports)
+           string<?
+           #:key (lambda (e)
+                   (format "~a:~a" (module-export-space e)
+                           (module-export-name e))))))
+  (define import-vec
+    (list->vector
+     (for/list ([imp (in-list imports)])
+       (module-import (car imp) (cadr imp) (caddr imp) #f))))
+  (declared-module path (label-module-init path)
+                   (list->vector (unbox entries-box))
+                   type-name->tid structs
+                   (list->vector functions)
+                   (list->vector globals)
+                   export-vec import-vec
+                   (list->vector dependencies)
+                   (macro-module-source-form module)))
+
+;; ---------------------------------------------------------------------------
+;; program driver
+
+(define (runtime-deps-of-module module)
+  (define forms (vector->list (macro-module-syntax module)))
+  (define events (flatten-module-forms 'rt-declare forms))
+  (define path (normalize-path (macro-module-path module)))
+  (define deps '())
+  (for ([ev (in-list events)] #:when (eq? (event-kind ev) 'require))
+    (for ([spec (in-list (parse-require-form (event-form ev)))])
+      (for ([item (in-list (require-spec-items spec phase-runtime))]
+            #:when (phase=? (require-item-phase item) phase-runtime))
+        (for ([dep (in-list (require-spec-paths (require-item-spec item)))])
+          (unless (or (module-path=? dep default-module-path)
+                      (module-path=? dep path)
+                      (member dep deps module-path=?))
+            (set! deps (append deps (list dep))))))))
+  deps)
+
+(define (find-entry-function who entry-mod declared-entry-events)
+  (define entry-syms
+    (for/list ([ev (in-list declared-entry-events)]
+               #:when (eq? (event-kind ev) 'entry))
+      (define els (stx-elems who (event-form ev)))
+      (unless (and (= (length els) 2) (identifier? (cadr els)))
+        (parse-error who "entry form must be (entry function)" (event-form ev)))
+      (stx-e (cadr els))))
+  (define fns (declared-module-functions entry-mod))
+  (define (own-function-by-name nm)
+    (for/first ([f (in-vector fns)]
+                #:when (eq? (function-decl-source-name f) nm))
+      f))
+  (cond
+    [(pair? entry-syms)
+     (when (> (length entry-syms) 1)
+       (parse-error who "multiple (entry ...) forms in entry module" #f))
+     (define nm (car entry-syms))
+     (cond
+       [(own-function-by-name nm)
+        => (lambda (f)
+             (values (function-decl-id f)
+                     (function-decl-params f)))]
+       [else
+        (define b (visible-find
+                   (for/hash ([x (in-vector (declared-module-bindings entry-mod))]
+                              #:when (eq? (rt-binding-space x) 'value))
+                     (values (name-key 'value (rt-binding-name x)) x))
+                   'value nm))
+        (if (and b (binding-decl-function? (rt-binding-decl b)))
+            (values (rt-binding-id b)
+                    (binding-decl-function-params (rt-binding-decl b)))
+            (parse-error who (format "entry function not found: ~a" nm) #f))])]
+    [else
+     (when (zero? (vector-length fns))
+       (parse-error who "entry rt module must define at least one function" #f))
+     (define f (vector-ref fns 0))
+     (values (function-decl-id f) (function-decl-params f))]))
+
+(define (declare-rt-program modules [entry-path #f])
+  (run-rt-pass
+   (lambda ()
+     (define who 'rt-declare)
+     (define rt-mods
+       (filter (lambda (m) (and (macro-module? m) (eq? (macro-module-lang m) 'rt)))
+               modules))
+     (define user-mods
+       (filter (lambda (m)
+                 (not (module-path=? (normalize-path (macro-module-path m))
+                                     default-module-path)))
+               rt-mods))
+     (unless (pair? user-mods)
+       (parse-error who "no rt module to compile" #f))
+     (define path->mod (make-hash))
+     (for ([m (in-list user-mods)])
+       (define p (normalize-path (macro-module-path m)))
+       (when (hash-has-key? path->mod (module-path-key p))
+         (parse-error who (format "duplicate rt module: ~a" (module-path->datum p))
+                      (macro-module-source-form m)))
+       (hash-set! path->mod (module-path-key p) m))
+     (define edges '())
+     (for ([m (in-list user-mods)])
+       (define p (normalize-path (macro-module-path m)))
+       (for ([d (in-list (runtime-deps-of-module m))])
+         (unless (hash-has-key? path->mod (module-path-key d))
            (parse-error who
                         (format "module ~a requires unknown rt module ~a"
-                                (module-path->datum key)
-                                (module-path->datum dep))
-                        (raw-module-info-source-stx info))])))
-    (hash-set! deps-by-key key (remove-duplicates deps)))
-  (define ordered-keys
-    (topological-order
-     (map raw-module-info-path raw-infos)
-     (append*
-      (for/list ([info (in-list raw-infos)])
-        (define key (raw-module-info-path info))
-        (for/list ([dep (in-list (hash-ref deps-by-key key))])
-          (cons key dep))))
-     #:error-name 'rt-parse
-     #:error-kind 'module
-     #:cycle-label "rt module require"))
-  (define exports-by-key (make-hash))
-  (define declared-by-key (make-hash))
-  (for ([key (in-list ordered-keys)])
-    (define info (hash-ref by-key key))
-    (define path (raw-module-info-path info))
-    (define own-order (raw-module-info-def-order info))
-    ;; 1. Own definitions get unique module-scoped binding identities.
-    (define own-bindings (make-hash))
-    (for ([name (in-list own-order)])
-      (define decl (hash-ref (raw-module-info-decls info) name))
-      (hash-set! own-bindings name
-                 (rt-binding (scoped-id path name) decl 'defined path)))
-    ;; 2. Start the visible environment with own defs, then project runtime
-    ;;    require specs from already-processed providers.
-    (define visible (hash-copy own-bindings))
-    (define import-order-rev '())
-    (define imported '())
-    (for ([item (in-list (runtime-require-items
-                           (raw-module-info-require-specs info)))])
-      (define spec (require-item-spec item))
-      (unless (spec-default-only? spec)
-        (for ([p (in-list (project-require-spec who spec exports-by-key))])
-          (define local-name (car p))
-          (define binding (cdr p))
-          (define old (hash-ref visible local-name #f))
-          (cond
-            [(and old (eq? (rt-binding-id old) (rt-binding-id binding))) (void)]
-            [old
-             (parse-error who
-                          (format "binding ~a conflicts in module ~a"
-                                  local-name (module-path->datum path))
-                          (raw-module-info-source-stx info))]
-            [else
-             (hash-set! visible local-name binding)
-             (set! import-order-rev (cons local-name import-order-rev))
-             (set! imported (cons (cons local-name binding) imported))]))))
-    (define import-order (reverse import-order-rev))
-    ;; 3. Resolve this module's provide specs against its visible environment.
-    (define exports
-      (materialize-provides who (raw-module-info-provide-specs info)
-                            visible own-order import-order imported))
-    (hash-set! exports-by-key key exports)
-    ;; 4. Build source-name -> declaration tables for parsing/checking.
-    (define sigs (make-hash))
-    (for ([(name b) (in-hash visible)])
-      (define decl (rt-binding-decl b))
-      (cond
-        [(binding-decl-function? decl)
-         (hash-set! sigs name
-                    (rt-signature (binding-decl-function-params decl)
-                                  (binding-decl-function-ret decl)))]
-        [else (void)]))
-    ;; 5. Attach resolved module-scoped ids to declared globals/functions.
-    (define decl-globals
-      (for/vector ([d (in-vector (raw-module-info-globals info))])
-        (define source-name (raw-global-def-name d))
-        (define b (hash-ref visible source-name))
-        (decl-global (rt-binding-id b) source-name
-                     (raw-global-def-type d)
-                     (raw-global-def-init-stx d)
-                     (raw-global-def-source-stx d))))
-    (define decl-functions
-      (for/vector ([d (in-vector (raw-module-info-functions info))])
-        (define source-name (raw-function-def-name d))
-        (define b (hash-ref visible source-name))
-        (decl-function (rt-binding-id b) source-name
-                       (raw-function-def-formals d)
-                       (raw-function-def-ret d)
-                       (raw-function-def-body-stx d)
-                       (raw-function-def-source-stx d))))
-    (hash-set! declared-by-key key
-               (declared-module path
-                                (module-init-name path)
-                                decl-functions
-                                decl-globals
-                                visible
-                                sigs
-                                exports
-                                (list->vector (hash-ref deps-by-key key '())))))
-  (define entry-declared
-    (or (hash-ref declared-by-key entry-key #f)
-        (parse-error who
-                     (format "entry rt module not found: ~a" entry-key)
-                     #f)))
-  (define entry-fns (declared-module-functions entry-declared))
-  (when (zero? (vector-length entry-fns))
-    (parse-error who "entry rt module must define at least one function" #f))
-  (declared-program (decl-function-id (vector-ref entry-fns 0))
-                    (for/vector ([key (in-list ordered-keys)])
-                      (hash-ref declared-by-key key))))
+                                (module-path->datum p) (module-path->datum d))
+                        (macro-module-source-form m)))
+         (set! edges (append edges (list (cons p d))))))
+     (define ordered
+       (topological-order
+        (map normalize-path (map macro-module-path user-mods))
+        edges
+        #:key module-path-key
+        #:error-name who
+        #:cycle-label "rt module require"))
+     (define exports-by-key (make-hash))
+     (define declared (make-hash))
+     (for ([p (in-list ordered)])
+       (define m (hash-ref path->mod (module-path-key p)))
+       (define dm (declare-one-module who m exports-by-key))
+       (hash-set! declared (module-path-key p) dm)
+       (hash-set! exports-by-key (module-path-key p)
+                  (declared-module-exports dm)))
+     (define entry-key
+       (if entry-path
+           (let ([ep (normalize-path entry-path)])
+             (unless (hash-has-key? declared (module-path-key ep))
+               (parse-error who
+                            (format "entry module not found: ~a"
+                                    (module-path->datum ep))
+                            #f))
+             (module-path-key ep))
+           (module-path-key
+            (normalize-path (macro-module-path (last user-mods))))))
+     (define entry-mod (hash-ref declared entry-key))
+     (define entry-m (hash-ref path->mod entry-key))
+     (define entry-events
+       (flatten-module-forms who (vector->list (macro-module-syntax entry-m))))
+     (define-values (entry-fn-id entry-params)
+       (find-entry-function who entry-mod entry-events))
+     (define nparams
+       (cond
+         [(vector? entry-params) (vector-length entry-params)]
+         [(list? entry-params) (length entry-params)]
+         [else 0]))
+     (when (positive? nparams)
+       (parse-error who "entry function must have no parameters" #f))
+     (declared-program entry-key entry-fn-id
+                       (for/vector ([p (in-list ordered)])
+                         (hash-ref declared (module-path-key p)))))))
 
 (define (declare-rt-module module)
-  (run-rt-pass
-   (lambda ()
-     (define info (parse-module-raw module))
-     (declared-raw-program (list info) (raw-module-info-path info)))))
-
-(define (declare-rt-program modules entry-path)
-  (run-rt-pass
-   (lambda ()
-     (define who 'rt-parse)
-     (define rt-mods
-       (filter (lambda (m) (eq? (macro-module-lang m) 'rt)) modules))
-     (define user-modules
-       (filter (lambda (m)
-                 (not (module-path=? (macro-module-path m) default-path)))
-               rt-mods))
-     (unless (pair? user-modules)
-       (rt-error who "no rt module to compile" #f))
-     (define raw-infos (map parse-module-raw user-modules))
-     (define entry-key
-       (cond
-         [entry-path
-          (define ep (normalize-module-path entry-path))
-          (unless (for/or ([info (in-list raw-infos)])
-                    (equal? (raw-module-info-path info) ep))
-            (rt-error who (format "entry module not found: ~s" entry-path) #f))
-          ep]
-         [else (raw-module-info-path (car (reverse raw-infos)))]))
-     (declared-raw-program raw-infos entry-key))))
+  (declare-rt-program (list module)))

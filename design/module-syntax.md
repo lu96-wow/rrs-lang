@@ -1,8 +1,8 @@
 # 模块与语法规范（`rt`）
 
 > 状态：已确认第一版语法/模块走向。
-> rt raw ABI 见 `design/rt-abi.md`；ABI 索引见 `design/abi.md`。
-> rt 语言与运行时规范见 `design/rt-world.md`。
+> rt 表面语法唯一真源见 `design/rt-syntax.md`；完整编译流水线、ABI 与运行时规范见
+> `design/rt-flow.md`。旧 ABI/world/interface 文档已归档到 `history/2026-12-23-pre-rt-rewrite/`。
 > 宏前端与 scope/hygiene 基线来自 backa；本文规定新实现必须保持的对外语法与边界。
 
 ## 0. 已确认的决策
@@ -41,10 +41,10 @@
 ### 1.2 模块体 letrec 语义
 
 - 模块级定义按 letrec 语义展开：在展开 RHS/body 前先为全部定义/导入/导出建立名字绑定；
-- 初始化/求值按源码顺序执行；
-- 变量前向引用合法（由模块 letrec 环境/初始化顺序保证）；
+- 变量运行期初始化按源码顺序执行；变量前向引用合法（由模块 letrec 环境/初始化顺序保证）；
 - 宏定义与模块绑定一样按 letrec/前向可见语义处理：源码中先使用后 `define-syntax` 的宏也可展开（先安装占位绑定，强制求值在环境阶段完成）；宏生成的定义/协议表单在环境阶段部分展开时发现；
-- 模块级普通表达式由 `#%module-begin`/模块初始化机制按源码顺序求值，结果丢弃。
+- `define-syntax`/`begin-for-syntax` 等宏展开期形式由 macro frontend 消费并完全消失，不进入 rt declare；
+- 展开后的 rt 模块顶层只允许 `design/rt-syntax.md §2.1` 列出的声明/协议形式，**不允许普通求值表达式**；无 init 的 global 由 module init 按序处理。
 
 ---
 
@@ -152,6 +152,7 @@ label
 ```
 
 - 用户视图中名字是一套名字，不需要写 space；
+- v1 中 `label` 空间在协议中保留，但 rt declare 不生成/导出用户可定义的 label 绑定；
 - 各 consumer（宏前端、rt 核心）只投影/处理自己的 space；
 - 宏前端只拥有 transformer / phase-language value，不解释 value/type/label 语义；
 - rt 语言核心负责自己的 value/type/label 环境、接口和运行时依赖。
@@ -254,8 +255,8 @@ meta-syntax        | meta-syntax           | meta-syntax
 
 ## 6. `rt` 语言规范
 
-> 完整 rt 语言/类型/布局/运行时设计见 `design/rt-world.md`；rt 接口见
-> `design/rt-interface.md`；
+> 完整 rt 语言/类型/布局/运行时设计见 `design/rt-flow.md`；表面语法见
+> `design/rt-syntax.md`；
 > 本节只保留模块表面语法摘要。
 
 ### 6.1 定位
@@ -278,7 +279,7 @@ meta-syntax        | meta-syntax           | meta-syntax
     | (ptr τ)
     | bool | void | never
     | (lambda-ptr (τ ...) τ)
-    | (struct <label-chain>)
+    | S                         ; 已声明 nominal struct/layout-struct 的裸名
     | (array τ n)
 ```
 
@@ -292,8 +293,10 @@ meta-syntax        | meta-syntax           | meta-syntax
 
 - 模块形式同为 `(module <path> rt (require ...) (provide ...) form ...)`；
 - `require`/`provide` 使用同样的 Racket 风格规范形式与 space 选择器；
-- rt 默认语法模块（`#%rt-default-syntax`）也是普通 rt 模块，由 reader 注入；
-- 模块级值定义语法：`(define (type name) init)`（全局 raw 槽，可被读/`set!`）；
+- rt 默认语法模块（`#%rt-default-syntax`）也是普通 rt 模块，由 reader 注入；其
+  `define-syntax`/`begin-for-syntax` 在宏前端阶段消费；
+- 模块级值定义语法：`(define (type name) [init])`（全局 raw 槽，可被读/`set!`；
+  init 省略时为零初始化/保留存储，见 `rt-syntax.md §4.2`）；
 - rt 编译器为导出函数/全局/模块 init 产出通用 raw `rt-interface`（签名/frame/
   section/依赖）；
 - rt 内部多模块按 provider-first 拓扑分析并合并 core；各模块生成 init，按拓扑顺序在 entry 前执行。
@@ -301,7 +304,7 @@ meta-syntax        | meta-syntax           | meta-syntax
 ### 6.4 inline asm
 
 - inline `(asm ...)` 是 rt 表达式级形式，属于一个 core instruction，不跨基本块；
-- asm 通过 `fixed-reg` 可接触任意 GPR（包括固定角色寄存器）时必须遵守 `design/rt-abi.md`；
+- asm 通过 `fixed-reg` 可接触任意 GPR（包括固定角色寄存器）时必须遵守 `design/rt-flow.md` 中的 raw ABI 定义；
 - asm 不提供 `la` 等伪指令；取地址用 rt 的显式地址操作/后端 relaxed 形式；
 - `x0` 不可作为 fixed-reg；其他固定角色寄存器只有 runtime 使用者按 ABI 修改其语义。
 
