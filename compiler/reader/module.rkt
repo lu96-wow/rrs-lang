@@ -200,10 +200,12 @@
          [(or (symbol? module-path) (list? module-path))
           (datum->module-path module-path)]
          [else (default-shorthand-module-path name policy)]))
-     (define wrapped (inject-default-requires
-                      (wrap-shorthand forms mp policy) default-mpaths))
-     (define module-stx
+     (define wrapped (wrap-shorthand forms mp policy))
+     (define normalized
        (normalize-module-stx wrapped (module-source-directory mp) deps-box))
+     ;; Inject default requires after normalization so their reserved module
+     ;; paths are not rewritten relative to the user file directory/deps.
+     (define module-stx (inject-default-requires normalized default-mpaths))
      (values (list module-stx) (unbox deps-box))]
     [else
      (define file-source-dir
@@ -211,19 +213,22 @@
      (define seen-paths (make-hash))
      (define modules
        (for/list ([f (in-list forms)])
-         (define m (inject-default-requires f default-mpaths))
          (cond
-           [(module-form? m)
-            (check-module-language! m policy)
-            (define mp (module-form-path m))
+           [(module-form? f)
+            (check-module-language! f policy)
+            (define mp (module-form-path f))
             (define key (module-path-key mp))
             (when (hash-has-key? seen-paths key)
               (raise-reader-error
                (format "duplicate module path: ~a" (module-path->datum mp))
-               (stx-srcloc m)))
+               (stx-srcloc f)))
             (hash-set! seen-paths key #t)
             (define source-dir
               (or (module-source-directory mp) file-source-dir))
-            (normalize-module-stx m source-dir deps-box)]
-           [else m])))
+            (define normalized
+              (normalize-module-stx f source-dir deps-box))
+            ;; Inject after normalization so default module path syntax is not
+            ;; resolved relative to the user source directory.
+            (inject-default-requires normalized default-mpaths)]
+           [else (inject-default-requires f default-mpaths)])))
      (values modules (unbox deps-box))]))

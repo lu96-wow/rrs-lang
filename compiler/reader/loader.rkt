@@ -71,10 +71,21 @@
   (define module-stx (car modules))
   (define default-files (map default-module-info-file infos))
   (define default-mpaths (map default-module-info-path infos))
+  ;; Injected default-syntax requires are normalized with the user module's
+  ;; source-dir and can acquire a source-relative absolute path; strip those
+  ;; duplicates so the default-mpaths entry below is the one followed.
+  (define (default-path-derived? dep)
+    (for/or ([mp (in-list default-mpaths)])
+      (define dc (module-path-components dep))
+      (define mc (module-path-components mp))
+      (and (>= (length dc) (length mc))
+           (equal? (take-right dc (length mc)) mc))))
+  (define filtered-source-deps
+    (filter (lambda (d) (not (default-path-derived? d))) source-deps))
   (define deps
     (if (member abs default-files)
-        source-deps
-        (unique-paths (append default-mpaths source-deps))))
+        filtered-source-deps
+        (unique-paths (append default-mpaths filtered-source-deps))))
   (values module-stx deps (module-form-path module-stx)))
 
 (define (read-module-file path policy

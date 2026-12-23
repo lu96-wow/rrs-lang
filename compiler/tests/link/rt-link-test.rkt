@@ -3,7 +3,9 @@
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
+         racket/file
          racket/list
+         racket/port
          racket/string
          racket/vector
          "../../common/api.rkt"
@@ -80,5 +82,20 @@
 ;; duplicate symbols across artifacts are rejected
 (check-exn exn:fail?
            (lambda () (link-raw-artifacts (list artifact artifact))))
+
+;; file driver: read-module-file + default syntax injection + compile
+(define tmp (make-temporary-file "lang-rt-driver-~a.rt"))
+(call-with-output-file tmp #:exists 'truncate/replace
+  (lambda (o)
+    (write-string
+     "(module (app) rt (define (main) s64 42) (entry main))\n"
+     o)))
+(define-values (fimg fiface fart) (compile-rt-file/all tmp))
+(check-true (bytes? fimg))
+(check-equal? fimg (compile-rt-source "(module (app) rt (define (main) s64 42) (entry main))" '<file>))
+(check-equal? (rt-interface-entry fiface)
+              (rt-interface-entry iface))
+(check-true (raw-artifact? fart))
+(delete-file tmp)
 
 (printf "tests/link/rt-link: ok\n")
