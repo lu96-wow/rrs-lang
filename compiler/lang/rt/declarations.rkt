@@ -48,6 +48,7 @@
 (require racket/list
          racket/string
          "../../common/api.rkt"
+         "diagnostic.rkt"
          "types.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -225,7 +226,9 @@
     (err! "layout align must be a power of two >= 1, got ~s" align))
   (unless (and (vector? field-types) (vector? offsets)
                (= (vector-length field-types) (vector-length offsets)))
-    (error 'validate-explicit-layout "field-types and offsets must be equal-length vectors"))
+    (rt-error 'rt-declare
+              "field-types and offsets must be equal-length vectors"
+              (origin 'rt-declare 'layout #f)))
   (when (and (exact-integer? size) (exact-integer? align) (>= align 1))
     (define n (vector-length field-types))
     (define intervals '())

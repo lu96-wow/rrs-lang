@@ -54,6 +54,8 @@
  lir-operand?
  lir-terminator?
  lir-instruction?
+ lir-instruction-loc
+ lir-terminator-loc
  terminator-successors)
 
 (require racket/list
@@ -65,18 +67,18 @@
 ;; nparams counts source params only; hidden sret is additional physical param
 ;; when sret-param? is true.
 (struct lir-function
-  (name nparams ret-type nvregs slots sret-param? blocks)
+  (name nparams ret-type nvregs slots sret-param? blocks loc)
   #:transparent)
 
 (struct lir-block (label instrs term) #:transparent)
 
 ;; kind = param | local | aggregate | sret | spill | temp
-(struct lir-slot (id kind type size align name) #:transparent)
+(struct lir-slot (id kind type size align name loc) #:transparent)
 
 ;; init-kind = static-bytes | loader-zero | runtime-init | undefined
 ;; init = zero | imm | bytes | runtime (lower-level classification for emit)
 (struct lir-global
-  (label type size align section init-kind init)
+  (label type size align section init-kind init loc)
   #:transparent)
 
 ;; ---------------------------------------------------------------------------
@@ -150,6 +152,36 @@
 (define (lir-terminator? x)
   (or (term-jump? x) (term-branch? x) (term-ret? x)
       (term-unreachable? x) (term-tailcall? x) (term-tailcall-ptr? x)))
+
+(define (lir-instruction-loc inst)
+  (cond
+    [(lir-param? inst) (lir-param-loc inst)]
+    [(lir-const? inst) (lir-const-loc inst)]
+    [(lir-mov? inst) (lir-mov-loc inst)]
+    [(lir-unop? inst) (lir-unop-loc inst)]
+    [(lir-binop? inst) (lir-binop-loc inst)]
+    [(lir-cast? inst) (lir-cast-loc inst)]
+    [(lir-load? inst) (lir-load-loc inst)]
+    [(lir-store? inst) (lir-store-loc inst)]
+    [(lir-global-load? inst) (lir-global-load-loc inst)]
+    [(lir-global-store? inst) (lir-global-store-loc inst)]
+    [(lir-addr-of? inst) (lir-addr-of-loc inst)]
+    [(lir-copy-bytes? inst) (lir-copy-bytes-loc inst)]
+    [(lir-zero-bytes? inst) (lir-zero-bytes-loc inst)]
+    [(lir-call? inst) (lir-call-loc inst)]
+    [(lir-call-ptr? inst) (lir-call-ptr-loc inst)]
+    [(lir-asm? inst) (lir-asm-loc inst)]
+    [else #f]))
+
+(define (lir-terminator-loc term)
+  (cond
+    [(term-jump? term) (term-jump-loc term)]
+    [(term-branch? term) (term-branch-loc term)]
+    [(term-ret? term) (term-ret-loc term)]
+    [(term-unreachable? term) (term-unreachable-loc term)]
+    [(term-tailcall? term) (term-tailcall-loc term)]
+    [(term-tailcall-ptr? term) (term-tailcall-ptr-loc term)]
+    [else #f]))
 
 (define (terminator-successors t)
   (cond

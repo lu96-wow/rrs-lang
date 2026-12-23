@@ -40,8 +40,17 @@
 
 (require racket/list
          racket/vector
+         "../../common/api.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
          "analyzer.rkt")
+
+(define current-liveness-loc (make-parameter #f))
+
+(define (liveness-error fmt . args)
+  (rt-error 'rt-liveness (apply format fmt args)
+            (or (current-liveness-loc)
+                (origin 'rt-liveness 'unknown #f))))
 
 (struct liveness-result
   (function
@@ -67,7 +76,7 @@
 (define (bitset-from-ids ids)
   (for/fold ([b 0]) ([id (in-list ids)])
     (unless (and (exact-nonnegative-integer? id))
-      (error 'liveness "invalid vreg id: ~s" id))
+      (liveness-error "invalid vreg id: ~s" id))
     (bitwise-ior b (arithmetic-shift 1 id))))
 
 (define (bitset-member? b id)
@@ -103,29 +112,29 @@
 (define (check-function-shape! fn)
   (define nvregs (lir-function-nvregs fn))
   (unless (and (exact-nonnegative-integer? nvregs) (>= nvregs 0))
-    (error 'liveness "function ~a has invalid nvregs ~s"
+    (liveness-error "function ~a has invalid nvregs ~s"
            (lir-function-name fn) nvregs))
   (define blocks (lir-function-blocks fn))
   (when (zero? (vector-length blocks))
-    (error 'liveness "function ~a has no blocks" (lir-function-name fn)))
+    (liveness-error "function ~a has no blocks" (lir-function-name fn)))
   (define seen (make-hash))
   (for ([b (in-vector blocks)] [i (in-naturals)])
     (define label (lir-block-label b))
     (when (hash-has-key? seen label)
-      (error 'liveness "function ~a has duplicate block label ~a"
+      (liveness-error "function ~a has duplicate block label ~a"
              (lir-function-name fn) label))
     (hash-set! seen label i)
     (unless (lir-terminator? (lir-block-term b))
-      (error 'liveness "block ~a does not end in a terminator" label))
+      (liveness-error "block ~a does not end in a terminator" label))
     (for ([inst (in-vector (lir-block-instrs b))])
       (unless (lir-instruction? inst)
-        (error 'liveness "block ~a contains non-instruction ~s" label inst))))
+        (liveness-error "block ~a contains non-instruction ~s" label inst))))
   seen)
 
 (define (validate-info-vregs! info nvregs who)
   (define (check-id v what)
     (unless (and (exact-nonnegative-integer? v) (< v nvregs))
-      (error 'liveness "~a ~a out-of-range vreg ~a" who what v)))
+      (liveness-error "~a ~a out-of-range vreg ~a" who what v)))
   (for ([v (in-list (inst-info-uses info))]) (check-id v "uses"))
   (for ([v (in-list (inst-info-defs info))]) (check-id v "defines"))
   (for ([v (in-list (inst-info-all-vregs info))]) (check-id v "mentions"))
@@ -143,7 +152,7 @@
        (for/list ([l (in-list labels)])
          (hash-ref block-index l
                    (lambda ()
-                     (error 'liveness
+                     (liveness-error
                             "function ~a targets unknown block label ~a"
                             (lir-function-name fn) l))))))
     (vector-set! succs i ids)
@@ -191,14 +200,20 @@
     (define item-infos (make-vector (add1 m) #f))
     (for ([inst (in-vector instrs)] [ii (in-naturals)])
       (define info (analyze-instr inst))
-      (validate-info-vregs! info nvregs
-                            (format "instruction in block ~a"
-                                    (lir-block-label b)))
+      (parameterize ([current-liveness-loc
+                      (or (lir-instruction-loc inst)
+                          (current-liveness-loc))])
+        (validate-info-vregs! info nvregs
+                              (format "instruction in block ~a"
+                                      (lir-block-label b))))
       (vector-set! item-infos ii info))
     (define term-info (analyze-term term))
-    (validate-info-vregs! term-info nvregs
-                          (format "terminator in block ~a"
-                                  (lir-block-label b)))
+    (parameterize ([current-liveness-loc
+                    (or (lir-terminator-loc term)
+                        (current-liveness-loc))])
+      (validate-info-vregs! term-info nvregs
+                            (format "terminator in block ~a"
+                                    (lir-block-label b))))
     (vector-set! item-infos m term-info)
     (vector-set! all-info bi item-infos)
     (define use 0)
@@ -259,7 +274,13 @@
 
 (define (analyze-liveness fn)
   (unless (lir-function? fn)
-    (error 'liveness "expected lir-function, got ~s" fn))
+    (liveness-error "expected lir-function, got ~s" fn))
+  (parameterize ([current-liveness-loc
+                  (or (lir-function-loc fn)
+                      (origin 'rt-liveness 'function #f))])
+    (analyze-liveness/impl fn)))
+
+(define (analyze-liveness/impl fn)
   (define block-index (check-function-shape! fn))
   (define-values (succs preds) (build-cfg fn block-index))
   (define rpo (compute-rpo succs))
@@ -293,7 +314,7 @@
 
 (define (liveness-block-index result label)
   (hash-ref (liveness-result-block-index result) label
-            (lambda () (error 'liveness "unknown block label ~a" label))))
+            (lambda () (liveness-error "unknown block label ~a" label))))
 
 (define (liveness-block-live-in result block-idx)
   (vector-ref (liveness-result-block-live-in result) block-idx))

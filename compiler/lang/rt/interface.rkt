@@ -31,7 +31,8 @@
          "../../backend/rt/frame.rkt"
          "ast.rkt"
          "declarations.rkt"
-         "types.rkt")
+         "types.rkt"
+         "diagnostic.rkt")
 
 (define rt-interface-schema-version 'rt-interface-v1)
 (define rt-raw-abi-version raw-abi-version)
@@ -143,8 +144,9 @@
       (define fl
         (hash-ref fl-by-name link
                   (lambda ()
-                    (error 'build-rt-interface
-                           "missing lowered function/frame for ~a" link))))
+                    (rt-error 'rt-interface
+                              (format "missing lowered function/frame for ~a" link)
+                              (function-decl-loc fd)))))
       (define decl-params (function-decl-params fd))
       (define fl-params (frame-layout-params fl))
       (define nsource (vector-length decl-params))
@@ -169,8 +171,10 @@
             (let ([sret-off (frame-sret-offset fl)]
                   [sret-sid (frame-sret-slot-id fl)])
               (unless (and sret-off sret-sid)
-                (error 'build-rt-interface
-                       "aggregate function ~a has no hidden sret slot" link))
+                (rt-error 'rt-interface
+                          (format "aggregate function ~a has no hidden sret slot"
+                                  link)
+                          (function-decl-loc fd)))
               (vector-append
                base-params
                (vector
@@ -208,7 +212,9 @@
       (define lg
         (hash-ref lir-globals link
                   (lambda ()
-                    (error 'build-rt-interface "missing global ~a" link))))
+                    (rt-error 'rt-interface
+                              (format "missing global ~a" link)
+                              (global-decl-loc gd)))))
       (rt-interface-global
        (global-decl-binding-id gd)
        (global-decl-link-label gd)
@@ -230,9 +236,10 @@
                    'function
                    'global)]
               [(type) 'type]
-              [else (error 'build-rt-interface
-                           "unsupported export space: ~a"
-                           (module-export-space e))]))
+              [else (rt-error 'rt-interface
+                              (format "unsupported export space: ~a"
+                                      (module-export-space e))
+                              (module-export-loc e))]))
           (rt-interface-export
            (as-symbol-name (module-export-name e))
            (rt-binding-id b)

@@ -16,6 +16,7 @@
          "../../common/api.rkt"
          "../../common/diagnostics.rkt"
          "../../backend/rt/ir.rkt"
+         "../../backend/rt/analyzer.rkt"
          "types.rkt"
          "declarations.rkt"
          "ast.rkt"
@@ -25,9 +26,9 @@
 ;; ---------------------------------------------------------------------------
 ;; info tables from declarations
 
-(struct global-info (label type size align init-kind) #:transparent)
-(struct func-info (label sig) #:transparent)
-(struct decl-info (structs globals funcs module-inits entry-label entry-sig)
+(struct global-info (label type size align init-kind loc) #:transparent)
+(struct func-info (label sig loc) #:transparent)
+(struct decl-info (structs globals funcs module-inits entry-label entry-sig entry-loc)
   #:transparent)
 
 (define (collect-decl-info declared)
@@ -47,19 +48,22 @@
                             (rt-signature
                              (for/vector ([p (in-vector (function-decl-params f))])
                                (param-decl-type p))
-                             (function-decl-ret f)))))
+                             (function-decl-ret f))
+                            (function-decl-loc f))))
     (for ([g (in-vector (declared-module-globals dm))])
       (hash-set! globals (global-decl-id g)
                  (global-info (global-decl-link-label g)
                               (global-decl-type g)
                               0 0
-                              (global-decl-init-kind g)))))
+                              (global-decl-init-kind g)
+                              (global-decl-loc g)))))
   (define entry-bid (declared-program-entry-function declared))
   (define entry-fi (hash-ref funcs entry-bid #f))
   (unless entry-fi
     (parse-error 'rt-lower "entry function declaration not found" #f))
   (decl-info structs globals funcs module-inits
-             (func-info-label entry-fi) (func-info-sig entry-fi)))
+             (func-info-label entry-fi) (func-info-sig entry-fi)
+             (func-info-loc entry-fi)))
 
 (define (layout-lookup info)
   (lambda (tid)
@@ -93,7 +97,8 @@
    order-rev
    current
    env
-   vreg-types) ; vreg-id -> type (front-end type)
+   vreg-types   ; vreg-id -> type (front-end type)
+   func-loc)
   #:mutable)
 
 (define (fresh-block-label! lf)
@@ -117,13 +122,17 @@
 (define (emit! lf instr)
   (define b (current-block lf))
   (when (mblock-term b)
-    (error 'rt-lower "emit into terminated block ~a" (mblock-label b)))
+    (rt-error 'rt-lower
+              (format "emit into terminated block ~a" (mblock-label b))
+              (or (lfunc-func-loc lf) (origin 'rt-lower 'block #f))))
   (set-mblock-instrs! b (cons instr (mblock-instrs b))))
 
 (define (terminate! lf term)
   (define b (current-block lf))
   (when (mblock-term b)
-    (error 'rt-lower "double terminator in block ~a" (mblock-label b)))
+    (rt-error 'rt-lower
+              (format "double terminator in block ~a" (mblock-label b))
+              (or (lfunc-func-loc lf) (origin 'rt-lower 'block #f))))
   (set-mblock-term! b term))
 
 (define (term-set? lf)
@@ -138,16 +147,18 @@
 (define (new-vreg-op! lf type)
   (lir-vreg (new-vreg! lf type)))
 
-(define (alloc-temp-slot! lf type kind [name "tmp"])
+(define (alloc-temp-slot! lf type kind [name "tmp"] [loc #f])
   (define-values (size align) (type-size-align type (layout-lookup (lfunc-info lf))))
   (define id (lfunc-next-slot lf))
   (set-lfunc-next-slot! lf (add1 id))
-  (define s (lir-slot id kind type size align name))
+  (define sloc (or loc (lfunc-func-loc lf)
+                   (origin 'rt-lower 'temp-slot #f)))
+  (define s (lir-slot id kind type size align name sloc))
   (set-lfunc-slots-rev! lf (cons s (lfunc-slots-rev lf)))
   s)
 
-(define (alloc-temp-slot-op! lf type [kind 'temp] [name "tmp"])
-  (lir-slot-op (lir-slot-id (alloc-temp-slot! lf type kind name))))
+(define (alloc-temp-slot-op! lf type [kind 'temp] [name "tmp"] [loc #f])
+  (lir-slot-op (lir-slot-id (alloc-temp-slot! lf type kind name loc))))
 
 (define (slot-size lf op-or-slot)
   (define id (if (lir-slot-op? op-or-slot) (lir-slot-op-id op-or-slot)
@@ -161,11 +172,13 @@
 
 ;; `emit-entry?` controls whether entry param reads / sret pointer load are
 ;; emitted.  Module-init and %rt-start synthetic functions have empty plans.
-(define (new-lfunc info name nparams ret sret? plan [emit-entry? #t])
+(define (new-lfunc info name nparams ret sret? plan [emit-entry? #t] [func-loc #f])
+  (define floc (or func-loc (origin 'rt-lower 'function #f)))
   (define (mk-slot s)
     (define ty (plan-slot-type s))
     (define-values (size align) (type-size-align ty (layout-lookup info)))
-    (lir-slot (plan-slot-id s) (plan-slot-kind s) ty size align (plan-slot-name s)))
+    (lir-slot (plan-slot-id s) (plan-slot-kind s) ty size align
+              (plan-slot-name s) (or (plan-slot-loc s) floc)))
   (define slots-rev (reverse (map mk-slot (vector->list (storage-plan-function-slots plan)))))
   (define next-slot (vector-length (storage-plan-function-slots plan)))
   (define plan-vregs (storage-plan-function-vregs plan))
@@ -182,7 +195,7 @@
       (hash-set! env ref (local-loc 'slot (plan-slot-id s) (plan-slot-type s)))))
   (define lf
     (lfunc info name nparams ret sret? #f slots-rev next-slot next-vreg 0
-           (make-hash) '() #f env vreg-types))
+           (make-hash) '() #f env vreg-types floc))
   (new-block! lf 'entry)
   (when emit-entry?
     ;; Scalar parameters with vreg homes are read from ABI param slots at entry.
@@ -197,7 +210,8 @@
                           (format "param vreg missing param record: ~a"
                                   (plan-vreg-name v))))
         (emit! lf (lir-param (lir-vreg (plan-vreg-id v))
-                             (plan-param-index pp) #f))))
+                             (plan-param-index pp)
+                             (or (plan-param-loc pp) floc)))))
     ;; Hidden sret parameter is stored in its param slot as a raw pointer.
     (when sret?
       (define sret-slot
@@ -208,7 +222,8 @@
         (predicate-fail 'rt-lower "aggregate return function missing sret slot"))
       (define dst (new-vreg-op! lf (ptr-type ret)))
       (emit! lf (lir-load (ptr-type ret) dst
-                          (lir-slot-op (plan-slot-id sret-slot)) 0 #f))
+                          (lir-slot-op (plan-slot-id sret-slot)) 0
+                          (or (plan-slot-loc sret-slot) floc)))
       (set-lfunc-sret-vreg! lf dst)))
   lf)
 
@@ -367,7 +382,7 @@
     [else
      (define addr (place-addr-operand loc*))
      (if (aggregate-type? ty)
-         (let ([tmp (alloc-temp-slot-op! lf ty 'temp "agg-read")])
+         (let ([tmp (alloc-temp-slot-op! lf ty 'temp "agg-read" loc)])
            (emit! lf (lir-copy-bytes tmp addr
                                      (type-size* (lfunc-info lf) ty) loc))
            (values tmp ty))
@@ -630,7 +645,7 @@
                (let ([ty (local-loc-type loc)]
                      [addr (lir-slot-op (local-loc-id loc))])
                  (if (aggregate-type? ty)
-                     (let ([tmp (alloc-temp-slot-op! lf ty 'temp "agg-var")])
+                     (let ([tmp (alloc-temp-slot-op! lf ty 'temp "agg-var" (rt-var-loc e))])
                        (emit! lf (lir-copy-bytes tmp addr
                                                  (type-size* (lfunc-info lf) ty)
                                                  (rt-var-loc e)))
@@ -642,7 +657,7 @@
            (unless gi (predicate-fail 'rt-lower "unbound global variable read"))
            (define ty (global-info-type gi))
            (if (aggregate-type? ty)
-               (let ([tmp (alloc-temp-slot-op! lf ty 'temp "agg-gvar")])
+               (let ([tmp (alloc-temp-slot-op! lf ty 'temp "agg-gvar" (rt-var-loc e))])
                  (emit! lf (lir-copy-bytes tmp (lir-global-op (global-info-label gi))
                                            (type-size* (lfunc-info lf) ty)
                                            (rt-var-loc e)))
@@ -707,7 +722,7 @@
     [(rt-make? e) (lower-make lf e)]
     [(rt-zero? e)
      (define ty (rt-zero-type e))
-     (define tmp (alloc-temp-slot-op! lf ty 'temp "zero"))
+     (define tmp (alloc-temp-slot-op! lf ty 'temp "zero" (rt-zero-loc e)))
      (emit! lf (lir-zero-bytes tmp (type-size* (lfunc-info lf) ty)
                                (rt-zero-loc e)))
      (values tmp ty)]
@@ -760,7 +775,7 @@
           (cond
             [(not want-result?) #f]
             [(aggregate-type? res-ty)
-             (alloc-temp-slot-op! lf res-ty 'temp "ifres")]
+             (alloc-temp-slot-op! lf res-ty 'temp "ifres" loc)]
             [else
              (new-vreg-op! lf res-ty)]))
         (define reachable-arms 0)
@@ -922,7 +937,7 @@
             [label (func-info-label fi)])
         (cond
           [(aggregate-type? ret)
-           (define result-slot (alloc-temp-slot-op! lf ret 'temp "callret"))
+           (define result-slot (alloc-temp-slot-op! lf ret 'temp "callret" loc))
            (define sret-op (materialize-address! lf result-slot loc ret))
            (emit! lf (lir-call #f label args sret-op loc))
            (values result-slot ret)]
@@ -967,7 +982,7 @@
     [else
      (cond
        [(aggregate-type? ret)
-        (define result-slot (alloc-temp-slot-op! lf ret 'temp "callret"))
+        (define result-slot (alloc-temp-slot-op! lf ret 'temp "callret" loc))
         (define sret-op (materialize-address! lf result-slot loc ret))
         (emit! lf (lir-call-ptr #f target-op sig args sret-op loc))
         (values result-slot ret)]
@@ -1024,6 +1039,14 @@
   (define loc (rt-prim-loc e))
   (cond
     [(memq op '(+ - * / rem band bor bxor))
+     (when (memq op '(/ rem))
+       (for ([o (in-vector operands 1)]
+             #:when (and (rt-expr-operand? o)
+                         (let ([x (rt-expr-operand-expr o)])
+                           (and (rt-int? x) (zero? (rt-int-value x))))))
+         (parse-error 'rt-lower
+                      (format "constant ~a by zero" op)
+                      loc)))
      (define-values (pairs ok?) (lower-expr-operands lf operands loc))
      (if (not ok?)
          (values #f 'never)
@@ -1218,9 +1241,9 @@
   (define tid (rt-make-type-id e))
   (define sd (struct-decl-for lf tid))
   (define ty (rt-make-type e))
-  (define tmp (alloc-temp-slot-op! lf ty 'temp "make"))
-  (define-values (size align) (type-size-align ty (layout-lookup (lfunc-info lf))))
   (define loc (rt-make-loc e))
+  (define tmp (alloc-temp-slot-op! lf ty 'temp "make" loc))
+  (define-values (size align) (type-size-align ty (layout-lookup (lfunc-info lf))))
   (emit! lf (lir-zero-bytes tmp size loc))
   (if (write-make-fields! lf sd tmp (rt-make-fields e) 0)
       (values tmp ty)
@@ -1241,10 +1264,10 @@
   (define ety (rt-array-of-elem-type e))
   (define ty (rt-array-of-type e))
   (define elems (rt-array-of-elems e))
-  (define tmp (alloc-temp-slot-op! lf ty 'temp "array"))
+  (define loc (rt-array-of-loc e))
+  (define tmp (alloc-temp-slot-op! lf ty 'temp "array" loc))
   (define-values (size align) (type-size-align ty (layout-lookup (lfunc-info lf))))
   (define elem-size (type-size* (lfunc-info lf) ety))
-  (define loc (rt-array-of-loc e))
   (emit! lf (lir-zero-bytes tmp size loc))
   (if (write-array-elems! lf elem-size tmp elems 0 loc)
       (values tmp ty)
@@ -1403,24 +1426,223 @@
                 (list->vector (reverse (mblock-instrs mb)))
                 (or (mblock-term mb) (term-unreachable loc))))))
 
+;; ---------------------------------------------------------------------------
+;; unused-plan-vreg compaction
+;;
+;; Storage plans allocate a vreg for every scalar local, including locals in
+;; unreachable code (after return/never) or block defines without an executed
+;; initializer.  After lowering/pruning, compact the vregs that actually occur
+;; in reachable blocks to dense 0..n-1 IDs.  This keeps verify's "every vreg is
+;; defined" invariant for valid programs without inventing definitions for
+;; genuinely read-but-uninitialized locals.
+
+(define (remap-vreg-o o mapping)
+  (if (lir-vreg? o)
+      (lir-vreg (hash-ref mapping (lir-vreg-id o)
+                          (lambda ()
+                            (rt-error 'rt-lower
+                                      (format "unmapped vreg ~a during compaction"
+                                              (lir-vreg-id o))
+                                      (origin 'rt-lower 'compaction #f)))))
+      o))
+
+(define (remap-vreg-o/opt o mapping)
+  (and o (remap-vreg-o o mapping)))
+
+(define (remap-call-arg-lower a mapping)
+  (cond
+    [(lir-call-arg-raw? a)
+     (lir-call-arg-raw (remap-vreg-o (lir-call-arg-raw-operand a) mapping)
+                       (lir-call-arg-raw-type a)
+                       (lir-call-arg-raw-width a)
+                       (lir-call-arg-raw-align a)
+                       (lir-call-arg-raw-index a))]
+    [(lir-call-arg-aggregate? a)
+     (lir-call-arg-aggregate
+      (remap-vreg-o (lir-call-arg-aggregate-addr-operand a) mapping)
+      (lir-call-arg-aggregate-type a)
+      (lir-call-arg-aggregate-size a)
+      (lir-call-arg-aggregate-align a)
+      (lir-call-arg-aggregate-index a))]
+    [else a]))
+
+(define (remap-asm-desc-lower desc mapping)
+  (define binds
+    (for/vector ([b (in-vector (lir-asm-descriptor-bindings desc))])
+      (cond
+        [(lir-asm-in? b)
+         (lir-asm-in (remap-vreg-o (lir-asm-in-vreg b) mapping)
+                     (lir-asm-in-asm-name b) (lir-asm-in-type b))]
+        [(lir-asm-out? b)
+         (lir-asm-out (remap-vreg-o (lir-asm-out-vreg b) mapping)
+                      (lir-asm-out-asm-name b) (lir-asm-out-type b))]
+        [(lir-asm-inout? b)
+         (lir-asm-inout (remap-vreg-o (lir-asm-inout-vreg b) mapping)
+                        (lir-asm-inout-asm-name b) (lir-asm-inout-type b))]
+        [(lir-asm-temp? b)
+         (lir-asm-temp (remap-vreg-o (lir-asm-temp-vreg b) mapping)
+                       (lir-asm-temp-asm-name b) (lir-asm-temp-type b))]
+        [else b])))
+  (define fixed
+    (for/vector ([fr (in-vector (lir-asm-descriptor-fixed desc))])
+      (lir-asm-fixed (remap-vreg-o (lir-asm-fixed-vreg fr) mapping)
+                     (lir-asm-fixed-preg fr))))
+  (lir-asm-descriptor binds fixed
+                      (lir-asm-descriptor-effects desc)
+                      (lir-asm-descriptor-instrs desc)))
+
+(define (remap-lir-instr-lower inst mapping)
+  (cond
+    [(lir-param? inst)
+     (lir-param (remap-vreg-o (lir-param-dst inst) mapping)
+                (lir-param-index inst) (lir-param-loc inst))]
+    [(lir-const? inst)
+     (lir-const (remap-vreg-o (lir-const-dst inst) mapping)
+                (lir-const-value inst) (lir-const-loc inst))]
+    [(lir-mov? inst)
+     (lir-mov (remap-vreg-o (lir-mov-dst inst) mapping)
+              (remap-vreg-o (lir-mov-src inst) mapping)
+              (lir-mov-loc inst))]
+    [(lir-unop? inst)
+     (lir-unop (lir-unop-op inst) (lir-unop-type inst)
+               (remap-vreg-o (lir-unop-dst inst) mapping)
+               (remap-vreg-o (lir-unop-src inst) mapping)
+               (lir-unop-loc inst))]
+    [(lir-binop? inst)
+     (lir-binop (lir-binop-op inst) (lir-binop-type inst)
+                (remap-vreg-o (lir-binop-dst inst) mapping)
+                (remap-vreg-o (lir-binop-a inst) mapping)
+                (remap-vreg-o (lir-binop-b inst) mapping)
+                (lir-binop-loc inst))]
+    [(lir-cast? inst)
+     (lir-cast (lir-cast-op inst) (lir-cast-src-type inst)
+               (lir-cast-dst-type inst)
+               (remap-vreg-o (lir-cast-dst inst) mapping)
+               (remap-vreg-o (lir-cast-src inst) mapping)
+               (lir-cast-loc inst))]
+    [(lir-load? inst)
+     (lir-load (lir-load-type inst)
+               (remap-vreg-o (lir-load-dst inst) mapping)
+               (remap-vreg-o (lir-load-addr inst) mapping)
+               (lir-load-offset inst) (lir-load-loc inst))]
+    [(lir-store? inst)
+     (lir-store (lir-store-type inst)
+                (remap-vreg-o (lir-store-value inst) mapping)
+                (remap-vreg-o (lir-store-addr inst) mapping)
+                (lir-store-offset inst) (lir-store-loc inst))]
+    [(lir-global-load? inst)
+     (lir-global-load (remap-vreg-o (lir-global-load-dst inst) mapping)
+                      (lir-global-load-global inst)
+                      (lir-global-load-type inst)
+                      (lir-global-load-loc inst))]
+    [(lir-global-store? inst)
+     (lir-global-store (lir-global-store-global inst)
+                       (remap-vreg-o (lir-global-store-value inst) mapping)
+                       (lir-global-store-type inst)
+                       (lir-global-store-loc inst))]
+    [(lir-addr-of? inst)
+     (lir-addr-of (remap-vreg-o (lir-addr-of-dst inst) mapping)
+                  (remap-vreg-o (lir-addr-of-target inst) mapping)
+                  (lir-addr-of-loc inst))]
+    [(lir-copy-bytes? inst)
+     (lir-copy-bytes (remap-vreg-o (lir-copy-bytes-dst-addr inst) mapping)
+                     (remap-vreg-o (lir-copy-bytes-src-addr inst) mapping)
+                     (lir-copy-bytes-size inst)
+                     (lir-copy-bytes-loc inst))]
+    [(lir-zero-bytes? inst)
+     (lir-zero-bytes (remap-vreg-o (lir-zero-bytes-dst-addr inst) mapping)
+                     (lir-zero-bytes-size inst)
+                     (lir-zero-bytes-loc inst))]
+    [(lir-call? inst)
+     (lir-call (remap-vreg-o/opt (lir-call-dst inst) mapping)
+               (lir-call-callee inst)
+               (for/vector ([a (in-vector (lir-call-args inst))])
+                 (remap-call-arg-lower a mapping))
+               (remap-vreg-o/opt (lir-call-sret inst) mapping)
+               (lir-call-loc inst))]
+    [(lir-call-ptr? inst)
+     (lir-call-ptr (remap-vreg-o/opt (lir-call-ptr-dst inst) mapping)
+                   (remap-vreg-o (lir-call-ptr-target inst) mapping)
+                   (lir-call-ptr-sig inst)
+                   (for/vector ([a (in-vector (lir-call-ptr-args inst))])
+                     (remap-call-arg-lower a mapping))
+                   (remap-vreg-o/opt (lir-call-ptr-sret inst) mapping)
+                   (lir-call-ptr-loc inst))]
+    [(lir-asm? inst)
+     (lir-asm (remap-asm-desc-lower (lir-asm-desc inst) mapping)
+              (lir-asm-loc inst))]
+    [else inst]))
+
+(define (remap-lir-term-lower term mapping)
+  (cond
+    [(term-branch? term)
+     (term-branch (term-branch-op term)
+                  (remap-vreg-o (term-branch-a term) mapping)
+                  (remap-vreg-o (term-branch-b term) mapping)
+                  (term-branch-true-label term)
+                  (term-branch-false-label term)
+                  (term-branch-loc term))]
+    [(term-ret? term)
+     (term-ret (remap-vreg-o/opt (term-ret-value term) mapping)
+               (term-ret-loc term))]
+    [(term-tailcall? term)
+     (term-tailcall (term-tailcall-callee term)
+                    (for/vector ([a (in-vector (term-tailcall-args term))])
+                      (remap-call-arg-lower a mapping))
+                    (remap-vreg-o/opt (term-tailcall-sret term) mapping)
+                    (term-tailcall-loc term))]
+    [(term-tailcall-ptr? term)
+     (term-tailcall-ptr (remap-vreg-o (term-tailcall-ptr-target term) mapping)
+                        (term-tailcall-ptr-sig term)
+                        (for/vector
+                         ([a (in-vector (term-tailcall-ptr-args term))])
+                          (remap-call-arg-lower a mapping))
+                        (remap-vreg-o/opt (term-tailcall-ptr-sret term) mapping)
+                        (term-tailcall-ptr-loc term))]
+    [else term]))
+
+(define (compact-vregs blocks)
+  (define used (make-hash))
+  (for ([b (in-vector blocks)])
+    (for ([inst (in-vector (lir-block-instrs b))])
+      (define info (analyze-instr inst))
+      (for ([v (in-list (inst-info-all-vregs info))])
+        (hash-set! used v #t)))
+    (define tinfo (analyze-term (lir-block-term b)))
+    (for ([v (in-list (inst-info-all-vregs tinfo))])
+      (hash-set! used v #t)))
+  (define old-ids (sort (hash-keys used) <))
+  (define mapping (make-hash))
+  (for ([id (in-list old-ids)] [i (in-naturals)])
+    (hash-set! mapping id i))
+  (define new-blocks
+    (for/vector ([b (in-vector blocks)])
+      (lir-block (lir-block-label b)
+                 (for/vector ([inst (in-vector (lir-block-instrs b))])
+                   (remap-lir-instr-lower inst mapping))
+                 (remap-lir-term-lower (lir-block-term b) mapping))))
+  (values new-blocks (length old-ids)))
+
 (define (lower-one-function info f plan name)
   (define body (rt-function-body f))
   (define ret (rt-function-ret f))
   (define params (rt-function-params f))
   (define loc (rt-function-loc f))
   (define lf (new-lfunc info name (vector-length params) ret
-                       (storage-plan-function-sret? plan) plan #t))
+                       (storage-plan-function-sret? plan) plan #t loc))
   (lower-tail lf body)
   (unless (term-set? lf)
     (terminate! lf (term-unreachable loc)))
-  (define blocks (lfunc->blocks lf loc))
+  (define raw-blocks (lfunc->blocks lf loc))
+  (define-values (blocks nvregs) (compact-vregs raw-blocks))
   (lir-function name
                 (vector-length params)
                 ret
-                (lfunc-next-vreg lf)
+                nvregs
                 (list->vector (reverse (lfunc-slots-rev lf)))
                 (storage-plan-function-sret? plan)
-                blocks))
+                blocks
+                loc))
 
 (define (int->little-endian-bytes value size)
   (for/list ([i (in-range size)])
@@ -1519,7 +1741,8 @@
         (if gi
             (global-info-label gi)
             (format "rt_global_~a" (binding-id->symbol (rt-global-binding-id g)))))
-      (define lg (lir-global label ty size align section lik init0))
+      (define lg (lir-global label ty size align section lik init0
+                            (rt-global-loc g)))
       (set! plans (cons (list m g lg helper?) plans))))
   (reverse plans))
 
@@ -1545,52 +1768,59 @@
   ;; Module init function calls per-global init helpers in source order.
   (define plan
     (storage-plan-function #f 0 'void #f #() #() #() '()))
-  (define lf (new-lfunc info (rt-module-init-label typed-module) 0 'void #f plan #f))
-  (for ([lbl (in-list helper-labels)])
-    (emit! lf (lir-call #f lbl #() #f loc)))
+  (define lf (new-lfunc info (rt-module-init-label typed-module) 0 'void #f plan #f loc))
+  (for ([entry (in-list helper-labels)])
+    (define lbl (car entry))
+    (define hloc (cdr entry))
+    (emit! lf (lir-call #f lbl #() #f hloc)))
   (terminate! lf (term-ret #f loc))
   (lir-function (rt-module-init-label typed-module)
                 0 'void
                 (lfunc-next-vreg lf)
                 (list->vector (reverse (lfunc-slots-rev lf)))
                 #f
-                (lfunc->blocks lf loc)))
+                (lfunc->blocks lf loc)
+                loc))
 
 (define (lower-start info module-init-labels loc)
   (define plan (storage-plan-function #f 0 'void #f #() #() #() '()))
   (define entry-label (decl-info-entry-label info))
   (define entry-sig (decl-info-entry-sig info))
+  (define entry-loc (or (decl-info-entry-loc info) loc))
   (define entry-ret (rt-signature-ret entry-sig))
   (define start-ret
     (cond
       [(aggregate-type? entry-ret) 'void]
       [(eq? entry-ret 'never) 'never]
       [else entry-ret]))
-  (define lf (new-lfunc info "%rt-start" 0 start-ret #f plan #f))
-  (for ([lbl (in-list module-init-labels)])
-    (emit! lf (lir-call #f lbl #() #f loc)))
+  (define lf (new-lfunc info "%rt-start" 0 start-ret #f plan #f entry-loc))
+  (for ([entry (in-list module-init-labels)])
+    (define lbl (car entry))
+    (define mloc (cdr entry))
+    (emit! lf (lir-call #f lbl #() #f mloc)))
   (cond
     [(eq? entry-ret 'void)
-     (emit! lf (lir-call #f entry-label #() #f loc))
-     (terminate! lf (term-ret #f loc))]
+     (emit! lf (lir-call #f entry-label #() #f entry-loc))
+     (terminate! lf (term-ret #f entry-loc))]
     [(aggregate-type? entry-ret)
-     (define tmp (alloc-temp-slot-op! lf entry-ret 'temp "entryret"))
-     (define sret-op (materialize-address! lf tmp loc entry-ret))
-     (emit! lf (lir-call #f entry-label #() sret-op loc))
-     (terminate! lf (term-ret #f loc))]
+     (define tmp (alloc-temp-slot-op! lf entry-ret 'temp "entryret" entry-loc))
+     (define sret-op (materialize-address! lf tmp entry-loc entry-ret))
+     (emit! lf (lir-call #f entry-label #() sret-op entry-loc))
+     (terminate! lf (term-ret #f entry-loc))]
     [(eq? entry-ret 'never)
-     (emit! lf (lir-call #f entry-label #() #f loc))
-     (terminate! lf (term-unreachable loc))]
+     (emit! lf (lir-call #f entry-label #() #f entry-loc))
+     (terminate! lf (term-unreachable entry-loc))]
     [else
      (define dst (new-vreg-op! lf entry-ret))
-     (emit! lf (lir-call dst entry-label #() #f loc))
-     (terminate! lf (term-ret dst loc))])
+     (emit! lf (lir-call dst entry-label #() #f entry-loc))
+     (terminate! lf (term-ret dst entry-loc))])
   (lir-function "%rt-start"
                 0 start-ret
                 (lfunc-next-vreg lf)
                 (list->vector (reverse (lfunc-slots-rev lf)))
                 #f
-                (lfunc->blocks lf loc)))
+                (lfunc->blocks lf entry-loc)
+                entry-loc))
 
 (define (lower-rt-program/impl typed declared storage)
   (define info (collect-decl-info declared))
@@ -1631,7 +1861,8 @@
       (when (hash-ref global-helper? (rt-global-id g) #f)
         (define helper-label
           (format "~a__ginit_~a" (rt-module-init-label m) idx))
-        (set! helper-labels (append helper-labels (list helper-label)))
+        (set! helper-labels (append helper-labels
+                                    (list (cons helper-label (rt-global-loc g)))))
         (define loc (rt-global-loc g))
         (define f (synthetic-function (string->symbol helper-label) 'void
                                       (global-init-body g loc) loc))
@@ -1640,12 +1871,17 @@
               (cons (lower-one-function info f plan helper-label) functions)))
       (set! idx (add1 idx)))
     (define init-lbl (rt-module-init-label m))
-    (set! module-init-labels (append module-init-labels (list init-lbl)))
+    (set! module-init-labels
+          (append module-init-labels (list (cons init-lbl gloc))))
     (set! functions
           (cons (lower-module-init info m m helper-labels gloc) functions)))
   (set! functions
-        (cons (lower-start info module-init-labels (and (pair? (declared-program-modules declared))
-                                                        (declared-module-loc (vector-ref (declared-program-modules declared) 0))))
+        (cons (lower-start info module-init-labels
+                           (or (decl-info-entry-loc info)
+                               (and (pair? (declared-program-modules declared))
+                                    (declared-module-loc
+                                     (vector-ref (declared-program-modules declared) 0)))
+                               (origin 'rt-lower 'start #f)))
               functions))
   ;; Functions were accumulated reverse order; keep deterministic reverse.
   (define globals

@@ -26,8 +26,11 @@
 (define asm-effect-tokens
   '(memory-read memory-write trap csr-read csr-write))
 
+(define current-asm-loc (make-parameter #f))
+
 (define (asm-error fmt . args)
-  (rt-error 'rt-asm-analysis (apply format fmt args) #f))
+  (rt-error 'rt-asm-analysis (apply format fmt args)
+            (current-asm-loc)))
 
 (define (sorted-unique xs)
   (sort (remove-duplicates xs) <))
@@ -305,7 +308,11 @@
     (hash-set! by-name name b))
   by-name)
 
-(define (analyze-asm-desc desc)
+(define (analyze-asm-desc desc [loc #f])
+  (parameterize ([current-asm-loc loc])
+    (analyze-asm-desc/impl desc)))
+
+(define (analyze-asm-desc/impl desc)
   (unless (lir-asm-descriptor? desc)
     (asm-error "expected lir-asm-descriptor, got ~s" desc))
   (define binds (as-vector (lir-asm-descriptor-bindings desc) "asm bindings"))

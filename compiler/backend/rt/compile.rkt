@@ -54,7 +54,9 @@
 
 (define (compile-rt-lir-asm lir)
   (define located (compile-rt-lir-located lir))
-  (define materialized (materialize-located-program located))
+  (define-values (materialized mdiags)
+    (materialize-located-program/raw located))
+  (raise-if-diags 'rt-materialize mdiags)
   (define-values (final fdiags)
     (verify-located-program materialized #:final? #t))
   (raise-if-diags 'rt-verify-final fdiags)
@@ -72,7 +74,10 @@
 
 (define (compile-rt-typed-asm typed declared)
   (define located (compile-rt-typed-located typed declared))
-  (emit-located-program (materialize-located-program located)))
+  (define-values (materialized mdiags)
+    (materialize-located-program/raw located))
+  (raise-if-diags 'rt-materialize mdiags)
+  (emit-located-program materialized))
 
 (define (compile-rt-typed-image typed declared)
   (rv64-image-bytes (compile-rt-typed-asm typed declared)))
@@ -84,7 +89,9 @@
 (define (compile-rt-typed-artifact typed declared)
   (define located (compile-rt-typed-located typed declared))
   (define iface (build-rt-interface typed declared located))
-  (define materialized (materialize-located-program located))
+  (define-values (materialized mdiags)
+    (materialize-located-program/raw located))
+  (raise-if-diags 'rt-materialize mdiags)
   (define-values (final fdiags)
     (verify-located-program materialized #:final? #t))
   (raise-if-diags 'rt-verify-final fdiags)

@@ -63,15 +63,25 @@
         (define n (stx-e n-stx))
         (unless (and (exact-integer? n) (> n 0))
           (parse-error who "array length must be a positive integer literal" ty-stx))
-        (array-type (parse-type who (cadr els) form type-env) n)]
+        (define elem (parse-type who (cadr els) form type-env))
+        (unless (rt-storable-type? elem)
+          (parse-error who "array element type cannot store a value" (cadr els)))
+        (array-type elem n)]
        [(lambda-ptr)
         (unless (and (= (length els) 3) (syntax-list? (cadr els)))
           (parse-error who "lambda-ptr type must be (lambda-ptr (type ...) ret)" ty-stx))
         (define param-els (stx-elems who (cadr els)))
-        (lambda-ptr-type
-         (for/vector ([p (in-list param-els)])
-           (parse-type who p form type-env))
-         (parse-type who (caddr els) form type-env))]
+        (define params
+          (for/vector ([p (in-list param-els)])
+            (define pt (parse-type who p form type-env))
+            (unless (rt-storable-type? pt)
+              (parse-error who "lambda-ptr parameter type cannot store a value" p))
+            pt))
+        (define ret (parse-type who (caddr els) form type-env))
+        (unless (rt-return-type? ret)
+          (parse-error who "lambda-ptr return type is not a valid return type"
+                       (caddr els)))
+        (lambda-ptr-type params ret)]
        [(struct)
         (parse-error who "v1 struct type syntax is a bare declared struct name" ty-stx)]
        [else
@@ -88,6 +98,8 @@
   (unless (= (length els) 2)
     (parse-error who "parameter must be (type name)" stx))
   (define ty (parse-type who (car els) stx type-env))
+  (unless (rt-storable-type? ty)
+    (parse-error who "parameter type cannot store a value" (car els)))
   (define name-stx (cadr els))
   (unless (identifier? name-stx)
     (parse-error who "parameter name must be an identifier" name-stx))
@@ -343,8 +355,12 @@
        (check-unique-fields! who sp)
        (define field-types
          (for/vector ([fs (in-list (raw-struct-spec-fields sp))])
-           (parse-type who (raw-field-spec-type-stx fs)
-                       (raw-struct-spec-form sp) type-name->tid)))
+           (define ft (parse-type who (raw-field-spec-type-stx fs)
+                                  (raw-struct-spec-form sp) type-name->tid))
+           (unless (rt-storable-type? ft)
+             (parse-error who "struct field type cannot store a value"
+                          (raw-field-spec-type-stx fs)))
+           ft))
        (define lookup
          (lambda (want-tid)
            (define target
@@ -442,6 +458,9 @@
             (parse-error who (format "duplicate rt parameter: ~a" (param-decl-name p)) form))
           (hash-set! seen (param-decl-name p) #t))
         (define ret (parse-type who (caddr els) form type-env))
+        (unless (rt-return-type? ret)
+          (parse-error who "function return type is not a valid return type"
+                       (caddr els)))
         (define body-stxs (cdddr els))
         (def-item 'function form name-stx (event-replace? ev) (event-index ev)
                   (event-loc ev) (list params ret body-stxs))]
@@ -455,6 +474,8 @@
                        form))
         (define name-stx (cadr head-els))
         (define ty (parse-type who (car head-els) form type-env))
+        (unless (rt-storable-type? ty)
+          (parse-error who "global type cannot store a value" (car head-els)))
         (define init-stx (and (= (length els) 3) (caddr els)))
         (def-item 'global form name-stx (event-replace? ev) (event-index ev)
                   (event-loc ev) (list ty init-stx))])]
@@ -805,7 +826,10 @@
          (parse-error who (format "conflicting rt exports for ~a" nm) form)]
         [else
          (when old (hash-remove! exports k))
-         (hash-set! exports k (module-export space nm b form))])))
+         (hash-set! exports k
+                    (module-export space nm b
+                                   (or (and (stx? form) (stx-srcloc form))
+                                       (origin 'rt-declare 'export #f))))])))
 
   (define export-vec
     (list->vector
@@ -818,6 +842,10 @@
     (list->vector
      (for/list ([imp (in-list imports)])
        (module-import (car imp) (cadr imp) (caddr imp) #f))))
+  (define module-src (macro-module-source-form module))
+  (define module-loc
+    (or (and (stx? module-src) (stx-srcloc module-src))
+        (origin 'rt-declare 'module #f)))
   (declared-module path (label-module-init path)
                    (list->vector (unbox entries-box))
                    type-name->tid structs
@@ -825,7 +853,7 @@
                    (list->vector globals)
                    export-vec import-vec
                    (list->vector dependencies)
-                   (macro-module-source-form module)))
+                   module-loc))
 
 ;; ---------------------------------------------------------------------------
 ;; program driver

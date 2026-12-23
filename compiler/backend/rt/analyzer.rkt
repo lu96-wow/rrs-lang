@@ -24,8 +24,14 @@
 
 (require racket/list
          racket/set
+         "../../common/api.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
          "asm-analysis.rkt")
+
+(define (analyzer-error fmt . args)
+  (rt-error 'rt-analyzer (apply format fmt args)
+            (origin 'rt-analyzer 'analyzer #f)))
 
 ;; uses/defs/all-vregs are sorted lists of dense vreg ids.
 ;; fixed-map is hash vreg-id -> canonical physical register symbol.
@@ -50,7 +56,7 @@
     [(or (lir-imm? o) (lir-preg? o) (lir-slot-op? o)
          (lir-global-op? o) (lir-label-op? o) (lir-code-ref? o))
      #f]
-    [else (error 'analyzer "invalid operand: ~s" o)]))
+    [else (analyzer-error "invalid operand: ~s" o)]))
 
 (define (operand-vreg-ids os)
   (for/list ([o (in-list os)]
@@ -80,12 +86,12 @@
 
 (define (call-arg-ops args)
   (unless (vector? args)
-    (error 'analyzer "call args must be a vector"))
+    (analyzer-error "call args must be a vector"))
   (for/list ([a (in-vector args)])
     (cond
       [(lir-call-arg-raw? a) (lir-call-arg-raw-operand a)]
       [(lir-call-arg-aggregate? a) (lir-call-arg-aggregate-addr-operand a)]
-      [else (error 'analyzer "invalid call argument: ~s" a)])))
+      [else (analyzer-error "invalid call argument: ~s" a)])))
 
 (define (call-use-ids args sret)
   (define os (call-arg-ops args))
@@ -164,7 +170,7 @@
                 #:clobbers 'all
                 #:effects '(call reads-memory writes-memory))]
     [(lir-asm? inst)
-     (define facts (analyze-asm-desc (lir-asm-desc inst)))
+     (define facts (analyze-asm-desc (lir-asm-desc inst) (lir-asm-loc inst)))
      (make-info (asm-facts-uses facts)
                 (asm-facts-defs facts)
                 #:all-vregs (asm-facts-all-vregs facts)
@@ -174,7 +180,7 @@
                 #:clobbers (asm-facts-clobbers facts)
                 #:effects (asm-facts-effects facts))]
     [else
-     (error 'analyzer "not a LIR instruction: ~s" inst)]))
+     (analyzer-error "not a LIR instruction: ~s" inst)]))
 
 (define (analyze-term term)
   (cond
@@ -206,13 +212,13 @@
                 #:clobbers 'all
                 #:effects '(call reads-memory writes-memory))]
     [else
-     (error 'analyzer "not a LIR terminator: ~s" term)]))
+     (analyzer-error "not a LIR terminator: ~s" term)]))
 
 (define (analyze-item item)
   (cond
     [(lir-instruction? item) (analyze-instr item)]
     [(lir-terminator? item) (analyze-term item)]
-    [else (error 'analyzer "not a LIR instruction/terminator: ~s" item)]))
+    [else (analyzer-error "not a LIR instruction/terminator: ~s" item)]))
 
 ;; ---------------------------------------------------------------------------
 ;; effect queries

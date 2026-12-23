@@ -16,9 +16,16 @@
 
 (require racket/list
          racket/vector
+         "../../common/api.rkt"
          "../../lang/rt/types.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
-         "analyzer.rkt")
+         "analyzer.rkt"
+         "liveness.rkt")
+
+(define (opt-error fmt . args)
+  (rt-error 'rt-optimize (apply format fmt args)
+            (origin 'rt-optimize 'optimize #f)))
 
 (define (int-type? t)
   (and (symbol? t) (memq t '(b8 b16 b32 b64 s8 s16 s32 s64)) #t))
@@ -117,7 +124,7 @@
     [(bge) (>= a b)]
     [(bltu) (< (wrap-bits 64 a) (wrap-bits 64 b))]
     [(bgeu) (>= (wrap-bits 64 a) (wrap-bits 64 b))]
-    [else (error 'optimize "invalid branch op ~s" op)]))
+    [else (opt-error "invalid branch op ~s" op)]))
 
 (define (resolve-const o consts)
   (cond
@@ -222,8 +229,8 @@
                                (lir-block-term (vector-ref blocks i))))])
               (walk (hash-ref label->i s
                               (lambda ()
-                                (error 'optimize
-                                       "branch/jump to unknown block ~a" s)))))))
+                                (opt-error
+                                 "branch/jump to unknown block ~a" s)))))))
         (walk 0)
         (for/vector ([b (in-vector blocks)] [i (in-naturals)]
                      #:when (vector-ref seen i))
@@ -235,7 +242,7 @@
      (define old (lir-vreg-id o))
      (define new (hash-ref mapping old
                            (lambda ()
-                             (error 'optimize "unmapped vreg ~a" old))))
+                             (opt-error "unmapped vreg ~a" old))))
      (lir-vreg new)]
     [else o]))
 
@@ -416,6 +423,46 @@
                  (remap-term (lir-block-term b) mapping))))
   (values new-blocks (length old-ids)))
 
+(define (make-lir-function-like fn blocks)
+  (lir-function (lir-function-name fn)
+                (lir-function-nparams fn)
+                (lir-function-ret-type fn)
+                (lir-function-nvregs fn)
+                (lir-function-slots fn)
+                (lir-function-sret-param? fn)
+                blocks
+                (lir-function-loc fn)))
+
+;; Remove pure instructions whose defined vregs are dead.  Iterate because
+;; removing one dead instruction can make its pure producers dead as well.
+(define (eliminate-dead-pure fn)
+  (let loop ([cur fn])
+    (define lives (analyze-liveness cur))
+    (define changed? #f)
+    (define new-blocks
+      (for/vector ([b (in-vector (lir-function-blocks cur))]
+                   [bi (in-naturals)])
+        (define kept-rev '())
+        (for ([inst (in-vector (lir-block-instrs b))]
+              [ii (in-naturals)])
+          (define info (analyze-instr inst))
+          (define defs (inst-info-defs info))
+          (define live-out (liveness-item-live-out lives bi ii))
+          (define dead?
+            (and (info-pure? info)
+                 (pair? defs)
+                 (for/and ([d (in-list defs)])
+                   (not (bitset-member? live-out d)))))
+          (if dead?
+              (set! changed? #t)
+              (set! kept-rev (cons inst kept-rev))))
+        (lir-block (lir-block-label b)
+                   (list->vector (reverse kept-rev))
+                   (lir-block-term b))))
+    (if changed?
+        (loop (make-lir-function-like cur new-blocks))
+        cur)))
+
 (define (optimize-lir-function fn)
   (define new-blocks
     (for/vector ([b (in-vector (lir-function-blocks fn))])
@@ -430,18 +477,22 @@
                  (list->vector (reverse new-instrs))
                  term)))
   (define pruned (prune-unreachable new-blocks))
-  (define-values (compact-blocks nvregs) (compact-vregs pruned))
+  (define after-dce
+    (lir-function-blocks
+     (eliminate-dead-pure (make-lir-function-like fn pruned))))
+  (define-values (compact-blocks nvregs) (compact-vregs after-dce))
   (lir-function (lir-function-name fn)
                 (lir-function-nparams fn)
                 (lir-function-ret-type fn)
                 nvregs
                 (lir-function-slots fn)
                 (lir-function-sret-param? fn)
-                compact-blocks))
+                compact-blocks
+                (lir-function-loc fn)))
 
 (define (optimize-lir-program program)
   (unless (lir-program? program)
-    (error 'optimize "expected lir-program, got ~s" program))
+    (opt-error "expected lir-program, got ~s" program))
   (lir-program (lir-program-entry program)
                (for/vector ([fn (in-vector (lir-program-functions program))])
                  (optimize-lir-function fn))

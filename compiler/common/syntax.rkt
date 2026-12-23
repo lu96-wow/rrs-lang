@@ -9,6 +9,8 @@
 
 (provide
  srcloc? srcloc srcloc-source srcloc-start srcloc-end
+ origin? origin origin-phase origin-tag origin-loc
+ location? location-srcloc
  stx? stx stx-e stx-scopes stx-srcloc stx-props
  identifier?
  syntax-nil? syntax-end? syntax-pair? syntax-null?
@@ -27,12 +29,35 @@
 ;; source locations
 
 (struct srcloc (source start end)
+  #:transparent
   #:property prop:printable
   (lambda (self)
     (list 'srcloc
           (srcloc-source self)
           (srcloc-start self)
           (srcloc-end self))))
+
+;; A synthetic code/metadata origin: identifies the compiler phase/tag that
+;; generated code and the source location it inherited (if any).
+(struct origin (phase tag loc)
+  #:transparent
+  #:property prop:printable
+  (lambda (self)
+    (list 'origin
+          (origin-phase self)
+          (origin-tag self)
+          (let ([l (origin-loc self)])
+            (and l (list 'srcloc
+                         (srcloc-source l)
+                         (srcloc-start l)
+                         (srcloc-end l)))))))
+
+(define (location? x) (or (srcloc? x) (origin? x)))
+(define (location-srcloc x)
+  (cond
+    [(srcloc? x) x]
+    [(origin? x) (origin-loc x)]
+    [else #f]))
 
 ;; ---------------------------------------------------------------------------
 ;; syntax objects

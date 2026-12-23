@@ -31,10 +31,10 @@
          "declarations.rkt"
          "diagnostic.rkt")
 
-(struct plan-vreg (id ref type kind name) #:transparent)
+(struct plan-vreg (id ref type kind name loc) #:transparent)
 ;; kind = param | local | aggregate | sret
-(struct plan-slot (id ref kind type name) #:transparent)
-(struct plan-param (index ref slot-id type) #:transparent)
+(struct plan-slot (id ref kind type name loc) #:transparent)
+(struct plan-param (index ref slot-id type loc) #:transparent)
 
 (struct storage-plan-function
   (function-id nparams ret sret? vregs slots params address-taken)
@@ -48,7 +48,7 @@
 ;; ---------------------------------------------------------------------------
 ;; local collection
 
-(struct local-info (id name type param? index) #:transparent)
+(struct local-info (id name type param? index loc) #:transparent)
 
 (define (aggregate-type? t) (rt-aggregate-type? t))
 
@@ -60,7 +60,7 @@
                   (local-info (rt-let-binding-id b)
                               (rt-let-binding-name b)
                               (rt-let-binding-type b)
-                              #f #f))
+                              #f #f (rt-let-binding-loc b)))
        (collect-locals! locals (rt-let-binding-init b)))
      (collect-locals! locals (rt-let-body e))]
     [(rt-define-var? e)
@@ -68,7 +68,7 @@
                 (local-info (rt-define-var-id e)
                             (rt-define-var-name e)
                             (rt-define-var-type e)
-                            #f #f))
+                            #f #f (rt-define-var-loc e)))
      (when (rt-define-var-init e)
        (collect-locals! locals (rt-define-var-init e)))]
     [(rt-int? e) (void)]
@@ -293,7 +293,7 @@
                (local-info (rt-param-id p)
                            (rt-param-name p)
                            (rt-param-type p)
-                           #t (rt-param-index p))))
+                           #t (rt-param-index p) (rt-param-loc p))))
   (collect-locals! locals (rt-function-body f))
   (define taken (make-hash))
   (collect-address-taken! taken (rt-function-body f))
@@ -304,14 +304,15 @@
   (define slots-rev '())
   (define next-vreg 0)
   (define next-slot 0)
-  (define (alloc-vreg! ref name type kind)
-    (define v (plan-vreg next-vreg ref type kind name))
+  (define func-loc (rt-function-loc f))
+  (define (alloc-vreg! ref name type kind loc)
+    (define v (plan-vreg next-vreg ref type kind name (or loc func-loc)))
     (set! next-vreg (add1 next-vreg))
     (set! vregs-rev (cons v vregs-rev))
     (hash-set! vreg-hash ref v)
     v)
-  (define (alloc-slot! ref name kind type)
-    (define s (plan-slot next-slot ref kind type name))
+  (define (alloc-slot! ref name kind type loc)
+    (define s (plan-slot next-slot ref kind type name (or loc func-loc)))
     (set! next-slot (add1 next-slot))
     (set! slots-rev (cons s slots-rev))
     (when ref (hash-set! slot-hash ref s))
@@ -321,12 +322,14 @@
   (define param-records
     (for/vector ([p (in-vector params)])
       (define ty (rt-param-type p))
-      (define slot (alloc-slot! (rt-param-id p) (rt-param-name p) 'param ty))
-      (plan-param (rt-param-index p) (rt-param-id p) (plan-slot-id slot) ty)))
+      (define slot (alloc-slot! (rt-param-id p) (rt-param-name p) 'param ty
+                               (rt-param-loc p)))
+      (plan-param (rt-param-index p) (rt-param-id p) (plan-slot-id slot) ty
+                  (rt-param-loc p))))
   ;; 2. hidden sret slot for aggregate return
   (define sret? (aggregate-type? ret))
   (when sret?
-    (alloc-slot! #f "sret" 'sret (ptr-type ret)))
+    (alloc-slot! #f "sret" 'sret (ptr-type ret) func-loc))
   ;; 3. non-param locals / param vregs in dense local-id order
   (define all-locals
     (sort (hash-values locals) < #:key local-info-id))
@@ -343,16 +346,20 @@
       [(aggregate-type? ty)
        ;; param aggregate already has param slot; local aggregate gets slot
        (unless (local-info-param? li)
-         (alloc-slot! id (local-info-name li) 'aggregate ty))]
+         (alloc-slot! id (local-info-name li) 'aggregate ty
+                      (local-info-loc li)))]
       [address-taken?
        ;; param already has param slot; scalar local gets local slot
        (unless (local-info-param? li)
-         (alloc-slot! id (local-info-name li) 'local ty))]
+         (alloc-slot! id (local-info-name li) 'local ty
+                      (local-info-loc li)))]
       [(local-info-param? li)
        ;; scalar param: keep param slot and add entry-load vreg
-       (alloc-vreg! id (local-info-name li) ty 'param)]
+       (alloc-vreg! id (local-info-name li) ty 'param
+                    (local-info-loc li))]
       [else
-       (alloc-vreg! id (local-info-name li) ty 'local)]))
+       (alloc-vreg! id (local-info-name li) ty 'local
+                    (local-info-loc li))]))
 
   ;; Validate asm bindings against vreg/slot plan
   (check-asm-bindings! who vreg-hash slot-hash (rt-function-body f))

@@ -7,13 +7,24 @@
 ;; module owns the platform addresses and flattens materialized segments into
 ;; one little-endian flat image starting at code-start.
 
-(provide rv64-image-bytes)
+(provide rv64-image-bytes
+         rv64-image-result)
 
 (require racket/list
          "../../abi/api.rkt"
+         "../../common/api.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "asm.rkt"
+         "metadata.rkt"
          "target.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
+
+(define current-image-loc (make-parameter #f))
+
+(define (image-error fmt . args)
+  (rt-error 'rt-image (apply format fmt args)
+            (or (current-image-loc)
+                (origin 'rt-image 'image #f))))
 
 (define rv64-target target-rv64-base)
 
@@ -33,8 +44,12 @@
       (list (cons 'place (cons seg labels)))))
 
 (define (rv64-image-bytes asm)
+  (define-values (bytes _source-map) (rv64-image-result asm))
+  bytes)
+
+(define (rv64-image-result asm)
   (unless (asm-program? asm)
-    (error 'rv64-image-bytes "expected asm-program, got ~s" asm))
+    (image-error "expected asm-program, got ~s" asm))
   (define program-items (asm-program-program-items asm))
   (define rodata-items (expand-data (asm-program-rich-data asm)))
   (define data-items* (expand-data (asm-program-data-rich-data asm)))
@@ -67,8 +82,18 @@
     (list (cons 'program-items program-items)
           (cons 'data-items all-data-items)
           (cons 'layout-spec layout-spec)))
-  (define ctx (run-flow rv64-target flow-stages seeds))
-  (define build (flow-value ctx 'build))
+  (define ctx
+    (with-handlers ([exn:fail?
+                     (lambda (e)
+                       (image-error "RV64 layout/encode failed: ~a"
+                                    (exn-message e)))])
+      (run-flow rv64-target flow-stages seeds)))
+  (define build
+    (with-handlers ([exn:fail?
+                     (lambda (e)
+                       (image-error "RV64 build extraction failed: ~a"
+                                    (exn-message e)))])
+      (flow-value ctx 'build)))
 
   ;; Flatten materialized segments (c / rodata / data) into one little-endian
   ;; flat image starting at code-start.  Hole/bss contributes no file bytes
@@ -81,7 +106,7 @@
       (define b (cond
                   [(bytes? bytes) bytes]
                   [(list? bytes) (apply bytes bytes)]
-                  [else (error 'rv64-image-bytes "bad segment bytes: ~s" bytes)]))
+                  [else (image-error "bad segment bytes: ~s" bytes)]))
       (list (segment-field seg 'name) start b)))
   (define top
     (for/fold ([end code-start]) ([m (in-list materialized)])
@@ -96,4 +121,23 @@
     (define bs (caddr m))
     (when (> (bytes-length bs) 0)
       (bytes-copy! out (- start code-start) bs)))
-  out)
+  ;; Resolve code-map anchor labels to absolute addresses in the flat image.
+  (define bound (flow-value ctx 'bound-layout))
+  (define symbols (layout-symbols bound))
+  (define resolved-map
+    (for/vector ([e (in-vector (asm-program-source-map asm))])
+      (define anchor (source-map-entry-anchor e))
+      (define row (symbol-row symbols (list anchor)))
+      (define address
+        (cond
+          [row (symbol-address row)]
+          [else
+           (parameterize ([current-image-loc (source-map-entry-loc e)])
+             (image-error "missing source-map anchor symbol: ~a"
+                          anchor))]))
+      (resolved-source-map-entry address
+                                 (source-map-entry-function e)
+                                 (source-map-entry-block e)
+                                 (source-map-entry-item e)
+                                 (source-map-entry-loc e))))
+  (values out resolved-map))

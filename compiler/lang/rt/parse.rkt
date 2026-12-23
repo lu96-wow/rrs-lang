@@ -89,6 +89,11 @@
 (define (parse-type* ctx ty-stx form)
   (parse-type (parse-ctx-who ctx) ty-stx form (parse-ctx-type-env ctx)))
 
+(define (ensure-storable-type! who ty form what)
+  (unless (rt-storable-type? ty)
+    (parse-error who (format "~a type cannot store a value" what) form))
+  ty)
+
 ;; ---------------------------------------------------------------------------
 ;; primitives
 
@@ -211,7 +216,9 @@
            (define raw-stx (cadr els))
            (unless (and (identifier? raw-stx) (eq? (stx-e raw-stx) 'raw))
              (parse-error who "deref form must be (deref p) or (deref raw type p)" stx))
-           (define ty (parse-type* ctx (caddr els) stx))
+           (define ty (ensure-storable-type!
+                       who (parse-type* ctx (caddr els) stx) (caddr els)
+                       "deref raw place"))
            (raw-place-deref (parse-expr who (cadddr els) ctx) ty #t loc)]
           [else
            (parse-error who "deref form must be (deref p) or (deref raw type p)" stx)])]
@@ -239,7 +246,9 @@
     (unless (and (= (length hels) 2) (identifier? (cadr hels)))
       (parse-error who "block define must be (define (type name) [init]); block functions are not allowed"
                    item))
-    (define ty (parse-type* ctx (car hels) item))
+    (define ty (ensure-storable-type!
+                who (parse-type* ctx (car hels) item) (car hels)
+                "block define"))
     (define name-stx (cadr hels))
     (define name (stx-e name-stx))
     (define key (cons name (scope-set-ids (stx-scopes name-stx))))
@@ -295,7 +304,9 @@
     (define lhs (stx-elems who (car bels)))
     (unless (= (length lhs) 2)
       (parse-error who "let binding must be ((type name) init)" b))
-    (define ty (parse-type* ctx (car lhs) b))
+    (define ty (ensure-storable-type!
+                who (parse-type* ctx (car lhs) b) (car lhs)
+                "let binding"))
     (define name-stx (cadr lhs))
     (unless (identifier? name-stx)
       (parse-error who "let binding name must be an identifier" name-stx))
@@ -516,7 +527,9 @@
              (parse-error who "array-of requires an element type" stx))
            (when (null? (cddr els))
              (parse-error who "array-of requires at least one element" stx))
-           (define ety (parse-type* ctx (cadr els) stx))
+           (define ety (ensure-storable-type!
+                        who (parse-type* ctx (cadr els) stx) (cadr els)
+                        "array-of element"))
            (define elems (for/vector ([e (in-list (cddr els))])
                            (parse-expr who e ctx)))
            (raw-array-of ety elems loc)]

@@ -27,10 +27,19 @@
          racket/set
          racket/vector
          "../../abi/api.rkt"
+         "../../common/api.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
          "analyzer.rkt"
          "liveness.rkt"
          "../rv64/target.rkt")
+
+(define current-regalloc-loc (make-parameter #f))
+
+(define (regalloc-error fmt . args)
+  (rt-error 'rt-regalloc (apply format fmt args)
+            (or (current-regalloc-loc)
+                (origin 'rt-regalloc 'unknown #f))))
 
 (struct allocation
   (function
@@ -70,9 +79,12 @@
         (for ([(v p) (in-hash (inst-info-fixed-map info))])
           (define old (hash-ref fixed v #f))
           (when (and old (not (eq? old p)))
-            (error 'regalloc
-                   "function ~a vreg ~a fixed to conflicting registers ~a and ~a"
-                   (lir-function-name fn) v old p))
+            (parameterize ([current-regalloc-loc
+                            (or (lir-instruction-loc inst)
+                                (lir-function-loc fn))])
+              (regalloc-error
+               "function ~a vreg ~a fixed to conflicting registers ~a and ~a"
+               (lir-function-name fn) v old p)))
           (hash-set! fixed v p))
         (for ([p (in-list (inst-info-precolored info))])
           (unless (member p precolored)
@@ -203,7 +215,7 @@
 (define (check-fixed-conflicts! fixed-map graph nvregs who)
   (for ([(v p) (in-hash fixed-map)])
     (unless (and (exact-nonnegative-integer? v) (< v nvregs))
-      (error 'regalloc "~a: fixed vreg ~a out of range" who v)))
+      (regalloc-error "~a: fixed vreg ~a out of range" who v)))
   (define ids (sorted-unique (hash-keys fixed-map)))
   (for* ([a (in-list ids)]
          [b (in-list ids)]
@@ -212,13 +224,19 @@
     (define pb (hash-ref fixed-map b))
     (when (and (eq? pa pb)
                (bitset-member? (vector-ref graph a) b))
-      (error 'regalloc
+      (regalloc-error
              "~a: interfering fixed vregs ~a and ~a both pin register ~a"
              who a b pa))))
 
 (define (allocate-registers fn liveness)
   (unless (and (lir-function? fn) (liveness-result? liveness))
-    (error 'regalloc "expected lir-function and liveness-result"))
+    (regalloc-error "expected lir-function and liveness-result"))
+  (parameterize ([current-regalloc-loc
+                  (or (lir-function-loc fn)
+                      (origin 'rt-regalloc 'function #f))])
+    (allocate-registers/impl fn liveness)))
+
+(define (allocate-registers/impl fn liveness)
   (define nvregs (lir-function-nvregs fn))
   (define avail (available-registers))
   (define k (length avail))

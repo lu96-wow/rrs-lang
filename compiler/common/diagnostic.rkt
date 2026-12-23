@@ -43,11 +43,18 @@
     [else detail]))
 
 (define (srcloc->datum loc)
-  (and loc
-       (list 'srcloc
-             (srcloc-source loc)
-             (srcloc-start loc)
-             (srcloc-end loc))))
+  (cond
+    [(srcloc? loc)
+     (list 'srcloc
+           (srcloc-source loc)
+           (srcloc-start loc)
+           (srcloc-end loc))]
+    [(origin? loc)
+     (list 'origin
+           (origin-phase loc)
+           (origin-tag loc)
+           (srcloc->datum (origin-loc loc)))]
+    [else #f]))
 
 (define (make-diagnostic* kind who msg srcloc form site)
   (unless (symbol? kind)
@@ -97,16 +104,37 @@
   (define detail* (normalize-detail detail))
   (define loc (diagnostic-srcloc d))
   (define base
-    (if loc
-        (format "~a:~a-~a: error[~a]: ~a"
-                (or (srcloc-source loc) '?)
-                (srcloc-start loc)
-                (srcloc-end loc)
-                (diagnostic-kind d)
-                (diagnostic-msg d))
-        (format "error[~a]: ~a [source location: none]"
-                (diagnostic-kind d)
-                (diagnostic-msg d))))
+    (cond
+      [(srcloc? loc)
+       (format "~a:~a-~a: error[~a:~a]: ~a"
+               (or (srcloc-source loc) '?)
+               (srcloc-start loc)
+               (srcloc-end loc)
+               (diagnostic-kind d)
+               (or (diagnostic-who d) 'unknown)
+               (diagnostic-msg d))]
+      [(origin? loc)
+       (define inherited (origin-loc loc))
+       (define tag (format "~a/~a" (origin-phase loc) (origin-tag loc)))
+       (if inherited
+           (format "~a:~a-~a: error[~a:~a; origin ~a]: ~a"
+                   (or (srcloc-source inherited) '?)
+                   (srcloc-start inherited)
+                   (srcloc-end inherited)
+                   (diagnostic-kind d)
+                   (or (diagnostic-who d) 'unknown)
+                   tag
+                   (diagnostic-msg d))
+           (format "error[~a:~a; origin ~a]: ~a"
+                   (diagnostic-kind d)
+                   (or (diagnostic-who d) 'unknown)
+                   tag
+                   (diagnostic-msg d)))]
+      [else
+       (format "error[~a:~a]: ~a [source location: none]"
+               (diagnostic-kind d)
+               (or (diagnostic-who d) 'unknown)
+               (diagnostic-msg d))]))
   (if (eq? detail* 'debug)
       (format "~a\n  compiler-location: ~a\n  compiler-source: ~a\n  compiler-form: ~s"
               base

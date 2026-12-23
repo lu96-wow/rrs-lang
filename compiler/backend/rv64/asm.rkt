@@ -9,5 +9,6 @@
    rich-data defined-labels
    rodata-labels
    data-rich-data data-labels
-   bss-items bss-labels)
+   bss-items bss-labels
+   source-map)
   #:transparent)

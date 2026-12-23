@@ -24,16 +24,16 @@
   (lir-function
    'frame-test 3 arr2 0
    (vector
-    (lir-slot 0 'param 'b8 1 1 "p0")
-    (lir-slot 1 'param 's64 8 8 "p1")
-    (lir-slot 2 'param arr2 16 8 "p2")
-    (lir-slot 3 'sret (ptr-type arr2) 8 8 "sret")
-    (lir-slot 4 'local 's64 8 8 "x")
-    (lir-slot 5 'aggregate arr3 24 8 "arr")
-    (lir-slot 6 'spill 'b64 8 8 "spill0"))
+    (lir-slot 0 'param 'b8 1 1 "p0" #f)
+    (lir-slot 1 'param 's64 8 8 "p1" #f)
+    (lir-slot 2 'param arr2 16 8 "p2" #f)
+    (lir-slot 3 'sret (ptr-type arr2) 8 8 "sret" #f)
+    (lir-slot 4 'local 's64 8 8 "x" #f)
+    (lir-slot 5 'aggregate arr3 24 8 "arr" #f)
+    (lir-slot 6 'spill 'b64 8 8 "spill0" #f))
    #t
    (vector
-    (lir-block 'entry (vector) (term-unreachable #f)))))
+    (lir-block 'entry (vector) (term-unreachable #f))) #f))
 
 (define fl (build-frame-layout fl-fn))
 (check-equal? (frame-layout-name fl) 'frame-test)
@@ -69,7 +69,7 @@
 (define fl-empty
   (build-frame-layout
    (lir-function 'empty 0 'void 0 #() #f
-                 (vector (lir-block 'entry (vector) (term-ret #f #f))))))
+                 (vector (lir-block 'entry (vector) (term-ret #f #f))) #f)))
 (check-equal? (frame-layout-size fl-empty) 16)
 
 ;; ---------------------------------------------------------------------------
@@ -88,12 +88,12 @@
 (define mat-fn
   (lir-function
    'mat 0 'void 0
-   (vector (lir-slot 0 'spill 'b64 8 8 "spill0"))
+   (vector (lir-slot 0 'spill 'b64 8 8 "spill0" #f))
    #f
    (vector
     (lir-block 'entry
                (vector (lir-asm asm-desc #f))
-               (term-unreachable #f)))))
+               (term-unreachable #f))) #f))
 
 (define located0
   (located-function mat-fn #() 0 1 (hash) (hash) (hash) #f #f))

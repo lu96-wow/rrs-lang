@@ -38,6 +38,22 @@
   (unless lir (error 'lower "~a" (diagnostics->string ldiags)))
   (values lir declared opt))
 
+(define (lower-source-diags src #:entry [entry '(app)])
+  (define forms (read-program-string src '<lower-test>))
+  (define mp (expand-program forms))
+  (define-values (declared ddiags)
+    (declare-rt-program (macro-program-modules mp) entry))
+  (unless declared (error 'declare "~a" (diagnostics->string ddiags)))
+  (define-values (raw rdiags) (parse-rt-program/raw declared))
+  (unless raw (error 'parse "~a" (diagnostics->string rdiags)))
+  (define-values (typed cdiags) (check-rt-program raw declared))
+  (unless typed (error 'check "~a" (diagnostics->string cdiags)))
+  (define-values (opt odiags) (optimize-rt-program typed declared))
+  (unless opt (error 'optimize "~a" (diagnostics->string odiags)))
+  (define-values (sp sdiags) (compute-storage-plan opt declared))
+  (unless sp (error 'storage "~a" (diagnostics->string sdiags)))
+  (lower-rt-program opt declared sp))
+
 (define (function-named lir name)
   (or (for/first ([f (in-vector (lir-program-functions lir))]
                   #:when (equal? (lir-function-name f) name))
@@ -48,15 +64,22 @@
   (define names (map lir-function-name
                      (vector->list (lir-program-functions lir))))
   (check-equal? (length names) (length (remove-duplicates names)))
+  (for ([g (in-vector (lir-program-globals lir))])
+    (check-true (location? (lir-global-loc g))))
   (for ([f (in-vector (lir-program-functions lir))])
+    (check-true (location? (lir-function-loc f)))
+    (for ([s (in-vector (lir-function-slots f))])
+      (check-true (location? (lir-slot-loc s))))
     (define blocks (lir-function-blocks f))
     (check-true (> (vector-length blocks) 0))
     (define labels (map lir-block-label (vector->list blocks)))
     (check-equal? (length labels) (length (remove-duplicates labels)))
     (for ([b (in-vector blocks)])
       (check-true (lir-terminator? (lir-block-term b)))
+      (check-true (location? (lir-terminator-loc (lir-block-term b))))
       (for ([ins (in-vector (lir-block-instrs b))])
-        (check-true (lir-instruction? ins)))))
+        (check-true (lir-instruction? ins))
+        (check-true (location? (lir-instruction-loc ins))))))
   (check-equal? (lir-program-entry lir) "%rt-start")
   (check-true (for/or ([f (in-vector (lir-program-functions lir))])
                 (equal? (lir-function-name f) "%rt-start"))))
@@ -257,5 +280,17 @@
 (check-false
  (for/or ([b (in-vector (lir-function-blocks main6))])
    (term-ret? (lir-block-term b))))
+
+
+;; constant reachable division by zero is diagnosed during lowering; the
+;; untaken branch above remains legal because it is never lowered.
+(define-values (lir-divzero divzero-diags)
+  (lower-source-diags
+   "(module (app) rt
+      (define (main) b64 (/ 4 0))
+      (entry main))"))
+(check-false lir-divzero)
+(check-true (pair? divzero-diags))
+(check-true (srcloc? (diagnostic-srcloc (car divzero-diags))))
 
 (printf "tests/lang/rt-lower: ok\n")

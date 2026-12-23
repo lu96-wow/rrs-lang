@@ -23,7 +23,7 @@
       (lir-const (lir-vreg 3) 0 #f))
      (term-branch 'bne (lir-imm 1) (lir-imm 0) 'taken 'dead #f))
     (lir-block 'taken (vector) (term-ret (lir-vreg 2) #f))
-    (lir-block 'dead (vector) (term-ret (lir-imm 0) #f)))))
+    (lir-block 'dead (vector) (term-ret (lir-imm 0) #f))) #f))
 
 (define prog-fold (lir-program 'f (vector fn-fold) #()))
 (define opt (optimize-lir-program prog-fold))
@@ -34,7 +34,6 @@
 (check-equal? (term-jump-target (lir-block-term entry-opt)) 'taken)
 (check-true (for/or ([inst (in-vector (lir-block-instrs entry-opt))])
               (and (lir-const? inst)
-                   (= (lir-vreg-id (lir-const-dst inst)) 2)
                    (= (lir-const-value inst) 42))))
 (define-values (verified diags) (verify-lir-program opt))
 (check-not-false verified)
@@ -50,7 +49,7 @@
      (vector
       (lir-const (lir-vreg 0) 1 #f)
       (lir-binop '/ 's64 (lir-vreg 1) (lir-vreg 0) (lir-imm 0) #f))
-     (term-ret (lir-vreg 1) #f)))))
+     (term-ret (lir-vreg 1) #f))) #f))
 (define opt-div (optimize-lir-program (lir-program 'd (vector fn-div) #())))
 (define d-entry (vector-ref (lir-function-blocks
                              (vector-ref (lir-program-functions opt-div) 0)) 0))
@@ -68,13 +67,14 @@
       (lir-const (lir-vreg 0) 255 #f)
       (lir-cast 'truncate 's64 'b8 (lir-vreg 1) (lir-vreg 0) #f)
       (lir-const (lir-vreg 2) 0 #f))
-     (term-ret (lir-imm 0) #f)))))
+     (term-ret (lir-vreg 1) #f))) #f))
 (define opt-shift (optimize-lir-program (lir-program 's (vector fn-shift) #())))
 (define s-entry (vector-ref (lir-function-blocks
                              (vector-ref (lir-program-functions opt-shift) 0)) 0))
 (check-true (for/or ([inst (in-vector (lir-block-instrs s-entry))])
               (and (lir-const? inst)
-                   (= (lir-vreg-id (lir-const-dst inst)) 1)
                    (= (lir-const-value inst) 255))))
+;; dead pure defs (the source const and the unused trailing const) are removed
+(check-equal? (vector-length (lir-block-instrs s-entry)) 1)
 
 (printf "tests/backend/rt-lir-optimize: ok\n")

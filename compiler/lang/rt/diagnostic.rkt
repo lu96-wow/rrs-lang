@@ -22,11 +22,27 @@
 
 (define current-rt-diagnostics (make-parameter #f))
 
+(define (struct-tail-loc form)
+  ;; Raw/typed AST records carry their srcloc as the final field; avoid a
+  ;; dependency on ast/raw-ast here (types.rkt requires this module).
+  (define v
+    (with-handlers ([exn:fail? (lambda (_e) #f)])
+      (struct->vector form)))
+  (and v
+       (> (vector-length v) 1)
+       (let ([last (vector-ref v (sub1 (vector-length v)))])
+         (and (location? last) last))))
+
 (define (stx-loc form)
-  (and (stx? form) (stx-srcloc form)))
+  (cond
+    [(and (stx? form) (stx-srcloc form)) (stx-srcloc form)]
+    [(location? form) form]
+    [else (struct-tail-loc form)]))
 
 (define (diagnostic-for who msg form)
-  (define loc (stx-loc form))
+  (define loc
+    (or (stx-loc form)
+        (origin (if (symbol? who) who 'rt) 'diagnostic #f)))
   (make-diagnostic* 'rt who msg loc form #f))
 
 (define (rt-error who msg form)

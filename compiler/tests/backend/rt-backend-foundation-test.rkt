@@ -71,6 +71,8 @@
   (define-values (out diags) (verify-lir-program lir))
   (check-false out)
   (check-true (pair? diags))
+  (for ([d (in-list diags)])
+    (check-true (location? (diagnostic-srcloc d))))
   (void))
 
 (define (function-named lir name)
@@ -176,59 +178,79 @@
                                 "rt_fn_rel_app__runtime__main")))
               3)
 
+
+;; Lowering drops plan vregs for unreachable/unexecuted locals instead of
+;; leaving undefined vregs for verify.
+(define lir-dead-locals
+  (lower-source
+   "(module (app) rt
+      (define (main) s64
+        (begin (return 1) (let (((s64 x) 2)) x)))
+      (entry main))"))
+(verify-ok! lir-dead-locals)
+
+(define lir-never-let
+  (lower-source
+   "(module (app) rt
+      (define (main) s64
+        (let (((s64 x) (return 1))) x))
+      (entry main))"))
+(verify-ok! lir-never-let)
+
+(define lir-unused-define
+  (lower-source
+   "(module (app) rt
+      (define (main) s64 (begin (define (s64 x)) 42))
+      (entry main))"))
+(verify-ok! lir-unused-define)
+
 ;; ---------------------------------------------------------------------------
 ;; verify rejects malformed LIR
 
 (verify-fail!
  (lir-program "%rt-start"
               (vector
-               (lir-function "%rt-start" 0 'void 0 #()
-                             #f
-                             (vector (lir-block 'entry (vector) #f))))
+               (lir-function "%rt-start" 0 'void 0 #() #f (vector (lir-block 'entry (vector) #f)) #f))
               #()))
 
 (verify-fail!
  (lir-program "%rt-start"
               (vector
-               (lir-function "%rt-start" 0 'void 0 #() #f
-                             (vector
+               (lir-function "%rt-start" 0 'void 0 #() #f (vector
                               (lir-block 'entry
                                          (vector (lir-const (lir-vreg 0) 1 #f))
-                                         (term-ret #f #f)))))
+                                         (term-ret #f #f))) #f))
               #()))
 
 (verify-fail!
  (lir-program "%rt-start"
               (vector
-               (lir-function "%rt-start" 0 'void 0 #() #f
-                             (vector
+               (lir-function "%rt-start" 0 'void 0 #() #f (vector
                               (lir-block 'entry
                                          (vector)
-                                         (term-jump 'missing #f)))))
+                                         (term-jump 'missing #f))) #f))
               #()))
 
 (verify-fail!
  (lir-program "%rt-start"
               (vector
-               (lir-function "%rt-start" 0 'void 1 #() #f
-                             (vector
+               (lir-function "%rt-start" 0 'void 1 #() #f (vector
                               (lir-block 'entry
                                          (vector)
-                                         (term-ret #f #f)))))
+                                         (term-ret #f #f))) #f))
               #()))
 
 (verify-fail!
  (lir-program "%rt-start"
               (vector
-               (lir-function "%rt-start" 0 'b64 1 #() #f
-                             (vector
+               (lir-function "%rt-start" 0 'b64 1 #() #f (vector
                               (lir-block 'entry
                                          (vector
                                           (lir-const (lir-vreg 0) 1 #f))
                                          (term-ret (lir-vreg 0) #f))
                               (lir-block 'entry
                                          (vector)
-                                         (term-ret (lir-vreg 0) #f)))))
+                                         (term-ret (lir-vreg 0) #f))) #f))
               #()))
 
 ;; direct call argument type must match the callee parameter slot type
@@ -236,15 +258,11 @@
  (lir-program
   'main
   (vector
-   (lir-function 'callee 1 's64 1
-                 (vector (lir-slot 0 'param 's64 8 8 "x"))
-                 #f
-                 (vector
+   (lir-function 'callee 1 's64 1 (vector (lir-slot 0 'param 's64 8 8 "x" #f)) #f (vector
                   (lir-block 'entry
                              (vector (lir-param (lir-vreg 0) 0 #f))
-                             (term-ret (lir-vreg 0) #f))))
-   (lir-function 'main 0 's64 2 #() #f
-                 (vector
+                             (term-ret (lir-vreg 0) #f))) #f)
+   (lir-function 'main 0 's64 2 #() #f (vector
                   (lir-block 'entry
                              (vector
                               (lir-const (lir-vreg 0) 1 #f)
@@ -253,7 +271,7 @@
                                          (lir-call-arg-raw
                                           (lir-vreg 0) 'b64 8 8 0))
                                         #f #f))
-                             (term-ret (lir-vreg 1) #f)))))
+                             (term-ret (lir-vreg 1) #f))) #f))
   #()))
 
 ;; tailcall return type must match caller return type
@@ -261,16 +279,14 @@
  (lir-program
   'main
   (vector
-   (lir-function 'callee 0 's64 1 #() #f
-                 (vector
+   (lir-function 'callee 0 's64 1 #() #f (vector
                   (lir-block 'entry
                              (vector (lir-const (lir-vreg 0) 1 #f))
-                             (term-ret (lir-vreg 0) #f))))
-   (lir-function 'main 0 'void 0 #() #f
-                 (vector
+                             (term-ret (lir-vreg 0) #f))) #f)
+   (lir-function 'main 0 'void 0 #() #f (vector
                   (lir-block 'entry
                              (vector)
-                             (term-tailcall 'callee #() #f #f)))))
+                             (term-tailcall 'callee #() #f #f))) #f))
   #()))
 
 ;; tailcall-ptr signature return type must match caller return type
@@ -278,14 +294,13 @@
  (lir-program
   'main
   (vector
-   (lir-function 'main 0 'void 1 #() #f
-                 (vector
+   (lir-function 'main 0 'void 1 #() #f (vector
                   (lir-block 'entry
                              (vector (lir-const (lir-vreg 0) 0 #f))
                              (term-tailcall-ptr
                               (lir-vreg 0)
                               (rt-signature #() 's64)
-                              #() #f #f)))))
+                              #() #f #f))) #f))
   #()))
 
 ;; ---------------------------------------------------------------------------
@@ -413,8 +428,7 @@
 ;; liveness: diamond, barriers, call-live
 
 (define diamond-fn
-  (lir-function 'diamond 0 's64 2 #() #f
-                (vector
+  (lir-function 'diamond 0 's64 2 #() #f (vector
                  (lir-block 'entry
                             (vector (lir-const (lir-vreg 0) 1 #f))
                             (term-branch 'bne (lir-vreg 0) (lir-imm 0)
@@ -427,7 +441,7 @@
                             (term-jump 'join #f))
                  (lir-block 'join
                             (vector)
-                            (term-ret (lir-vreg 1) #f)))))
+                            (term-ret (lir-vreg 1) #f))) #f))
 (define diamond-liveness (analyze-liveness diamond-fn))
 (define (blk-idx lv lbl) (liveness-block-index lv lbl))
 (check-true (bitset-empty? (liveness-entry-live-in diamond-liveness)))
@@ -439,8 +453,7 @@
                     (blk-idx diamond-liveness 'else)))
 
 (define call-live-fn
-  (lir-function 'caller 0 's64 4 #() #f
-                (vector
+  (lir-function 'caller 0 's64 4 #() #f (vector
                  (lir-block 'entry
                             (vector
                              (lir-const (lir-vreg 0) 10 #f)
@@ -451,7 +464,7 @@
                                        #f #f)
                              (lir-binop '+ 's64 (lir-vreg 3)
                                         (lir-vreg 0) (lir-vreg 1) #f))
-                            (term-ret (lir-vreg 3) #f)))))
+                            (term-ret (lir-vreg 3) #f))) #f))
 (define cl-liveness (analyze-liveness call-live-fn))
 (check-equal? (bitset-members (liveness-call-live-bitset cl-liveness 0 2))
               '(0 1))

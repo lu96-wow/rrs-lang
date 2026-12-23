@@ -16,7 +16,9 @@
 (require racket/list
          racket/vector
          "../../abi/api.rkt"
+         "../../common/api.rkt"
          "../../lang/rt/types.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
          "assign.rkt"
          "frame.rkt"
@@ -26,11 +28,17 @@
          "../rv64/asm.rkt"
          "../rv64/metadata.rkt")
 
+(define current-emit-loc (make-parameter #f))
+
+(define (emit-error fmt . args)
+  (rt-error 'rt-emit (apply format fmt args)
+            (or (current-emit-loc) (origin 'rt-emit 'unknown #f))))
+
 (define (as-name x)
   (cond
     [(symbol? x) x]
     [(string? x) (string->symbol x)]
-    [else (error 'emit "label must be symbol/string, got ~s" x)]))
+    [else (emit-error "label must be symbol/string, got ~s" x)]))
 
 (define (chain name) (list (as-name name)))
 (define (label-item name) (cons 'label (chain name)))
@@ -59,7 +67,7 @@
         [(b32) 'lwu]
         [(s32) 'lw]
         [(b64 s64 addr) 'ld]
-        [else (error 'emit "unsupported load type: ~s" t)])
+        [else (emit-error "unsupported load type: ~s" t)])
       'ld)) ; ptr/lambda-ptr/struct-pointer-like
 
 (define (store-op-for-type t)
@@ -69,7 +77,7 @@
         [(b16 s16) 'sh]
         [(b32 s32) 'sw]
         [(b64 s64 addr) 'sd]
-        [else (error 'emit "unsupported store type: ~s" t)])
+        [else (emit-error "unsupported store type: ~s" t)])
       'sd))
 
 (define (load-op-for-width w)
@@ -78,7 +86,7 @@
     [(2) 'lhu]
     [(4) 'lwu]
     [(8) 'ld]
-    [else (error 'emit "unsupported load width: ~a" w)]))
+    [else (emit-error "unsupported load width: ~a" w)]))
 
 (define (store-op-for-width w)
   (case w
@@ -86,7 +94,7 @@
     [(2) 'sh]
     [(4) 'sw]
     [(8) 'sd]
-    [else (error 'emit "unsupported store width: ~a" w)]))
+    [else (emit-error "unsupported store width: ~a" w)]))
 
 (define (fits-simm12? n)
   (and (exact-integer? n) (>= n -2048) (<= n 2047)))
@@ -96,7 +104,7 @@
    (cond
      [(lir-preg? x) (lir-preg-name x)]
      [(symbol? x) x]
-     [else (error 'emit "not a register: ~s" x)])))
+     [else (emit-error "not a register: ~s" x)])))
 
 ;; ---------------------------------------------------------------------------
 ;; per-function emitter
@@ -104,6 +112,8 @@
 (define (emit-function lf layouts)
   (define fn (located-function-function lf))
   (define fname (lir-function-name fn))
+  (define fn-loc (or (lir-function-loc fn)
+                     (origin 'rt-emit 'function #f)))
   (define fname-sym (as-name fname))
   (define nparams (lir-function-nparams fn))
   (define blocks (lir-function-blocks fn))
@@ -121,7 +131,29 @@
   (define (emit-label! name) (emit! (label-item name)))
 
   (define deferred-rev '())
-  (define (defer! thunk) (set! deferred-rev (cons thunk deferred-rev)))
+  (define source-entries-rev '())
+  (define source-counter 0)
+  (define current-src-context (list 'entry #f fn-loc))
+
+  (define (emit-source-anchor! block item loc)
+    (define l (or loc fn-loc))
+    (define anchor
+      (string->symbol (format "rt_src_~a_~a" fname-sym source-counter)))
+    (set! source-counter (add1 source-counter))
+    (emit-label! anchor)
+    (set! source-entries-rev
+          (cons (source-map-entry anchor fname block item l)
+                source-entries-rev)))
+
+  (define (defer! thunk)
+    (define ctx current-src-context)
+    (set! deferred-rev
+          (cons (lambda ()
+                  (when ctx
+                    (emit-source-anchor! (car ctx) (cadr ctx) (caddr ctx)))
+                  (parameterize ([current-emit-loc (and ctx (caddr ctx))])
+                    (thunk)))
+                deferred-rev)))
 
   (define label-counter 0)
   (define (fresh-label tag)
@@ -150,7 +182,7 @@
        (emit! (list 'addi dst base offset))]
       [else
        (unless (not (eq? dst base))
-         (error 'emit "emit-addr-reg! cannot clobber base register ~a" base))
+         (emit-error "emit-addr-reg! cannot clobber base register ~a" base))
        (emit! (list 'li dst offset))
        (emit! (list 'add dst base dst))]))
 
@@ -223,7 +255,7 @@
        (emit! (list 'la-pcrel scratch (chain (lir-label-op-label op))))
        scratch]
       [else
-       (error 'emit "unsupported value operand: ~s" op)]))
+       (emit-error "unsupported value operand: ~s" op)]))
 
   (define (store-value-operand! dst srcreg tmp)
     (cond
@@ -234,7 +266,7 @@
       [(lir-slot-op? dst)
        (store-slot-value! srcreg (lir-slot-op-id dst) tmp)]
       [else
-       (error 'emit "unsupported destination operand: ~s" dst)]))
+       (emit-error "unsupported destination operand: ~s" dst)]))
 
   (define (address-operand-to! op scratch)
     (cond
@@ -265,7 +297,7 @@
                     (chain (call-desc-label (lir-code-ref-function-id op)))))
        scratch]
       [else
-       (error 'emit "unsupported address operand: ~s" op)]))
+       (emit-error "unsupported address operand: ~s" op)]))
 
   (define (emit-copy-bytes-regs! src-reg dst-reg size value-reg tmp-reg)
     (cond
@@ -273,7 +305,7 @@
       [(<= size 64)
        (for ([off (in-range size)])
          (unless (fits-simm12? off)
-           (error 'emit "internal copy offset too large"))
+           (emit-error "internal copy offset too large"))
          (emit! (list 'addi tmp-reg src-reg off))
          (emit! (list 'lbu value-reg tmp-reg 0))
          (emit! (list 'addi tmp-reg dst-reg off))
@@ -361,18 +393,18 @@
          (load-slot-value! R-t0 (lir-slot-op-id src))
          (store-slot-value! R-t0 (lir-slot-op-id dst) R-t4))]
       [else
-       (error 'emit "unsupported mov operands: ~s -> ~s" src dst)]))
+       (emit-error "unsupported mov operands: ~s -> ~s" src dst)]))
 
   (define (emit-param! dst index)
     (define p
       (let ([params (frame-layout-params fl)])
         (unless (and (exact-nonnegative-integer? index)
                      (< index (vector-length params)))
-          (error 'emit "param index ~a out of range in ~a" index fname))
+          (emit-error "param index ~a out of range in ~a" index fname))
         (vector-ref params index)))
     (define ty (frame-param-type p))
     (when (rt-aggregate-type? ty)
-      (error 'emit "aggregate parameter ~a cannot use lir-param directly in ~a"
+      (emit-error "aggregate parameter ~a cannot use lir-param directly in ~a"
              index fname))
     (emit-load-type! ty R-t0 R-sfp (frame-param-offset p) R-t4)
     (store-value-operand! dst R-t0 R-t3))
@@ -384,7 +416,7 @@
       [(lir-slot-op? dst)
        (emit! (list 'li R-t0 value))
        (store-slot-value! R-t0 (lir-slot-op-id dst) R-t4)]
-      [else (error 'emit "bad const destination: ~s" dst)]))
+      [else (emit-error "bad const destination: ~s" dst)]))
 
   (define (emit-unop! op type dst src)
     (emit-value-to! src R-t0)
@@ -392,7 +424,7 @@
       [(neg) (emit! (list 'sub R-t0 R-zero R-t0))]
       [(bnot) (emit! (list 'xori R-t0 R-t0 -1))]
       [(lnot) (emit! (list 'xori R-t0 R-t0 1))]
-      [else (error 'emit "unsupported unary op ~a" op)])
+      [else (emit-error "unsupported unary op ~a" op)])
     (when (and (memq op '(neg bnot)) (int-type? type))
       (normalize-int-reg! R-t0 type))
     (store-value-operand! dst R-t0 R-t3))
@@ -432,7 +464,7 @@
       [(shl) (emit! (list 'sll R-t0 R-t0 R-t1))]
       [(shr) (emit! (list 'srl R-t0 R-t0 R-t1))]
       [(sar) (emit! (list (if unsigned? 'srl 'sra) R-t0 R-t0 R-t1))]
-      [else (error 'emit "unsupported binary op ~a" op)])
+      [else (emit-error "unsupported binary op ~a" op)])
     (when (and (memq op '(+ - * / rem band bor bxor shl shr sar))
                (int-type? type))
       (normalize-int-reg! R-t0 type))
@@ -447,7 +479,7 @@
       [(bitcast)
        (when (int-type? dst-type)
          (normalize-int-reg! R-t0 dst-type))]
-      [else (error 'emit "unsupported cast op ~a" op)])
+      [else (emit-error "unsupported cast op ~a" op)])
     (store-value-operand! dst R-t0 R-t3))
 
   (define (emit-load! type dst addr offset)
@@ -482,7 +514,7 @@
        (emit! (list 'la-pcrel R-t0
                     (chain (call-desc-label (lir-code-ref-function-id target)))))]
       [else
-       (error 'emit "unsupported addr-of target: ~s" target)])
+       (emit-error "unsupported addr-of target: ~s" target)])
     (store-value-operand! dst R-t0 R-t3))
 
   (define (emit-copy-bytes-inst! dst-addr src-addr size)
@@ -512,11 +544,11 @@
          (emit-addr-reg! R-t4 frame-base-reg param-off)
          (define copy-tmp (if (eq? frame-base-reg R-t2) R-t3 R-t2))
          (emit-copy-bytes-regs! R-t1 R-t4 size R-t0 copy-tmp)]
-        [else (error 'emit "invalid call arg ~s" a)]))
+        [else (emit-error "invalid call arg ~s" a)]))
     (when sret
       (define sret-off (frame-sret-offset callee-fl))
       (unless sret-off
-        (error 'emit "callee ~a has no hidden sret slot"
+        (emit-error "callee ~a has no hidden sret slot"
                (frame-layout-name callee-fl)))
       (value-operand-to! sret R-t0)
       (emit-store-width! 8 R-t0 frame-base-reg sret-off R-t4)))
@@ -568,7 +600,7 @@
          (define size (lir-call-arg-aggregate-size a))
          (address-operand-to! op R-t1)
          (emit-copy-bytes-regs! R-t1 R-t4 size R-t0 R-t3)]
-        [else (error 'emit "invalid call arg ~s" a)]))
+        [else (emit-error "invalid call arg ~s" a)]))
     (when sret
       ;; Hidden sret follows the source parameters in the descriptor table.
       (load-call-ptr-desc! target R-t3)
@@ -647,7 +679,7 @@
     (define callee-fl
       (hash-ref layouts callee
                 (lambda ()
-                  (error 'emit "unknown direct callee ~a in ~a" callee fname))))
+                  (emit-error "unknown direct callee ~a in ~a" callee fname))))
     (define callee-frame-size (frame-layout-size callee-fl))
 
     ;; Save caller-live registers before changing sfp.
@@ -735,25 +767,25 @@
     (cond
       [(eq? op 'load)
        (unless (= (length ops) 4)
-         (error 'emit "bad structured asm load: ~s" ops))
+         (emit-error "bad structured asm load: ~s" ops))
        (define width (car ops))
        (define base (cadr ops))
        (define offset (caddr ops))
        (define dst (cadddr ops))
        (emit! (list (case width [(1) 'lb] [(2) 'lh] [(4) 'lw]
                              [(8) 'ld]
-                             [else (error 'emit "bad asm load width ~s" width)])
+                             [else (emit-error "bad asm load width ~s" width)])
                     dst base offset))]
       [(eq? op 'store)
        (unless (= (length ops) 4)
-         (error 'emit "bad structured asm store: ~s" ops))
+         (emit-error "bad structured asm store: ~s" ops))
        (define width (car ops))
        (define base (cadr ops))
        (define offset (caddr ops))
        (define value (cadddr ops))
        (emit! (list (case width [(1) 'sb] [(2) 'sh] [(4) 'sw]
                              [(8) 'sd]
-                             [else (error 'emit "bad asm store width ~s" width)])
+                             [else (emit-error "bad asm store width ~s" width)])
                     offset base value))]
       [else
        (emit! (cons op ops))]))
@@ -775,7 +807,7 @@
     (define callee-fl
       (hash-ref layouts callee
                 (lambda ()
-                  (error 'emit "unknown direct tailcallee ~a in ~a"
+                  (emit-error "unknown direct tailcallee ~a in ~a"
                          callee fname))))
     (if (tail-args-in-place-safe? args sret)
         ;; In-place reuse of the current frame (header stays intact); raw
@@ -928,7 +960,7 @@
        (for ([ri (in-vector (lir-asm-descriptor-instrs desc))])
          (emit-asm-instruction! ri))]
       [else
-       (error 'emit "unsupported instruction: ~s" inst)]))
+       (emit-error "unsupported instruction: ~s" inst)]))
 
   (define (emit-term! term)
     (cond
@@ -953,23 +985,37 @@
       [(term-tailcall-ptr? term)
        (emit-tailcall-ptr! term)]
       [else
-       (error 'emit "unsupported terminator: ~s" term)]))
+       (emit-error "unsupported terminator: ~s" term)]))
 
   ;; -------------------------------------------------------------------------
   ;; main function emission
 
   (emit-label! fname-sym)
   (for ([b (in-vector blocks)] [bi (in-naturals)])
-    (emit-label! (block-label (lir-block-label b)))
+    (define blbl (lir-block-label b))
+    (emit-label! (block-label blbl))
     (for ([inst (in-vector (lir-block-instrs b))] [ii (in-naturals)])
-      (emit-instr! inst bi ii))
-    (emit-term! (lir-block-term b)))
+      (define iloc (or (lir-instruction-loc inst) fn-loc))
+      (set! current-src-context (list blbl ii iloc))
+      (parameterize ([current-emit-loc iloc])
+        (emit-source-anchor! blbl ii iloc)
+        (emit-instr! inst bi ii)))
+    (define term (lir-block-term b))
+    (define tloc (or (lir-terminator-loc term) fn-loc))
+    (set! current-src-context (list blbl 'term tloc))
+    (parameterize ([current-emit-loc tloc])
+      (emit-source-anchor! blbl 'term tloc)
+      (emit-term! term)))
 
   ;; Deferred overflow stubs in encounter order.
   (for ([thunk (in-list (reverse deferred-rev))])
-    (thunk))
+    (parameterize ([current-emit-loc fn-loc])
+      (thunk)))
 
   ;; Function return sequence.
+  (set! current-src-context (list 'exit 'exit fn-loc))
+  (parameterize ([current-emit-loc fn-loc])
+    (emit-source-anchor! 'exit 'exit fn-loc))
   (emit-label! exit-label)
   (emit-call-restore! '()) ; no-op; keeps symmetry
   (emit-load-type! 'addr R-t0 R-sfp abi-frame-return-offset R-t4)
@@ -978,7 +1024,7 @@
   (emit! (list 'add R-sfp R-seg R-t1))
   (emit! (list 'jalr R-zero R-t0 0))
 
-  (reverse out-rev))
+  (values (reverse out-rev) (reverse source-entries-rev)))
 
 ;; ---------------------------------------------------------------------------
 ;; program emission
@@ -988,18 +1034,30 @@
     (define fn (located-function-function lf))
     (define fname (lir-function-name fn))
     (define fl (hash-ref layouts fname))
-    (when (> (frame-layout-size fl) (- rv64-segment-size
-                                     abi-segment-first-frame-offset))
-      (error 'emit "function ~a frame size ~a exceeds segment capacity"
-             fname (frame-layout-size fl)))
-    (for ([b (in-vector (lir-function-blocks fn))])
-      (for ([inst (in-vector (lir-block-instrs b))])
-        (when (lir-call? inst)
-          (unless (hash-has-key? layouts (lir-call-callee inst))
-            (error 'emit "unknown callee ~a in ~a"
-                   (lir-call-callee inst) fname)))))))
+    (parameterize ([current-emit-loc
+                    (or (lir-function-loc fn)
+                        (origin 'rt-emit 'function #f))])
+      (when (> (frame-layout-size fl) (- rv64-segment-size
+                                       abi-segment-first-frame-offset))
+        (emit-error "function ~a frame size ~a exceeds segment capacity"
+                    fname (frame-layout-size fl)))
+      (for ([b (in-vector (lir-function-blocks fn))])
+        (for ([inst (in-vector (lir-block-instrs b))])
+          (when (lir-call? inst)
+            (unless (hash-has-key? layouts (lir-call-callee inst))
+              (parameterize ([current-emit-loc
+                              (or (lir-instruction-loc inst)
+                                  (lir-function-loc fn))])
+                (emit-error "unknown callee ~a in ~a"
+                            (lir-call-callee inst) fname)))))))))
 
 (define (global->rich-items g)
+  (parameterize ([current-emit-loc
+                  (or (lir-global-loc g)
+                      (origin 'rt-emit 'global #f))])
+    (global->rich-items/impl g)))
+
+(define (global->rich-items/impl g)
   (define label (as-name (lir-global-label g)))
   (define size (lir-global-size g))
   (define align (lir-global-align g))
@@ -1020,7 +1078,7 @@
       [(bytes? init)
        (for/list ([b (in-bytes init)]) b)]
       [else
-       (error 'emit "unsupported global initializer for ~a: ~s" label init)]))
+       (emit-error "unsupported global initializer for ~a: ~s" label init)]))
   (append
    (list (list 'align align)
          (list 'label label))
@@ -1030,7 +1088,7 @@
 
 (define (emit-located-program program)
   (unless (located-program? program)
-    (error 'emit "expected located-program, got ~s" program))
+    (emit-error "expected located-program, got ~s" program))
   (define functions (located-program-functions program))
   (define layouts
     (for/hash ([lf (in-vector functions)])
@@ -1039,10 +1097,12 @@
       (values (lir-function-name fn) fl)))
   (validate-located-program! functions layouts)
 
-  (define body-items
-    (append*
-     (for/list ([lf (in-vector functions)])
-       (emit-function lf layouts))))
+  (define emitted-parts
+    (for/list ([lf (in-vector functions)])
+      (define-values (items entries) (emit-function lf layouts))
+      (list items entries)))
+  (define body-items (append* (map car emitted-parts)))
+  (define body-source-entries (append* (map cadr emitted-parts)))
 
   ;; Globals split into rich data sections and hole/bss core items.
   (define data-entries
@@ -1140,8 +1200,11 @@
       (addi ,R-t2 ,R-t2 1)
       ,(jump-form (chain 'rt_bss_zero_loop))
       (label rt_bss_zero_done)))
+  (define platform-origin
+    (lambda (tag) (origin 'rt-platform tag #f)))
   (define boot-items
     (append
+     (list (list 'label 'rt_src_platform_boot))
      (list (list 'label boot-label))
      boot-bss-clear
      `((li ,R-t0 ,stack-addr)
@@ -1172,7 +1235,8 @@
       ,(jump-form (chain entry-sym)))))
 
   (define halt-items
-    `((label ,halt-label)
+    `((label rt_src_platform_halt)
+      (label ,halt-label)
       (li ,R-t0 ,rv64-boot-trap-address)
       (li ,R-t1 16)
       (sll ,R-t2 ,R-rv ,R-t1)
@@ -1183,7 +1247,8 @@
 
   (define overflow-ok-l 'rt_stack_overflow_ok)
   (define overflow-helper-items
-    `((label ,stack-fail-label)
+    `((label rt_src_platform_overflow)
+      (label ,stack-fail-label)
       (la-pcrel ,R-t0 ,(chain 'rt_segment_cursor))
       (ld ,R-t0 ,R-t0 0)
       (li ,R-t2 ,rv64-segment-size)
@@ -1199,7 +1264,8 @@
       (jalr ,R-zero ,R-t4 0)))
 
   (define underflow-helper-items
-    `((label ,underflow-label)
+    `((label rt_src_platform_underflow)
+      (label ,underflow-label)
       (ld ,R-t0 ,R-seg ,abi-segment-link-offset)
       (ld ,R-t2 ,R-seg ,abi-segment-ur-ret-addr-offset)
       (ld ,R-t3 ,R-seg ,abi-segment-ur-parent-sfp-offset)
@@ -1217,7 +1283,21 @@
                #:when (and (pair? item) (eq? (car item) 'label)))
       (cdr item)))
 
+  (define source-map
+    (list->vector
+     (append
+      (list (source-map-entry 'rt_src_platform_boot 'platform 'boot 'platform
+                              (platform-origin 'boot)))
+      body-source-entries
+      (list (source-map-entry 'rt_src_platform_halt 'platform 'halt 'platform
+                              (platform-origin 'halt))
+            (source-map-entry 'rt_src_platform_overflow 'platform
+                              'stack-overflow 'platform
+                              (platform-origin 'stack-overflow))
+            (source-map-entry 'rt_src_platform_underflow 'platform
+                              'stack-underflow 'platform
+                              (platform-origin 'stack-underflow))))))
   (asm-program program-items rodata-rich-data defined-labels rodata-labels
-               data-rich-data data-labels bss-items bss-labels))
+               data-rich-data data-labels bss-items bss-labels source-map))
 
 (define located-program->asm emit-located-program)

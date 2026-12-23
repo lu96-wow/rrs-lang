@@ -9,13 +9,20 @@
 (provide link-raw-artifacts
          link-raw-artifacts->asm
          link-raw-artifact->asm
-         link-raw-artifacts->image)
+         link-raw-artifacts->image
+         link-raw-artifacts->image/source-map)
 
 (require racket/list
          racket/vector
+         "../../common/api.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "artifact.rkt"
          "asm.rkt"
          "image.rkt")
+
+(define (link-error fmt . args)
+  (rt-error 'rt-link (apply format fmt args)
+            (origin 'rt-link 'artifact #f)))
 
 (define (label-key label)
   (if (list? label) label (list label)))
@@ -32,10 +39,10 @@
   (define prof (raw-artifact-target-profile (car artifacts)))
   (for ([a (in-list artifacts)])
     (unless (eq? (raw-artifact-format-version a) fmt)
-      (error 'link "artifact format mismatch: ~s vs ~s"
+      (link-error "artifact format mismatch: ~s vs ~s"
              (raw-artifact-format-version a) fmt))
     (unless (equal? (raw-artifact-target-profile a) prof)
-      (error 'link "artifact target profile mismatch")))
+      (link-error "artifact target profile mismatch")))
   ;; Duplicate label detection across all sections.
   (define seen (make-hash))
   (for ([a (in-list artifacts)]
@@ -43,7 +50,7 @@
     (for ([sym (in-list (raw-artifact-symbols a))])
       (define k (label-key (raw-symbol-label sym)))
       (when (hash-has-key? seen k)
-        (error 'link "duplicate symbol ~a across artifacts ~a and ~a"
+        (link-error "duplicate symbol ~a across artifacts ~a and ~a"
                k (hash-ref seen k) ai))
       (hash-set! seen k ai)))
   (raw-artifact
@@ -59,7 +66,10 @@
    (append* (for/list ([a (in-list artifacts)]) (raw-artifact-bss-labels a)))
    (append* (for/list ([a (in-list artifacts)]) (raw-artifact-symbols a)))
    (append* (for/list ([a (in-list artifacts)]) (raw-artifact-relocations a)))
-   (append* (for/list ([a (in-list artifacts)]) (raw-artifact-module-inits a)))))
+   (append* (for/list ([a (in-list artifacts)]) (raw-artifact-module-inits a)))
+   (list->vector
+    (append* (for/list ([a (in-list artifacts)])
+                (vector->list (raw-artifact-source-map a)))))))
 
 (define (link-raw-artifact->asm artifact)
   (link-raw-artifacts->asm (list artifact)))
@@ -73,7 +83,11 @@
                (raw-artifact-data-rich-data linked)
                (raw-artifact-data-labels linked)
                (raw-artifact-bss-items linked)
-               (raw-artifact-bss-labels linked)))
+               (raw-artifact-bss-labels linked)
+               (raw-artifact-source-map linked)))
 
 (define (link-raw-artifacts->image artifacts)
   (rv64-image-bytes (link-raw-artifacts->asm artifacts)))
+
+(define (link-raw-artifacts->image/source-map artifacts)
+  (rv64-image-result (link-raw-artifacts->asm artifacts)))

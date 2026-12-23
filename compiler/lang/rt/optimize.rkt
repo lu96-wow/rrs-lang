@@ -45,7 +45,7 @@
 (define (const-value e)
   (cond [(rt-int? e) (rt-int-value e)]
         [(rt-bool? e) (rt-bool-value e)]
-        [else (error 'const-value "not constant")]))
+        [else (rt-error 'rt-optimize "not constant" (origin 'rt-optimize 'const #f))]))
 
 (define (make-int-const value ty loc)
   (rt-int (rt-normalize-int ty value) ty loc))
@@ -457,18 +457,27 @@
       (rt-module-exports m)
       (rt-module-dependencies m)))))
 
+(define (constant-result-of-body body)
+  (and (rt-block? body)
+       (= (vector-length (rt-block-exprs body)) 1)
+       (let ([e0 (vector-ref (rt-block-exprs body) 0)])
+         (cond
+           [(const-expr? e0) e0]
+           [(rt-return? e0)
+            (define v (rt-return-value e0))
+            (and v (const-expr? v) v)]
+           [else #f]))))
+
 (define (constant-function-map typed)
   (define h (make-hash))
   (for ([m (in-vector (rt-program-modules typed))])
     (for ([f (in-vector (rt-module-functions m))])
       (define body (rt-function-body f))
       (define ret (rt-function-ret f))
-      (when (and (rt-block? body)
-                 (= (vector-length (rt-block-exprs body)) 1)
-                 (scalar-raw-type? ret))
-        (define e0 (vector-ref (rt-block-exprs body) 0))
-        (when (const-expr? e0)
-          (hash-set! h (rt-function-id f) e0)))))
+      (when (scalar-raw-type? ret)
+        (define c (constant-result-of-body body))
+        (when c
+          (hash-set! h (rt-function-id f) c)))))
   h)
 
 (define (const-map-fingerprint m)

@@ -75,6 +75,16 @@
 (define b3 (main-body p3))
 (check-equal? (rt-int-value (vector-ref (rt-block-exprs b3) 0)) 42)
 
+;; constant function written with explicit return also folds
+(define p3b
+  (compile-opt
+   "(module (app) rt
+      (define (k (b64 unused)) b64 (return 42))
+      (define (main) b64 (k 7))
+      (entry main))"))
+(define b3b (main-body p3b))
+(check-equal? (rt-int-value (vector-ref (rt-block-exprs b3b) 0)) 42)
+
 ;; non-constant arg prevents call folding
 (define p4
   (compile-opt

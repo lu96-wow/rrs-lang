@@ -28,6 +28,8 @@
          rt-scalar-type?
          rt-aggregate-type?
          rt-pointer-like-type?
+         rt-storable-type?
+         rt-return-type?
          int-literal-fits?
          rt-int-ish?
          rt-normalize-int
@@ -116,6 +118,32 @@
 
 (define (rt-pointer-like-type? t)
   (or (eq? t 'addr) (ptr-type? t)))
+
+;; Types that can occupy storage (locals, globals, params, aggregate fields).
+;; void/never have no runtime value; arrays/lambda-ptr signatures recursively
+;; reject them in value positions.
+(define (rt-storable-type? t)
+  (cond
+    [(memq t '(void never)) #f]
+    [(symbol? t) (rt-type? t)]
+    [(ptr-type? t) (rt-type? t)]
+    [(array-type? t)
+     (and (rt-type? t)
+          (rt-storable-type? (array-type-elem t)))]
+    [(lambda-ptr-type? t)
+     (and (rt-type? t)
+          (for/and ([p (in-vector (lambda-ptr-type-params t))])
+            (rt-storable-type? p))
+          (let ([r (lambda-ptr-type-ret t)])
+            (or (memq r '(void never))
+                (rt-storable-type? r))))]
+    [(struct-type? t) (rt-type? t)]
+    [else #f]))
+
+(define (rt-return-type? t)
+  (and (rt-type? t)
+       (or (memq t '(void never))
+           (rt-storable-type? t))))
 
 (define (rt-type? t)
   (cond

@@ -15,6 +15,7 @@
 
 (require racket/list
          racket/vector
+         "../../abi/api.rkt"
          "../../common/api.rkt"
          "../../common/diagnostics.rkt"
          "types.rkt"
@@ -54,6 +55,13 @@
 (define (scalar-raw-type? t)
   (and (rt-scalar-type? t)
        (not (memq t '(void never)))))
+
+(define (ensure-storable-type! t what form)
+  (unless (rt-storable-type? t)
+    (type-error (format "~a type cannot store a value: ~a"
+                        what (rt-type-display t))
+                form))
+  t)
 
 (define (type-byte-size ctx t)
   (type-size t (lambda (tid)
@@ -292,6 +300,7 @@
              (type-error "deref raw pointer must be addr or (ptr τ)" place))
            (unless ty
              (type-error "deref raw requires explicit type" place))
+           (ensure-storable-type! ty "deref raw place" place)
            (values (rt-place-deref pexpr #t ty (raw-place-deref-loc place)) ty))
          (let ([ty (and (ptr-type? pty) (ptr-type-elem pty))])
            (unless ty
@@ -356,51 +365,52 @@
 
 (define (check-prim ctx op raw-ops form)
   (define st (check-ctx-st ctx))
+  (define loc (raw-prim-loc form))
   (define n (vector-length raw-ops))
   (cond
     [(memq op '(+ - * / rem band bor bxor))
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (define t (all-int-unify ctx op types form))
-     (values (rt-prim op t typed form) t)]
+     (values (rt-prim op t typed loc) t)]
     [(memq op '(neg bnot))
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (define t (all-int-unify ctx op types form))
-     (values (rt-prim op t typed form) t)]
+     (values (rt-prim op t typed loc) t)]
     [(memq op '(shl shr sar))
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (define t (all-int-unify ctx op types form))
-     (values (rt-prim op t typed form) t)]
+     (values (rt-prim op t typed loc) t)]
     [(eq? op '=)
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (void (all-int-unify ctx op types form))
-     (values (rt-prim op 'bool typed form) 'bool)]
+     (values (rt-prim op 'bool typed loc) 'bool)]
     [(memq op '(!= < <= > >=))
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (void (all-int-unify ctx op types form))
-     (values (rt-prim op 'bool typed form) 'bool)]
+     (values (rt-prim op 'bool typed loc) 'bool)]
     [(memq op '(land lor))
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (all-bool ctx types op form)
-     (values (rt-prim op 'bool typed form) 'bool)]
+     (values (rt-prim op 'bool typed loc) 'bool)]
     [(eq? op 'lnot)
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (all-bool ctx types op form)
-     (values (rt-prim op 'bool typed form) 'bool)]
+     (values (rt-prim op 'bool typed loc) 'bool)]
     [(eq? op 'ptr-null)
-     (values (rt-prim op 'addr (vector) form) 'addr)]
+     (values (rt-prim op 'addr (vector) loc) 'addr)]
     [(eq? op 'ptr-null?)
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (define t (vector-ref types 0))
      (unless (rt-pointer-like-type? t)
        (type-error "ptr-null? expects addr or (ptr τ)" form))
-     (values (rt-prim op 'bool typed form) 'bool)]
+     (values (rt-prim op 'bool typed loc) 'bool)]
     [(memq op '(ptr-add ptr-sub))
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (define pty (vector-ref types 0))
      (unless (rt-pointer-like-type? pty)
        (type-error (format "~a expects addr or (ptr τ)" op) form))
      (void (ensure-compat! st (vector-ref types 1) 'b64 op form))
-     (values (rt-prim op pty typed form) pty)]
+     (values (rt-prim op pty typed loc) pty)]
     [(eq? op 'ptr-diff)
      (define-values (typed types) (expr-operands-all ctx raw-ops))
      (define t0 (vector-ref types 0))
@@ -408,7 +418,7 @@
      (unless (and (rt-pointer-like-type? t0)
                   (rt-type=? t0 t1))
        (type-error "ptr-diff expects identical addr or ptr types" form))
-     (values (rt-prim op 's64 typed form) 's64)]
+     (values (rt-prim op 's64 typed loc) 's64)]
     [(memq op '(truncate zext sext bitcast))
      (unless (= n 2) (type-error (format "~a expects two operands" op) form))
      (define target (check-type-operand ctx (vector-ref raw-ops 0)))
@@ -458,7 +468,7 @@
            (unless (= ssize 8)
              (type-error "pointer/64-bit bitcast requires 8-byte types" form))]
           [else (type-error "unsupported bitcast type combination" form)])])
-     (values (rt-prim op target typed form) target)]
+     (values (rt-prim op target typed loc) target)]
     [(memq op '(sizeof alignof))
      (define ty (check-type-operand ctx (vector-ref raw-ops 0)))
      (let-values ([(_sz _al)
@@ -467,7 +477,7 @@
                                          (cons (struct-decl-size d)
                                                (struct-decl-align d))))])
        (void))
-     (values (rt-prim op 'b64 (vector (rt-type-operand ty)) form) 'b64)]
+     (values (rt-prim op 'b64 (vector (rt-type-operand ty)) loc) 'b64)]
     [(eq? op 'array-bytes)
      (define ty (check-type-operand ctx (vector-ref raw-ops 0)))
      (unless (array-type? ty)
@@ -475,10 +485,10 @@
      (void (type-size ty (lambda (tid)
                            (define d (struct-lookup ctx tid))
                            (cons (struct-decl-size d) (struct-decl-align d)))))
-     (values (rt-prim op 'b64 (vector (rt-type-operand ty)) form) 'b64)]
+     (values (rt-prim op 'b64 (vector (rt-type-operand ty)) loc) 'b64)]
     [(eq? op 'offsetof)
      (define fop (resolve-field-operand ctx (vector-ref raw-ops 0)))
-     (values (rt-prim op 'b64 (vector fop) form) 'b64)]
+     (values (rt-prim op 'b64 (vector fop) loc) 'b64)]
     [(memq op '(load store))
      (define ty (check-type-operand ctx (vector-ref raw-ops 0)))
      (unless (scalar-raw-type? ty)
@@ -495,12 +505,12 @@
         (type-error "load/store pointer must be addr or (ptr τ)" form)])
      (if (eq? op 'load)
          (let ([typed (vector (rt-type-operand ty) p-op off-op)])
-           (values (rt-prim op ty typed form) ty))
+           (values (rt-prim op ty typed loc) ty))
          (let-values ([(v-op vty)
                        (check-expr-operand ctx (vector-ref raw-ops 3))])
            (void (ensure-compat! st vty ty op form))
            (let ([typed (vector (rt-type-operand ty) p-op off-op v-op)])
-             (values (rt-prim op 'void typed form) 'void))))]
+             (values (rt-prim op 'void typed loc) 'void))))]
     [else
      (type-error (format "unsupported primitive: ~a" op) form)]))
 
@@ -541,7 +551,8 @@
   (values (rt-block typed block-type (raw-block-loc raw-block)) block-type))
 
 (define (check-define-var ctx dv)
-  (define declared-ty (raw-define-var-type dv))
+  (define declared-ty
+    (ensure-storable-type! (raw-define-var-type dv) "define-var" dv))
   (define init-stx (raw-define-var-init dv))
   (cond
     [(not init-stx)
@@ -624,7 +635,8 @@
          (define ctx-before (ctx-with ctx #:env env))
          (define-values (init init-ty)
            (check-expr ctx-before (raw-let-binding-init b)))
-         (define bty (raw-let-binding-type b))
+         (define bty
+           (ensure-storable-type! (raw-let-binding-type b) "let binding" b))
          (void (ensure-compat! st init-ty bty
                                (format "let binding ~a" (raw-let-binding-name b))
                                b))
@@ -732,7 +744,8 @@
        (type-error "make-zero requires struct or array type" e))
      (values (rt-zero ty (raw-zero-loc e)) ty)]
     [(raw-array-of? e)
-     (define ety (raw-array-of-elem-type e))
+     (define ety
+       (ensure-storable-type! (raw-array-of-elem-type e) "array-of element" e))
      (define elems (raw-array-of-elems e))
      (when (zero? (vector-length elems))
        (type-error "array-of requires at least one element" e))
@@ -786,18 +799,32 @@
                              (raw-asm-inout-loc b))])])))
      (define fixed (raw-asm-fixed-regs e))
      (define fixed-names (make-hash))
-     (for ([fr (in-vector fixed)])
-       (define nm (raw-asm-fixed-reg-asm-name fr))
-       (unless (hash-has-key? temp-names nm)
-         (type-error "fixed-reg may only pin an asm temp" fr))
-       (when (hash-has-key? fixed-names nm)
-         (type-error (format "duplicate fixed-reg for temp: ~a" nm) fr))
-       (hash-set! fixed-names nm #t)
-       (define preg (raw-asm-fixed-reg-preg fr))
-       (unless (memq preg '(x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15
-                            x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29
-                            x30 x31))
-         (type-error (format "fixed-reg preg must be x1..x31, got ~a" preg) fr)))
+     (define fixed-pregs (make-hash))
+     (define fixed-canonical
+       (for/vector ([fr (in-vector fixed)])
+         (define nm (raw-asm-fixed-reg-asm-name fr))
+         (unless (hash-has-key? temp-names nm)
+           (type-error "fixed-reg may only pin an asm temp" fr))
+         (when (hash-has-key? fixed-names nm)
+           (type-error (format "duplicate fixed-reg for temp: ~a" nm) fr))
+         (hash-set! fixed-names nm #t)
+         (define preg (raw-asm-fixed-reg-preg fr))
+         (unless (and (symbol? preg) (riscv64-register-name? preg))
+           (type-error (format "fixed-reg preg must be a GPR x1..x31, got ~a"
+                               preg)
+                       fr))
+         (define num (riscv64-register-number preg))
+         (when (zero? num)
+           (type-error "fixed-reg cannot pin x0/zero" fr))
+         (define canon (riscv64-abi-name num))
+         (when (hash-has-key? fixed-pregs canon)
+           (type-error (format "duplicate fixed-reg physical register: ~a"
+                               canon)
+                       fr))
+         (hash-set! fixed-pregs canon #t)
+         (rt-asm-fixed-reg (raw-asm-fixed-reg-asm-name fr)
+                           canon
+                           (raw-asm-fixed-reg-loc fr))))
      (define result-ty
        (or (for/first ([b (in-vector typed-bindings)]
                        #:when (or (rt-asm-out? b) (rt-asm-inout? b)))
@@ -807,10 +834,7 @@
            'void))
      (define typed-asm
        (rt-asm typed-bindings
-               (for/vector ([fr (in-vector fixed)])
-                 (rt-asm-fixed-reg (raw-asm-fixed-reg-asm-name fr)
-                                   (raw-asm-fixed-reg-preg fr)
-                                   (raw-asm-fixed-reg-loc fr)))
+               fixed-canonical
                (raw-asm-effects e)
                (for/vector ([ins (in-vector (raw-asm-instrs e))])
                  (rt-asm-instr (raw-asm-instr-op ins)
@@ -842,10 +866,15 @@
 
 (define (check-raw-function ctx f)
   (define ret (raw-function-ret f))
+  (unless (rt-return-type? ret)
+    (type-error (format "invalid function return type: ~a"
+                        (rt-type-display ret))
+                f))
   (define env (make-hash))
   (for ([p (in-vector (raw-function-params f))])
     (when (hash-has-key? env (raw-param-id p))
       (type-error (format "duplicate rt parameter id: ~a" (raw-param-id p)) f))
+    (ensure-storable-type! (raw-param-type p) "parameter" p)
     (hash-set! env (raw-param-id p) (raw-param-type p)))
   (define fctx (struct-copy check-ctx ctx [ret ret] [env env]
                             [st (make-tc-state)]))
@@ -866,7 +895,8 @@
                (raw-function-loc f)))
 
 (define (check-raw-global ctx g)
-  (define ty (raw-global-type g))
+  (define ty
+    (ensure-storable-type! (raw-global-type g) "global" g))
   (define init0 (raw-global-init g))
   (cond
     [(not init0)

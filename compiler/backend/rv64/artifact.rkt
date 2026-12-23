@@ -44,7 +44,8 @@
    bss-labels
    symbols
    relocations
-   module-inits)
+   module-inits
+   source-map)
   #:transparent)
 
 (define (label-chain->key chain)
@@ -68,6 +69,7 @@
     [(chain-prefix? chain "rt_fn_") (if (eq? section 'code) 'function 'global)]
     [(chain-prefix? chain "rt_module_init_") 'module-init]
     [(chain-prefix? chain "rt_global_") 'global]
+    [(chain-prefix? chain "rt_src_") 'source-anchor]
     [(member s '("rt_boot" "rt_halt" "rt_stack_overflow" "rt_stack_underflow"))
      'helper]
     [else 'label]))
@@ -111,7 +113,7 @@
         [(la-pcrel)
          (when (>= (length it) 3) (add (normalize-target (caddr it))))]
         [(branch-jal)
-         (when (>= (length it) 6) (add (normalize-target (list-ref it 5))))]
+         (when (>= (length it) 5) (add (normalize-target (list-ref it 4))))]
         [(jump-auipc-jalr)
          (when (>= (length it) 4) (add (normalize-target (list-ref it 3))))]
         [(la-pcrel-li-add)
@@ -169,7 +171,8 @@
    bss-labels
    symbols
    relocations
-   module-inits))
+   module-inits
+   (asm-program-source-map asm)))
 
 ;; rich-data may already use b8/b16/b32/b64 rich forms; collect b64 address
 ;; expressions without expanding the data itself.

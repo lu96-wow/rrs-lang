@@ -12,18 +12,33 @@
 
 (provide call-desc-label
          call-desc-physical-param-offsets
-         call-desc-rich-items)
+         call-desc-rich-items
+         (struct-out source-map-entry)
+         (struct-out resolved-source-map-entry))
 
 (require racket/list
          racket/vector
+         "../../common/api.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "../rt/frame.rkt"
          "../rt/ir.rkt")
+
+;; Code-map metadata: anchor labels are emitted at code boundaries so the
+;; linker/image can resolve them to absolute addresses while retaining the
+;; original source location or synthetic origin.
+(struct source-map-entry (anchor function block item loc) #:transparent)
+(struct resolved-source-map-entry (address function block item loc)
+  #:transparent)
+
+(define (metadata-error fmt . args)
+  (rt-error 'rt-metadata (apply format fmt args)
+            (origin 'rt-metadata 'descriptor #f)))
 
 (define (as-label-symbol x)
   (cond
     [(symbol? x) x]
     [(string? x) (string->symbol x)]
-    [else (error 'metadata "label must be symbol/string, got ~s" x)]))
+    [else (metadata-error "label must be symbol/string, got ~s" x)]))
 
 (define (call-desc-label fn-name)
   (string->symbol (format "rt_call_desc_~a" (as-label-symbol fn-name))))

@@ -24,8 +24,16 @@
 (require racket/list
          racket/vector
          "../../abi/api.rkt"
+         "../../common/api.rkt"
          "../../lang/rt/types.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt")
+
+(define current-frame-loc (make-parameter #f))
+
+(define (frame-error fmt . args)
+  (rt-error 'rt-frame (apply format fmt args)
+            (or (current-frame-loc) (origin 'rt-frame 'unknown #f))))
 
 (struct frame-slot (id kind offset size align type name) #:transparent)
 (struct frame-param (index slot-id offset width align type kind) #:transparent)
@@ -36,7 +44,7 @@
 (define (frame-slot-offset-of fl sid)
   (unless (and (exact-nonnegative-integer? sid)
                (< sid (vector-length (frame-layout-slot-offsets fl))))
-    (error 'frame "slot ~a out of range for function ~a"
+    (frame-error "slot ~a out of range for function ~a"
            sid (frame-layout-name fl)))
   (vector-ref (frame-layout-slot-offsets fl) sid))
 
@@ -44,7 +52,7 @@
   (define params (frame-layout-params fl))
   (unless (and (exact-nonnegative-integer? index)
                (< index (vector-length params)))
-    (error 'frame "param ~a out of range for function ~a"
+    (frame-error "param ~a out of range for function ~a"
            index (frame-layout-name fl)))
   (frame-param-offset (vector-ref params index)))
 
@@ -60,13 +68,19 @@
 
 (define (build-frame-layout lf)
   (unless (lir-function? lf)
-    (error 'frame "expected lir-function, got ~s" lf))
+    (frame-error "expected lir-function, got ~s" lf))
+  (parameterize ([current-frame-loc
+                  (or (lir-function-loc lf)
+                      (origin 'rt-frame 'function #f))])
+    (build-frame-layout/impl lf)))
+
+(define (build-frame-layout/impl lf)
   (define fname (lir-function-name lf))
   (define slots (lir-function-slots lf))
   (define nslots (vector-length slots))
   (define nparams (lir-function-nparams lf))
   (when (> nparams nslots)
-    (error 'frame "function ~a has ~a params but only ~a slots"
+    (frame-error "function ~a has ~a params but only ~a slots"
            fname nparams nslots))
   (define offsets (make-vector nslots #f))
   (define cursor abi-frame-header-bytes)
@@ -74,16 +88,16 @@
 
   (define (layout-slot! sid)
     (unless (and (exact-nonnegative-integer? sid) (< sid nslots))
-      (error 'frame "function ~a invalid slot id ~a" fname sid))
+      (frame-error "function ~a invalid slot id ~a" fname sid))
     (when (vector-ref laid sid)
-      (error 'frame "function ~a slot ~a laid out twice" fname sid))
+      (frame-error "function ~a slot ~a laid out twice" fname sid))
     (define s (vector-ref slots sid))
     (define size (lir-slot-size s))
     (define align (lir-slot-align s))
     (unless (and (exact-integer? size) (>= size 0))
-      (error 'frame "function ~a slot ~a invalid size ~s" fname sid size))
+      (frame-error "function ~a slot ~a invalid size ~s" fname sid size))
     (unless (power-of-two? align)
-      (error 'frame "function ~a slot ~a invalid align ~s" fname sid align))
+      (frame-error "function ~a slot ~a invalid align ~s" fname sid align))
     (set! cursor (align-up* cursor align))
     (vector-set! offsets sid cursor)
     (vector-set! laid sid #t)
@@ -97,7 +111,7 @@
     (for/list ([i (in-range nparams)])
       (define s (vector-ref slots i))
       (unless (eq? (lir-slot-kind s) 'param)
-        (error 'frame "function ~a slot ~a must be a param slot" fname i))
+        (frame-error "function ~a slot ~a must be a param slot" fname i))
       (define fs (layout-slot! i))
       (define ty (lir-slot-type s))
       (define kind
@@ -116,7 +130,7 @@
                   #:when (eq? (lir-slot-kind s) 'sret))
         s))
     (unless cand
-      (error 'frame "function ~a aggregate return has no sret slot" fname))
+      (frame-error "function ~a aggregate return has no sret slot" fname))
     (set! sret-sid (lir-slot-id cand))
     (define fs (layout-slot! sret-sid))
     (set! sret-off (frame-slot-offset fs)))
@@ -134,7 +148,7 @@
   (define size (align-up* cursor abi-frame-alignment))
   ;; Guard against absurd layouts that cannot be represented as frame sizes.
   (when (> size #x7fffffff)
-    (error 'frame "function ~a frame size ~a exceeds 31-bit limit" fname size))
+    (frame-error "function ~a frame size ~a exceeds 31-bit limit" fname size))
   (frame-layout fname size abi-frame-alignment
                 abi-frame-header-bytes
                 all-frame-slots

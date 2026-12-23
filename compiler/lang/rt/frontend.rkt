@@ -65,7 +65,9 @@
         (lambda (e)
           (values #f #f
                   (list (make-diagnostic* 'rt 'rt-frontend
-                                          (exn-message e) #f #f #f))))])
+                                          (exn-message e)
+                                          (origin 'rt-frontend 'exception #f)
+                                          #f #f))))])
     (define forms
       (if default-paths
           (rt-reader:read-program-string source name #:default-paths default-paths)

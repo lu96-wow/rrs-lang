@@ -218,4 +218,40 @@
                      (add t t 1))))
             (entry main))")))
 
+
+;; fixed-reg accepts ABI register aliases and normalizes them.
+(void
+ (compile-ok
+  "(module (app) rt
+     (define (main) s64
+       (let (((s64 x) 1))
+         (asm (bind ((inout x a) (temp t (s64))))
+              (effects)
+              (fixed-reg t t0)
+              (addi t a 1)
+              (addi a t 0))))
+     (entry main))"))
+
+;; storage-position types cannot be void/never.
+(check-true
+ (pair? (compile-err
+         "(module (app) rt
+            (define (void x) (begin))
+            (define (main) s64 1)
+            (entry main))")))
+
+(check-true
+ (pair? (compile-err
+         "(module (app) rt
+            (define (f (void x)) s64 1)
+            (define (main) s64 1)
+            (entry main))")))
+
+(check-true
+ (pair? (compile-err
+         "(module (app) rt
+            (define (main) s64
+              (let (((void x) (begin))) 1))
+            (entry main))")))
+
 (printf "tests/lang/rt-frontend: ok\n")

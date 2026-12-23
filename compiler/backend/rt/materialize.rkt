@@ -13,13 +13,22 @@
 ;; Fixed temp bindings are unspillable and must already have their pinned home.
 
 (provide materialize-located-program
+         materialize-located-program/raw
          materialize-function)
 
 (require racket/list
          racket/vector
+         "../../common/diagnostics.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
          "assign.rkt"
          "../rv64/target.rkt")
+
+(define current-materialize-loc (make-parameter #f))
+
+(define (materialize-error fmt . args)
+  (rt-error 'rt-materialize (apply format fmt args)
+            (current-materialize-loc)))
 
 (define (binding-loc b)
   (cond
@@ -27,7 +36,7 @@
     [(lir-asm-out? b) (lir-asm-out-vreg b)]
     [(lir-asm-inout? b) (lir-asm-inout-vreg b)]
     [(lir-asm-temp? b) (lir-asm-temp-vreg b)]
-    [else (error 'materialize "invalid asm binding: ~s" b)]))
+    [else (materialize-error "invalid asm binding: ~s" b)]))
 
 (define (binding-name b)
   (cond
@@ -35,14 +44,14 @@
     [(lir-asm-out? b) (lir-asm-out-asm-name b)]
     [(lir-asm-inout? b) (lir-asm-inout-asm-name b)]
     [(lir-asm-temp? b) (lir-asm-temp-asm-name b)]
-    [else (error 'materialize "invalid asm binding: ~s" b)]))
+    [else (materialize-error "invalid asm binding: ~s" b)]))
 
 (define (preg-home? loc)
   (and (lir-preg? loc) #t))
 
 (define (canonical-preg-name loc)
   (unless (lir-preg? loc)
-    (error 'materialize "expected physical register home, got ~s" loc))
+    (materialize-error "expected physical register home, got ~s" loc))
   (rv64-canonical-preg (lir-preg-name loc)))
 
 (define (rewrite-raw-operand o name->reg)
@@ -87,20 +96,20 @@
          (void))
        (set! slot-bindings (append slot-bindings (list b)))]
       [else
-       (error 'materialize
-              "~a: asm binding ~a has invalid home ~s" fn-name nm ln)]))
+       (materialize-error "~a: asm binding ~a has invalid home ~s"
+                         fn-name nm ln)]))
 
   ;; Validate each fixed pin corresponds to a temp whose home is that register.
   (for ([fr (in-vector fixed)])
     (define p (rv64-canonical-preg (lir-asm-fixed-preg fr)))
     (define home (lir-asm-fixed-vreg fr))
     (unless (preg-home? home)
-      (error 'materialize "~a: fixed asm temp lost its register home: ~s"
+      (materialize-error "~a: fixed asm temp lost its register home: ~s"
              fn-name home))
     (unless (eq? (canonical-preg-name home) p)
-      (error 'materialize
-             "~a: fixed asm temp home ~a does not match pin ~a"
-             fn-name (canonical-preg-name home) p)))
+      (materialize-error
+       "~a: fixed asm temp home ~a does not match pin ~a"
+       fn-name (canonical-preg-name home) p)))
 
   ;; Assign one disjoint scratch register to every spill-home binding.
   ;;
@@ -128,9 +137,9 @@
                               (member other external-output-pregs)))))
         r))
     (unless scratch
-      (error 'materialize
-             "~a: not enough scratch registers to materialize asm binding ~a"
-             fn-name nm))
+      (materialize-error
+       "~a: not enough scratch registers to materialize asm binding ~a"
+       fn-name nm))
     (set! used-rev (cons scratch used-rev))
     (when external-output?
       (set! external-output-pregs (cons scratch external-output-pregs)))
@@ -186,10 +195,11 @@
            (cond
              [(lir-asm? inst)
               (set! changed? #t)
+              (define loc (lir-asm-loc inst))
               (define-values (pre fdesc post)
-                (materialize-asm-desc (lir-asm-desc inst)
-                                      (lir-asm-loc inst) fname))
-              (append pre (list (lir-asm fdesc (lir-asm-loc inst))) post)]
+                (parameterize ([current-materialize-loc loc])
+                  (materialize-asm-desc (lir-asm-desc inst) loc fname)))
+              (append pre (list (lir-asm fdesc loc)) post)]
              [else (list inst)]))))
       (lir-block (lir-block-label b)
                  (list->vector new-instrs)
@@ -203,13 +213,23 @@
                            (lir-function-nvregs fn)
                            (lir-function-slots fn)
                            (lir-function-sret-param? fn)
-                           new-blocks)])
+                           new-blocks
+                           (lir-function-loc fn))])
         (struct-copy located-function lf [function new-fn]))))
 
-(define (materialize-located-program program)
+(define (materialize-located-program-impl program)
   (unless (located-program? program)
-    (error 'materialize "expected located-program, got ~s" program))
+    (materialize-error "expected located-program, got ~s" program))
   (located-program (located-program-entry program)
                    (for/vector ([lf (in-vector (located-program-functions program))])
                      (materialize-function lf))
                    (located-program-globals program)))
+
+(define (materialize-located-program/raw program)
+  (run-rt-pass (lambda () (materialize-located-program-impl program))))
+
+(define (materialize-located-program program)
+  (define-values (out diags) (materialize-located-program/raw program))
+  (when (pair? diags)
+    (raise-diagnostics! diags))
+  out)

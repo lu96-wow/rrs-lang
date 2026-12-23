@@ -21,9 +21,18 @@
 (require racket/list
          racket/set
          racket/vector
+         "../../common/api.rkt"
+         "../../lang/rt/diagnostic.rkt"
          "ir.rkt"
          "liveness.rkt"
          "regalloc.rkt")
+
+(define current-assign-loc (make-parameter #f))
+
+(define (assign-error fmt . args)
+  (rt-error 'rt-assign (apply format fmt args)
+            (or (current-assign-loc)
+                (origin 'rt-assign 'unknown #f))))
 
 (struct located-function
   (function            ; lir-function with assigned operands and extended slots
@@ -108,13 +117,13 @@
     [(lir-vreg? o)
      (define id (lir-vreg-id o))
      (unless (and (exact-nonnegative-integer? id) (< id nvregs))
-       (error 'assign "vreg ~a out of range 0..~a" id (sub1 nvregs)))
+       (assign-error "vreg ~a out of range 0..~a" id (sub1 nvregs)))
      (or (vector-ref home id)
-         (error 'assign "vreg ~a has no home" id))]
+         (assign-error "vreg ~a has no home" id))]
     [(or (lir-imm? o) (lir-preg? o) (lir-slot-op? o)
          (lir-global-op? o) (lir-label-op? o) (lir-code-ref? o))
      o]
-    [else (error 'assign "invalid operand: ~s" o)]))
+    [else (assign-error "invalid operand: ~s" o)]))
 
 (define (rewrite-operand/opt o home nvregs)
   (and o (rewrite-operand o home nvregs)))
@@ -136,7 +145,7 @@
       (lir-call-arg-aggregate-size arg)
       (lir-call-arg-aggregate-align arg)
       (lir-call-arg-aggregate-index arg))]
-    [else (error 'assign "invalid call arg: ~s" arg)]))
+    [else (assign-error "invalid call arg: ~s" arg)]))
 
 (define (rewrite-call-args args home nvregs)
   (for/vector ([a (in-vector args)])
@@ -160,7 +169,7 @@
      (lir-asm-temp (rewrite-operand (lir-asm-temp-vreg b) home nvregs)
                    (lir-asm-temp-asm-name b)
                    (lir-asm-temp-type b))]
-    [else (error 'assign "invalid asm binding: ~s" b)]))
+    [else (assign-error "invalid asm binding: ~s" b)]))
 
 (define (rewrite-asm-desc desc home nvregs)
   (lir-asm-descriptor
@@ -263,7 +272,7 @@
     [(lir-asm? inst)
      (lir-asm (rewrite-asm-desc (lir-asm-desc inst) home nvregs)
               (lir-asm-loc inst))]
-    [else (error 'assign "invalid instruction: ~s" inst)]))
+    [else (assign-error "invalid instruction: ~s" inst)]))
 
 (define (rewrite-term term home nvregs)
   (cond
@@ -293,7 +302,7 @@
                         (rewrite-operand/opt (term-tailcall-ptr-sret term)
                                              home nvregs)
                         (term-tailcall-ptr-loc term))]
-    [else (error 'assign "invalid terminator: ~s" term)]))
+    [else (assign-error "invalid terminator: ~s" term)]))
 
 ;; ---------------------------------------------------------------------------
 ;; function assignment
@@ -302,7 +311,13 @@
   (unless (and (lir-function? fn)
                (liveness-result? liveness)
                (allocation? alloc))
-    (error 'assign "assign-function expects lir-function, liveness, allocation"))
+    (assign-error "assign-function expects lir-function, liveness, allocation"))
+  (parameterize ([current-assign-loc
+                  (or (lir-function-loc fn)
+                      (origin 'rt-assign 'function #f))])
+    (assign-function/impl fn liveness alloc)))
+
+(define (assign-function/impl fn liveness alloc)
   (define name (lir-function-name fn))
   (define nvregs (lir-function-nvregs fn))
   (define nparams (lir-function-nparams fn))
@@ -349,7 +364,7 @@
                      #:when (not (vector-ref colors v)))
             (define col (vector-ref v->spill-color v))
             (unless col
-              (error 'assign "spilled vreg ~a has no spill slot in ~a" v name))
+              (assign-error "spilled vreg ~a has no spill slot in ~a" v name))
             (+ base-slot col)))
         (define reg-live
           (for/list ([v (in-list live-ids)]
@@ -365,14 +380,15 @@
                           (append slot-live (map cdr reg-saves)))
                          <)))))
 
+  (define fn-loc (lir-function-loc fn))
   (define spill-slots
     (for/list ([i (in-range spill-slot-count)])
       (lir-slot (+ base-slot i) 'spill 'b64 8 8
-                (format "spill~a" i))))
+                (format "spill~a" i) fn-loc)))
   (define call-save-slots
     (for/list ([i (in-range max-save-count)])
       (lir-slot (+ save-base i) 'spill 'b64 8 8
-                (format "callsave~a" i))))
+                (format "callsave~a" i) fn-loc)))
   (define new-slots
     (list->vector
      (append (vector->list original-slots)
@@ -391,7 +407,7 @@
       [else
        (define col (vector-ref v->spill-color v))
        (unless col
-         (error 'assign "vreg ~a has neither register nor spill slot in ~a"
+         (assign-error "vreg ~a has neither register nor spill slot in ~a"
                 v name))
        (define sid (+ base-slot col))
        (vector-set! home v (lir-slot-op sid))
@@ -408,7 +424,8 @@
     (lir-function name nparams (lir-function-ret-type fn) nvregs
                   new-slots
                   (lir-function-sret-param? fn)
-                  new-blocks))
+                  new-blocks
+                  (lir-function-loc fn)))
   ;; Keep the recorded allocation consistent with the post-demotion homes.
   (define final-allocation
     (allocation (allocation-function alloc)
@@ -434,14 +451,17 @@
 (define (assign-program program liveness-by-name alloc-by-name)
   (define located-fns
     (for/vector ([fn (in-vector (lir-program-functions program))])
-      (define name (lir-function-name fn))
-      (define lv (hash-ref liveness-by-name name
-                           (lambda ()
-                             (error 'assign "missing liveness for ~a" name))))
-      (define al (hash-ref alloc-by-name name
-                           (lambda ()
-                             (error 'assign "missing allocation for ~a" name))))
-      (assign-function fn lv al)))
+      (parameterize ([current-assign-loc
+                      (or (lir-function-loc fn)
+                          (origin 'rt-assign 'function #f))])
+        (define name (lir-function-name fn))
+        (define lv (hash-ref liveness-by-name name
+                             (lambda ()
+                               (assign-error "missing liveness for ~a" name))))
+        (define al (hash-ref alloc-by-name name
+                             (lambda ()
+                               (assign-error "missing allocation for ~a" name))))
+        (assign-function fn lv al))))
   (located-program (lir-program-entry program)
                    located-fns
                    (lir-program-globals program)))

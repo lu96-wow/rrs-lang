@@ -19,8 +19,14 @@
          "analyzer.rkt"
          "assign.rkt")
 
+(define current-verify-loc (make-parameter #f))
+
+(define (verify-loc* loc)
+  (or loc (origin 'rt-verify 'unknown #f)))
+
 (define (vfail fmt . args)
-  (rt-error 'rt-verify (apply format fmt args) #f))
+  (rt-error 'rt-verify (apply format fmt args)
+            (verify-loc* (current-verify-loc))))
 
 (define (expect pred who v)
   (unless (pred v)
@@ -113,6 +119,8 @@
 (define (collect-global-labels program)
   (define labels (make-hash))
   (for ([g (in-vector (lir-program-globals program))] [i (in-naturals)])
+    (parameterize ([current-verify-loc
+                    (verify-loc* (and (lir-global? g) (lir-global-loc g)))])
     (unless (lir-global? g)
       (vfail "program contains non-global: ~s" g))
     (define label (lir-global-label g))
@@ -143,7 +151,7 @@
                   '(static-bytes loader-zero runtime-init undefined))
       (vfail "global ~a has invalid init-kind ~s" label
              (lir-global-init-kind g)))
-    (hash-set! labels label #t))
+    (hash-set! labels label #t)))
   labels)
 
 (define (validate-slots! fn slot-kinds)
@@ -152,6 +160,8 @@
     (vfail "function ~a slots must be a vector" (lir-function-name fn)))
   (define n (vector-length slots))
   (for ([s (in-vector slots)] [i (in-naturals)])
+    (parameterize ([current-verify-loc
+                    (verify-loc* (and (lir-slot? s) (lir-slot-loc s)))])
     (unless (lir-slot? s)
       (vfail "function ~a slot ~a is not a lir-slot" (lir-function-name fn) i))
     (unless (= (lir-slot-id s) i)
@@ -179,7 +189,7 @@
         (unless (= align (cdr kv))
           (vfail "function ~a slot ~a align ~a does not match type align ~a"
                  (lir-function-name fn) i align (cdr kv)))))
-    (hash-set! slot-kinds i (lir-slot-kind s))))
+    (hash-set! slot-kinds i (lir-slot-kind s)))))
 
 ;; ---------------------------------------------------------------------------
 ;; operands
@@ -620,6 +630,8 @@
 (define (context-ret-type c) (vctx-ret-type c))
 
 (define (validate-function fn global-labels func-names func-table)
+  (parameterize ([current-verify-loc
+                  (verify-loc* (lir-function-loc fn))])
   (define name (lir-function-name fn))
   (define nparams (lir-function-nparams fn))
   (unless (and (exact-nonnegative-integer? nparams) (>= nparams 0))
@@ -679,19 +691,26 @@
   (for ([b (in-vector blocks)])
     (define lbl (lir-block-label b))
     (for ([inst (in-vector (lir-block-instrs b))] [i (in-naturals)])
+      (parameterize ([current-verify-loc
+                      (verify-loc* (and (lir-instruction? inst)
+                                        (or (lir-instruction-loc inst)
+                                            (lir-function-loc fn))))])
       (unless (lir-instruction? inst)
         (vfail "function ~a block ~a item ~a is not an instruction" name lbl i))
       (validate-instr inst ctx
                       (format "function ~a block ~a inst ~a" name lbl i)
-                      slot-kinds defs-seen))
-    (validate-term (lir-block-term b) ctx
-                   (format "function ~a block ~a terminator" name lbl)))
+                      slot-kinds defs-seen)))
+    (parameterize ([current-verify-loc
+                    (verify-loc* (or (lir-terminator-loc (lir-block-term b))
+                                     (lir-function-loc fn)))])
+      (validate-term (lir-block-term b) ctx
+                     (format "function ~a block ~a terminator" name lbl))))
 
   ;; Every dense vreg must be defined somewhere in reachable code.
   (for ([i (in-range nvregs)])
     (unless (vector-ref defs-seen i)
       (vfail "function ~a vreg ~a has no definition" name i)))
-  (void))
+  (void)))
 
 (define (verify-lir-program/impl program)
   (normalize-program program)
@@ -897,13 +916,19 @@
     (for/hash ([g (in-vector (located-program-globals program))])
       (values (lir-global-label g) g)))
   (for ([lf (in-vector (located-program-functions program))])
+    (parameterize ([current-verify-loc
+                    (verify-loc* (lir-function-loc
+                                  (located-function-function lf)))])
     (define fn (located-function-function lf))
     (define fname (lir-function-name fn))
     (define slots (lir-function-slots fn))
     (for ([s (in-vector slots)] [i (in-naturals)])
+      (parameterize ([current-verify-loc
+                      (verify-loc* (or (lir-slot-loc s)
+                                       (lir-function-loc fn)))])
       (unless (= (lir-slot-id s) i)
         (vfail "located function ~a slot id ~a not dense at ~a"
-               fname (lir-slot-id s) i)))
+               fname (lir-slot-id s) i))))
     (define home (located-function-home lf))
     (unless (= (vector-length home) (lir-function-nvregs fn))
       (vfail "located function ~a home vector size mismatch" fname))
@@ -913,12 +938,18 @@
     (for ([b (in-vector (lir-function-blocks fn))])
       (define lbl (lir-block-label b))
       (for ([inst (in-vector (lir-block-instrs b))] [ii (in-naturals)])
+        (parameterize ([current-verify-loc
+                        (verify-loc* (or (lir-instruction-loc inst)
+                                         (lir-function-loc fn)))])
         (validate-located-instr
          (format "located ~a block ~a inst ~a" fname lbl ii)
-         inst fn globals funcs #:final? final?))
-      (validate-located-term
-       (format "located ~a block ~a terminator" fname lbl)
-       (lir-block-term b) fn globals funcs #:final? final?)))
+         inst fn globals funcs #:final? final?)))
+      (parameterize ([current-verify-loc
+                      (verify-loc* (or (lir-terminator-loc (lir-block-term b))
+                                       (lir-function-loc fn)))])
+        (validate-located-term
+         (format "located ~a block ~a terminator" fname lbl)
+         (lir-block-term b) fn globals funcs #:final? final?)))))
   program)
 
 (define (verify-located-program program #:final? [final? #f])
