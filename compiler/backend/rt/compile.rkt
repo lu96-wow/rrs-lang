@@ -8,7 +8,9 @@
          compile-rt-lir-image
          compile-rt-typed-located
          compile-rt-typed-asm
-         compile-rt-typed-image)
+         compile-rt-typed-image
+         compile-rt-typed-interface
+         compile-rt-typed-artifact)
 
 (require racket/list
          racket/vector
@@ -16,14 +18,17 @@
          "../../common/diagnostics.rkt"
          "../../lang/rt/storage.rkt"
          "../../lang/rt/lower.rkt"
+         "../../lang/rt/interface.rkt"
          "ir.rkt"
          "verify.rkt"
+         "optimize.rkt"
          "liveness.rkt"
          "regalloc.rkt"
          "assign.rkt"
          "materialize.rkt"
          "emit.rkt"
-         "../rv64/image.rkt")
+         "../rv64/image.rkt"
+         "../rv64/artifact.rkt")
 
 (define (raise-if-diags who diags)
   (when (pair? diags)
@@ -32,19 +37,28 @@
 (define (compile-rt-lir-located lir)
   (define-values (verified vdiags) (verify-lir-program lir))
   (raise-if-diags 'rt-verify vdiags)
+  (define optimized (optimize-lir-program verified))
+  (define-values (verified2 v2diags) (verify-lir-program optimized))
+  (raise-if-diags 'rt-verify-optimized v2diags)
   (define lives
-    (for/hash ([fn (in-vector (lir-program-functions verified))])
+    (for/hash ([fn (in-vector (lir-program-functions verified2))])
       (values (lir-function-name fn) (analyze-liveness fn))))
   (define allocs
-    (for/hash ([fn (in-vector (lir-program-functions verified))])
+    (for/hash ([fn (in-vector (lir-program-functions verified2))])
       (define name (lir-function-name fn))
       (values name (allocate-registers fn (hash-ref lives name)))))
-  (assign-program verified lives allocs))
+  (define-values (located ldiags)
+    (verify-located-program (assign-program verified2 lives allocs)))
+  (raise-if-diags 'rt-verify-located ldiags)
+  located)
 
 (define (compile-rt-lir-asm lir)
   (define located (compile-rt-lir-located lir))
   (define materialized (materialize-located-program located))
-  (emit-located-program materialized))
+  (define-values (final fdiags)
+    (verify-located-program materialized #:final? #t))
+  (raise-if-diags 'rt-verify-final fdiags)
+  (emit-located-program final))
 
 (define (compile-rt-lir-image lir)
   (rv64-image-bytes (compile-rt-lir-asm lir)))
@@ -62,3 +76,17 @@
 
 (define (compile-rt-typed-image typed declared)
   (rv64-image-bytes (compile-rt-typed-asm typed declared)))
+
+(define (compile-rt-typed-interface typed declared)
+  (define located (compile-rt-typed-located typed declared))
+  (build-rt-interface typed declared located))
+
+(define (compile-rt-typed-artifact typed declared)
+  (define located (compile-rt-typed-located typed declared))
+  (define iface (build-rt-interface typed declared located))
+  (define materialized (materialize-located-program located))
+  (define-values (final fdiags)
+    (verify-located-program materialized #:final? #t))
+  (raise-if-diags 'rt-verify-final fdiags)
+  (define asm (emit-located-program final))
+  (build-raw-artifact asm iface))

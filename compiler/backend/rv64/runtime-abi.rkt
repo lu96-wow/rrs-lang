@@ -16,6 +16,11 @@
     (halt . rt_halt)
     (stack-overflow . rt_stack_overflow)
     (stack-underflow . rt_stack_underflow)
+    (memcpy . rt_memcpy)
+    (memmove . rt_memmove)
+    (memset . rt_memset)
+    (trap . rt_trap)
+    (arena-alloc . rt_arena_alloc)
     (arena-alloc-slow . rt_arena_alloc_slow)))
 
 (define (runtime-label? x)

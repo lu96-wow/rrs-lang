@@ -12,7 +12,8 @@
          "../../backend/rt/ir.rkt"
          "../../backend/rt/frame.rkt"
          "../../backend/rt/assign.rkt"
-         "../../backend/rt/materialize.rkt")
+         "../../backend/rt/materialize.rkt"
+         "../../backend/rv64/metadata.rkt")
 
 ;; ---------------------------------------------------------------------------
 ;; explicit byte-offset frame layout
@@ -52,6 +53,10 @@
 (check-equal? (frame-source-param-offset fl 2) 32)
 (check-equal? (frame-sret-offset fl) 48)
 (check-equal? (frame-sret-slot-id fl) 3)
+(check-equal? (call-desc-physical-param-offsets fl) '(16 24 32 48))
+(define desc-items (call-desc-rich-items 'frame-test 'frame-test fl))
+(check-true (and (member (list 'b64 96) desc-items) #t))
+(check-true (and (member (list 'b64 16) desc-items) #t))
 (define params (frame-layout-params fl))
 (check-equal? (vector-length params) 3)
 (check-equal? (frame-param-kind (vector-ref params 0)) 'raw)

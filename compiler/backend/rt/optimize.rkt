@@ -1,0 +1,260 @@
+#lang racket/base
+
+;; Conservative LIR optimization before register allocation.
+;;
+;; Implemented here:
+;;   - pure integer/bool constant folding for unop/binop/cast/mov/const;
+;;   - same-block constant propagation through pure instructions;
+;;   - constant/same-target branch simplification;
+;;   - unreachable block pruning.
+;;
+;; Division/remainder by zero is never folded.  Non-pure instructions are
+;; barriers for the local constant map.  srcloc fields are preserved.
+
+(provide optimize-lir-program
+         optimize-lir-function)
+
+(require racket/list
+         racket/vector
+         "../../lang/rt/types.rkt"
+         "ir.rkt"
+         "analyzer.rkt")
+
+(define (int-type? t)
+  (and (symbol? t) (memq t '(b8 b16 b32 b64 s8 s16 s32 s64)) #t))
+
+(define (signed-type? t)
+  (and (symbol? t) (memq t '(s8 s16 s32 s64)) #t))
+
+(define (type-bits t)
+  (case t
+    [(bool b8 s8) 8]
+    [(b16 s16) 16]
+    [(b32 s32) 32]
+    [(b64 s64 addr) 64]
+    [else 64]))
+
+(define (norm t v)
+  (cond
+    [(or (int-type? t) (eq? t 'bool))
+     (if (eq? t 'bool)
+         (if (zero? v) 0 1)
+         (rt-normalize-int t v))]
+    [else v]))
+
+(define (wrap-bits bits v)
+  (define mask (sub1 (arithmetic-shift 1 bits)))
+  (bitwise-and v mask))
+
+(define (sign-extend bits v)
+  (define masked (wrap-bits bits v))
+  (define sign (arithmetic-shift 1 (sub1 bits)))
+  (if (>= masked sign) (- masked (arithmetic-shift 1 bits)) masked))
+
+(define (eval-unop op t v)
+  (case op
+    [(neg) (norm t (- v))]
+    [(bnot) (norm t (bitwise-xor v -1))]
+    [(lnot) (if (zero? v) 1 0)]
+    [else #f]))
+
+(define (eval-binop op t a b)
+  (define (arith r)
+    (if (eq? t 'bool) (if (zero? r) 0 1) (norm t r)))
+  (case op
+    [(+) (arith (+ a b))]
+    [(-) (arith (- a b))]
+    [(*) (arith (* a b))]
+    [(/) (if (zero? b) #f (arith (quotient a b)))]
+    [(rem) (if (zero? b) #f (arith (remainder a b)))]
+    [(band land) (arith (bitwise-and a b))]
+    [(bor lor) (arith (bitwise-ior a b))]
+    [(bxor) (arith (bitwise-xor a b))]
+    [(shl)
+     (define w (type-bits t))
+     (define count (bitwise-and b (sub1 w)))
+     (arith (arithmetic-shift a count))]
+    [(shr)
+     (define w (type-bits t))
+     (define count (bitwise-and b (sub1 w)))
+     (define raw (wrap-bits w a))
+     (arith (arithmetic-shift raw (- count)))]
+    [(sar)
+     (define w (type-bits t))
+     (define count (bitwise-and b (sub1 w)))
+     (define raw
+       (if (signed-type? t)
+           (sign-extend w a)
+           (wrap-bits w a)))
+     (arith (arithmetic-shift raw (- count)))]
+    [(=) (if (= a b) 1 0)]
+    [(!=) (if (not (= a b)) 1 0)]
+    [(<) (if (< a b) 1 0)]
+    [(<=) (if (<= a b) 1 0)]
+    [(>) (if (> a b) 1 0)]
+    [(>=) (if (>= a b) 1 0)]
+    [else #f]))
+
+(define (eval-cast op src-t dst-t v)
+  (cond
+    [(eq? op 'truncate) (norm dst-t v)]
+    [(eq? op 'zext)
+     (define sw (type-bits src-t))
+     (norm dst-t (wrap-bits sw v))]
+    [(eq? op 'sext)
+     (define sw (type-bits src-t))
+     (norm dst-t (sign-extend sw v))]
+    [(eq? op 'bitcast)
+     ;; Equal width by check/lower contract.
+     (if (int-type? dst-t) (norm dst-t v) v)]
+    [else #f]))
+
+(define (branch-cond-true? op a b)
+  (case op
+    [(beq) (= a b)]
+    [(bne) (not (= a b))]
+    [(blt) (< a b)]
+    [(bge) (>= a b)]
+    [(bltu) (< (wrap-bits 64 a) (wrap-bits 64 b))]
+    [(bgeu) (>= (wrap-bits 64 a) (wrap-bits 64 b))]
+    [else (error 'optimize "invalid branch op ~s" op)]))
+
+(define (resolve-const o consts)
+  (cond
+    [(lir-imm? o) (lir-imm-value o)]
+    [(lir-vreg? o) (hash-ref consts (lir-vreg-id o) #f)]
+    [else #f]))
+
+(define (dst-vreg-id dst)
+  (and (lir-vreg? dst) (lir-vreg-id dst)))
+
+(define (fold-instruction inst consts)
+  ;; Returns (values new-inst consts')
+  (define info (analyze-instr inst))
+  (define pure? (info-pure? info))
+  (define consts*
+    (if pure?
+        (let ([m (hash-copy consts)])
+          (for ([d (in-list (inst-info-defs info))])
+            (hash-remove! m d))
+          m)
+        (make-hash)))
+  (cond
+    [(lir-const? inst)
+     (define d (dst-vreg-id (lir-const-dst inst)))
+     (when d (hash-set! consts* d (lir-const-value inst)))
+     (values inst consts*)]
+    [(lir-mov? inst)
+     (define v (resolve-const (lir-mov-src inst) consts))
+     (cond
+       [(and v (lir-vreg? (lir-mov-dst inst)))
+        (define d (dst-vreg-id (lir-mov-dst inst)))
+        (hash-set! consts* d v)
+        (values (lir-const (lir-mov-dst inst) v (lir-mov-loc inst))
+                consts*)]
+       [else (values inst consts*)])]
+    [(lir-unop? inst)
+     (define v (resolve-const (lir-unop-src inst) consts))
+     (define r (and v (eval-unop (lir-unop-op inst)
+                                 (lir-unop-type inst) v)))
+     (if r
+         (begin
+           (hash-set! consts* (dst-vreg-id (lir-unop-dst inst)) r)
+           (values (lir-const (lir-unop-dst inst) r (lir-unop-loc inst))
+                   consts*))
+         (values inst consts*))]
+    [(lir-binop? inst)
+     (define a (resolve-const (lir-binop-a inst) consts))
+     (define b (resolve-const (lir-binop-b inst) consts))
+     (define r
+       (and a b (eval-binop (lir-binop-op inst)
+                            (lir-binop-type inst) a b)))
+     (if r
+         (begin
+           (hash-set! consts* (dst-vreg-id (lir-binop-dst inst)) r)
+           (values (lir-const (lir-binop-dst inst) r (lir-binop-loc inst))
+                   consts*))
+         (values inst consts*))]
+    [(lir-cast? inst)
+     (define v (resolve-const (lir-cast-src inst) consts))
+     (define r
+       (and v (eval-cast (lir-cast-op inst)
+                         (lir-cast-src-type inst)
+                         (lir-cast-dst-type inst) v)))
+     (if r
+         (begin
+           (hash-set! consts* (dst-vreg-id (lir-cast-dst inst)) r)
+           (values (lir-const (lir-cast-dst inst) r (lir-cast-loc inst))
+                   consts*))
+         (values inst consts*))]
+    [else
+     ;; Non-pure instruction: barrier, already cleared in consts*.
+     (values inst consts*)]))
+
+(define (fold-term term consts)
+  (cond
+    [(term-branch? term)
+     (define a (resolve-const (term-branch-a term) consts))
+     (define b (resolve-const (term-branch-b term) consts))
+     (define tl (term-branch-true-label term))
+     (define fl (term-branch-false-label term))
+     (cond
+       [(equal? tl fl) (term-jump tl (term-branch-loc term))]
+       [(and a b)
+        (if (branch-cond-true? (term-branch-op term) a b)
+            (term-jump tl (term-branch-loc term))
+            (term-jump fl (term-branch-loc term)))]
+       [else term])]
+    [else term]))
+
+(define (prune-unreachable blocks)
+  (define n (vector-length blocks))
+  (if (zero? n)
+      blocks
+      (let ([label->i (make-hash)])
+        (for ([b (in-vector blocks)] [i (in-naturals)])
+          (hash-set! label->i (lir-block-label b) i))
+        (define seen (make-vector n #f))
+        (define (walk i)
+          (unless (vector-ref seen i)
+            (vector-set! seen i #t)
+            (for ([s (in-list (terminator-successors
+                               (lir-block-term (vector-ref blocks i))))])
+              (walk (hash-ref label->i s
+                              (lambda ()
+                                (error 'optimize
+                                       "branch/jump to unknown block ~a" s)))))))
+        (walk 0)
+        (for/vector ([b (in-vector blocks)] [i (in-naturals)]
+                     #:when (vector-ref seen i))
+          b))))
+
+(define (optimize-lir-function fn)
+  (define new-blocks
+    (for/vector ([b (in-vector (lir-function-blocks fn))])
+      (define consts (make-hash))
+      (define new-instrs '())
+      (for ([inst (in-vector (lir-block-instrs b))])
+        (define-values (new-i next-consts) (fold-instruction inst consts))
+        (set! consts next-consts)
+        (set! new-instrs (cons new-i new-instrs)))
+      (define term (fold-term (lir-block-term b) consts))
+      (lir-block (lir-block-label b)
+                 (list->vector (reverse new-instrs))
+                 term)))
+  (define pruned (prune-unreachable new-blocks))
+  (lir-function (lir-function-name fn)
+                (lir-function-nparams fn)
+                (lir-function-ret-type fn)
+                (lir-function-nvregs fn)
+                (lir-function-slots fn)
+                (lir-function-sret-param? fn)
+                pruned))
+
+(define (optimize-lir-program program)
+  (unless (lir-program? program)
+    (error 'optimize "expected lir-program, got ~s" program))
+  (lir-program (lir-program-entry program)
+               (for/vector ([fn (in-vector (lir-program-functions program))])
+                 (optimize-lir-function fn))
+               (lir-program-globals program)))

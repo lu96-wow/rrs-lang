@@ -232,4 +232,111 @@
       (entry main))"))
 (exit-code img12 42 "segmented stack recursion")
 
+;; 13. lambda-ptr / call-ptr scalar -> 10
+(define img13
+  (compile-source-image
+   "(module (app) rt
+      (define (recv (bool b)) b64 (if b 10 20))
+      (lambda-ptr recvptr recv)
+      (define (main) b64 (lambda-ptr-call recvptr (= 1 1)))
+      (entry main))"))
+(exit-code img13 10 "lambda-ptr scalar call")
+
+;; 14. call-ptr multi-arg and lambda-ptr passed as parameter -> 42
+(define img14
+  (compile-source-image
+   "(module (app) rt
+      (define (add3 (s64 a) (s64 b) (s64 c)) s64 (+ a b c))
+      (lambda-ptr add3ptr add3)
+      (define (apply1 ((lambda-ptr (s64) s64) f) (s64 x)) s64
+        (return (lambda-ptr-call f x)))
+      (define (inc (s64 x)) s64 (+ x 1))
+      (define (main) s64
+        (return (+ (lambda-ptr-call add3ptr 10 20 1)
+                   (apply1 (lambda-ptr-ref inc) 10))))
+      (entry main))"))
+(exit-code img14 42 "call-ptr multi-arg + descriptor arg")
+
+;; 15. indirect aggregate param/return (descriptor offsets + sret) -> 41
+(define img15
+  (compile-source-image
+   "(module (app) rt
+      (struct Pair ((s64 a) (s64 b)))
+      (define (mk (s64 x)) Pair (make Pair (a x) (b (+ x 1))))
+      (define (sum (Pair p)) s64 (+ (field-ref p a) (field-ref p b)))
+      (lambda-ptr mkptr mk)
+      (lambda-ptr sumptr sum)
+      (define (main) s64
+        (return (lambda-ptr-call sumptr (lambda-ptr-call mkptr 20))))
+      (entry main))"))
+(exit-code img15 41 "call-ptr aggregate arg/sret")
+
+;; 16. direct tail recursion reuses the frame (no segment arena exhaustion)
+(define img16
+  (compile-source-image
+   "(module (app) rt
+      (define (loop (s64 x)) s64
+        (if (= x 0)
+            (return 42)
+            (return (loop (- x 1)))))
+      (define (main) s64 (return (loop 200000)))
+      (entry main))"))
+(exit-code img16 42 "tail recursion frame reuse")
+
+;; 17. aggregate tailcall forwards the current sret pointer -> 7
+(define img17
+  (compile-source-image
+   "(module (app) rt
+      (struct Pair ((s64 a) (s64 b)))
+      (define (mk (s64 x)) Pair
+        (if (= x 0)
+            (return (make Pair (a 3) (b 4)))
+            (return (mk (- x 1)))))
+      (define (main) s64
+        (let (((Pair p) (mk 100)))
+          (return (+ (field-ref p a) (field-ref p b)))))
+      (entry main))"))
+(exit-code img17 7 "aggregate tailcall sret forwarding")
+
+;; 18. indirect tailcall through lambda-ptr (scalar + aggregate) -> 5
+(define img18
+  (compile-source-image
+   "(module (app) rt
+      (define (count (s64 x)) s64
+        (if (= x 0)
+            (return 5)
+            (return (lambda-ptr-call cptr (- x 1)))))
+      (lambda-ptr cptr count)
+      (define (main) s64 (return (count 50)))
+      (entry main))"))
+(exit-code img18 5 "tailcall-ptr fallback")
+
+;; 19. global static materialization preserves observable init order -> 7
+;; x is declared after runtime initializer y; y's helper must observe x as 0,
+;; not a statically pre-materialized 7.
+(define img19
+  (compile-source-image
+   "(module (app) rt
+      (define (readx) s64 (return x))
+      (define (s64 y) (readx))
+      (define (s64 x) 7)
+      (define (main) s64 (return (+ (* y 10) x)))
+      (entry main))"))
+(exit-code img19 7 "global init order preservation")
+
+;; 20. in-place tailcall overflow path across segment boundary -> 42
+(define img20
+  (compile-source-image
+   "(module (app) rt
+      (define (big (s64 x)) s64
+        (let ((((array s64 128) a) (make-zero (array s64 128))))
+          (return (+ x (index-ref a 0)))))
+      (define (descend (s64 n)) s64
+        (if (= n 0)
+            (return (big 42))
+            (return (+ 0 (descend (- n 1))))))
+      (define (main) s64 (return (descend 1500)))
+      (entry main))"))
+(exit-code img20 42 "tailcall overflow across segments")
+
 (printf "tests/backend/rt-qemu-slice: ok\n")

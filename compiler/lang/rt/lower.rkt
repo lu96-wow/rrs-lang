@@ -410,6 +410,186 @@
 (define (lower-block lf b)
   (lower-sequence lf (rt-block-exprs b) (rt-block-loc b)))
 
+;; Tail-position lowering.  Tail positions are the function body's last
+;; expression, return values, let/block last expressions and both arms of an
+;; if in tail position (but not when/while bodies).  Direct/indirect calls in
+;; tail position become tailcall terminators; all other forms lower normally
+;; and finish with the function's return sequence.
+(define (finish-tail-value! lf op ty loc)
+  (cond
+    [(term-set? lf) (void)]
+    [(eq? ty 'never)
+     (terminate! lf (term-unreachable loc))]
+    [else
+     (define ret-ty (lfunc-ret-type lf))
+     (cond
+       [(eq? ret-ty 'void)
+        (when op
+          (predicate-fail 'rt-lower "void function tail expression produced a value"))
+        (terminate! lf (term-ret #f loc))]
+       [(aggregate-type? ret-ty)
+        (unless op
+          (predicate-fail 'rt-lower "aggregate tail expression missing value"))
+        (define sret (lfunc-sret-vreg lf))
+        (unless sret
+          (predicate-fail 'rt-lower "aggregate tail return missing sret pointer"))
+        (emit! lf (lir-copy-bytes sret op
+                                  (type-size* (lfunc-info lf) ret-ty) loc))
+        (terminate! lf (term-ret #f loc))]
+       [else
+        (unless op
+          (predicate-fail 'rt-lower "scalar tail expression missing value"))
+        (terminate! lf (term-ret op loc))])]))
+
+(define (lower-tail lf e)
+  (cond
+    [(rt-return? e) (lower-return lf e)]
+    [(rt-call? e)
+     (define loc (rt-call-loc e))
+     (define callee (rt-call-callee e))
+     (define fi (hash-ref (decl-info-funcs (lfunc-info lf)) callee #f))
+     (unless fi
+       (predicate-fail 'rt-lower
+                       (format "unknown function call target: ~a" callee)))
+     (define sig (func-info-sig fi))
+     (define callee-ret (rt-signature-ret sig))
+     (if (rt-type=? callee-ret (lfunc-ret-type lf))
+         (let ([params (rt-signature-param-types sig)]
+               [label (func-info-label fi)])
+           (define-values (args ok?)
+             (lower-call-args lf (rt-call-args e) params loc))
+           (if (not ok?)
+               (begin
+                 (unless (term-set? lf)
+                   (terminate! lf (term-unreachable loc)))
+                 (values #f 'never))
+               (let ([sret-op
+                      (and (aggregate-type? callee-ret)
+                           (lfunc-sret-vreg lf))])
+                 (when (and (aggregate-type? callee-ret) (not sret-op))
+                   (predicate-fail 'rt-lower
+                                   "aggregate tailcall missing sret pointer"))
+                 (terminate! lf (term-tailcall label args sret-op loc))
+                 (values #f 'never))))
+         (let-values ([(op ty) (lower-expr lf e)])
+           (finish-tail-value! lf op ty loc)
+           (values #f 'never)))]
+    [(rt-call-ptr? e)
+     (define-values (target-op sig args ret loc ok?)
+       (lower-call-ptr-parts lf e))
+     (cond
+       [(not ok?)
+        (unless (term-set? lf)
+          (terminate! lf (term-unreachable loc)))
+        (values #f 'never)]
+       [(rt-type=? ret (lfunc-ret-type lf))
+        (define sret-op
+          (and (aggregate-type? ret) (lfunc-sret-vreg lf)))
+        (when (and (aggregate-type? ret) (not sret-op))
+          (predicate-fail 'rt-lower
+                          "aggregate tailcall-ptr missing sret pointer"))
+        (terminate! lf (term-tailcall-ptr target-op sig args sret-op loc))
+        (values #f 'never)]
+       [(eq? ret 'never)
+        (emit! lf (lir-call-ptr #f target-op sig args #f loc))
+        (unless (term-set? lf)
+          (terminate! lf (term-unreachable loc)))
+        (values #f 'never)]
+       [else
+        (predicate-fail 'rt-lower
+                        "tailcall-ptr return type does not match function return")])]
+    [(rt-if? e)
+     (define test-e (rt-if-test e))
+     (define then-e (rt-if-then e))
+     (define else-e (rt-if-else e))
+     (cond
+       [(rt-bool? test-e)
+        (if (rt-bool-value test-e)
+            (lower-tail lf then-e)
+            (lower-tail lf else-e))]
+       [else
+        (define loc (rt-if-loc e))
+        (define-values (test-op test-ty) (lower-expr lf test-e))
+        (cond
+          [(eq? test-ty 'never)
+           (unless (term-set? lf) (terminate! lf (term-unreachable loc)))
+           (values #f 'never)]
+          [else
+           (define then-l (fresh-block-label! lf))
+           (define else-l (fresh-block-label! lf))
+           (terminate! lf
+                       (term-branch 'bne test-op (lir-imm 0)
+                                    then-l else-l loc))
+           (begin-block! lf then-l)
+           (lower-tail lf then-e)
+           (unless (term-set? lf)
+             (terminate! lf (term-unreachable loc)))
+           (begin-block! lf else-l)
+           (lower-tail lf else-e)
+           (unless (term-set? lf)
+             (terminate! lf (term-unreachable loc)))
+           (values #f 'never)])])]
+    [(rt-block? e)
+     (define exprs (rt-block-exprs e))
+     (define loc (rt-block-loc e))
+     (define n (vector-length exprs))
+     (if (zero? n)
+         (begin
+           (finish-tail-value! lf #f 'void loc)
+           (values #f 'never))
+         (let loop ([i 0])
+           (define e0 (vector-ref exprs i))
+           (if (= i (sub1 n))
+               (lower-tail lf e0)
+               (let-values ([(_op ty) (lower-discard lf e0)])
+                 (if (eq? ty 'never)
+                     (begin
+                       (unless (term-set? lf)
+                         (terminate! lf (term-unreachable loc)))
+                       (values #f 'never))
+                     (loop (add1 i)))))))]
+    [(rt-let? e)
+     (let loop ([i 0])
+       (define bs (rt-let-bindings e))
+       (cond
+         [(= i (vector-length bs))
+          (lower-tail lf (rt-let-body e))]
+         [else
+          (define b (vector-ref bs i))
+          (define-values (op ty0) (lower-expr lf (rt-let-binding-init b)))
+          (if (eq? ty0 'never)
+              (begin
+                (unless (term-set? lf)
+                  (terminate! lf (term-unreachable (rt-let-binding-loc b))))
+                (values #f 'never))
+              (begin
+                (assign-local! lf (rt-let-binding-id b) op
+                               (rt-let-binding-type b)
+                               (rt-let-binding-loc b))
+                (loop (add1 i))))]))]
+    [else
+     (define loc
+       (cond [(rt-set? e) (rt-set-loc e)]
+             [(rt-when? e) (rt-when-loc e)]
+             [(rt-while? e) (rt-while-loc e)]
+             [(rt-define-var? e) (rt-define-var-loc e)]
+             [(rt-int? e) (rt-int-loc e)]
+             [(rt-bool? e) (rt-bool-loc e)]
+             [(rt-void? e) (rt-void-loc e)]
+             [(rt-var? e) (rt-var-loc e)]
+             [(rt-prim? e) (rt-prim-loc e)]
+             [(rt-read? e) (rt-read-loc e)]
+             [(rt-addr-of? e) (rt-addr-of-loc e)]
+             [(rt-make? e) (rt-make-loc e)]
+             [(rt-zero? e) (rt-zero-loc e)]
+             [(rt-array-of? e) (rt-array-of-loc e)]
+             [(rt-asm? e) (rt-asm-loc e)]
+             [(rt-lambda-ptr-ref? e) (rt-lambda-ptr-ref-loc e)]
+             [else #f]))
+     (define-values (op ty) (lower-expr lf e))
+     (finish-tail-value! lf op ty loc)
+     (values #f 'never)]))
+
 ;; ---------------------------------------------------------------------------
 ;; local assignment
 
@@ -688,25 +868,15 @@
      (terminate! lf (term-ret #f loc))
      (values #f 'never)]
     [else
-     (define-values (op ty) (lower-expr lf v))
-     (cond
-       [(eq? ty 'never)
-        (values #f 'never)]
-       [else
-        (define ret-ty (lfunc-ret-type lf))
-        (cond
-          [(eq? ret-ty 'void)
-           (predicate-fail 'rt-lower "void function returns a value")]
-          [(aggregate-type? ret-ty)
-           (define sret (lfunc-sret-vreg lf))
-           (unless sret
-             (predicate-fail 'rt-lower "aggregate return missing sret pointer"))
-           (emit! lf (lir-copy-bytes sret op
-                                     (type-size* (lfunc-info lf) ret-ty) loc))
-           (terminate! lf (term-ret #f loc))]
-          [else
-           (terminate! lf (term-ret op loc))])
-        (values #f 'never)])]))
+     (define ret-ty (lfunc-ret-type lf))
+     (when (eq? ret-ty 'void)
+       (predicate-fail 'rt-lower "void function returns a value"))
+     ;; The returned expression is a tail position: it may itself lower to a
+     ;; ret or a tailcall terminator.
+     (lower-tail lf v)
+     (unless (term-set? lf)
+       (finish-tail-value! lf #f 'never loc))
+     (values #f 'never)]))
 
 ;; ---------------------------------------------------------------------------
 ;; call-arg lowering
@@ -769,37 +939,48 @@
            (emit! lf (lir-call dst label args #f loc))
            (values dst ret)]))))
 
-(define (lower-call-ptr lf e)
+(define (lower-call-ptr-parts lf e)
   (define loc (rt-call-ptr-loc e))
   (define-values (target-op target-ty)
     (lower-expr lf (rt-call-ptr-target e)))
   (cond
-    [(eq? target-ty 'never) (values #f 'never)]
+    [(eq? target-ty 'never)
+     (values #f #f #f #f loc #f)]
     [else
      (unless (lambda-ptr-type? target-ty)
        (predicate-fail 'rt-lower "lambda-ptr-call target is not lambda-ptr"))
      (define params (lambda-ptr-type-params target-ty))
      (define ret (lambda-ptr-type-ret target-ty))
-     (define-values (args ok?) (lower-call-args lf (rt-call-ptr-args e) params loc))
+     (define-values (args ok?)
+       (lower-call-args lf (rt-call-ptr-args e) params loc))
      (if (not ok?)
-         (values #f 'never)
-         (let ([sig (rt-signature params ret)])
-           (cond
-             [(aggregate-type? ret)
-              (define result-slot (alloc-temp-slot-op! lf ret 'temp "callret"))
-              (define sret-op (materialize-address! lf result-slot loc ret))
-              (emit! lf (lir-call-ptr #f target-op sig args sret-op loc))
-              (values result-slot ret)]
-             [(memq ret '(void never))
-              (emit! lf (lir-call-ptr #f target-op sig args #f loc))
-              (when (eq? ret 'never)
-                (unless (term-set? lf)
-                  (terminate! lf (term-unreachable loc))))
-              (values #f ret)]
-             [else
-              (define dst (new-vreg-op! lf ret))
-              (emit! lf (lir-call-ptr dst target-op sig args #f loc))
-              (values dst ret)])))]))
+         (values #f #f #f #f loc #f)
+         (values target-op (rt-signature params ret) args ret loc #t))]))
+
+(define (lower-call-ptr lf e)
+  (define-values (target-op sig args ret loc ok?)
+    (lower-call-ptr-parts lf e))
+  (cond
+    [(not ok?)
+     (unless (term-set? lf) (terminate! lf (term-unreachable loc)))
+     (values #f 'never)]
+    [else
+     (cond
+       [(aggregate-type? ret)
+        (define result-slot (alloc-temp-slot-op! lf ret 'temp "callret"))
+        (define sret-op (materialize-address! lf result-slot loc ret))
+        (emit! lf (lir-call-ptr #f target-op sig args sret-op loc))
+        (values result-slot ret)]
+       [(memq ret '(void never))
+        (emit! lf (lir-call-ptr #f target-op sig args #f loc))
+        (when (eq? ret 'never)
+          (unless (term-set? lf)
+            (terminate! lf (term-unreachable loc))))
+        (values #f ret)]
+       [else
+        (define dst (new-vreg-op! lf ret))
+        (emit! lf (lir-call-ptr dst target-op sig args #f loc))
+        (values dst ret)])]))
 
 ;; ---------------------------------------------------------------------------
 ;; primitives
@@ -1229,21 +1410,9 @@
   (define loc (rt-function-loc f))
   (define lf (new-lfunc info name (vector-length params) ret
                        (storage-plan-function-sret? plan) plan #t))
-  (define-values (op ty) (lower-expr lf body))
+  (lower-tail lf body)
   (unless (term-set? lf)
-    (cond
-      [(eq? ty 'never)
-       (terminate! lf (term-unreachable loc))]
-      [(or (eq? ret 'void) (eq? op #f))
-       (terminate! lf (term-ret #f loc))]
-      [(aggregate-type? ret)
-       (define sret (lfunc-sret-vreg lf))
-       (unless sret (predicate-fail 'rt-lower "aggregate function missing sret"))
-       (emit! lf (lir-copy-bytes sret op
-                                 (type-size* info ret) loc))
-       (terminate! lf (term-ret #f loc))]
-      [else
-       (terminate! lf (term-ret op loc))]))
+    (terminate! lf (term-unreachable loc)))
   (define blocks (lfunc->blocks lf loc))
   (lir-function name
                 (vector-length params)
@@ -1253,33 +1422,111 @@
                 (storage-plan-function-sret? plan)
                 blocks))
 
-(define (classify-global g info)
-  (define ty (rt-global-type g))
-  (define-values (size align) (type-size-align ty (layout-lookup info)))
-  (define ik (rt-global-init-kind g))
-  (define init (rt-global-init g))
-  (cond
-    [(or (not init) (eq? ik init-kind-loader-zero))
-     (values 'bss 'loader-zero 'zero size align)]
-    [else
-     (values 'bss 'runtime-init 'runtime size align)]))
+(define (int->little-endian-bytes value size)
+  (for/list ([i (in-range size)])
+    (bitwise-and (arithmetic-shift value (- (* 8 i))) #xFF)))
 
-(define (build-global-vector typed info)
-  (define globals '())
+(define (splice-bytes! dst offset src)
+  (bytes-copy! dst offset src)
+  dst)
+
+(define (global-const-bytes e ty info)
+  ;; Return a deterministic little-endian byte image for a side-effect-free
+  ;; constant initializer, or #f when runtime initialization is required.
+  (define (const-bytes e t)
+    (cond
+      [(rt-int? e)
+       (define size (type-size* info t))
+       (define norm (rt-normalize-int t (rt-int-value e)))
+       (list->bytes (int->little-endian-bytes norm size))]
+      [(rt-bool? e)
+       (if (rt-bool-value e) (bytes 1) (bytes 0))]
+      [(rt-zero? e)
+       (and (aggregate-type? t)
+            (make-bytes (type-size* info t) 0))]
+      [(rt-make? e)
+       (define sd (hash-ref (decl-info-structs info) (rt-make-type-id e) #f))
+       (and sd
+            (let ([out (make-bytes (type-size* info t) 0)])
+              (define ok?
+                (for/and ([fi (in-vector (rt-make-fields e))])
+                  (define fd
+                    (for/first ([f (in-vector (struct-decl-fields sd))]
+                                #:when (field-id=? (field-decl-id f)
+                                                  (rt-field-init-field-id fi)))
+                      f))
+                  (and fd
+                       (let ([bs (const-bytes (rt-field-init-expr fi)
+                                              (field-decl-type fd))])
+                         (and bs
+                              (begin
+                                (splice-bytes! out (field-decl-offset fd) bs)
+                                #t))))))
+              (and ok? out)))]
+      [(rt-array-of? e)
+       (define ety (array-type-elem e))
+       (define count (array-type-count t))
+       (define elems (rt-array-of-elems e))
+       (and (= count (vector-length elems))
+            (let* ([stride (type-size* info ety)]
+                   [out (make-bytes (type-size* info t) 0)])
+              (define ok?
+                (for/and ([x (in-vector elems)] [i (in-naturals)])
+                  (define bs (const-bytes x ety))
+                  (and bs
+                       (begin
+                         (splice-bytes! out (* i stride) bs)
+                         #t))))
+              (and ok? out)))]
+      [(rt-void? e) (bytes)]
+      [else #f]))
+  (const-bytes e ty))
+
+(define (all-zero-bytes? bs)
+  (for/and ([b (in-bytes bs)]) (zero? b)))
+
+;; Classify globals in module-init/source order.  A constant may be
+;; materialized into .data only while no earlier runtime initializer exists:
+;; an earlier runtime init (or call inside it) may read a later global before
+;; its source init point, so after the first runtime init all later globals must
+;; remain runtime-initialized (bss + helper) to preserve observable order.
+(define (classify-program-globals typed info)
+  (define runtime-seen? #f)
+  (define plans '()) ; list of (list module g lir-global helper?)
   (for ([m (in-vector (rt-program-modules typed))])
     (for ([g (in-vector (rt-module-globals m))])
-      (define-values (section ik init0 size align) (classify-global g info))
+      (define ty (rt-global-type g))
+      (define-values (size align) (type-size-align ty (layout-lookup info)))
+      (define ik (rt-global-init-kind g))
+      (define init (rt-global-init g))
+      (define const-bs (and init (global-const-bytes init ty info)))
+      (define-values (section lik init0 helper?)
+        (cond
+          [(or (not init)
+               (eq? ik init-kind-loader-zero)
+               (and const-bs (all-zero-bytes? const-bs)))
+           (values 'bss 'loader-zero 'zero #f)]
+          [(and (not runtime-seen?) const-bs)
+           (values 'data 'static-bytes
+                   (cons 'bytes (for/list ([b (in-bytes const-bs)]) b))
+                   #f)]
+          [else
+           (set! runtime-seen? #t)
+           (values 'bss 'runtime-init 'runtime #t)]))
       (define gi (hash-ref (decl-info-globals info)
                            (rt-global-binding-id g) #f))
       (define label
         (if gi
             (global-info-label gi)
             (format "rt_global_~a" (binding-id->symbol (rt-global-binding-id g)))))
-      (set! globals
-            (cons (lir-global label (rt-global-type g) size align
-                              section ik init0)
-                  globals))))
-  (list->vector (reverse globals)))
+      (define lg (lir-global label ty size align section lik init0))
+      (set! plans (cons (list m g lg helper?) plans))))
+  (reverse plans))
+
+(define (build-global-vector typed info)
+  (list->vector
+   (for/list ([plan (in-list (classify-program-globals typed info))])
+     (caddr plan))))
 
 (define (synthetic-function id ret body loc)
   (rt-function id id id #() ret body loc))
@@ -1369,6 +1616,11 @@
             (cons (lower-one-function info f plan (func-info-label fi))
                   functions))))
   ;; 2. Lower per-global init helpers, module init funcs, %rt-start
+  (define global-plans (classify-program-globals typed info))
+  ;; Map global id -> helper-needed? from classification (preserves order).
+  (define global-helper? (make-hash))
+  (for ([plan (in-list global-plans)])
+    (hash-set! global-helper? (rt-global-id (cadr plan)) (cadddr plan)))
   (define module-init-labels '())
   (for ([m (in-vector (rt-program-modules typed))])
     (define dm (hash-ref declared-by-path (module-path-key (rt-module-path m)) #f))
@@ -1376,9 +1628,7 @@
     (define helper-labels '())
     (define idx 0)
     (for ([g (in-vector (rt-module-globals m))])
-      (define init (rt-global-init g))
-      (define ik (rt-global-init-kind g))
-      (when (and init (not (eq? ik init-kind-loader-zero)))
+      (when (hash-ref global-helper? (rt-global-id g) #f)
         (define helper-label
           (format "~a__ginit_~a" (rt-module-init-label m) idx))
         (set! helper-labels (append helper-labels (list helper-label)))
@@ -1398,7 +1648,8 @@
                                                         (declared-module-loc (vector-ref (declared-program-modules declared) 0))))
               functions))
   ;; Functions were accumulated reverse order; keep deterministic reverse.
-  (define globals (build-global-vector typed info))
+  (define globals
+    (list->vector (for/list ([plan (in-list global-plans)]) (caddr plan))))
   (lir-program "%rt-start" (list->vector (reverse functions)) globals))
 
 (define (lower-rt-program typed declared storage)

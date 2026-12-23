@@ -85,9 +85,13 @@
 (check-equal? (lir-global-label (vector-ref (lir-program-globals lir1) 1))
               "rt_global_rel_app__runtime__g1")
 (check-equal? (lir-global-section (vector-ref (lir-program-globals lir1) 0)) 'bss)
-;; g1 folded to constant 3 by optimize but remains runtime-init; init helper runs it
-(check-true (for/or ([f (in-vector (lir-program-functions lir1))])
-              (string-contains? (lir-function-name f) "__ginit_")))
+;; g1 folded to constant 3 by optimize and can be statically materialized.
+(define g1-1 (vector-ref (lir-program-globals lir1) 1))
+(check-equal? (lir-global-section g1-1) 'data)
+(check-equal? (lir-global-init-kind g1-1) 'static-bytes)
+(check-equal? (lir-global-init g1-1) '(bytes 3 0 0 0 0 0 0 0))
+(check-false (for/or ([f (in-vector (lir-program-functions lir1))])
+               (string-contains? (lir-function-name f) "__ginit_")))
 (check-true (for/or ([f (in-vector (lir-program-functions lir1))])
               (equal? (lir-function-name f) "rt_module_init_rel_app")))
 (define main1 (function-named lir1 "rt_fn_rel_app__runtime__main"))
@@ -222,5 +226,36 @@
  (for/or ([b (in-vector (lir-function-blocks main5))])
    (for/or ([ins (in-vector (lir-block-instrs b))])
      (and (lir-const? ins) (= (lir-const-value ins) 7)))))
+
+;; ---------------------------------------------------------------------------
+;; tail-position calls become tailcall/tailcall-ptr
+
+(define-values (lir6 _d6 _t6)
+  (lower-source
+   "(module (app) rt
+      (define (g (s64 x)) s64 (return x))
+      (define (f (s64 x)) s64 (return (g x)))
+      (define (h (s64 x)) s64 (return (lambda-ptr-call fp x)))
+      (lambda-ptr fp g)
+      (define (main) s64
+        (if (= 1 1) (return (f 1)) (return (h 2))))
+      (entry main))"))
+(check-lir-shape! lir6)
+(define (function-has-term? lir name pred)
+  (define f (function-named lir name))
+  (for/or ([b (in-vector (lir-function-blocks f))])
+    (pred (lir-block-term b))))
+(check-true
+ (function-has-term? lir6 "rt_fn_rel_app__runtime__f" term-tailcall?))
+(check-true
+ (function-has-term? lir6 "rt_fn_rel_app__runtime__h" term-tailcall-ptr?))
+(define main6 (function-named lir6 "rt_fn_rel_app__runtime__main"))
+;; Both arms of the tail if lower to tail calls; main has no final ret.
+(check-true
+ (for/or ([b (in-vector (lir-function-blocks main6))])
+   (term-tailcall? (lir-block-term b))))
+(check-false
+ (for/or ([b (in-vector (lir-function-blocks main6))])
+   (term-ret? (lir-block-term b))))
 
 (printf "tests/lang/rt-lower: ok\n")
