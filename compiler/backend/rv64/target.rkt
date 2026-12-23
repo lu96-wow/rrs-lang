@@ -13,8 +13,6 @@
          rv64-segment-size
          rv64-segment-arena-start
          rv64-segment-arena-end
-         rv64-arena-start
-         rv64-arena-end
          rv64-boot-trap-address
          rv64-boot-trap-magic
          rv64-boot-first-frame-offset
@@ -73,10 +71,6 @@
 (define rv64-segment-size #x10000)
 (define rv64-segment-arena-start #x80200000)
 (define rv64-segment-arena-end #x80600000)
-
-;; Separate general rt arena (independent of the segmented-stack arena).
-(define rv64-arena-start #x80700000)
-(define rv64-arena-end #x80b00000)
 
 (define rv64-boot-first-frame-offset abi-segment-first-frame-offset)
 (define rv64-boot-first-frame-parent-offset

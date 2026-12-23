@@ -132,12 +132,10 @@ compiler/
     frame.rkt            frame builder 契约
     metadata.rkt         code-desc/frame-layout/code-map/descriptor data
     jump.rkt             短/长分支与跳转策略
-    runtime-abi.rkt      runtime helper 名称/契约
+    runtime-abi.rkt      平台 boot/栈 adapter 标签契约
     asm.rkt              asm 容器
     image.rkt            多段布局 -> flat image 适配外部编码器
   driver.rkt             source/file -> image / interface / artifact
-runtime/
-  rt/                    用 rt 写的 runtime helper 源模块（mem/arena/boot 等）
 lang-lib/
   rt-default-syntax.rt   默认语法模块：cond/unless
 tests/
@@ -156,7 +154,7 @@ tests/
 - 局部 ID：`local-id`（整数，函数内 dense）、`field-id`/字段 key、`type-id`、
   `function-id`/`global-id`/`module-id` 均为强类型或明确命名空间记录。
 - 来源：所有 AST/place/declaration/LIR 指令/asm raw instr/global/data 记录带
-  `srcloc`（源位置）或 `origin`（合成来源：lower、init、descriptor、runtime helper）。
+  `srcloc`（源位置）或 `origin`（合成来源：lower、init、descriptor、平台 adapter）。
 - 诊断：
 
 ```text
@@ -602,6 +600,7 @@ lower-place place k      ; 位置：计算地址/k(addr,state)，子表达式 ne
 - 每模块生成 `rt_module_init_<path>` 函数：无参数 void；按 provider-first，模块 init
   只初始化本模块 globals；初始化表达式可调用本模块/依赖模块函数，global 名字前向
   可见；运行期语义是源码顺序写入，静态 data 物化不得改变该可观察顺序。
+  （模块 init 是编译器生成的内部函数，不是 rt 默认库函数。）
 - `%rt-start`：按拓扑顺序调用所有模块 init，再调用 entry；entry 返回值按 entry 的
   ABI 返回（void/raw 直接返回；聚合通过 hidden sret，由 boot/profile 预留结果槽
   传入并在返回后丢弃/处理）；入口模块 init 在 entry 前完成；所有 label 确定性生成；
@@ -703,9 +702,9 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
 - `ret` 不携带聚合值（聚合返回已通过 sret 写入）；`ret` 的 value 类型必须与函数 ret
   匹配（void/raw/ptr/lambda-ptr）；ret 为 `never` 的函数不生成正常 `ret`，以 never
   路径的 terminator（如 tailcall 或 call+unreachable）结束；
-- 没有语言级 trap terminator；trap/fatal 是 runtime helper 普通 call（返回 never 的
-  helper 调用后由 lower 生成 `unreachable` 终止当前块）；`call`/`tailcall` 的 effects
-  为 call + memory barrier；
+- 没有语言级 trap terminator；rt 不提供默认 fatal helper，显式致命失败由用户函数
+  或 asm（如 `ecall`/`ebreak`/平台 halt）实现；调用返回 never 的函数后由 lower 生成
+  `unreachable` 终止当前块；`call`/`tailcall` 的 effects 为 call + memory barrier；
 - `unreachable` 不发射正常返回路径（可发射零字节/调试标记）；若运行期意外到达属于
   UB；CFG/liveness 视其为无后继终止。
 
@@ -786,7 +785,7 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
   4. fixed-map vreg 预着色、unspillable，与同指令 all-vregs/live-after 干涉；
   5. 同指令读写/约束由 analyzer 提供。
 - 可用寄存器 = `abi`/target 声明的 allocatable 集合（去掉保留 fixed roles 和 emitter
-  scratch）；固定角色寄存器只能在受控 asm/fixed/runtime helper 中使用；x10/rv 仅在
+  scratch）；固定角色寄存器只能在受控 asm/fixed/平台 adapter 中使用；x10/rv 仅在
   返回边界角色，其他位置可分配。
 - 图着色：fixed 计入度；Chaitin simplify/select 乐观；低度阈值；无低度节点按
   `spill-cost/degree`（cost 来自 use/def 计数与循环深度权重可选）选 victim；select
@@ -882,9 +881,9 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
   branch-jal / jump-auipc-jalr 策略或等价确定性 relaxation），不依赖外部汇编器短跳
   自动扩展；range/overflow 诊断；
 - **asm/emit**：located asm 已 materialize；raw instr 原样输出为 raw asm item；普通
-  指令按模板展开（slot operand load/store、立即数、比较、算术宽度/符号规范化、聚合
-  copy-bytes/zero-bytes 展开为小常量内联或 runtime `rt_memcpy`/`rt_memset` 调用；
-  大复制调用 helper）；
+  指令按模板展开（slot operand load/store、立即数、比较、算术宽度/符号规范化）；聚合
+  `copy-bytes`/`zero-bytes` 全部由 emit 内联展开（小常量直接 load/store，大块生成本地
+  复制/清零循环），不引用编译器默认 runtime 库函数；
 - **metadata/rodata/data**：
   - 每个函数 code-desc/frame-layout/code-map（raw 调试/调用元数据，不是 GC 扫描依据）；
   - 每个函数 call-descriptor（lambda-ptr 引用）进 rodata；
@@ -902,24 +901,23 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
 
 ---
 
-## 12. runtime helpers 与 arena
+## 12. 平台 adapter 与分段栈 arena
 
 - 名称契约集中在 `compiler/backend/rv64/runtime-abi.rkt`；codegen 不写裸标签字符串。
-- 必须的 helper 集合：
+- 平台 adapter 集合（仅机器/ABI 粘合，不是 rt 语言默认库函数）：
   ```text
   rt_boot / rt_halt
-  rt_stack_overflow / rt_stack_underflow       ; asm adapter 生成
-  rt_memcpy / rt_memmove / rt_memset           ; 聚合复制/清零（大块）
-  rt_trap                                      ; 显式 fatal
-  rt_arena_alloc / rt_arena_alloc_slow         ; rt arena bump 分配
+  rt_stack_overflow / rt_stack_underflow       ; 分段栈 asm adapter
   ```
-- boot/trap/overflow/underflow 为必须 asm/adapter；mem*/arena/trap 其余优先用 rt 源
-  写在 `runtime/rt/*.rt` 并由同一后端编译（同时作为 load/store/cast/循环/聚合的
-  自测）；helper 使用统一 raw 帧协议与调用/返回/分段栈 ABI。
-- arena 与分段栈 arena 分离；profile 中预留 rt arena 区域；分配失败走 fatal trap
-  码（1 通用/5 arena/6 segment/7 interface/8 未实现/255 fatal）。
-- 编译器核心不自动调用 alloc/trap/GC；只有 lower 为聚合大块复制/清零或显式 runtime
-  helper 调用生成对 helper 的普通调用。
+- **rt 没有 GC，也没有默认库函数**：不存在 `rt_memcpy`/`rt_memmove`/`rt_memset`、
+  runtime allocator/arena、默认 `trap` 或任何预置运行时库函数。聚合值复制/清零由
+  emit 内联代码完全承担；显式内存分配、复制、致命失败等语义属于用户 rt 代码/显式
+  asm，不由编译器偷偷链接或调用。
+- 分段栈 arena 只是平台栈实现的保留区域（profile 固定），与语言级 allocator/GC
+  无关；栈段耗尽走平台 fatal exit 码（1 通用/6 segment/7 interface/8 未实现/
+  255 fatal）。
+- 编译器核心不自动调用 alloc/trap/GC；lower/emit 只为聚合 `copy-bytes`/`zero-bytes`
+  生成内联指令。
 
 ---
 
@@ -949,7 +947,7 @@ rt-interface(format-version, abi-version, target-profile, entry,
 ### 13.2 raw link artifact
 
 - 由编译器/链接层生成 raw artifact：sections（code/rodata/data/bss/init-desc）、
-  symbols（函数/global/module init/helper/export）、relocations（data/descriptor/
+  symbols（函数/global/module init/平台 adapter/export）、relocations（data/descriptor/
   symbol 引用）、module init 依赖拓扑；
 - 通用 raw linker 按 provider-first 合并模块、解析符号/重定位、拼接 sections 生成 flat
   image；不理解语言类型/宏/GC/高层 boundary；
@@ -985,7 +983,7 @@ tests/lang/rt-*.rkt
   optimize：常量折叠/let 常量/常函数/副作用边界/除零不折叠/移位掩码
   storage：分类/address-taken/param/sret/dense id/init-kind/golden
   lower：四上下文/never/tail/aggregate/sret/place/global init/prune/golden；
-  never call/helper 后补 unreachable terminator；常量 global 静态物化顺序测试
+  never call 后补 unreachable terminator；常量 global 静态物化顺序测试
 tests/backend/rt-*.rkt
   verify/analyzer/liveness/interference/regalloc/assign/materialize/frame/emit
   单元/golden/性质（对称性、dense id、无 vreg final、确定输出）
@@ -997,7 +995,6 @@ tests/runtime/ + tests/qemu/
   place/field/index/deref/addr-of/load/store/ptr 算术/cast/查询
   lambda-ptr/call-ptr/tailcall-ptr/descriptor
   inline asm（bind/fixed/effects/spill）
-  runtime mem*/arena/trap/helper
   分段栈 overflow/underflow/深递归
   module init 顺序/多模块/global 数据段
 tests/interface/ + tests/link/
@@ -1051,9 +1048,9 @@ tests/interface/ + tests/link/
 - `rt-interface` 扩展（sret/aggregate/global size/align/section/param layout）；
 - 闸门：QEMU lambda-ptr/asm spill/聚合参数返回/接口 golden。
 
-### P4：runtime helper/arena + raw link/image
+### P4：raw link/image 与全局数据收口
 
-- `runtime/rt/*.rt`（mem*/arena/trap）与 helper 契约/调用；
+- 平台 boot/栈 adapter 契约与分段栈 overflow/underflow；
 - `%rt-start`/module init/entry/global data/bss/rodata 完整展开；
 - raw link artifact + 通用 linker + 确定性 image + 多模块/provider-first QEMU；
 - 闸门：独立 QEMU、接口/链接/确定性测试。
@@ -1063,7 +1060,7 @@ tests/interface/ + tests/link/
 - 全量负例/golden/性质测试；跨模块/接口/链接覆盖；文档与 `rt-syntax.md`/`rt-flow.md`
   逐项对照；清理所有 TODO/占位/临时 fallback（保留的 fallback 必须文档化并测试）；
 - 可选后续（不属于 v1 必做）：spill-plan/remat、权重优化、重度常量传播、静态聚合
-  常量物化/重定位、更多 runtime 库/自举。
+  常量物化/重定位；rt 用户态库/自举不属于编译器默认运行时。
 
 ---
 

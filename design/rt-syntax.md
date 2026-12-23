@@ -25,7 +25,8 @@ rt 是 Scheme 风格的 S-expression 静态强类型 raw 语言：
 - 聚合是值类型：整体复制、按值传参、按值返回、hidden sret；
 - 所有名字在进入后端前解析为稳定绑定身份，spelling 只用于展示/诊断/导出；
 - 不依赖隐式 truthiness、隐式数值提升、隐式宽度/符号转换、隐式聚合↔指针转换；
-- 不自动插入除零/溢出/越界/初始化检查；显式运行期失败由 runtime helper/asms 实现；
+- 不自动插入除零/溢出/越界/初始化检查；显式运行期失败由显式 asm 或用户代码实现；
+- rt 没有 GC，也不提供默认库函数（无可隐式调用的 mem*/alloc/trap helper）；
 - 编译器核心不含 `char/string/bytes/vector/val`；这些语义由 rt 库以 raw 内存/数组实现。
 
 核心表示固定为：
@@ -838,8 +839,8 @@ unless
 
 - 运行期除零/`rem` 除零、运行时越界数组索引、非对齐/越界指针访问、释放后/悬垂访问、
   未初始化局部读取、错误的 raw bitcast 解释、asm 误用固定角色寄存器等为 UB。
-- 编译器不插入 alloc/safepoint/GC/trap/自动溢出/越界/定值检查；显式 runtime fatal/
-  trap 只通过 runtime helper/asm 实现。
+- 编译器不插入 alloc/safepoint/GC/trap/自动溢出/越界/定值检查；rt 不提供默认库
+  函数，显式 runtime fatal/trap 只能由用户 asm 或平台 adapter 触发。
 - 整数溢出按宽度回绕（不是 UB）；移位计数按宽度掩码（不是 UB）。
 - 对齐的自然访问由用户/代码保证；`load/store` 自然对齐；聚合字段按布局自然对齐。
 

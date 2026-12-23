@@ -68,9 +68,7 @@
     [(chain-prefix? chain "rt_fn_") (if (eq? section 'code) 'function 'global)]
     [(chain-prefix? chain "rt_module_init_") 'module-init]
     [(chain-prefix? chain "rt_global_") 'global]
-    [(member s '("rt_boot" "rt_halt" "rt_stack_overflow" "rt_stack_underflow"
-                 "rt_memcpy" "rt_memmove" "rt_memset" "rt_trap"
-                 "rt_arena_alloc" "rt_arena_alloc_slow"))
+    [(member s '("rt_boot" "rt_halt" "rt_stack_overflow" "rt_stack_underflow"))
      'helper]
     [else 'label]))
 

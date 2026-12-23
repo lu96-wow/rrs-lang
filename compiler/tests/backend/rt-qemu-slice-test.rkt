@@ -307,7 +307,7 @@
             (return 5)
             (return (lambda-ptr-call cptr (- x 1)))))
       (lambda-ptr cptr count)
-      (define (main) s64 (return (count 50)))
+      (define (main) s64 (return (count 100000)))
       (entry main))"))
 (exit-code img18 5 "tailcall-ptr fallback")
 
@@ -338,5 +338,75 @@
       (define (main) s64 (return (descend 1500)))
       (entry main))"))
 (exit-code img20 42 "tailcall overflow across segments")
+
+;; 21. pointer backend: ptr-add/sub/diff/null, bitcast, deref raw, ptr params -> 52
+(define img21
+  (compile-source-image
+   "(module (app) rt
+      (struct S ((s64 a) (s64 b)))
+      (define (bump ((ptr s64) p) (s64 d)) s64
+        (let (((s64 old) (deref p)))
+          (begin
+            (set! (deref p) (+ old d))
+            (return old))))
+      (define (advance ((ptr s64) p) (b64 n)) (ptr s64)
+        (return (ptr-add p n)))
+      (define (main) s64
+        (let (((S s) (make S (a 3) (b 4)))
+              (((ptr s64) pf) (addr-of (field-ref s a)))
+              (((ptr s64) pb) (advance pf 8))
+              (((ptr s64) pback) (ptr-sub (ptr-add pf 16) 8))
+              ((b64 pbits) (bitcast b64 pf))
+              (((ptr s64) prt) (bitcast (ptr s64) pbits)))
+          (begin
+            (set! (deref raw s64 pf) (+ (bump (advance pf 0) 7) 8))
+            (set! (deref pback) 20)
+            (return (+ (deref prt)
+                       (deref pb)
+                       (load s64 (ptr-add pf 8) 0)
+                       (ptr-diff (ptr-add pf 16) (ptr-add pf 8))
+                       (if (ptr-null? (ptr-null)) 1 0))))))
+      (entry main))"))
+(exit-code img21 60 "pointer backend")
+
+;; 22. lambda-ptr returned from function + high-pressure spilled target/args -> 36
+(define many-sumf-params
+  (string-join
+   (for/list ([i (in-range 25)]) (format "(s64 a~a)" i)) " "))
+(define many-sumf-add
+  (string-join (for/list ([i (in-range 25)]) (format " a~a" i)) ""))
+(define many-ones (string-join (for/list ([i (in-range 25)]) "1") " "))
+(define img22
+  (compile-source-image
+   (format
+    "(module (app) rt
+       (define (inc (s64 x)) s64 (+ x 1))
+       (define (getf) (lambda-ptr (s64) s64) (return (lambda-ptr-ref inc)))
+       (define (apply2 ((lambda-ptr (s64) s64) f) (s64 a) (s64 b)) s64
+         (return (+ (lambda-ptr-call f a) (lambda-ptr-call f b))))
+       (define (sumf ((lambda-ptr (s64) s64) f) ~a) s64
+         (let (((s64 r) (lambda-ptr-call f a0)))
+           (return (+ r ~a))))
+       (define (main) s64
+         (return (+ (apply2 (getf) 19 20) (sumf (lambda-ptr-ref inc) ~a))))
+       (entry main))"
+    many-sumf-params many-sumf-add many-ones)))
+(exit-code img22 68 "lambda-ptr return + spilled indirect call")
+
+;; 23. tailcall-ptr aggregate return with sret forwarding -> 11
+(define img23
+  (compile-source-image
+   "(module (app) rt
+      (struct Pair ((s64 a) (s64 b)))
+      (define (mk (s64 x)) Pair
+        (if (= x 0)
+            (return (make Pair (a 5) (b 6)))
+            (return (lambda-ptr-call mkp (- x 1)))))
+      (lambda-ptr mkp mk)
+      (define (main) s64
+        (let (((Pair p) (mk 100)))
+          (return (+ (field-ref p a) (field-ref p b)))))
+      (entry main))"))
+(exit-code img23 11 "tailcall-ptr aggregate sret forwarding")
 
 (printf "tests/backend/rt-qemu-slice: ok\n")

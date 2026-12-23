@@ -548,8 +548,10 @@
     (emit-load-type! 'addr dst desc-reg off tmp))
 
   (define (emit-copy-call-ptr-args-to-frame! target args sret frame-base-reg)
-    ;; Precondition: frame-base-reg = R-t2.  Each arg's destination offset is
-    ;; read from the call descriptor param table.
+    ;; Each arg's destination offset is read from the call descriptor param
+    ;; table.  Aggregate copies use R-t3 as copy tmp, so callers with aggregate
+    ;; args must pass R-t2 as frame-base-reg; raw/sret-only callers may use any
+    ;; register (including R-sfp / R-t2).
     (define nargs (vector-length args))
     (for ([a (in-vector args)] [i (in-naturals)])
       (load-call-ptr-desc! target R-t3)
@@ -828,13 +830,52 @@
     (define target (term-tailcall-ptr-target inst))
     (define args (term-tailcall-ptr-args inst))
     (define sret (term-tailcall-ptr-sret inst))
-    ;; v1 allows the conservative indirect tailcall form: ordinary call-ptr
-    ;; followed by the current function's return sequence.
-    (emit-call-ptr-flow!
-     target args sret '()
-     (fresh-label "tret") (fresh-label "tovfcall") (fresh-label "tovfcont")
-     (lambda ()
-       (emit! (jump-form (chain exit-label))))))
+    (define target-safe? (or (lir-preg? target) (lir-imm? target)))
+    (if (and target-safe? (tail-args-in-place-safe? args sret))
+        ;; In-place reuse with runtime descriptor frame size/param offsets.
+        (let ([overflow-l (fresh-label "tpovf")]
+              [cont-l (fresh-label "tpovfc")]
+              [edge-l (fresh-label "tpovfe")]
+              [join-l (fresh-label "tpovfj")])
+          (load-call-ptr-desc! target R-t0)
+          (emit-desc-field-to! R-t1 R-t0 1 R-t4) ; frame size
+          (emit! (list 'add R-t3 R-sfp R-t1))
+          (emit! (branch-form 'bltu R-slim R-t3 (chain overflow-l)))
+          (emit-copy-call-ptr-args-to-frame! target args sret R-sfp)
+          (emit-call-ptr-entry-and-jump! target R-sfp)
+          (defer!
+           (lambda ()
+             (emit-label! overflow-l)
+             (emit! (list 'la-pcrel R-t4 (chain cont-l)))
+             (emit! (jump-form (chain overflow-helper-label)))
+             (emit-label! cont-l)
+             ;; R-t1 = new segment base; preserve tail-call return chain.
+             (emit! (list 'addi R-t2 R-t1 0))
+             (emit! (list 'ld R-t0 R-sfp abi-frame-parent-offset))
+             (emit! (branch-form 'beq R-t0 R-zero (chain edge-l)))
+             (emit! (list 'addi R-t4 R-seg 0))
+             (emit! (list 'ld R-t3 R-sfp abi-frame-return-offset))
+             (emit! (jump-form (chain join-l)))
+             (emit-label! edge-l)
+             (emit! (list 'ld R-t4 R-seg abi-segment-link-offset))
+             (emit! (list 'ld R-t3 R-seg abi-segment-ur-ret-addr-offset))
+             (emit! (list 'ld R-t0 R-seg abi-segment-ur-parent-sfp-offset))
+             (emit-label! join-l)
+             (emit-init-segment-header! R-t2 R-t4 R-t3 R-t0)
+             (emit-situate-segment! R-t2)
+             (emit! (list 'li R-t1 abi-segment-first-frame-offset))
+             (emit! (list 'add R-t2 R-t2 R-t1))
+             (emit-store-width! 8 R-t3 R-t2 abi-frame-return-offset R-t4)
+             (emit-store-width! 8 R-zero R-t2 abi-frame-parent-offset R-t4)
+             (emit-copy-call-ptr-args-to-frame! target args sret R-t2)
+             (emit-call-ptr-entry-and-jump! target R-t2))))
+        ;; Conservative fallback for aggregate/slot/aliasing arguments:
+        ;; ordinary indirect call followed by the current return sequence.
+        (emit-call-ptr-flow!
+         target args sret '()
+         (fresh-label "tret") (fresh-label "tovfcall") (fresh-label "tovfcont")
+         (lambda ()
+           (emit! (jump-form (chain exit-label)))))))
 
   (define (emit-instr! inst bi ii)
     (cond
@@ -1070,8 +1111,6 @@
      (list (list 'align 8)
            (list 'label 'rt_segment_cursor)
            (list 'reserve 8)
-           (list 'label 'rt_arena_cursor)
-           (list 'reserve 8)
            (list 'label 'rt_bss_end))))
   (define bss-labels
     (append
@@ -1079,7 +1118,6 @@
      (for/list ([g (in-list bss-globals)])
        (list (as-name (lir-global-label g))))
      (list (list 'rt_segment_cursor)
-           (list 'rt_arena_cursor)
            (list 'rt_bss_end))))
 
   ;; Boot / halt / stack helpers.
@@ -1131,9 +1169,6 @@
       (li ,R-t0 ,rv64-segment-arena-start)
       (la-pcrel ,R-t1 ,(chain 'rt_segment_cursor))
       (sd 0 ,R-t1 ,R-t0)
-      (li ,R-t0 ,rv64-arena-start)
-      (la-pcrel ,R-t1 ,(chain 'rt_arena_cursor))
-      (sd 0 ,R-t1 ,R-t0)
       ,(jump-form (chain entry-sym)))))
 
   (define halt-items
@@ -1174,112 +1209,9 @@
       (add ,R-sfp ,R-t0 ,R-t3)
       (jalr ,R-zero ,R-t2 0)))
 
-  ;; Runtime helper subset (standard raw frame protocol: 16B header, params at
-  ;; sfp+16/24/32; scratch t0..t4 only; return via the normal frame exit).
-  (define (helper-exit-items)
-    (list (list 'ld R-t0 R-sfp abi-frame-return-offset)
-          (list 'ld R-t1 R-sfp abi-frame-parent-offset)
-          (branch-form 'beq R-t1 R-zero (chain underflow-label))
-          (list 'add R-sfp R-seg R-t1)
-          (list 'jalr R-zero R-t0 0)))
-
-  (define memset-items
-    (append
-     (list (list 'label (runtime-label 'memset))
-           (list 'ld R-t0 R-sfp 32) ; n
-           (list 'ld R-t1 R-sfp 16) ; dst
-           (list 'ld R-t2 R-sfp 24) ; byte
-           (list 'ld R-rv R-sfp 16) ; return dst
-           (list 'label 'rt_memset_loop)
-           (branch-form 'beq R-t0 R-zero (chain 'rt_memset_done))
-           (list 'sb 0 R-t1 R-t2)
-           (list 'addi R-t1 R-t1 1)
-           (list 'addi R-t0 R-t0 -1)
-           (jump-form (chain 'rt_memset_loop) R-t3)
-           (list 'label 'rt_memset_done))
-     (helper-exit-items)))
-
-  (define memcpy-items
-    (append
-     (list (list 'label (runtime-label 'memcpy))
-           (list 'ld R-t0 R-sfp 32) ; n
-           (list 'ld R-t1 R-sfp 16) ; dst
-           (list 'ld R-t2 R-sfp 24) ; src
-           (list 'ld R-rv R-sfp 16) ; return dst
-           (list 'label 'rt_memcpy_loop)
-           (branch-form 'beq R-t0 R-zero (chain 'rt_memcpy_done))
-           (list 'lbu R-t4 R-t2 0)
-           (list 'sb 0 R-t1 R-t4)
-           (list 'addi R-t1 R-t1 1)
-           (list 'addi R-t2 R-t2 1)
-           (list 'addi R-t0 R-t0 -1)
-           (jump-form (chain 'rt_memcpy_loop) R-t3)
-           (list 'label 'rt_memcpy_done))
-     (helper-exit-items)))
-
-  (define memmove-items
-    (append
-     (list (list 'label (runtime-label 'memmove))
-           (list 'ld R-t0 R-sfp 32) ; n
-           (list 'ld R-t1 R-sfp 16) ; dst
-           (list 'ld R-t2 R-sfp 24) ; src
-           (list 'ld R-rv R-sfp 16) ; return dst
-           (branch-form 'beq R-t0 R-zero (chain 'rt_memmove_done))
-           (branch-form 'bltu R-t1 R-t2 (chain 'rt_memmove_forward))
-           (list 'add R-t3 R-t2 R-t0)
-           (branch-form 'bgeu R-t1 R-t3 (chain 'rt_memmove_forward))
-           ;; overlapping with dst > src: copy backward
-           (list 'add R-t1 R-t1 R-t0)
-           (list 'add R-t2 R-t2 R-t0)
-           (list 'label 'rt_memmove_back_loop)
-           (branch-form 'beq R-t0 R-zero (chain 'rt_memmove_done))
-           (list 'addi R-t1 R-t1 -1)
-           (list 'addi R-t2 R-t2 -1)
-           (list 'lbu R-t4 R-t2 0)
-           (list 'sb 0 R-t1 R-t4)
-           (list 'addi R-t0 R-t0 -1)
-           (jump-form (chain 'rt_memmove_back_loop) R-t3)
-           (list 'label 'rt_memmove_forward)
-           (list 'label 'rt_memmove_fwd_loop)
-           (branch-form 'beq R-t0 R-zero (chain 'rt_memmove_done))
-           (list 'lbu R-t4 R-t2 0)
-           (list 'sb 0 R-t1 R-t4)
-           (list 'addi R-t1 R-t1 1)
-           (list 'addi R-t2 R-t2 1)
-           (list 'addi R-t0 R-t0 -1)
-           (jump-form (chain 'rt_memmove_fwd_loop) R-t3)
-           (list 'label 'rt_memmove_done))
-     (helper-exit-items)))
-
-  (define arena-alloc-items
-    (append
-     (list (list 'label (runtime-label 'arena-alloc))
-           (list 'ld R-t0 R-sfp 16) ; size
-           (list 'addi R-t0 R-t0 7)
-           (list 'andi R-t0 R-t0 -8)
-           (list 'la-pcrel R-t1 (chain 'rt_arena_cursor))
-           (list 'ld R-t2 R-t1 0)
-           (list 'add R-t3 R-t2 R-t0)
-           (list 'li R-t4 rv64-arena-end)
-           (branch-form 'bgeu R-t4 R-t3 (chain 'rt_arena_alloc_ok))
-           (list 'li R-rv 5)
-           (jump-form (chain (runtime-label 'trap)))
-           (list 'label 'rt_arena_alloc_ok)
-           (list 'sd 0 R-t1 R-t3)
-           (list 'addi R-rv R-t2 0))
-     (helper-exit-items)
-     (list (list 'label (runtime-label 'arena-alloc-slow))
-           (jump-form (chain (runtime-label 'arena-alloc)) R-t3))))
-
-  (define trap-items
-    (list (list 'label (runtime-label 'trap))
-          (jump-form (chain halt-label))))
-
   (define program-items
     (append boot-items body-items halt-items
-            overflow-helper-items underflow-helper-items
-            trap-items memset-items memcpy-items memmove-items
-            arena-alloc-items))
+            overflow-helper-items underflow-helper-items))
   (define defined-labels
     (for/list ([item (in-list program-items)]
                #:when (and (pair? item) (eq? (car item) 'label)))
