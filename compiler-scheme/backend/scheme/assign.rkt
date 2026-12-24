@@ -133,6 +133,12 @@
                      (sl-call-direct-fn-id inst)
                      (rewrite-args (sl-call-direct-args inst) home nvregs)
                      (sl-call-direct-site inst))]
+    [(sl-capture? inst)
+     (sl-capture (rewrite-operand (sl-capture-dst inst) home nvregs)
+                 (sl-capture-site inst))]
+    [(sl-resume? inst)
+     (sl-resume (rewrite-operand (sl-resume-cont inst) home nvregs)
+                (rewrite-operand (sl-resume-value inst) home nvregs))]
     [else (error 'scheme-assign "not a scheme LIR instruction: ~s" inst)]))
 
 (define (rewrite-term term home nvregs)
@@ -228,10 +234,11 @@
                 <))
         (define kind
           (cond
+            [(sl-info-capture? info) 'capture]
             [(sl-info-alloc? info) 'alloc]
             [(sl-info-call? info) 'call]
             [else (error 'scheme-assign
-                         "safepoint item in ~a is neither alloc nor call: ~s"
+                         "safepoint item in ~a is neither alloc/call/capture: ~s"
                          fn-id info)]))
         (hash-set! site-map site
                    (sl-site-info site (sl-site-label fn-id site)

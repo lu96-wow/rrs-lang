@@ -19,6 +19,7 @@
          sl-info-call?
          sl-info-alloc?
          sl-info-safepoint?
+         sl-info-capture?
          sl-info-site
          sl-info-tailcall?
          sl-info-uses-set
@@ -31,8 +32,10 @@
 ;; uses/defs/all-vregs: sorted lists of dense vreg ids.
 ;; effects: canonical sorted list of effect symbols; pure is '(pure).
 ;; clobbers: 'all or '().
+;; Safepoint sites are classified by alloc?/call?/capture?; capture allocates a
+;; continuation/snapshot region through its runtime helper.
 (struct sl-info
-  (uses defs all-vregs effects clobbers safepoint site alloc call tailcall)
+  (uses defs all-vregs effects clobbers safepoint site alloc call tailcall capture)
   #:transparent)
 
 (define (sorted-unique xs) (sort (remove-duplicates xs) <))
@@ -61,12 +64,13 @@
                    #:site [site #f]
                    #:alloc? [alloc #f]
                    #:call? [call #f]
-                   #:tailcall? [tailcall #f])
+                   #:tailcall? [tailcall #f]
+                   #:capture? [capture #f])
   (define u (sorted-unique uses))
   (define d (sorted-unique defs))
   (sl-info u d (sorted-unique (append u d))
            (sorted-effects effects) clobbers safepoint site
-           alloc call tailcall))
+           alloc call tailcall capture))
 
 (define (prim-effects op)
   (case op
@@ -182,6 +186,21 @@
                 #:safepoint? #t
                 #:site (sl-call-direct-site inst)
                 #:call? #t)]
+    [(sl-capture? inst)
+     (make-info '()
+                (filter values (list (optional-vreg-id (sl-capture-dst inst))))
+                #:clobbers 'all
+                #:effects '(alloc reads-memory writes-memory trap)
+                #:safepoint? #t
+                #:site (sl-capture-site inst)
+                #:capture? #t)]
+    [(sl-resume? inst)
+     (make-info (filter values
+                        (list (operand-vreg-id (sl-resume-cont inst))
+                              (operand-vreg-id (sl-resume-value inst))))
+                '()
+                #:clobbers 'all
+                #:effects '(call reads-memory writes-memory trap))]
     [else
      (error 'scheme-analyzer "not a scheme LIR instruction: ~s" inst)]))
 
@@ -246,6 +265,7 @@
 (define (sl-info-alloc? info) (and (sl-info-alloc info) #t))
 (define (sl-info-safepoint? info) (and (sl-info-safepoint info) #t))
 (define (sl-info-tailcall? info) (and (sl-info-tailcall info) #t))
+(define (sl-info-capture? info) (and (sl-info-capture info) #t))
 (define (sl-info-uses-set info)
   (for/set ([v (in-list (sl-info-uses info))]) v))
 (define (sl-info-defs-set info)

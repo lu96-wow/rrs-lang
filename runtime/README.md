@@ -38,4 +38,5 @@ Current srt modules:
 - `srt/prelude.srt`: raw memory/cast/comparison macro helpers.
 - `srt/trap.srt`: fatal exit through the platform QEMU virt test finisher.
 - `srt/gc.srt`: precise single-generation semispace Cheney GC compiled with
-  the srt 24B scheme frame layout/emitter, plus continuation/snapshot scanners.
+  the srt 24B scheme frame layout/emitter, plus continuation/snapshot scanners
+  and stack-snapshot capture/restore helpers.

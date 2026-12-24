@@ -13,7 +13,8 @@
            (srt prelude)
            (srt trap))
 
-  (provide sc_gc_alloc_raw sc_gc_copy_forward)
+  (provide sc_gc_alloc_raw sc_gc_copy_forward
+           sc_stack_capture sc_stack_restore)
 
   ;; GC working state (raw globals in the rt bss section).
   (define (b64 sc_gc_from_start))
@@ -183,6 +184,150 @@
                 ((b64 info)
                  (ld64 obj (abi abi-continuation-resume-gc-info-offset))))
             (sc_gc_scan_snapshot_chain snap sfp_off info)))))
+    (return 0))
+
+  ;; -----------------------------------------------------------------------
+  ;; Stack snapshot capture / restore (design/scheme-abi.md §7.2/§10.2-10.3)
+  ;;
+  ;; sc_stack_capture allocates the continuation + snapshot chain as one
+  ;; contiguous heap region through the normal GC entry (the region is carved
+  ;; into independent objects with their own object headers, so future Cheney
+  ;; scans see ordinary consecutive objects).  Active segments are raw arena
+  ;; memory and are never moved; snapshots are ordinary movable heap objects.
+  ;;
+  ;; sc_stack_restore allocates fresh active segments from the arena bump
+  ;; cursor and copies snapshot frame regions into them.  It returns the new
+  ;; top segment base in rv; the scheme emit stub installs seg/slim/sfp and
+  ;; jumps to continuation.resume_pc.
+
+  ;; Align a nonnegative byte count up to 8 bytes.
+  (define (sc_stack_align8 (b64 n)) b64
+    (return (shl (shr (+ n 7) 3) 3)))
+
+  ;; Snapshot object size for one active segment: max(used, 64) aligned to 8.
+  (define (sc_stack_snapshot_bytes (b64 seg)) b64
+    (let (((b64 used) (ld64 seg (abi abi-segment-used-offset))))
+      (if (< used (abi abi-snapshot-first-frame-offset))
+          (set! used (abi abi-snapshot-first-frame-offset))
+          (begin))
+      (return (sc_stack_align8 used))))
+
+  (define (sc_stack_capture (b64 caller_sfp) (b64 gc_info) (b64 caller_seg)
+                            (b64 ctx) (b64 resume_pc) (b64 scratch)) b64
+    ;; Pass 1: total bytes for continuation + snapshot chain.
+    (let (((b64 total) (abi abi-continuation-fixed-bytes))
+          ((b64 seg) caller_seg))
+      (while (!= seg 0)
+        (set! total (+ total (sc_stack_snapshot_bytes seg)))
+        (set! seg (ld64 seg (abi abi-segment-link-offset))))
+      ;; Allocate the whole contiguous region through GC so scheme live roots
+      ;; (including the capture site's save slots) are preserved and updated.
+      (let (((b64 obj)
+             (sc_gc_alloc_raw total caller_sfp gc_info caller_seg ctx))
+            ((b64 cont) 0)
+            ((b64 cursor) 0)
+            ((b64 seg) caller_seg))
+        (set! cont obj)
+        (set! cursor (+ obj (abi abi-continuation-fixed-bytes)))
+        ;; Continuation header + fixed fields.
+        (st64 cont 0
+              (bor (shl (abi abi-continuation-fixed-bytes)
+                        (abi abi-object-header-size-shift))
+                   (shl (abi abi-type-code-continuation)
+                        (abi abi-object-header-type-shift))))
+        (st64 cont (abi abi-continuation-kind-flags-offset) 0)
+        (st64 cont (abi abi-continuation-resume-pc-offset) resume_pc)
+        (st64 cont (abi abi-continuation-resume-gc-info-offset) gc_info)
+        (st64 cont (abi abi-continuation-top-snapshot-offset)
+              (+ obj (abi abi-continuation-fixed-bytes)))
+        (st64 cont (abi abi-continuation-top-sfp-offset)
+              (- caller_sfp caller_seg))
+        ;; Carve snapshots top -> bottom.  Because they are allocated in that
+        ;; order, each snapshot's parent link is exactly the next carved
+        ;; object at cursor+size, and the bottom link is 0.
+        (while (!= seg 0)
+          (let (((b64 size) (sc_stack_snapshot_bytes seg))
+                ((b64 next_seg) (ld64 seg (abi abi-segment-link-offset)))
+                ((b64 off) 0))
+            (st64 cursor 0
+                  (bor (shl size (abi abi-object-header-size-shift))
+                       (shl (abi abi-type-code-stack-snapshot)
+                            (abi abi-object-header-type-shift))))
+            (if (!= next_seg 0)
+                (st64 cursor (abi abi-snapshot-link-offset) (+ cursor size))
+                (st64 cursor (abi abi-snapshot-link-offset) 0))
+            (st64 cursor (abi abi-snapshot-limit-offset)
+                  (ld64 seg (abi abi-segment-limit-offset)))
+            (st64 cursor (abi abi-snapshot-used-offset) size)
+            (st64 cursor (abi abi-snapshot-flags-offset)
+                  (ld64 seg (abi abi-segment-flags-offset)))
+            (st64 cursor (abi abi-snapshot-ur-ret-addr-offset)
+                  (ld64 seg (abi abi-segment-ur-ret-addr-offset)))
+            (st64 cursor (abi abi-snapshot-ur-parent-sfp-offset)
+                  (ld64 seg (abi abi-segment-ur-parent-sfp-offset)))
+            (st64 cursor (abi abi-snapshot-reserved-offset) 0)
+            ;; Copy frame region [64, size) using 8-byte words.
+            (set! off (abi abi-snapshot-first-frame-offset))
+            (while (< off size)
+              (st64 (+ cursor off) 0 (ld64 (+ seg off) 0))
+              (set! off (+ off 8)))
+            (set! cursor (+ cursor size))
+            (set! seg next_seg)))
+        ;; Return total allocated bytes to the scheme capture stub so it can
+        ;; set R-ap = obj + total and R-lim = ctx.from_end.
+        (st64 scratch 0 total)
+        (return cont)))
+    (return 0))
+
+  (define (sc_stack_restore (b64 cont) (b64 cursor_addr)
+                            (b64 seg_size) (b64 arena_end)) b64
+    (let (((b64 top) (ld64 cont (abi abi-continuation-top-snapshot-offset))))
+      (if (= top 0)
+          (return 0)
+          (begin))
+      ;; Count snapshots in the chain.
+      (let (((b64 count) 0)
+            ((b64 s) top))
+        (while (!= s 0)
+          (set! count (+ count 1))
+          (set! s (ld64 s (abi abi-snapshot-link-offset))))
+        (let (((b64 base) (ld64 cursor_addr 0))
+              ((b64 bytes) (* count seg_size))
+              ((b64 end) (+ base bytes)))
+          (if (> end arena_end)
+              (trap-segment)
+              (begin))
+          (st64 cursor_addr 0 end)
+          ;; Fill fresh active segments from snapshots top -> bottom.
+          (let (((b64 snap) top)
+                ((b64 seg) base))
+            (while (!= snap 0)
+              (let (((b64 next_snap)
+                     (ld64 snap (abi abi-snapshot-link-offset)))
+                    ((b64 used)
+                     (ld64 snap (abi abi-snapshot-used-offset)))
+                    ((b64 off)
+                     (abi abi-snapshot-first-frame-offset)))
+                (if (!= next_snap 0)
+                    (st64 seg (abi abi-segment-link-offset)
+                          (+ seg seg_size))
+                    (st64 seg (abi abi-segment-link-offset) 0))
+                (st64 seg (abi abi-segment-owner-offset) 0)
+                (st64 seg (abi abi-segment-limit-offset) seg_size)
+                (st64 seg (abi abi-segment-used-offset) used)
+                (st64 seg (abi abi-segment-flags-offset)
+                      (ld64 snap (abi abi-snapshot-flags-offset)))
+                (st64 seg (abi abi-segment-ur-ret-addr-offset)
+                      (ld64 snap (abi abi-snapshot-ur-ret-addr-offset)))
+                (st64 seg (abi abi-segment-ur-parent-sfp-offset)
+                      (ld64 snap (abi abi-snapshot-ur-parent-sfp-offset)))
+                (st64 seg (abi abi-segment-reserved-offset) 0)
+                (while (< off used)
+                  (st64 (+ seg off) 0 (ld64 (+ snap off) 0))
+                  (set! off (+ off 8)))
+                (set! snap next_snap)
+                (set! seg (+ seg seg_size))))
+            (return base)))))
     (return 0))
 
   ;; -----------------------------------------------------------------------

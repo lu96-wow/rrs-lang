@@ -5,7 +5,7 @@
 ;; Values live in allocated registers or frame-slot homes; templates use the
 ;; reserved emitter scratch registers t0..t4.  Frame convention and safepoint
 ;; save slots follow design/scheme-abi.md and design/scheme-compiler.md §2.5.
-;; GC metadata v2 (design/scheme-gc.md): every safepoint site emits a 48B
+;; GC metadata (design/scheme-gc.md): every safepoint site emits a 48B
 ;; gc_info + live_mask; frame headers carry return_gc_info directly (24B scheme
 ;; frame header) and GC scans frames in O(1) without PC-keyed tables.
 
@@ -20,7 +20,6 @@
          "../rv64/target.rkt"
          "../rv64/frame.rkt"
          "../rv64/layout.rkt"
-         "../rv64/frame.rkt"
          "../rv64/metadata.rkt"
          "../rv64/jump.rkt"
          "../rv64/asm.rkt"
@@ -50,20 +49,28 @@
 
 (define (global-chain id) (list 'sc_global id))
 (define (segment-cursor-chain) (list 'sc_runtime 'segment_cursor))
+(define (runtime-scratch-chain) (list 'sc_runtime 'scratch))
+
+;; Raw scratch slots in the scheme bss area (never part of GC root ranges).
+(define scratch-capture-total-offset 0)
+(define scratch-resume-cont-offset 8)
+(define scratch-resume-value-offset 16)
+(define runtime-scratch-bytes 32)
 
 ;; ---------------------------------------------------------------------------
 ;; function emitter
 
-(define (emit-function lf fn-info helper)
+(define (emit-function lf fn-info helpers)
   (define fn (located-function-function lf))
   (define id (sl-function-id fn))
   (define nparams (located-function-nparams lf))
   (define frame-size (located-function-frame-size lf))
   (define slot-classes (located-function-slot-classes lf))
   (define site-map (located-function-site-map lf))
-  (define helper-budget (srt-helper-budget helper))
-  (define helper-entry (srt-helper-link-label helper))
-  (define helper-params (srt-helper-param-offsets helper))
+  (define gc-helper (hash-ref helpers 'sc_gc_alloc_raw))
+  (define helper-budget (srt-helper-budget gc-helper))
+  (define helper-entry (srt-helper-link-label gc-helper))
+  (define helper-params (srt-helper-param-offsets gc-helper))
   (define (helper-param-offset i)
     (vector-ref helper-params i))
 
@@ -174,6 +181,84 @@
   (define (emit-restore-regs! save-map)
     (for ([p (in-list save-map)])
       (emit! (list 'ld (car p) R-sfp (slot-off (cdr p))))))
+
+  ;; segment.used is the high-water byte offset of active scheme frames.  The
+  ;; capture helper copies [64, used) for each active segment, and resume
+  ;; restores the same value.  OFFSET-REG holds a candidate offset; clobbers R-t1.
+  (define (emit-raise-seg-used! offset-reg)
+    (define skip (fresh-label 'used))
+    (emit! (list 'ld R-t1 R-seg abi-segment-used-offset))
+    (emit! (branch-form 'bgeu R-t1 offset-reg skip))
+    (emit! (list 'sd abi-segment-used-offset R-seg offset-reg))
+    (emit! (list 'label skip)))
+
+  ;; A new segment's first frame starts at offset 64; a segment created for a
+  ;; call/overflow has high-water used = 64 + callee frame size.
+  (define (emit-set-new-seg-used-imm! seg-reg frame-size)
+    (emit! (list 'li R-t0 (+ abi-segment-first-frame-offset frame-size)))
+    (emit! (list 'sd abi-segment-used-offset seg-reg R-t0)))
+
+  (define (emit-set-new-seg-used-reg! seg-reg frame-size-reg)
+    (emit! (list 'li R-t0 abi-segment-first-frame-offset))
+    (emit! (list 'add R-t0 R-t0 frame-size-reg))
+    (emit! (list 'sd abi-segment-used-offset seg-reg R-t0)))
+
+  ;; Runtime helper call frame helpers.  EMIT-ARGS! receives the helper frame
+  ;; base register (always R-t2) and writes all helper parameters; it must
+  ;; preserve R-t1/R-t2/R-seg/R-sfp and may clobber R-t0/R-t3/R-t4.
+  (define (write-helper-const! base off value)
+    (emit! (list 'li R-t0 value))
+    (emit! (list 'sd off base R-t0)))
+
+  (define (write-helper-label! base off lbl)
+    (emit! (list 'la-pcrel R-t0 (label-chain-for lbl)))
+    (emit! (list 'sd off base R-t0)))
+
+  (define (write-helper-reg! base off reg)
+    (emit! (list 'sd off base reg)))
+
+  (define (emit-helper-call! helper ret-l emit-args!)
+    (define h-budget (srt-helper-budget helper))
+    (define h-entry (srt-helper-link-label helper))
+    (define ovf-l (fresh-label 'rhovf))
+    (define hcont-l (fresh-label 'rhcont))
+    ;; Stack check: sfp + frame-size + helper budget <= slim.
+    (emit! (list 'li R-t2 frame-size))
+    (emit! (list 'add R-t2 R-sfp R-t2))
+    (emit! (list 'li R-t3 h-budget))
+    (emit! (list 'add R-t3 R-t2 R-t3))
+    (emit! (branch-form 'bltu R-slim R-t3 ovf-l))
+    ;; Fast path: build helper frame at R-t2.  Runtime helper frames are not
+    ;; scanned by the scheme GC, so return_gc_info is zero; capture explicitly
+    ;; passes the caller safepoint gc_info to the GC helper instead.
+    (emit! (list 'la-pcrel R-t0 (list ret-l)))
+    (emit! (list 'sd abi-scheme-frame-return-offset R-t2 R-t0))
+    (emit! (list 'sub R-t0 R-sfp R-seg))
+    (emit! (list 'sd abi-scheme-frame-parent-offset R-t2 R-t0))
+    (emit! (list 'sd abi-scheme-frame-return-gc-info-offset R-t2 R-zero))
+    (emit-args! R-t2)
+    (emit! (list 'addi R-sfp R-t2 0))
+    (emit! (jump-form h-entry))
+    (emit! (list 'label ret-l))
+    (defer-stub!
+     (lambda ()
+       (emit! (list 'label ovf-l))
+       (emit! (list 'la-pcrel R-t4 (list hcont-l)))
+       (emit! (jump-form overflow-helper))
+       (emit! (list 'label hcont-l))
+       ;; R-t1 = new segment base; old seg/sfp still describe caller.
+       (emit! (list 'la-pcrel R-t2 (list ret-l)))
+       (emit! (list 'sub R-t3 R-sfp R-seg))
+       (emit-init-segment-header! R-t1 R-seg R-t2 R-t3)
+       (emit! (list 'addi R-t2 R-t1 abi-segment-first-frame-offset))
+       (emit! (list 'la-pcrel R-t0 (list ret-l)))
+       (emit! (list 'sd abi-scheme-frame-return-offset R-t2 R-t0))
+       (emit! (list 'sd abi-scheme-frame-parent-offset R-t2 R-zero))
+       (emit! (list 'sd abi-scheme-frame-return-gc-info-offset R-t2 R-zero))
+       (emit-args! R-t2)
+       (emit-situate-segment! R-t1)
+       (emit! (list 'addi R-sfp R-t2 0))
+       (emit! (jump-form h-entry)))))
 
   ;; Allocation with a per-site slow stub (design/scheme-gc.md §2.2/§4.1):
   ;; fast path bumps ap/lim and initializes fields; slow path saves live
@@ -417,9 +502,13 @@
       (operand->reg! (vector-ref args i) R-t0)
       (emit! (list 'sd (+ abi-scheme-frame-header-bytes (* 8 (add1 i)))
                    R-t4 R-t0)))
-    (emit! (list 'ld R-t1 R-t1 abi-code-desc-entry-offset))
+    ;; seg.used = max(seg.used, new_frame_base + target_frame_size - seg)
+    (emit! (list 'ld R-t0 R-t1 abi-code-desc-entry-offset))
+    (emit! (list 'sub R-t3 R-t4 R-seg))
+    (emit! (list 'add R-t3 R-t3 R-t2))
+    (emit-raise-seg-used! R-t3)
     (emit! (list 'addi R-sfp R-t4 0))
-    (emit! (list 'jalr R-zero R-t1 0))
+    (emit! (list 'jalr R-zero R-t0 0))
     (emit-site-label! site)
     (emit-restore-regs! save-map)
     (store-result! dst R-rv)
@@ -447,7 +536,10 @@
                       R-t2 R-t0)))
        (operand->reg! callee R-t0)
        (emit! (list 'ld R-t0 R-t0 abi-closure-code-desc-offset))
+       (emit! (list 'ld R-t2 R-t0 abi-code-desc-frame-size-offset))
        (emit! (list 'ld R-t3 R-t0 abi-code-desc-entry-offset))
+       (emit-set-new-seg-used-reg! R-t1 R-t2)
+       (emit! (list 'addi R-t2 R-t1 abi-segment-first-frame-offset))
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (list 'jalr R-zero R-t3 0)))))
@@ -490,6 +582,9 @@
     (for ([i (in-range argc)])
       (operand->reg! (vector-ref args i) R-t0)
       (emit! (list 'sd (+ abi-scheme-frame-header-bytes (* 8 i)) R-t4 R-t0)))
+    (emit! (list 'sub R-t0 R-t4 R-seg))
+    (emit! (list 'addi R-t0 R-t0 target-frame-size))
+    (emit-raise-seg-used! R-t0)
     (emit! (list 'addi R-sfp R-t4 0))
     (emit! (jump-form target-entry))
     (emit-site-label! site)
@@ -513,6 +608,7 @@
        (for ([i (in-range argc)])
          (operand->reg! (vector-ref args i) R-t0)
          (emit! (list 'sd (+ abi-scheme-frame-header-bytes (* 8 i)) R-t2 R-t0)))
+       (emit-set-new-seg-used-imm! R-t1 target-frame-size)
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (jump-form target-entry)))))
@@ -549,7 +645,12 @@
     (for ([i (in-range nstaging)])
       (emit! (list 'ld R-t0 R-t4 (* 8 i)))
       (emit! (list 'sd (+ abi-scheme-frame-header-bytes (* 8 i)) R-sfp R-t0)))
-    (emit! (list 'jalr R-zero R-t3 0))
+    ;; target frame now occupies sfp with size t2 (preserve entry in t0).
+    (emit! (list 'addi R-t0 R-t3 0))
+    (emit! (list 'sub R-t3 R-sfp R-seg))
+    (emit! (list 'add R-t3 R-t3 R-t2))
+    (emit-raise-seg-used! R-t3)
+    (emit! (list 'jalr R-zero R-t0 0))
     (defer-stub!
      (lambda ()
        (emit! (list 'label ovf-l))
@@ -583,6 +684,8 @@
          (emit! (list 'sd (+ abi-scheme-frame-header-bytes (* 8 i)) R-t2 R-t0)))
        (operand->reg! callee R-t0)
        (emit! (list 'ld R-t0 R-t0 abi-closure-code-desc-offset))
+       (emit! (list 'ld R-t4 R-t0 abi-code-desc-frame-size-offset))
+       (emit-set-new-seg-used-reg! R-t1 R-t4)
        (emit! (list 'ld R-t3 R-t0 abi-code-desc-entry-offset))
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
@@ -620,6 +723,9 @@
     (for ([i (in-range n)])
       (emit! (list 'ld R-t0 R-t4 (* 8 i)))
       (emit! (list 'sd (+ abi-scheme-frame-header-bytes (* 8 i)) R-sfp R-t0)))
+    (emit! (list 'sub R-t0 R-sfp R-seg))
+    (emit! (list 'addi R-t0 R-t0 target-frame-size))
+    (emit-raise-seg-used! R-t0)
     (emit! (jump-form target-entry))
     (defer-stub!
      (lambda ()
@@ -649,9 +755,84 @@
        (for ([i (in-range n)])
          (operand->reg! (vector-ref args i) R-t0)
          (emit! (list 'sd (+ abi-scheme-frame-header-bytes (* 8 i)) R-t2 R-t0)))
+       (emit-set-new-seg-used-imm! R-t1 target-frame-size)
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (jump-form target-entry R-t4)))))
+
+  (define (emit-capture! inst)
+    (define dst (sl-capture-dst inst))
+    (define site (sl-capture-site inst))
+    (define info (site-info site))
+    (define site-l (sl-site-info-label info))
+    (define save-map (sl-site-info-save-map info))
+    (define normal-l (fresh-label 'capret))
+    (define cap-helper (hash-ref helpers 'sc_stack_capture))
+    (define cap-params (srt-helper-param-offsets cap-helper))
+    (emit-save-regs! save-map)
+    (emit-helper-call!
+     cap-helper normal-l
+     (lambda (base)
+       ;; (caller_sfp, gc_info, caller_seg, ctx, resume_pc, scratch_addr)
+       (write-helper-reg! base (vector-ref cap-params 0) R-sfp)
+       (write-helper-label! base (vector-ref cap-params 1)
+                            (site-gc-info-label site))
+       (write-helper-reg! base (vector-ref cap-params 2) R-seg)
+       (write-helper-reg! base (vector-ref cap-params 3) R-ctx)
+       (write-helper-label! base (vector-ref cap-params 4) site-l)
+       (write-helper-label! base (vector-ref cap-params 5)
+                            (runtime-scratch-chain))))
+    ;; Normal capture return: rv = new continuation; scratch+0 = total bytes
+    ;; carved from the GC allocation.  GC swapped semispaces, so reinstall
+    ;; ap/lim before resuming the site.
+    (emit! (list 'addi R-t0 R-rv 0))
+    (emit! (list 'la-pcrel R-t1 (runtime-scratch-chain)))
+    (emit! (list 'ld R-t2 R-t1 scratch-capture-total-offset))
+    (emit! (list 'add R-ap R-t0 R-t2))
+    (emit! (list 'ld R-lim R-ctx abi-ctx-from-end-offset))
+    ;; Site label is the continuation resume PC and the safepoint return label.
+    (emit-site-label! site)
+    (emit-restore-regs! save-map)
+    (store-result! dst R-rv))
+
+  (define (emit-resume! inst)
+    (define cont (sl-resume-cont inst))
+    (define value (sl-resume-value inst))
+    (define restore-helper (hash-ref helpers 'sc_stack_restore))
+    (define restore-params (srt-helper-param-offsets restore-helper))
+    (define ret-l (fresh-label 'resret))
+    ;; Keep cont/value in raw scratch globals across the helper call.
+    (emit! (list 'la-pcrel R-t1 (runtime-scratch-chain)))
+    (operand->reg! cont R-t0)
+    (emit! (list 'sd scratch-resume-cont-offset R-t1 R-t0))
+    (operand->reg! value R-t0)
+    (emit! (list 'sd scratch-resume-value-offset R-t1 R-t0))
+    (emit-helper-call!
+     restore-helper ret-l
+     (lambda (base)
+       ;; (cont, cursor_addr, segment_size, arena_end)
+       (emit! (list 'la-pcrel R-t3 (runtime-scratch-chain)))
+       (emit! (list 'ld R-t0 R-t3 scratch-resume-cont-offset))
+       (emit! (list 'sd (vector-ref restore-params 0) base R-t0))
+       (write-helper-label! base (vector-ref restore-params 1)
+                            (segment-cursor-chain))
+       (write-helper-const! base (vector-ref restore-params 2) rv64-segment-size)
+       (write-helper-const! base (vector-ref restore-params 3)
+                            rv64-segment-arena-end)))
+    ;; Helper returned new top segment base in rv.  Install the fresh stack and
+    ;; jump to continuation.resume_pc with rv = delivered value.
+    (emit! (list 'addi R-t0 R-rv 0))
+    (emit! (list 'la-pcrel R-t1 (runtime-scratch-chain)))
+    (emit! (list 'ld R-t2 R-t1 scratch-resume-cont-offset))
+    (emit! (list 'ld R-t3 R-t1 scratch-resume-value-offset))
+    (emit! (list 'ld R-t4 R-t2 abi-continuation-resume-pc-offset))
+    (emit! (list 'ld R-t2 R-t2 abi-continuation-top-sfp-offset))
+    (emit! (list 'add R-sfp R-t0 R-t2))
+    (emit! (list 'ld R-t1 R-t0 abi-segment-limit-offset))
+    (emit! (list 'add R-slim R-t0 R-t1))
+    (emit! (list 'addi R-seg R-t0 0))
+    (emit! (list 'addi R-rv R-t3 0))
+    (emit! (list 'jalr R-zero R-t4 0)))
 
   ;; Instructions ----------------------------------------------------------
   (define (emit-instr! inst)
@@ -771,6 +952,8 @@
             (emit! (list 'sd (+ abi-closure-free-offset (* 8 i)) obj R-t1)))))]
       [(sl-call? inst) (emit-dynamic-call! inst)]
       [(sl-call-direct? inst) (emit-direct-call! inst)]
+      [(sl-capture? inst) (emit-capture! inst)]
+      [(sl-resume? inst) (emit-resume! inst)]
       [else
        (error 'emit-scheme-program "unsupported located instruction in ~a: ~s"
               id inst)]))
@@ -976,20 +1159,21 @@
               (list (located-function-frame-size lf)
                     (sl-entry-label fid)
                     (located-function-nparams lf)))))
-  ;; Runtime GC helper metadata from the srt bundle.
+  ;; Runtime helper metadata from the srt bundle.
   (define srt-bundle (load-srt-bundle))
-  (define helper (srt-bundle-helper srt-bundle))
-  (define helper-budget (srt-helper-budget helper))
+  (define helpers (srt-bundle-helpers srt-bundle))
   (define max-gc-stack (- rv64-segment-size abi-segment-first-frame-offset))
-  (when (> helper-budget max-gc-stack)
-    (error 'emit-scheme-program
-           "runtime helper stack budget ~a exceeds segment capacity ~a"
-           helper-budget max-gc-stack))
+  (for ([(name helper) (in-hash helpers)])
+    (define budget (srt-helper-budget helper))
+    (when (> budget max-gc-stack)
+      (error 'emit-scheme-program
+             "runtime helper ~a stack budget ~a exceeds segment capacity ~a"
+             name budget max-gc-stack)))
 
   (define body-items
     (append*
      (for/list ([lf (in-vector functions)])
-       (emit-function lf fn-info helper))))
+       (emit-function lf fn-info helpers))))
 
   (define function-metadata
     (for/list ([lf (in-vector functions)])
@@ -1059,17 +1243,28 @@
            (list 'sc_runtime_roots_end))))
 
   (define cursor-chain (segment-cursor-chain))
+  (define scratch-chain (runtime-scratch-chain))
   (define context-chain (list 'sc_context))
   (define bss-items
     (list (list 'align 8)
           (cons 'label cursor-chain)
           (list 'reserve 8)
+          (cons 'label scratch-chain)
+          (list 'reserve runtime-scratch-bytes)
           (cons 'label context-chain)
           (list 'reserve abi-scheme-context-bytes)))
   (define bss-labels
-    (list cursor-chain context-chain))
+    (list cursor-chain scratch-chain context-chain))
 
   (define start-fn (located-program-start-fn program))
+  (define start-frame-size
+    (for/first ([lf (in-vector functions)]
+                #:when (eq? (sl-function-id
+                             (located-function-function lf))
+                            start-fn))
+      (located-function-frame-size lf)))
+  (define boot-used
+    (+ rv64-scheme-boot-initial-sfp-offset (or start-frame-size 0)))
   (define boot-label 'sc_boot)
   (define finish-label 'sc_finish)
   (define halt-label 'sc_halt)
@@ -1082,7 +1277,8 @@
       (sd ,abi-segment-owner-offset ,R-t0 ,R-zero)
       (li ,R-t1 ,rv64-boot-stack-limit)
       (sd ,abi-segment-limit-offset ,R-t0 ,R-t1)
-      (sd ,abi-segment-used-offset ,R-t0 ,R-zero)
+      (li ,R-t1 ,boot-used)
+      (sd ,abi-segment-used-offset ,R-t0 ,R-t1)
       (li ,R-t1 ,abi-segment-flag-bottom)
       (sd ,abi-segment-flags-offset ,R-t0 ,R-t1)
       (sd ,abi-segment-ur-ret-addr-offset ,R-t0 ,R-zero)

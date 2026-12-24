@@ -344,10 +344,14 @@ copy_or_forward(value):
      field bitmap（不带版本）；
    - 新类型未实现扫描器时必须在编译期或明确 fatal 中发现，不能误扫。
 
-6. **栈/延续落地**
+6. **栈/延续落地（capture/resume + snapshot 扫描已实现）**
    - 按 §6 实现 capture/resume 和 snapshot 扫描；活动段不搬移，snapshot 可搬移；
-   - 在 GC 测试中覆盖：跨段栈、快照边界、multi-shot resume、GC 在 snapshot 存活期间
-     搬移堆对象、snapshot 不可达回收、dead slot 不误保活。
+   - scheme emitter 暴露底层 `%capture-continuation` / `%resume-continuation` 原语，
+     srt 提供 `sc_stack_capture` / `sc_stack_restore`，segment `used` 由各建帧点维护；
+   - 测试覆盖：跨段栈、multi-shot resume、GC 在 snapshot 存活期间搬移堆对象并更新
+     snapshot 帧槽/link、snapshot 不可达回收；prompt/winder/mark 路由仍按要求明确 fatal，
+     属后续 §10 完整定界延续；
+   - 快照边界在中段时的 prompt 截断随 prompt 实现补齐。
 
 7. **保持简单，不提前做 Mezzano 全功能 GC**
    - 当前单代 semispace 足够验证精确根集/存活分析/栈扫描/延续；

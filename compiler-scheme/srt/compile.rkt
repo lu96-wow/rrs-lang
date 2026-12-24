@@ -52,7 +52,8 @@
 
 (struct srt-bundle
   (asm                  ; srt raw asm-program (srt labels)
-   helper               ; srt-helper for sc_gc_alloc_raw
+   helper               ; srt-helper for sc_gc_alloc_raw (convenience alias)
+   helpers              ; hash export-name -> srt-helper
    function-aliases     ; list of (source-symbol . target-symbol)
    global-aliases)      ; list of (source-symbol . target-symbol)
   #:transparent)
@@ -157,6 +158,20 @@
            (module-path->datum (declared-module-path dm)) export-name))
   (rt-binding-id (module-export-binding exp)))
 
+(define (find-export-module declared export-name)
+  (for/first ([dm (in-vector (declared-program-modules declared))]
+              #:when (for/first ([e (in-vector (declared-module-exports dm))]
+                                 #:when (and (eq? (module-export-space e) 'value)
+                                             (eq? (module-export-name e) export-name)))
+                        e))
+    dm))
+
+(define (declared-helper-function dm export-name)
+  (define bid (find-export-binding-id dm export-name))
+  (for/first ([fd (in-vector (declared-module-functions dm))]
+              #:when (binding-id=? (function-decl-binding-id fd) bid))
+    fd))
+
 (define (located-frame-info located)
   (for/hash ([lf (in-vector (located-program-functions located))])
     (define fn (located-function-function lf))
@@ -222,44 +237,51 @@
   (define asm0 (emit-srt-located-program final))
   (define asm (rename-asm-labels asm0))
 
-  (define gc-dm (declared-module-by-path declared entry-module))
-  (unless gc-dm (error 'srt "missing srt module ~a" entry-module))
-  (define helper-bid (find-export-binding-id gc-dm 'sc_gc_alloc_raw))
-  (define helper-fd
-    (for/first ([fd (in-vector (declared-module-functions gc-dm))]
-                #:when (binding-id=? (function-decl-binding-id fd) helper-bid))
-      fd))
-  (unless helper-fd
-    (error 'srt "missing sc_gc_alloc_raw declaration in ~a" entry-module))
-  (define link-label-raw
-    (as-symbol-name (function-decl-link-label helper-fd)))
-  (define helper-lf
-    (for/first ([lf (in-vector (located-program-functions located))]
-                #:when (eq? (as-symbol-name
-                             (lir-function-name (located-function-function lf)))
-                            link-label-raw))
-      lf))
-  (unless helper-lf
-    (error 'srt "missing located function for sc_gc_alloc_raw"))
-  (define helper-fl
-    (build-srt-frame-layout (located-function-function helper-lf)))
-  (define params (frame-layout-params helper-fl))
-  (unless (= (vector-length params) 5)
-    (error 'srt
-           "sc_gc_alloc_raw must have 5 raw params (size sfp gc-info seg ctx), got ~a"
-           (vector-length params)))
-  (define param-offsets
-    (for/vector ([i (in-range (vector-length params))])
-      (let ([p (vector-ref params i)])
-        (unless (= (frame-param-index p) i)
-          (error 'srt "unexpected param index in helper"))
-        (frame-param-offset p))))
-  (define helper
-    (srt-helper 'sc_gc_alloc_raw
+  (define (build-helper export-name expected-params)
+    (define dm (find-export-module declared export-name))
+    (unless dm
+      (error 'srt "no srt module exports ~a" export-name))
+    (define helper-fd (declared-helper-function dm export-name))
+    (unless helper-fd
+      (error 'srt "missing ~a declaration in ~a"
+             export-name (module-path->datum (declared-module-path dm))))
+    (define link-label-raw
+      (as-symbol-name (function-decl-link-label helper-fd)))
+    (define helper-lf
+      (for/first ([lf (in-vector (located-program-functions located))]
+                  #:when (eq? (as-symbol-name
+                               (lir-function-name (located-function-function lf)))
+                              link-label-raw))
+        lf))
+    (unless helper-lf
+      (error 'srt "missing located function for ~a" export-name))
+    (define helper-fl
+      (build-srt-frame-layout (located-function-function helper-lf)))
+    (define params (frame-layout-params helper-fl))
+    (unless (= (vector-length params) expected-params)
+      (error 'srt "~a must have ~a raw params, got ~a"
+             export-name expected-params (vector-length params)))
+    (define param-offsets
+      (for/vector ([i (in-range (vector-length params))])
+        (let ([p (vector-ref params i)])
+          (unless (= (frame-param-index p) i)
+            (error 'srt "unexpected param index in helper ~a" export-name))
+          (frame-param-offset p))))
+    (srt-helper export-name
                 (srt-label-symbol link-label-raw)
                 (frame-layout-size helper-fl)
                 param-offsets
                 (compute-budget located link-label-raw)))
+
+  ;; Runtime entry points consumed by scheme emit, with required raw arity.
+  (define helper-specs
+    '((sc_gc_alloc_raw . 5)
+      (sc_stack_capture . 6)
+      (sc_stack_restore . 4)))
+  (define helpers
+    (for/hash ([spec (in-list helper-specs)])
+      (values (car spec) (build-helper (car spec) (cdr spec)))))
+  (define helper (hash-ref helpers 'sc_gc_alloc_raw))
   (define function-aliases
     (append*
      (for/list ([dm (in-vector (declared-program-modules declared))])
@@ -274,7 +296,7 @@
          (cons (as-symbol-name (global-decl-source-name gd))
                (srt-label-symbol
                 (as-symbol-name (global-decl-link-label gd))))))))
-  (srt-bundle asm helper function-aliases global-aliases))
+  (srt-bundle asm helper helpers function-aliases global-aliases))
 
 (define (load-srt-bundle)
   (or (unbox cached)

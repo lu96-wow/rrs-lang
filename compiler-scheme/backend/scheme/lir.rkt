@@ -42,6 +42,8 @@
  (struct-out sl-closure-alloc)
  (struct-out sl-call)
  (struct-out sl-call-direct)
+ (struct-out sl-capture)
+ (struct-out sl-resume)
 
  ;; terminators
  (struct-out sl-jump)
@@ -109,6 +111,10 @@
 (struct sl-call (dst callee args site) #:transparent)
 ;; args vector includes hidden self as element 0.
 (struct sl-call-direct (dst fn-id args site) #:transparent)
+;; Capture an immutable stack snapshot/continuation at a safepoint site.
+(struct sl-capture (dst site) #:transparent)
+;; Non-returning resume/transfer to a captured continuation.
+(struct sl-resume (cont value) #:transparent)
 
 
 ;; ---------------------------------------------------------------------------
@@ -143,6 +149,8 @@
       (sl-closure-alloc? x)
       (sl-call? x)
       (sl-call-direct? x)
+      (sl-capture? x)
+      (sl-resume? x)
 ))
 
 (define (sl-terminator? x)

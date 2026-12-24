@@ -4,7 +4,7 @@
   ;; never continues after a fatal error.
   (require (srt abi))
   (provide trap-exit trap-type trap-arity trap-overflow trap-alloc
-           trap-heap-corrupt trap-invalid-tag)
+           trap-heap-corrupt trap-invalid-tag trap-segment)
 
   (define (trap-exit (b64 code)) never
     (let (((b64 v) (bor (shl code 16) (abi rv64-boot-trap-magic)))
@@ -28,4 +28,8 @@
     (trap-exit (abi abi-exit-heap-corrupt)))
 
   (define (trap-invalid-tag) never
-    (trap-exit (abi abi-exit-invalid-tag))))
+    (trap-exit (abi abi-exit-invalid-tag)))
+
+  ;; Segment/stack allocation failure (scheme ABI exit code 6).
+  (define (trap-segment) never
+    (trap-exit 6)))

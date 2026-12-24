@@ -26,6 +26,7 @@
                    abi-gc-info-site-kind-offset
                    abi-gc-info-resume-pc-offset
                    abi-gc-info-reserved-offset
+                   abi-continuation-fixed-bytes
                    abi-continuation-kind-flags-offset
                    abi-continuation-resume-pc-offset
                    abi-continuation-resume-gc-info-offset
@@ -33,17 +34,31 @@
                    abi-continuation-top-sfp-offset
                    abi-continuation-fields-offset
                    abi-snapshot-link-offset
+                   abi-snapshot-limit-offset
+                   abi-snapshot-used-offset
                    abi-snapshot-flags-offset
+                   abi-snapshot-ur-ret-addr-offset
                    abi-snapshot-ur-parent-sfp-offset
+                   abi-snapshot-reserved-offset
                    abi-snapshot-first-frame-offset
-                   abi-segment-link-offset abi-segment-flags-offset
+                   abi-segment-link-offset
+                   abi-segment-owner-offset
+                   abi-segment-limit-offset
+                   abi-segment-used-offset
+                   abi-segment-flags-offset
                    abi-segment-flag-bottom
                    abi-segment-ur-ret-addr-offset
                    abi-segment-ur-parent-sfp-offset
-                   abi-type-desc-kind-offset abi-type-desc-ptr-off-offset
+                   abi-segment-reserved-offset
+                   abi-segment-first-frame-offset
+                   abi-type-code-continuation
+                   abi-type-code-stack-snapshot
+                   abi-type-desc-kind-offset
+                   abi-type-desc-ptr-off-offset
                    abi-type-desc-n-ptr-offset
                    abi-type-desc-layout-ptr-offset
-                   abi-type-desc-nptr-explicit abi-type-desc-ptr-explicit
+                   abi-type-desc-nptr-explicit
+                   abi-type-desc-ptr-explicit
                    abi-type-desc-kind-continuation
                    abi-type-desc-kind-prompt
                    abi-type-desc-kind-stack-snapshot
@@ -53,9 +68,12 @@
                    abi-object-layout-field-count-offset
                    abi-object-layout-bitmap-ptr-offset
                    abi-object-payload-offset
-                   abi-object-header-size-shift abi-object-header-type-shift
-                   abi-object-header-type-mask abi-tag-mask
-                   abi-tag-reserved-min abi-tag-heap-pointer
+                   abi-object-header-size-shift
+                   abi-object-header-type-shift
+                   abi-object-header-type-mask
+                   abi-tag-mask
+                   abi-tag-reserved-min
+                   abi-tag-heap-pointer
                    abi-object-header-size-mask
                    abi-exit-type abi-exit-arity
                    abi-exit-arithmetic-overflow abi-exit-alloc-exhausted
@@ -94,15 +112,27 @@
       [(_ abi-continuation-top-snapshot-offset) 32]
       [(_ abi-continuation-top-sfp-offset) 40]
       [(_ abi-continuation-fields-offset) 48]
+      [(_ abi-continuation-fixed-bytes) 48]
       [(_ abi-snapshot-link-offset) 8]
+      [(_ abi-snapshot-limit-offset) 16]
+      [(_ abi-snapshot-used-offset) 24]
       [(_ abi-snapshot-flags-offset) 32]
+      [(_ abi-snapshot-ur-ret-addr-offset) 40]
       [(_ abi-snapshot-ur-parent-sfp-offset) 48]
+      [(_ abi-snapshot-reserved-offset) 56]
       [(_ abi-snapshot-first-frame-offset) 64]
       [(_ abi-segment-link-offset) 0]
+      [(_ abi-segment-owner-offset) 8]
+      [(_ abi-segment-limit-offset) 16]
+      [(_ abi-segment-used-offset) 24]
       [(_ abi-segment-flags-offset) 32]
       [(_ abi-segment-flag-bottom) 2]
       [(_ abi-segment-ur-ret-addr-offset) 40]
       [(_ abi-segment-ur-parent-sfp-offset) 48]
+      [(_ abi-segment-reserved-offset) 56]
+      [(_ abi-segment-first-frame-offset) 64]
+      [(_ abi-type-code-continuation) 9]
+      [(_ abi-type-code-stack-snapshot) 11]
       [(_ abi-type-desc-kind-offset) 8]
       [(_ abi-type-desc-ptr-off-offset) 16]
       [(_ abi-type-desc-n-ptr-offset) 24]

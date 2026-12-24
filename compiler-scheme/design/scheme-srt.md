@@ -111,7 +111,17 @@ scheme 24B frame (参数槽偏移 24/32/40/48/56):
 
 ```text
 sc_gc_alloc_raw(size, caller_sfp, gc_info, caller_seg, ctx) -> b64
+sc_stack_capture(caller_sfp, gc_info, caller_seg, ctx, resume_pc, scratch) -> cont
+sc_stack_restore(cont, cursor_addr, seg_size, arena_end) -> top_seg
 ```
+
+- `sc_stack_capture` 计算 continuation + 顶层到底层的 `stack-snapshot` 链总大小，经
+  `sc_gc_alloc_raw` 一次连续分配后按对象头切分；它把总字节数写入 `scratch[0]`，供 scheme
+  capture stub 重装 `ap`；活动段只读复制，不搬移；
+- `sc_stack_restore` 从 segment arena bump 分配新活动段链并复制 snapshot 帧区，返回新顶段
+  基址；scheme resume stub 据此安装 `seg/slim/sfp`、设置 `rv` 并跳 `resume_pc`；
+- 两者由 scheme emitter 的 capture/resume 原语 stub 直接调用；GC 扫描 continuation 时
+  沿 `top_snapshot`/`link` 更新帧槽与 link 指针。
 
 - GC 在当前活动栈上运行，不切换 GC stack；srt 帧自身不参与扫描；
 - 以显式 `caller_seg/caller_sfp/gc_info` 为起点按 scheme 24B frame header 和

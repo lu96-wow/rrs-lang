@@ -159,6 +159,20 @@
      (define op (sc-prim-op e))
      (define args (lower-args st (sc-prim-args e)))
      (case op
+       [(%capture-continuation)
+        (unless (zero? (vector-length args))
+          (error 'lower-scheme-lir "%capture-continuation expects 0 args in ~a"
+                 (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-capture dst site))
+        dst]
+       [(%resume-continuation)
+        (unless (= (vector-length args) 2)
+          (error 'lower-scheme-lir "%resume-continuation expects 2 args in ~a"
+                 (lstate-id st)))
+        (emit-instr! st (sl-resume (vector-ref args 0) (vector-ref args 1)))
+        (emit-const-vreg! st unspecified-value)]
        [(cons)
         (unless (= (vector-length args) 2)
           (error 'lower-scheme-lir "cons expects 2 args in ~a" (lstate-id st)))

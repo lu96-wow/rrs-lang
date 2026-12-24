@@ -247,6 +247,8 @@ safepoint?, alloc-size-raw?, ...)`；liveness、优化、干涉图、assign、me
 4. **resume/multi-shot**：每次 resume 从 arena 分配全新活动段链并复制 snapshot 帧区，
    重建 link；原 snapshot 不改、无 consumed 状态；non-composable 中止当前上下文；
    composable 与当前上下文组合；escape continuation 用 fresh prompt+abort 构造。
+   当前已落地的底层原语为 `%capture-continuation` / `%resume-continuation`（全栈
+   capture/resume + snapshot 扫描）；prompt/abort/winder/mark 组合在其上继续实现。
 5. **GC 协作**：snapshot 是普通可搬堆对象，随 continuation 对象图可达；不可达后由 GC 正常
    回收；active 段链由 GC 显式入口原地扫描；多 shot 在 GC 下反复 resume 正确。
 

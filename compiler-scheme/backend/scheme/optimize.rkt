@@ -100,6 +100,9 @@
                      (sl-call-direct-fn-id inst)
                      (rv (sl-call-direct-args inst))
                      (sl-call-direct-site inst))]
+    [(sl-capture? inst) inst]
+    [(sl-resume? inst)
+     (sl-resume (r (sl-resume-cont inst)) (r (sl-resume-value inst)))]
     [else (error 'scheme-optimize "not a scheme LIR instruction: ~s" inst)]))
 
 ;; ---------------------------------------------------------------------------

@@ -63,6 +63,8 @@
    (cons 'abi-gc-info-site-kind-offset abi-gc-info-site-kind-offset)
    (cons 'abi-gc-info-resume-pc-offset abi-gc-info-resume-pc-offset)
    (cons 'abi-gc-info-reserved-offset abi-gc-info-reserved-offset)
+   ;; continuation / stack-snapshot layout
+   (cons 'abi-continuation-fixed-bytes abi-continuation-fixed-bytes)
    (cons 'abi-continuation-kind-flags-offset abi-continuation-kind-flags-offset)
    (cons 'abi-continuation-resume-pc-offset abi-continuation-resume-pc-offset)
    (cons 'abi-continuation-resume-gc-info-offset abi-continuation-resume-gc-info-offset)
@@ -70,14 +72,26 @@
    (cons 'abi-continuation-top-sfp-offset abi-continuation-top-sfp-offset)
    (cons 'abi-continuation-fields-offset abi-continuation-fields-offset)
    (cons 'abi-snapshot-link-offset abi-snapshot-link-offset)
+   (cons 'abi-snapshot-limit-offset abi-snapshot-limit-offset)
+   (cons 'abi-snapshot-used-offset abi-snapshot-used-offset)
    (cons 'abi-snapshot-flags-offset abi-snapshot-flags-offset)
+   (cons 'abi-snapshot-ur-ret-addr-offset abi-snapshot-ur-ret-addr-offset)
    (cons 'abi-snapshot-ur-parent-sfp-offset abi-snapshot-ur-parent-sfp-offset)
+   (cons 'abi-snapshot-reserved-offset abi-snapshot-reserved-offset)
    (cons 'abi-snapshot-first-frame-offset abi-snapshot-first-frame-offset)
+   (cons 'abi-type-code-continuation (abi-type-code 'continuation))
+   (cons 'abi-type-code-stack-snapshot (abi-type-code 'stack-snapshot))
+   ;; segment header
    (cons 'abi-segment-link-offset abi-segment-link-offset)
+   (cons 'abi-segment-owner-offset abi-segment-owner-offset)
+   (cons 'abi-segment-limit-offset abi-segment-limit-offset)
+   (cons 'abi-segment-used-offset abi-segment-used-offset)
    (cons 'abi-segment-flags-offset abi-segment-flags-offset)
    (cons 'abi-segment-flag-bottom abi-segment-flag-bottom)
    (cons 'abi-segment-ur-ret-addr-offset abi-segment-ur-ret-addr-offset)
    (cons 'abi-segment-ur-parent-sfp-offset abi-segment-ur-parent-sfp-offset)
+   (cons 'abi-segment-reserved-offset abi-segment-reserved-offset)
+   (cons 'abi-segment-first-frame-offset abi-segment-first-frame-offset)
    (cons 'abi-type-desc-kind-offset abi-type-desc-kind-offset)
    (cons 'abi-type-desc-ptr-off-offset abi-type-desc-ptr-off-offset)
    (cons 'abi-type-desc-n-ptr-offset abi-type-desc-n-ptr-offset)
@@ -133,6 +147,12 @@
 (check-equal? (vector-ref (srt-helper-param-offsets helper) 4) 56)
 (check-true (>= (srt-helper-budget helper)
                 (srt-helper-frame-size helper)))
+(check-equal? (sort (hash-keys (srt-bundle-helpers bundle)) symbol<?)
+              '(sc_gc_alloc_raw sc_stack_capture sc_stack_restore))
+(define capture-helper (hash-ref (srt-bundle-helpers bundle) 'sc_stack_capture))
+(define restore-helper (hash-ref (srt-bundle-helpers bundle) 'sc_stack_restore))
+(check-equal? (vector-length (srt-helper-param-offsets capture-helper)) 6)
+(check-equal? (vector-length (srt-helper-param-offsets restore-helper)) 4)
 
 ;; All runtime source functions/globals are compiled with the srt frame layout and
 ;; aliased under their source names for the scheme image.
@@ -152,7 +172,8 @@
 (define defined (asm:asm-program-defined-labels asm))
 (for ([l (in-list '(sc_gc_alloc_raw sc_gc_copy_forward sc_gc_scan_window
                     sc_gc_scan_object sc_gc_scan_range sc_gc_scan_layout
-                    sc_gc_scan_continuation sc_gc_scan_snapshot_chain))])
+                    sc_gc_scan_continuation sc_gc_scan_snapshot_chain
+                    sc_stack_capture sc_stack_restore))])
   (check-true (and (member l defined) #t)))
 (define bss (asm:asm-program-bss-labels asm))
 (for ([g (in-list '(sc_gc_from_start sc_gc_from_end
