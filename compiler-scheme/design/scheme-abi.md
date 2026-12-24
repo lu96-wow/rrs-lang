@@ -14,7 +14,8 @@
    `design/rt-abi.md` 生成 raw 调用；不向 rt 传 scheme context/GC 状态，rt 调用不触发 scheme GC。
 6. **相位**：沿用命名 phase（`runtime` / `syntax` / `meta-syntax`）。
 7. **栈模型**：固定 arena 中的不可搬分段活动栈 + 堆分配的不可变 continuation 栈快照；
-   active 段与 snapshot 不共享。
+   **不共享**：捕获时复制成 snapshot，每次 resume 从 snapshot 复制到全新活动段；
+   active 段与 snapshot 禁止共享字节。underflow/abort 后不再活跃的整段回收到 arena free list 复用。
 8. **GC**：精确单代 semispace stop-and-copy；无分代/写屏障/GC stack 切换。
 9. **ABI 分离**：scheme 值/对象/GC/continuation/live-map/stack-snapshot 属于本文；
    rt raw 寄存器/帧/段调用骨架见 `design/rt-abi.md`；两套语义不共享内部 ABI。
@@ -137,8 +138,8 @@ fixnum 0    =  1     fixnum 1    =  9
 | code | kind | 字段布局（从 +8 起） | GC 扫描 | 备注 |
 |---|---|---|---|---|
 | 1 | `pair` | `car, cdr` | `(0,2)` | 24B；可变 |
-| 2 | `utf-string` | `len(b32), bytes...` | 无 | immutable |
-| 3 | `utf-string-zero` | `bytes..., 0` | 无 | immutable；边界用 |
+| 2 | `utf-string` | `len(b32), bytes...` | 无 | R7RS 可变字符串；字面量可用 flags 标 immutable |
+| 3 | `utf-string-zero` | `bytes..., 0` | 无 | immutable；边界/常量用 |
 | 4 | `symbol` | `name` | `(0,1)` | interned；immutable |
 | 5 | `vector` | `elems...` | `(0,n)` | 长度由 size 推导 |
 | 6 | `bytevector` | `bytes...` | 无 | 可变 |
@@ -154,7 +155,8 @@ fixnum 0    =  1     fixnum 1    =  9
 
 说明：
 
-- `string?` 对 `utf-string`/`utf-string-zero` 为真；字符串不可变；
+- `string?` 对 `utf-string`/`utf-string-zero` 为真；R7RS 字符串支持 `string-set!`，
+  字面量/常量字符串标记 immutable 并在写入时按错误路径处理；
 - `record` 字段全为 tagged word；raw 字段不进入用户 record；
 - `stack-snapshot` 不能按普通对象窗口扫描，必须按帧链显式扫描；活动栈段是 raw arena 内存，
   不是堆对象。
@@ -310,7 +312,10 @@ seg+64  first frame     ; 24B frame header + slots；16B 对齐
 ```
 
 - 活动段位于固定 stack arena，不是 GC 对象；`link` 是 raw arena 地址，GC 不更新；
-- active 段只从 arena bump 分配，不回收复用；段不搬移；
+- active 段从 arena free list 优先分配，无可用段时 bump；underflow/abort 后整段回收进
+  free list 复用；段不搬移；
+- snapshot 与 active 段不共享字节（捕获复制、resume 复制），因此回收 dead segment 不需要
+  引用计数，GC 不扫描 free list；
 - `seg` 指向当前段，`slim = seg + limit`，`sfp` 指向当前帧；
 - `ur` 记录跨段返回时恢复父段 caller 帧的位置；
 - active 段每次 GC 由显式 caller 参数开始扫描，帧槽中的堆指针原地更新；active 与 snapshot
@@ -396,7 +401,7 @@ jmp target.entry
 栈检查失败时进入 overflow 路径：
 
 1. 该点必须满足 safepoint/fully-spilled；
-2. 从 stack arena bump 分配新活动段 `S'`（不是堆对象，不触发 GC）；
+2. 从 stack arena free list 优先取空闲段，否则 bump 分配新活动段 `S'`（不是堆对象，不触发 GC）；
 3. 初始化 `S'` 段头：`limit=段容量`、`used=64`、`link = 当前 seg`、
    `flags=0`、`ur.ret-addr = 本应写入新帧的返回地址`、
    `ur.parent-sfp = sfp - seg`；
@@ -404,7 +409,7 @@ jmp target.entry
 5. 按调用协议在新段首帧建 24B header：`return_pc = 返回地址`、
    `parent_offset = 0`、`return_gc_info = caller 调用点 gc_info`；复制参数，跳到被调入口；
 6. 尾调用 overflow：把旧 frame header 的 `return_pc`/`return_gc_info` 复制到新段目标帧 header，
-   `parent_offset=0`；`ur` 保留调用者位置；不再含存活帧的旧段直接废弃；
+   `parent_offset=0`；`ur` 保留调用者位置；不再含存活帧的旧段回收进 free list；
 7. arena 无可用段时走确定 fatal（`stack-overflow`/`alloc-exhausted`）。
 
 ### 8.5 段底 underflow
@@ -419,7 +424,8 @@ sfp = seg + mem[old+48]     ; ur.parent-sfp
 jump mem[old+40]            ; ur.ret-addr
 ```
 
-- 旧段已不在 active chain，不回收、不复用；
+- 旧段已不在 active chain，回收进 arena free list 供后续分配复用；由于 snapshot 与 active
+  段不共享字节，回收不需要额外引用计数；
 - 跨段返回地址/`ur.ret-addr` 是静态 code 地址，不受 GC 影响。
 
 ---
@@ -473,15 +479,16 @@ runtime/prelude 组合出 `call/cc`、`call/ec` 等。
 - 边界在段中间时只复制边界帧及其上方帧；边界帧 `parent_offset` 置 0，链底 snapshot
   `flags.bottom=1`、`link=0`；
 - 把活动段有效帧区复制为新的 `stack-snapshot` 链（堆分配）；
-- 不保留任何指向原活动段的指针；原活动栈不修改；
+- 不保留任何指向原活动段的指针，不与原活动段共享任何字节；原活动栈不修改；
 - 填 continuation 的 `resume_pc`/`resume_gc_info`/`top_snapshot`/`top_sfp_offset`；
 - snapshot 逻辑只读，mutator 之后不写；GC 搬移时更新其中指针槽/link；
 - multi-shot：同一 continuation 可反复 resume，每次从 snapshot 复制到全新活动段。
 
 ### 10.3 恢复（resume）与 abort
 
-- 恢复：从 `top_snapshot` 沿 `link` 取得各段 `used`/`limit`，从 arena 分配全新活动段链，
-  复制 `[64, used)` 帧区、`limit/used/flags/ur`，重建 `link` 指向新活动段（不指向 snapshot）；
+- 恢复：从 `top_snapshot` 沿 `link` 取得各段 `used`/`limit`，从 arena free list/新段分配全新
+  活动段链，复制 `[64, used)` 帧区、`limit/used/flags/ur`，重建 `link` 指向新活动段
+  （不指向 snapshot，不与 snapshot 共享字节）；
   切换 `R-seg/R-slim/R-sfp` 到新链顶部与 `top_sfp_offset`，设返回寄存器值并跳到 `resume_pc`；
 - 原 snapshot 和 continuation 一字节不改；每次 resume 独立；多 fiber/process 共享安全；
 - 禁止把 snapshot 直接当活动栈使用；

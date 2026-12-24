@@ -99,10 +99,10 @@ scheme 24B frame (参数槽偏移 24/32/40/48/56):
   （从 stack arena 分配新活动段，不触发 GC）；
 - 正常返回：srt 返回序列读 `return_pc/parent_offset`，恢复 `sfp = seg + parent_offset`
   并跳回 site label；
-- overflow 路径：scheme overflow helper 从 arena 分配新段后在新段首帧建 24B frame
-  （`parent_offset=0`，写 `return_gc_info`），设 `ur-ret-addr=site label`、
+- overflow 路径：scheme overflow helper 从 arena free list 优先取空闲段，否则分配新段，
+  在新段首帧建 24B frame（`parent_offset=0`，写 `return_gc_info`），设 `ur-ret-addr=site label`、
   `ur-parent-sfp=caller_sfp-caller_seg`；返回走 `sc_stack_underflow` 恢复旧段/旧 sfp，
-  旧段不回收、不复用；
+  不再活跃的旧段回收进 arena free list 供后续复用（snapshot 已复制，不共享）；
 - srt→srt 调用同样使用 24B caller-built frame 和 scheme stack helpers。
 
 ## 3. srt GC 入口约定
@@ -118,8 +118,9 @@ sc_stack_restore(cont, cursor_addr, seg_size, arena_end) -> top_seg
 - `sc_stack_capture` 计算 continuation + 顶层到底层的 `stack-snapshot` 链总大小，经
   `sc_gc_alloc_raw` 一次连续分配后按对象头切分；它把总字节数写入 `scratch[0]`，供 scheme
   capture stub 重装 `ap`；活动段只读复制，不搬移；
-- `sc_stack_restore` 从 segment arena bump 分配新活动段链并复制 snapshot 帧区，返回新顶段
-  基址；scheme resume stub 据此安装 `seg/slim/sfp`、设置 `rv` 并跳 `resume_pc`；
+- `sc_stack_restore` 从 segment arena free list/新段分配新活动段链并复制 snapshot 帧区
+  （不与 snapshot 共享字节），返回新顶段基址；scheme resume stub 据此安装 `seg/slim/sfp`、
+  设置 `rv` 并跳 `resume_pc`；
 - 两者由 scheme emitter 的 capture/resume 原语 stub 直接调用；GC 扫描 continuation 时
   沿 `top_snapshot`/`link` 更新帧槽与 link 指针。
 

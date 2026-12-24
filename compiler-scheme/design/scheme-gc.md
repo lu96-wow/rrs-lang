@@ -287,8 +287,9 @@ copy_or_forward(value):
 - 活动段位于固定 stack arena，不是堆对象，不搬移；
 - 64B raw header + 帧区；`link`/`ur.ret-addr`/`ur.parent-sfp` 都是 raw；
 - 帧内 `parent_offset`、`ur.parent_sfp` 是相对段基址偏移；
-- overflow 从 arena bump 新段，underflow 恢复父段；旧段不复用；
-- GC 只更新帧槽里的堆指针，不改段/帧地址。
+- overflow 从 arena free list 优先取空闲段，否则 bump 新段；underflow/abort 后整段回收进
+  free list 复用；
+- GC 只更新帧槽里的堆指针，不改段/帧地址；free list 段不属于 active chain，GC 不扫描。
 
 ### 6.2 快照与 continuation
 
@@ -297,9 +298,9 @@ copy_or_forward(value):
 - `stack-snapshot` 是 64B 固定头 + 帧区的堆对象，头部字段与活动段对齐，
   `link` 是父 snapshot 的 value 指针（0 为链底）；
 - 捕获只在 safepoint 发生：逐段复制 `[64, used)` 帧区到 snapshot；边界段把边界帧
-  `parent_offset` 置 0；原活动栈不改；
-- 恢复：从 arena 分配等量新段，复制 snapshot 帧区并重建段 `link`；snapshot 不变，
-  multi-shot 每次得到独立活动栈；
+  `parent_offset` 置 0；原活动栈不改；active 与 snapshot 不共享任何字节；
+- 恢复：从 arena free list/新段分配等量活动段，复制 snapshot 帧区并重建段 `link`；
+  snapshot 不变，multi-shot 每次得到独立活动栈，不与 snapshot 共享字节；
 - 扫描 continuation 时：
   1. `copy-or-forward` `top_snapshot`；
   2. 扫描 continuation 自身 value 字段；

@@ -5,6 +5,42 @@
 > 编译器见 `design/scheme-compiler.md`，后端见 `design/scheme-backend.md`，
 > 运行时边界见 `design/scheme-srt.md`；rt 接口见 `design/rt-interface.md`。
 
+## 已确认决策
+
+1. **语言目标**：只做 **R7RS-small 变体**；不兼容 R6RS/Loko 前端或库。
+2. **模块形式**：Racket 风格 `(module ... require provide)`；R7RS `define-library`
+   和 R6RS `library` 暂不直接支持（以后可加适配层）；默认不引入 `#lang`。
+3. **相位与宏**：phase 0/1；支持 `syntax-rules` 与 `syntax-case`；宏展开阶段
+   先由宿主 Racket 求值；`meta-syntax` 仅保留命名，目标运行时不依赖宿主 Racket。
+4. **初始标准库**：先 `(scheme base)` 与运行测试必需的 `write`/`read`/字符/列表库；
+   `file/process/time/eval/load/repl` 后置。
+5. **数值塔**：分阶段实现 fixnum + flonum + bignum，rational/complex 后置；
+   先固定数值分派接口和对象类型，避免以后改 ABI。
+6. **字符串**：按 R7RS 支持可变字符串操作（`string-set!` 等）；字面量/常量字符串
+   使用 immutable 标记并禁止修改，具体对象布局随 ABI 修订定稿。
+7. **延续控制**：Racket 风格定界延续（prompt/abort/composable continuation/
+   `with-continuation-mark`/`dynamic-wind`），prompt tag 用 `eq?`，有 default prompt tag；
+   R7RS `call/cc` 与 `call-with-values` 在其上实现。
+8. **低层 continuation 原语**：`%capture-continuation`/`%resume-continuation` 仅作内部原语，
+   不作为最终公开 API；正式 API 为 prompt/abort/call-cc 组合。
+9. **栈快照策略**：**不共享**。捕获时把活动栈复制为不可变 `stack-snapshot`；
+   每次 resume 从 snapshot 复制到全新活动段；活动段与 snapshot 禁止共享。
+   escape continuation 用 fresh prompt + abort 优化。
+10. **错误模型**：语言错误（类型/元数/`car` 非 pair/除零等）抛 Scheme condition/异常；
+    堆损坏、非法 tag、arena 无法恢复的损坏保持确定 fatal。
+11. **资源耗尽与段复用**：实现死段回收/复用（not bump-only forever）；
+    整段 underflow/abort 产生的不再活跃段进入 arena free list，优先复用；
+    耗尽时按明确路径 fatal/可恢复（语言级资源异常在后续收紧）。
+12. **平台与 I/O**：QEMU `virt` 单 hart + UART 控制台 + `exit` trap；
+    文件系统/网络/时钟/eval/repl 后置。
+13. **ABI 冻结**：正式固定 24B scheme/srt frame header + rodata
+    `code_desc`/`gc_info`/`live_mask`；不用 inline frame layout、
+    `frame_layout`/class bitmap/code-map；`rt` 保持独立 16B raw ABI。
+14. **GC 模型**：冻结单代 semispace Cheney GC + fully-spilled safepoint；
+    分代/写屏障以后只改 runtime，不改 24B frame/live_mask 契约。
+15. **FFI**：`scheme -> rt` wrapper 后置到 R7RS 核心与完整定界延续完成之后；
+    保持单向边界，rt 不回调 scheme。
+
 ## 0. 定位
 
 scheme 是独立的动态类型语言/编译器世界：

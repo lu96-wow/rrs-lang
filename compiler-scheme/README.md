@@ -3,8 +3,11 @@
 独立的 scheme 编译器与 srt（scheme runtime）实现。运行时源模块位于顶层
 `runtime/srt/`，使用 srt 模块身份/reader，并由 `compiler-scheme/srt/`
 编译桥引用 `compiler/` 既有 raw typed/后端算法函数，并用 srt 自有 24B scheme
-帧布局/emitter 编译（不修改 rt）。它从
-`temp/` 中上一轮 scheme 实验迁移而来，但按新的项目边界重新组织：
+帧布局/emitter 编译（不修改 rt）。
+
+目标语言：**R7RS-small 变体**（Racket 风格模块/宏前端 + 定界延续）。
+当前低层 `%capture-continuation`/`%resume-continuation` 与 stack-snapshot
+仅覆盖捕获/恢复的基础设施，prompt/abort/marks/winders 等定界延续语义尚未完成。
 
 ```text
 compiler/             rt 项目（独立，不引用 compiler-scheme）

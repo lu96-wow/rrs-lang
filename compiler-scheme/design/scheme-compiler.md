@@ -5,7 +5,8 @@
 
 ## 0. 定位与约束
 
-scheme 是独立的动态类型语言/编译器世界：
+目标语言：**R7RS-small 变体**（Racket 风格模块/宏 + 定界延续）；不兼容 R6RS/Loko
+前端或库。scheme 是独立的动态类型语言/编译器世界：
 
 - 自己的 reader/macro/core forms/类型/值模型/对象布局/GC/continuation；
 - 自己的编译流水线和 backend profile；
@@ -106,8 +107,9 @@ lowering 在函数体尾部递归标记 tailexpr（`if` 两支、`begin` 最后�
 
 按 ABI 类型表补齐对象构造与基础操作：
 
-- `char` immediate；`utf-string`/`utf-string-zero` immutable 常量在 init 期物化到 heap 并占
-  constants root 槽；不得在 rodata 放需要重定位的堆指针字段；
+- `char` immediate；`utf-string` 按 R7RS 支持可变字符串（`string-set!`），字面量/常量字符串
+  标记 immutable 并禁止修改；常量在 init 期物化到 heap 并占 constants root 槽；不得在
+  rodata 放需要重定位的堆指针字段；
 - `symbol`：boot 初始化 intern 表，context 持有 symbol 表根；
 - `vector`/`bytevector`/`box`/`record`：堆对象，按 type-desc/object_layout 精确扫描；
 - 用户 `define-struct`：每个 struct 类型按确定性声明顺序分配 type code，记录字段全为 value；
@@ -244,8 +246,9 @@ safepoint?, alloc-size-raw?, ...)`；liveness、优化、干涉图、assign、me
    `stack-snapshot` 链（堆对象，64B 头 + 帧区，边界帧 `parent_offset=0`，链底 link=0/
    bottom）；continuation 记录 `resume-pc`/`resume_gc_info`/`top_snapshot`/`top_sfp_offset`；
    原活动栈不修改。
-4. **resume/multi-shot**：每次 resume 从 arena 分配全新活动段链并复制 snapshot 帧区，
-   重建 link；原 snapshot 不改、无 consumed 状态；non-composable 中止当前上下文；
+4. **resume/multi-shot**：每次 resume 从 arena free list/新段分配全新活动段链并复制
+   snapshot 帧区，重建 link；**active 与 snapshot 不共享字节**；原 snapshot 不改、无 consumed
+   状态；underflow/abort 后的 dead segment 回收进 free list；non-composable 中止当前上下文；
    composable 与当前上下文组合；escape continuation 用 fresh prompt+abort 构造。
    当前已落地的底层原语为 `%capture-continuation` / `%resume-continuation`（全栈
    capture/resume + snapshot 扫描）；prompt/abort/winder/mark 组合在其上继续实现。
@@ -259,9 +262,11 @@ with-continuation-mark 传递、GC 压力下 snapshot 存活与回收。
 
 ## 5. 标准库与数值
 
+- 初始范围：`(scheme base)` + 运行测试必需的 `write`/`read`/字符/列表库；
+  `file/process/time/eval/load/repl` 后置；
 - 核心原语保持最小：对象/算术/控制/IO；
 - R7RS 子集以 scheme 源码库分层实现（类比 chibi 的分层库），默认语法模块只保留必要宏；
-- 数值塔分阶段：fixnum 快速路径 → bignum → flonum → rational/complex；
+- 数值塔分阶段：先 fixnum + flonum + bignum，rational/complex 后置；
   算术原语按类型分派到 runtime helper；
 - 字符/字符串 UTF-8 + Unicode 表数据放 rodata（不可变、无堆指针）；
 - 端口/异常/参数对象字段纳入 GC root/type-desc；
