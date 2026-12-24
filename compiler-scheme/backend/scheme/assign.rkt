@@ -37,7 +37,7 @@
   #:transparent)
 
 (struct located-program
-  (entry-global start-fn functions globals constants modules runtime-globals)
+  (entry-global start-fn functions globals constants modules)
   #:transparent)
 
 (define (rewrite-operand o home nvregs)
@@ -133,32 +133,6 @@
                      (sl-call-direct-fn-id inst)
                      (rewrite-args (sl-call-direct-args inst) home nvregs)
                      (sl-call-direct-site inst))]
-    [(sl-raw-binop? inst)
-     (sl-raw-binop (sl-raw-binop-op inst)
-                   (rewrite-operand (sl-raw-binop-dst inst) home nvregs)
-                   (rewrite-operand (sl-raw-binop-a inst) home nvregs)
-                   (rewrite-operand (sl-raw-binop-b inst) home nvregs))]
-    [(sl-raw-unop? inst)
-     (sl-raw-unop (sl-raw-unop-op inst)
-                  (rewrite-operand (sl-raw-unop-dst inst) home nvregs)
-                  (rewrite-operand (sl-raw-unop-a inst) home nvregs))]
-    [(sl-raw-load? inst)
-     (sl-raw-load (rewrite-operand (sl-raw-load-dst inst) home nvregs)
-                  (rewrite-operand (sl-raw-load-addr inst) home nvregs)
-                  (sl-raw-load-offset inst))]
-    [(sl-raw-store? inst)
-     (sl-raw-store (rewrite-operand (sl-raw-store-addr inst) home nvregs)
-                   (sl-raw-store-offset inst)
-                   (rewrite-operand (sl-raw-store-value inst) home nvregs))]
-    [(sl-raw-label? inst)
-     (sl-raw-label (rewrite-operand (sl-raw-label-dst inst) home nvregs)
-                   (sl-raw-label-label inst))]
-    [(sl-raw-reg? inst)
-     (sl-raw-reg (rewrite-operand (sl-raw-reg-dst inst) home nvregs)
-                 (sl-raw-reg-role inst))]
-    [(sl-raw-set-reg? inst)
-     (sl-raw-set-reg (sl-raw-set-reg-role inst)
-                     (rewrite-operand (sl-raw-set-reg-src inst) home nvregs))]
     [else (error 'scheme-assign "not a scheme LIR instruction: ~s" inst)]))
 
 (define (rewrite-term term home nvregs)
@@ -181,7 +155,6 @@
      (sl-tailcall-direct (sl-tailcall-direct-fn-id term)
                          (rewrite-args (sl-tailcall-direct-args term) home nvregs)
                          (sl-tailcall-direct-site term))]
-    [(sl-trap? term) term]
     [else (error 'scheme-assign "not a scheme LIR terminator: ~s" term)]))
 
 (define (slot-color-spilled fn alloc nparams)
@@ -328,5 +301,4 @@
                    located-fns
                    (sl-program-globals program)
                    (sl-program-constants program)
-                   (sl-program-modules program)
-                   (sl-program-runtime-globals program)))
+                   (sl-program-modules program)))

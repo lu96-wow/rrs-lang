@@ -1,0 +1,31 @@
+(module (srt trap) srt
+  ;; Fatal exits use the platform QEMU virt test finisher directly
+  ;; (0x100000, value = (exit-code << 16) | 0x5555), then spin so control
+  ;; never continues after a fatal error.
+  (require (srt abi))
+  (provide trap-exit trap-type trap-arity trap-overflow trap-alloc
+           trap-heap-corrupt trap-invalid-tag)
+
+  (define (trap-exit (b64 code)) never
+    (let (((b64 v) (bor (shl code 16) (abi rv64-boot-trap-magic)))
+          ((addr finisher) (bitcast addr (abi rv64-boot-trap-address))))
+      (store b32 finisher 0 (truncate b32 v))
+      (while #t (begin))))
+
+  (define (trap-type) never
+    (trap-exit (abi abi-exit-type)))
+
+  (define (trap-arity) never
+    (trap-exit (abi abi-exit-arity)))
+
+  (define (trap-overflow) never
+    (trap-exit (abi abi-exit-arithmetic-overflow)))
+
+  (define (trap-alloc) never
+    (trap-exit (abi abi-exit-alloc-exhausted)))
+
+  (define (trap-heap-corrupt) never
+    (trap-exit (abi abi-exit-heap-corrupt)))
+
+  (define (trap-invalid-tag) never
+    (trap-exit (abi abi-exit-invalid-tag))))

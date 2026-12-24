@@ -294,9 +294,10 @@ liveness、优化、干涉图、assign、gc_info/live_mask 生成只消费这一
 `return_gc_info` → `gc_info` → `live_mask`/`frame_layout`，无 PC 查表；
 alloc slow-stub 24B helper frame + 48B gc_info/live_mask；Cheney copy +
 type-desc 扫描；活动段链/跨段 ur 回溯、globals/constants/extra-roots/context 根；
-alloc slow path 经 helper frame（大小 = runtime helper frame + 静态调用链
-stack budget，栈不足可 overflow 新段）调 scheme-runtime 实现的
-`sc_gc_alloc_raw`；fatal 出口区分 alloc-exhausted(16)/heap-corrupt(17)/
+alloc slow path 按普通 scheme 直调构造 24B scheme frame（无 hidden self，
+调用链 budget 由 srt 编译桥的 located program 计算，栈不足可 overflow 新段）调
+`runtime/srt/gc.srt` 实现并由 srt 编译桥用 srt 自有 24B scheme 帧布局/emitter 编译的
+`sc_gc_alloc_raw`；runtime 帧不被 GC 扫描；fatal 出口区分 alloc-exhausted(16)/heap-corrupt(17)/
 invalid-tag(18)。
 `tests/backend/scheme-gc-test.rkt` 通过 `current-scheme-semispace-bytes` 强制
 小半空间覆盖 pair 链/closure+box/全局/分段栈/高压力与分配耗尽负例。

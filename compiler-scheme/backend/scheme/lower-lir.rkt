@@ -267,5 +267,4 @@
               functions
               globals
               (vector)
-              modules
-              (vector)))
+              modules))

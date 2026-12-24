@@ -1,0 +1,277 @@
+(module (srt gc) srt
+  ;; Precise semispace Cheney GC for the scheme world, written in srt and
+  ;; compiled with the srt 24B scheme frame layout/emitter.  The scheme alloc slow
+  ;; stub calls this like an ordinary scheme direct call with raw parameters:
+  ;;   size        - requested raw byte size
+  ;;   caller-sfp  - scheme caller frame address
+  ;;   gc-info     - scheme safepoint gc_info pointer
+  ;;   caller-seg  - scheme segment base containing caller-sfp
+  ;;   ctx         - scheme context pointer
+  ;; The entry returns the new raw object address in rv and updates the scheme
+  ;; ap/lim fixed registers.
+  (require (srt abi)
+           (srt prelude)
+           (srt trap))
+
+  (provide sc_gc_alloc_raw sc_gc_copy_forward)
+
+  ;; GC working state (raw globals in the rt bss section).
+  (define (b64 sc_gc_from_start))
+  (define (b64 sc_gc_from_end))
+  (define (b64 sc_gc_to_start))
+  (define (b64 sc_gc_to_end))
+  (define (b64 sc_gc_to_ap))
+
+  ;; Valid entry function for rt program compilation; the scheme image uses
+  ;; sc_gc_alloc_raw directly and never calls the rt boot entry.
+  (define (runtime-library-entry) s64 0)
+  (entry runtime-library-entry)
+
+  ;; -----------------------------------------------------------------------
+  ;; copy_or_forward(val) -> updated tagged/raw word
+
+  (define (sc_gc_copy_forward (b64 val)) b64
+    (let (((b64 tag) (band val (abi abi-tag-mask))))
+      (if (!= tag (abi abi-tag-heap-pointer))
+          (if (< tag (abi abi-tag-reserved-min))
+              (return val)
+              (trap-invalid-tag))
+          (begin)))
+    (let (((b64 from_start) sc_gc_from_start)
+          ((b64 from_end) sc_gc_from_end)
+          ((b64 to_start) sc_gc_to_start)
+          ((b64 to_end) sc_gc_to_end))
+      ;; outside from-space: valid if already in to-space, else heap corrupt
+      (if (< val from_start)
+          (trap-heap-corrupt)
+          (begin))
+      (if (>= val from_end)
+          (if (< val to_start)
+              (trap-heap-corrupt)
+              (if (>= val to_end)
+                  (trap-heap-corrupt)
+                  (return val)))
+          (begin))
+      ;; inside from-space
+      (let (((b64 header) (ld64 val 0)))
+        (if (!= (band header 1) 0)
+            (return (- header 1))
+            (begin))
+        (let (((b64 obj_size) (shr header (abi abi-object-header-size-shift)))
+              ((b64 new) sc_gc_to_ap))
+          (let (((b64 end) (+ new obj_size)))
+            (if (> end to_end)
+                (trap-alloc)
+                (begin))
+            (set! sc_gc_to_ap end)
+            (let (((b64 src) val)
+                  ((b64 dst) new)
+                  ((b64 n) obj_size))
+              (while (!= n 0)
+                (st64 dst 0 (ld64 src 0))
+                (set! src (+ src 8))
+                (set! dst (+ dst 8))
+                (set! n (- n 8))))
+            (st64 val 0 (bor new 1))
+            (return new)))))
+    (return 0))
+
+  ;; -----------------------------------------------------------------------
+  ;; scan one frame class window using live_mask bits
+
+  (define (sc_gc_scan_window (b64 frame) (b64 mask) (b64 base) (b64 count)) b64
+    (let (((b64 slot) base)
+          ((b64 end) (+ base count)))
+      (while (< slot end)
+        (let (((b64 word_addr) (+ mask (shl (shr slot 6) 3))))
+          (let (((b64 word) (ld64 word_addr 0)))
+            (let (((b64 bit) (band (shr word (band slot 63)) 1)))
+              (if (!= bit 0)
+                  (let (((b64 addr)
+                         (+ frame
+                            (+ (abi abi-scheme-frame-header-bytes)
+                               (shl slot 3)))))
+                    (st64 addr 0 (sc_gc_copy_forward (ld64 addr 0))))
+                  (begin)))))
+        (set! slot (+ slot 1))))
+    (return 0))
+
+  ;; -----------------------------------------------------------------------
+  ;; scan a contiguous root range (globals/constants/extra-roots)
+
+  (define (sc_gc_scan_range (b64 cur) (b64 end)) b64
+    (while (< cur end)
+      (st64 cur 0 (sc_gc_copy_forward (ld64 cur 0)))
+      (set! cur (+ cur 8)))
+    (return 0))
+
+  ;; -----------------------------------------------------------------------
+  ;; object_layout bitmap scan (mixed value/raw object fields)
+
+  (define (sc_gc_scan_layout (b64 obj) (b64 layout)) b64
+    (let (((b64 count) (ld64 layout (abi abi-object-layout-field-count-offset)))
+          ((b64 bitmap) (ld64 layout (abi abi-object-layout-bitmap-ptr-offset))))
+      (let (((b64 i) 0)
+            ((b64 addr) (+ obj (abi abi-object-payload-offset))))
+        (while (< i count)
+          (let (((b64 word_addr) (+ bitmap (shl (shr i 6) 3))))
+            (let (((b64 word) (ld64 word_addr 0)))
+              (let (((b64 bit) (band (shr word (band i 63)) 1)))
+                (if (!= bit 0)
+                    (st64 addr 0 (sc_gc_copy_forward (ld64 addr 0)))
+                    (begin)))))
+          (set! i (+ i 1))
+          (set! addr (+ addr 8)))))
+    (return 0))
+
+  ;; -----------------------------------------------------------------------
+  ;; Cheney object scan; returns object size
+
+  (define (sc_gc_scan_object (b64 obj) (b64 ctx)) b64
+    (let (((b64 header) (ld64 obj 0)))
+      (let (((b64 obj_size) (shr header (abi abi-object-header-size-shift)))
+            ((b64 obj_type)
+             (band (shr header (abi abi-object-header-type-shift))
+                   (abi abi-object-header-type-mask))))
+        (let (((b64 table) (ld64 ctx (abi abi-ctx-type-desc-table-offset))))
+          (let (((b64 count) (ld64 table 0))
+                ((b64 idx) (- obj_type 1)))
+            (if (>= idx count)
+                (trap-heap-corrupt)
+                (begin))
+            (let (((b64 desc) (ld64 (+ table (+ 8 (shl idx 3))) 0)))
+              (let (((b64 layout) (ld64 desc (abi abi-type-desc-layout-ptr-offset))))
+                (when (!= layout 0)
+                  (sc_gc_scan_layout obj layout))
+                (when (= layout 0)
+                  (let (((b64 ptr_off)
+                         (ld64 desc (abi abi-type-desc-ptr-off-offset)))
+                        ((b64 n_ptr)
+                         (ld64 desc (abi abi-type-desc-n-ptr-offset))))
+                    (if (= (bitcast s64 n_ptr) (abi abi-type-desc-nptr-explicit))
+                        (trap-heap-corrupt)
+                        (begin))
+                    (if (= (bitcast s64 ptr_off) (abi abi-type-desc-ptr-explicit))
+                        (trap-heap-corrupt)
+                        (begin))
+                    (let (((b64 nfields) 0))
+                      (if (s<64 n_ptr 0)
+                          (set! nfields
+                                (- (- (shr obj_size 3) 1) ptr_off))
+                          (set! nfields n_ptr))
+                      (if (s<64 nfields 0)
+                          (trap-heap-corrupt)
+                          (begin))
+                      (let (((b64 cur)
+                             (+ obj
+                                (+ (abi abi-object-payload-offset)
+                                   (shl ptr_off 3)))))
+                        (let (((b64 end) (+ cur (shl nfields 3))))
+                          (while (< cur end)
+                            (st64 cur 0
+                                  (sc_gc_copy_forward (ld64 cur 0)))
+                            (set! cur (+ cur 8)))))))))
+              (return obj_size)))))))
+
+  ;; -----------------------------------------------------------------------
+  ;; GC entry: sc_gc_alloc_raw(size, caller_sfp, gc_info, caller_seg, ctx)
+
+  (define (sc_gc_alloc_raw (b64 size)
+                           (b64 caller_sfp)
+                           (b64 gc_info)
+                           (b64 caller_seg)
+                           (b64 ctx)) b64
+    (if (!= (ld64 ctx (abi abi-ctx-metadata-version-offset))
+            (abi abi-scheme-metadata-version))
+        (trap-heap-corrupt)
+        (begin))
+    (let (((b64 from_start) (ld64 ctx (abi abi-ctx-from-start-offset)))
+          ((b64 from_end) (ld64 ctx (abi abi-ctx-from-end-offset)))
+          ((b64 to_start) (ld64 ctx (abi abi-ctx-to-start-offset)))
+          ((b64 to_end) (ld64 ctx (abi abi-ctx-to-end-offset))))
+      (set! sc_gc_from_start from_start)
+      (set! sc_gc_from_end from_end)
+      (set! sc_gc_to_start to_start)
+      (set! sc_gc_to_end to_end)
+      (set! sc_gc_to_ap to_start)
+
+      ;; active scheme stack walk seeded by the explicit caller parameters
+      (let (((b64 cur_seg) caller_seg)
+            ((b64 cur_frame) caller_sfp)
+            ((b64 info) gc_info))
+        (while (!= info 0)
+          (let (((b64 layout)
+                 (ld64 info (abi abi-gc-info-frame-layout-ptr-offset)))
+                ((b64 mask)
+                 (ld64 info (abi abi-gc-info-live-mask-ptr-offset))))
+            (if (!= (ld64 layout (abi abi-frame-layout-class-bitmap-ptr-offset)) 0)
+                (trap-heap-corrupt)
+                (begin))
+            (sc_gc_scan_window
+             cur_frame mask
+             (ld64 layout (abi abi-frame-layout-value-base-offset))
+             (ld64 layout (abi abi-frame-layout-value-count-offset)))
+            (sc_gc_scan_window
+             cur_frame mask
+             (ld64 layout (abi abi-frame-layout-ptr-base-offset))
+             (ld64 layout (abi abi-frame-layout-ptr-count-offset)))
+            (let (((b64 fparent)
+                   (ld64 cur_frame (abi abi-scheme-frame-parent-offset)))
+                  ((b64 next_info)
+                   (ld64 cur_frame (abi abi-scheme-frame-return-gc-info-offset))))
+              (if (!= fparent 0)
+                  (begin
+                    (set! cur_frame (+ cur_seg fparent))
+                    (set! info next_info))
+                  (let (((b64 flags)
+                         (ld64 cur_seg (abi abi-segment-flags-offset))))
+                    (if (!= (band flags (abi abi-segment-flag-bottom)) 0)
+                        (set! info 0)
+                        (begin
+                          (let (((b64 poff)
+                                 (ld64 cur_seg
+                                       (abi abi-segment-ur-parent-sfp-offset))))
+                            (set! cur_seg
+                                  (ld64 cur_seg (abi abi-segment-link-offset)))
+                            (set! cur_frame (+ cur_seg poff))
+                            (set! info next_info))))))))))
+
+      ;; non-stack roots
+      (sc_gc_scan_range
+       (ld64 ctx (abi abi-ctx-globals-start-offset))
+       (ld64 ctx (abi abi-ctx-globals-end-offset)))
+      (sc_gc_scan_range
+       (ld64 ctx (abi abi-ctx-constants-start-offset))
+       (ld64 ctx (abi abi-ctx-constants-end-offset)))
+      (sc_gc_scan_range
+       (ld64 ctx (abi abi-ctx-extra-roots-start-offset))
+       (ld64 ctx (abi abi-ctx-extra-roots-end-offset)))
+      (st64 ctx (abi abi-ctx-symbol-table-offset)
+            (sc_gc_copy_forward
+             (ld64 ctx (abi abi-ctx-symbol-table-offset))))
+      (st64 ctx (abi abi-ctx-current-exception-offset)
+            (sc_gc_copy_forward
+             (ld64 ctx (abi abi-ctx-current-exception-offset))))
+      (st64 ctx (abi abi-ctx-current-parameters-offset)
+            (sc_gc_copy_forward
+             (ld64 ctx (abi abi-ctx-current-parameters-offset))))
+
+      ;; Cheney scan of to-space
+      (let (((b64 scan) to_start))
+        (while (< scan sc_gc_to_ap)
+          (set! scan (+ scan (sc_gc_scan_object scan ctx)))))
+
+      ;; swap spaces + bump allocate requested size
+      (st64 ctx (abi abi-ctx-from-start-offset) to_start)
+      (st64 ctx (abi abi-ctx-from-end-offset) to_end)
+      (st64 ctx (abi abi-ctx-to-start-offset) from_start)
+      (st64 ctx (abi abi-ctx-to-end-offset) from_end)
+      (st64 ctx (abi abi-ctx-gc-count-offset)
+            (+ (ld64 ctx (abi abi-ctx-gc-count-offset)) 1))
+      (let (((b64 obj) sc_gc_to_ap))
+        (let (((b64 new_ap) (+ obj size)))
+          (if (> new_ap to_end)
+              (trap-alloc)
+              (begin))
+          (return obj))))
+    (return 0)))

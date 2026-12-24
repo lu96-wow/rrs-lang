@@ -42,14 +42,6 @@
  (struct-out sl-closure-alloc)
  (struct-out sl-call)
  (struct-out sl-call-direct)
- ;; raw scheme-runtime instructions (design/scheme-runtime.md)
- (struct-out sl-raw-binop)
- (struct-out sl-raw-unop)
- (struct-out sl-raw-load)
- (struct-out sl-raw-store)
- (struct-out sl-raw-label)
- (struct-out sl-raw-reg)
- (struct-out sl-raw-set-reg)
 
  ;; terminators
  (struct-out sl-jump)
@@ -57,7 +49,6 @@
  (struct-out sl-ret)
  (struct-out sl-tailcall)
  (struct-out sl-tailcall-direct)
- (struct-out sl-trap)
 
  ;; program / function / block / global / module
  (struct-out sl-program)
@@ -119,21 +110,6 @@
 ;; args vector includes hidden self as element 0.
 (struct sl-call-direct (dst fn-id args site) #:transparent)
 
-;; scheme-runtime raw instructions.  Operands are raw u64 words in runtime
-;; functions; the same LIR register allocator/emitter handles them.
-;; binop op: add sub mul band bor bxor shl shr sar eq ne
-;;            ult ule ugt uge slt sle sgt sge
-(struct sl-raw-binop (op dst a b) #:transparent)
-;; unop op: neg bnot
-(struct sl-raw-unop (op dst a) #:transparent)
-;; 64-bit raw load/store at addr + immediate byte offset
-(struct sl-raw-load (dst addr offset) #:transparent)
-(struct sl-raw-store (addr offset value) #:transparent)
-;; load address of an external label (symbol or label-chain list)
-(struct sl-raw-label (dst label) #:transparent)
-;; fixed register role read/write (ctx seg slim lim ap sfp rv)
-(struct sl-raw-reg (dst role) #:transparent)
-(struct sl-raw-set-reg (role src) #:transparent)
 
 ;; ---------------------------------------------------------------------------
 ;; terminators
@@ -146,8 +122,6 @@
 (struct sl-tailcall (callee args site) #:transparent)
 ;; Direct tail call: args vector includes hidden self as element 0.
 (struct sl-tailcall-direct (fn-id args site) #:transparent)
-;; Jump to an external fatal label; never returns.
-(struct sl-trap (label) #:transparent)
 
 (define (sl-instruction? x)
   (or (sl-param? x)
@@ -169,21 +143,14 @@
       (sl-closure-alloc? x)
       (sl-call? x)
       (sl-call-direct? x)
-      (sl-raw-binop? x)
-      (sl-raw-unop? x)
-      (sl-raw-load? x)
-      (sl-raw-store? x)
-      (sl-raw-label? x)
-      (sl-raw-reg? x)
-      (sl-raw-set-reg? x)))
+))
 
 (define (sl-terminator? x)
   (or (sl-jump? x)
       (sl-branch? x)
       (sl-ret? x)
       (sl-tailcall? x)
-      (sl-tailcall-direct? x)
-      (sl-trap? x)))
+      (sl-tailcall-direct? x)))
 
 (define (sl-term-succ-labels term)
   (cond
@@ -194,8 +161,7 @@
      (if (eq? t f) (list t) (list t f))]
     [(or (sl-ret? term)
          (sl-tailcall? term)
-         (sl-tailcall-direct? term)
-         (sl-trap? term))
+         (sl-tailcall-direct? term))
      '()]
     [else (error 'sl-term-succ-labels "not a scheme LIR terminator: ~s" term)]))
 
@@ -204,7 +170,7 @@
 
 ;; constants is a vector reserved for future literal pools (currently empty).
 (struct sl-program
-  (entry-global start-fn functions globals constants modules runtime-globals)
+  (entry-global start-fn functions globals constants modules)
   #:transparent)
 
 ;; nparams includes hidden closure-self at slot 0.

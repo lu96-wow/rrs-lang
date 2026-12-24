@@ -1,11 +1,15 @@
 # compiler-scheme
 
-独立的 scheme / scheme-runtime 编译器与运行时实现。它从 `temp/` 中上一轮
-scheme 实验迁移而来，但按新的项目边界重新组织：
+独立的 scheme 编译器与 srt（scheme runtime）实现。运行时源模块位于顶层
+`runtime/srt/`，使用 srt 模块身份/reader，并由 `compiler-scheme/srt/`
+编译桥引用 `compiler/` 既有 raw typed/后端算法函数，并用 srt 自有 24B scheme
+帧布局/emitter 编译（不修改 rt）。它从
+`temp/` 中上一轮 scheme 实验迁移而来，但按新的项目边界重新组织：
 
 ```text
 compiler/             rt 项目（独立，不引用 compiler-scheme）
 compiler-scheme/      scheme 项目（可单向引用 compiler）
+runtime/              srt 运行时源模块（runtime/srt/*.srt，模块语言 srt）
 ```
 
 ## 单向依赖规则
@@ -13,7 +17,7 @@ compiler-scheme/      scheme 项目（可单向引用 compiler）
 - **允许**：`compiler-scheme -> compiler`，借用宿主机通用基础设施和语言无关的
   机器层算法/文件；
 - **禁止**：`compiler -> compiler-scheme`，rt 不理解也不依赖 scheme 的语义、
-  ABI、GC 或 scheme-runtime。
+  ABI 或 GC。
 
 当前借用的 rt 侧文件：
 
@@ -25,7 +29,14 @@ compiler-scheme/      scheme 项目（可单向引用 compiler）
 - `compiler/backend/rv64/{target,asm,jump,image}.rkt`：语言无关的 RV64 目标
   内存图、asm 容器、长跳转展开与 flat image 组装；
 - `compiler/lang/rt/interface.rkt`（及 `interface-io.rkt`）：scheme FFI 侧消费的
-  rt raw 接口产物（只读，不含 scheme 转换/GC 语义）。
+  rt raw 接口产物（只读，不含 scheme 转换/GC 语义）；
+- `compiler/lang/rt/{declare,frontend,ast,declarations}.rkt`、
+  `compiler/backend/rt/{compile,verify,materialize,ir,assign,frame}.rkt`：
+  srt 编译桥只读复用 raw typed/backend 算法函数与 LIR/assign/frame 记录
+  （srt 语言身份、reader、24B frame 布局、emitter 与 ABI 全部留在
+  `compiler-scheme/srt/`；不修改 `compiler/`）；
+- `compiler/backend/rv64/{target,asm,jump,image,metadata}.rkt`：语言无关
+  机器层算法/数据结构（rt 默认 16B raw ABI 与编译流不变）。
 
 scheme 自己的语义实现完全留在本目录：
 
@@ -35,19 +46,20 @@ compiler-scheme/
     scheme.rkt          scheme tagged value/对象/帧头/GC metadata v2 ABI
     layout.rkt          raw 机器常量 + scheme ABI 聚合 facade（引用 compiler/abi/raw.rkt）
     api.rkt             riscv64 profile + scheme ABI facade
-  reader/               scheme / scheme-runtime 独立 policy 与 reader 入口
-  frontend/reader.rkt   scheme/scheme-runtime 模块选择与默认语法模块注入
+  reader/               scheme policy 与 reader 入口
+  frontend/reader.rkt   scheme 模块选择与默认语法模块注入
   lang/scheme/          独立 scheme 前端（binding-resolved AST/parse/frontend）
   lang/scheme/rt-import.rkt  rt-interface 只读索引/init 拓扑（无转换/GC）
-  lang/scheme-runtime/  scheme-runtime 低层方言 AST/parser（raw u64/显式内存）
+  srt/                  srt（scheme runtime）语言边界：srt reader policy、
+                        24B frame 布局、srt 自有 emitter、标签重命名、静态栈
+                        预算、与 scheme asm 合并（源文件在顶层 runtime/srt/*.srt）
   backend/scheme/       scheme Core IR/LIR/优化/liveness/regalloc/assign/
-                        runtime-lower/emit（tagged 值/closure/box/尾调用/
-                        分段栈/精确 GC metadata v2）
+                        emit（tagged 值/closure/box/尾调用/分段栈/精确 GC
+                        metadata v2）
   backend/rv64/         scheme 专属 target 扩展/metadata/frame/layout；
                         asm/jump/image 通过 facade 单向借用 compiler 实现
   lang-lib/
     scheme-default-syntax.scm
-    scheme-runtime/gc.sr  scheme-runtime 自举精确 semispace/Cheney GC
   driver.rkt            scheme source/file -> flat RV64 image
   tests/                scheme ABI/前端/后端/GC/QEMU 与 rt-interface 消费测试
   design/               scheme ABI/compiler/backend/runtime/GC/world 设计文档
@@ -57,12 +69,16 @@ compiler-scheme/
 
 ```text
 scheme source/file
-  -> frontend reader (scheme + scheme-runtime 模块分区)
-  -> compiler/macro expand-program（仅 scheme 用户模块）
+  -> frontend reader (scheme 模块)
+  -> compiler/macro expand-program
   -> lang/scheme parse（binding-resolved AST）
   -> backend/scheme Core IR -> scheme LIR
-  +  lang-lib/scheme-runtime/*.sr -> runtime-lower.rkt -> raw LIR
   -> optimize -> liveness -> regalloc -> assign -> emit
+runtime/srt/*.srt
+  -> compiler-scheme/srt: srt reader/macro + 引用 rt raw frontend/backend 算法
+     + srt 自有 24B frame/emit + srt_* labels
+  -> srt asm artifact
+scheme asm + srt asm artifact -> srt merge
   -> compiler/backend/rv64/image -> flat RV64 image
 ```
 

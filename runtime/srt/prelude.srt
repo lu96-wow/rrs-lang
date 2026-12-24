@@ -1,0 +1,17 @@
+(module (srt prelude) srt
+  ;; Macro helpers used by the raw runtime sources.  They expand to core rt
+  ;; forms and produce no runtime code.
+  (provide ld64 st64 s<64)
+
+  (define-syntax ld64
+    (syntax-rules ()
+      [(_ a o) (load b64 (bitcast addr a) o)]))
+
+  (define-syntax st64
+    (syntax-rules ()
+      [(_ a o v) (store b64 (bitcast addr a) o v)]))
+
+  (define-syntax s<64
+    (syntax-rules ()
+      [(_ a b) (< (bitcast s64 a) (bitcast s64 b))]))
+)

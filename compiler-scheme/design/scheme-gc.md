@@ -435,8 +435,8 @@ site -> {
 - 每个 safepoint 生成一个 `gc_info` rodata 记录（live_mask/frame_layout/flags/
   resume_pc/aux）；
 - call/call-direct 建 frame 时写入 `return_gc_info = gc_info_site`；
-- alloc slow stub 建立 raw helper frame（大小由编译后 runtime helper frame +
-  静态 runtime 调用链 stack budget 决定），写入：
+- alloc slow stub 建立普通 scheme 24B runtime helper frame（大小由
+  rt-interface helper frame-size 与静态 rt 调用链 stack budget 决定），写入：
 
   ```text
   helper.return_pc      = site_label
@@ -676,12 +676,15 @@ copy_or_forward(value):
    - boot/sentinel frame 初始化 24B header；
    - 更新 frame/param/slot 偏移与 frame size 计算。
 4. **GC runtime**
-   - `lang-lib/scheme-runtime/gc.sr`（scheme-runtime 低层方言，编译进同一 LIR/
-     镜像）从 `helper.return_gc_info` 开始扫栈，不再查 code table/code map；
+   - `runtime/srt/*.srt`（srt 模块，独立 reader/身份 + srt 自有 24B frame
+     布局/emitter 编译）经普通 scheme 直调接收 `(size, caller_sfp, gc_info,
+     caller_seg, ctx)`，从显式 gc_info 开始扫栈，不扫描 srt 帧，不再查
+     code table/code map；
    - 每帧读取 `frame.return_gc_info` 推进；
    - 跨段/continuation 按 §6 使用 header 指针；
-   - helper 入口参数/槽位与 alloc slow-stub 建帧协议按最终 scheme-runtime 设计
-     更新；emitter 不再生成 GC 算法汇编。
+   - scheme emitter 负责 alloc slow-stub 的 24B scheme helper frame/overflow
+     协议，`srt/compile.rkt` 负责 srt artifact 元数据/静态栈预算与 asm 合并；
+     emitter 不再生成 GC 算法汇编。
 5. **测试**
    - 更新现有 QEMU/GC/压力测试；
    - 新增 metadata 结构/O(1) 契约测试与 negative metadata 测试；

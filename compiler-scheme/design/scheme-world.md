@@ -100,8 +100,9 @@ rt 接口不含 `state-param / may-gc? / leaf`：
   与 located LIR emitter；含 spill/caller-save、safepoint site-info 表、call
   返回点/alloc slow-stub gc_info/live-mask；优化实现常量折叠/分支裁剪/
   死纯 def/同块传播/closure-alloc 去虚拟化；
-- S3 精确 GC（v2 实现）：GC 由 `lang-lib/scheme-runtime/gc.sr` 用
-  `scheme-runtime` 低层方言实现（`lang/scheme-runtime/`、`runtime-lower.rkt`）；
+- S3 精确 GC（v2 实现）：GC 由顶层 `runtime/srt/*.srt` 用 srt 语言实现并经
+  srt 编译桥编译（`compiler-scheme/srt/` + scheme 24B 帧直调，srt 帧不参与
+  GC 扫描）；
   `backend/scheme/{assign,emit}.rkt` 与 `abi/scheme.rkt`；semispace A/B +
   ctx/root 表、24B frame header 直接携带
   `return_gc_info`，每帧 O(1) 读取 `gc_info` 的 `live_mask`/`frame_layout`，
@@ -118,7 +119,10 @@ rt 接口不含 `state-param / may-gc? / leaf`：
 
 ## 5. 下一步（按 `design/scheme-compiler.md` 路线顺序）
 
+运行时已迁移到 `runtime/srt/`（srt 源模块 + 共享机器后端 + scheme 24B 帧直调）；后续：
+
 1. S1.3 可选语言字面量/对象扩展（string/symbol/vector/bytevector/record 等）；
-2. S4 完整定界延续（prompt/abort/multi-shot/marks/winders）与冻结段 GC 协作；
-3. S5 标准库与数值；
-4. S6 接入 `rt-interface` 生成 scheme→rt FFI wrapper。
+2. 把对象/数值/hash 等 srt helper 继续按同一模式迁到 `runtime/srt/*.srt`；
+3. S4 完整定界延续（prompt/abort/multi-shot/marks/winders）与冻结段 GC 协作；
+4. S5 标准库与数值；
+5. S6 接入 `rt-interface` 生成 scheme→rt FFI wrapper。

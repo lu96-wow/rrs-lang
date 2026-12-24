@@ -182,33 +182,6 @@
                 #:safepoint? #t
                 #:site (sl-call-direct-site inst)
                 #:call? #t)]
-    [(sl-raw-binop? inst)
-     (make-info (filter values (list (operand-vreg-id (sl-raw-binop-a inst))
-                                     (operand-vreg-id (sl-raw-binop-b inst))))
-                (filter values (list (optional-vreg-id (sl-raw-binop-dst inst)))))]
-    [(sl-raw-unop? inst)
-     (make-info (filter values (list (operand-vreg-id (sl-raw-unop-a inst))))
-                (filter values (list (optional-vreg-id (sl-raw-unop-dst inst)))))]
-    [(sl-raw-load? inst)
-     (make-info (filter values (list (operand-vreg-id (sl-raw-load-addr inst))))
-                (filter values (list (optional-vreg-id (sl-raw-load-dst inst))))
-                #:effects '(reads-memory))]
-    [(sl-raw-store? inst)
-     (make-info (filter values
-                        (list (operand-vreg-id (sl-raw-store-addr inst))
-                              (operand-vreg-id (sl-raw-store-value inst))))
-                '()
-                #:effects '(writes-memory))]
-    [(sl-raw-label? inst)
-     (make-info '()
-                (filter values (list (optional-vreg-id (sl-raw-label-dst inst)))))]
-    [(sl-raw-reg? inst)
-     (make-info '()
-                (filter values (list (optional-vreg-id (sl-raw-reg-dst inst)))))]
-    [(sl-raw-set-reg? inst)
-     (make-info (filter values (list (operand-vreg-id (sl-raw-set-reg-src inst))))
-                '()
-                #:effects '(writes-memory))]
     [else
      (error 'scheme-analyzer "not a scheme LIR instruction: ~s" inst)]))
 
@@ -246,8 +219,6 @@
                 #:safepoint? #f
                 #:site (sl-tailcall-direct-site term)
                 #:tailcall? #t)]
-    [(sl-trap? term)
-     (make-info '() '() #:effects '(trap))]
     [else
      (error 'scheme-analyzer "not a scheme LIR terminator: ~s" term)]))
 

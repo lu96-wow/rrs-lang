@@ -14,6 +14,7 @@
 
 (require racket/list
          racket/vector
+         "../../srt/compile.rkt"
          "../../abi/api.rkt"
          "../../../compiler/common/api.rkt"
          "../rv64/target.rkt"
@@ -44,17 +45,6 @@
 (define (label-chain-for lbl)
   (if (pair? lbl) lbl (list lbl)))
 
-(define (fixed-role-register role)
-  (case role
-    [(ctx) R-ctx]
-    [(seg) R-seg]
-    [(slim) R-slim]
-    [(lim) R-lim]
-    [(ap) R-ap]
-    [(sfp) R-sfp]
-    [(rv) R-rv]
-    [else (error 'emit-scheme-program "unknown fixed register role ~s" role)]))
-
 (define (fn-start-label id) (string->symbol (format "sc_fn_start_~a" id)))
 (define (fn-end-label id) (string->symbol (format "sc_fn_end_~a" id)))
 
@@ -64,16 +54,18 @@
 ;; ---------------------------------------------------------------------------
 ;; function emitter
 
-(define (emit-function lf fn-info helper-info)
+(define (emit-function lf fn-info helper)
   (define fn (located-function-function lf))
   (define id (sl-function-id fn))
   (define nparams (located-function-nparams lf))
   (define frame-size (located-function-frame-size lf))
   (define slot-classes (located-function-slot-classes lf))
   (define site-map (located-function-site-map lf))
-  (define helper-frame-size (car helper-info))
-  (define helper-budget (cadr helper-info))
-  (define helper-entry (caddr helper-info))
+  (define helper-budget (srt-helper-budget helper))
+  (define helper-entry (srt-helper-link-label helper))
+  (define helper-params (srt-helper-param-offsets helper))
+  (define (helper-param-offset i)
+    (vector-ref helper-params i))
 
   (define out-rev '())
   (define (emit! item) (set! out-rev (cons item out-rev)))
@@ -220,17 +212,26 @@
        (emit! (list 'li R-t3 helper-budget))
        (emit! (list 'add R-t3 R-t2 R-t3))
        (emit! (branch-form 'bltu R-slim R-t3 hovf-l))
+       ;; Ordinary scheme-style direct call to the srt-compiled runtime helper:
+       ;; caller-built 24B scheme frame, no hidden self, raw args at slot0..
+       ;; No world/register boundary save is needed; runtime frames are simply
+       ;; not scanned by the scheme GC.
        (emit! (list 'la-pcrel R-t0 (list site-l)))
        (emit! (list 'sd abi-scheme-frame-return-offset R-t2 R-t0))
        (emit! (list 'sub R-t0 R-sfp R-seg))
        (emit! (list 'sd abi-scheme-frame-parent-offset R-t2 R-t0))
        (emit! (list 'la-pcrel R-t0 (site-gc-info-label site)))
        (emit! (list 'sd abi-scheme-frame-return-gc-info-offset R-t2 R-t0))
-       ;; slot0 reserved self word; slot1 = requested raw byte size
-       (emit! (list 'sd abi-scheme-frame-header-bytes R-t2 R-zero))
        (emit! (list 'li R-t0 size))
-       (emit! (list 'sd (+ abi-scheme-frame-header-bytes 8) R-t2 R-t0))
-       (emit! (list 'li R-rv size))
+       (emit! (list 'sd (helper-param-offset 0) R-t2 R-t0))
+       (emit! (list 'addi R-t0 R-sfp 0))
+       (emit! (list 'sd (helper-param-offset 1) R-t2 R-t0))
+       (emit! (list 'la-pcrel R-t0 (site-gc-info-label site)))
+       (emit! (list 'sd (helper-param-offset 2) R-t2 R-t0))
+       (emit! (list 'addi R-t0 R-seg 0))
+       (emit! (list 'sd (helper-param-offset 3) R-t2 R-t0))
+       (emit! (list 'addi R-t0 R-ctx 0))
+       (emit! (list 'sd (helper-param-offset 4) R-t2 R-t0))
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (jump-form helper-entry R-t4))
        ;; helper frame in a newly overflowed segment
@@ -238,6 +239,9 @@
        (emit! (list 'la-pcrel R-t4 (list hcont-l)))
        (emit! (jump-form overflow-helper))
        (emit! (list 'label hcont-l))
+       ;; R-t1 = new segment base; R-seg/R-sfp still describe the old scheme
+       ;; frame/segment.  Link the new segment back to its caller frame so rt
+       ;; underflow returns directly to the scheme resume site.
        (emit! (list 'la-pcrel R-t2 (list site-l)))
        (emit! (list 'sub R-t3 R-sfp R-seg))
        (emit-init-segment-header! R-t1 R-seg R-t2 R-t3)
@@ -247,18 +251,30 @@
        (emit! (list 'sd abi-scheme-frame-parent-offset R-t2 R-zero))
        (emit! (list 'la-pcrel R-t0 (site-gc-info-label site)))
        (emit! (list 'sd abi-scheme-frame-return-gc-info-offset R-t2 R-t0))
-       (emit! (list 'sd abi-scheme-frame-header-bytes R-t2 R-zero))
        (emit! (list 'li R-t0 size))
-       (emit! (list 'sd (+ abi-scheme-frame-header-bytes 8) R-t2 R-t0))
-       (emit! (list 'li R-rv size))
+       (emit! (list 'sd (helper-param-offset 0) R-t2 R-t0))
+       (emit! (list 'addi R-t0 R-sfp 0))
+       (emit! (list 'sd (helper-param-offset 1) R-t2 R-t0))
+       (emit! (list 'la-pcrel R-t0 (site-gc-info-label site)))
+       (emit! (list 'sd (helper-param-offset 2) R-t2 R-t0))
+       (emit! (list 'addi R-t0 R-seg 0))
+       (emit! (list 'sd (helper-param-offset 3) R-t2 R-t0))
+       (emit! (list 'addi R-t0 R-ctx 0))
+       (emit! (list 'sd (helper-param-offset 4) R-t2 R-t0))
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (jump-form helper-entry R-t4))
        ;; helper returns here (branch-free normal / overflow returns)
        (emit-site-label! site)
        (emit-restore-regs! save-map)
+       ;; Runtime GC returns the new raw object address in rv and has already
+       ;; updated the scheme context from/to spaces.  The caller reloads the
+       ;; scheme ap/lim fixed registers from obj/size and ctx.from-end.
        (emit! (list 'addi R-t0 R-rv 0))
+       (emit! (list 'li R-t2 size))
+       (emit! (list 'add R-ap R-t0 R-t2))
        (emit! (list 'addi R-t2 R-ap 0))
+       (emit! (list 'ld R-lim R-ctx abi-ctx-from-end-offset))
        (emit! (jump-form init-l R-t4)))))
 
   ;; Primitive templates ---------------------------------------------------
@@ -753,70 +769,6 @@
           (for ([i (in-range nfree)])
             (operand->reg! (vector-ref fvs i) R-t1)
             (emit! (list 'sd (+ abi-closure-free-offset (* 8 i)) obj R-t1)))))]
-      [(sl-raw-binop? inst)
-       (define op (sl-raw-binop-op inst))
-       (operand->reg! (sl-raw-binop-a inst) R-t0)
-       (operand->reg! (sl-raw-binop-b inst) R-t1)
-       (case op
-         [(add) (emit! (list 'add R-t2 R-t0 R-t1))]
-         [(sub) (emit! (list 'sub R-t2 R-t0 R-t1))]
-         [(mul) (emit! (list 'mul R-t2 R-t0 R-t1))]
-         [(band) (emit! (list 'and R-t2 R-t0 R-t1))]
-         [(bor) (emit! (list 'or R-t2 R-t0 R-t1))]
-         [(bxor) (emit! (list 'xor R-t2 R-t0 R-t1))]
-         [(shl) (emit! (list 'sll R-t2 R-t0 R-t1))]
-         [(shr) (emit! (list 'srl R-t2 R-t0 R-t1))]
-         [(sar) (emit! (list 'sra R-t2 R-t0 R-t1))]
-         [(eq)
-          (emit! (list 'sub R-t2 R-t0 R-t1))
-          (emit! (list 'sltiu R-t2 R-t2 1))]
-         [(ne)
-          (emit! (list 'xor R-t2 R-t0 R-t1))
-          (emit! (list 'sltu R-t2 R-zero R-t2))]
-         [(ult) (emit! (list 'sltu R-t2 R-t0 R-t1))]
-         [(ule)
-          (emit! (list 'sltu R-t2 R-t1 R-t0))
-          (emit! (list 'xori R-t2 R-t2 1))]
-         [(ugt) (emit! (list 'sltu R-t2 R-t1 R-t0))]
-         [(uge)
-          (emit! (list 'sltu R-t2 R-t0 R-t1))
-          (emit! (list 'xori R-t2 R-t2 1))]
-         [(slt) (emit! (list 'slt R-t2 R-t0 R-t1))]
-         [(sle)
-          (emit! (list 'slt R-t2 R-t1 R-t0))
-          (emit! (list 'xori R-t2 R-t2 1))]
-         [(sgt) (emit! (list 'slt R-t2 R-t1 R-t0))]
-         [(sge)
-          (emit! (list 'slt R-t2 R-t0 R-t1))
-          (emit! (list 'xori R-t2 R-t2 1))]
-         [else (error 'emit-scheme-program "unknown raw binop ~a" op)])
-       (store-result! (sl-raw-binop-dst inst) R-t2)]
-      [(sl-raw-unop? inst)
-       (define op (sl-raw-unop-op inst))
-       (operand->reg! (sl-raw-unop-a inst) R-t0)
-       (case op
-         [(neg) (emit! (list 'sub R-t2 R-zero R-t0))]
-         [(bnot) (emit! (list 'xori R-t2 R-t0 -1))]
-         [else (error 'emit-scheme-program "unknown raw unop ~a" op)])
-       (store-result! (sl-raw-unop-dst inst) R-t2)]
-      [(sl-raw-load? inst)
-       (operand->reg! (sl-raw-load-addr inst) R-t0)
-       (emit! (list 'ld R-t2 R-t0 (sl-raw-load-offset inst)))
-       (store-result! (sl-raw-load-dst inst) R-t2)]
-      [(sl-raw-store? inst)
-       (operand->reg! (sl-raw-store-addr inst) R-t0)
-       (operand->reg! (sl-raw-store-value inst) R-t1)
-       (emit! (list 'sd (sl-raw-store-offset inst) R-t0 R-t1))]
-      [(sl-raw-label? inst)
-       (emit! (list 'la-pcrel R-t0 (label-chain-for (sl-raw-label-label inst))))
-       (store-result! (sl-raw-label-dst inst) R-t0)]
-      [(sl-raw-reg? inst)
-       (emit! (list 'addi R-t0 (fixed-role-register (sl-raw-reg-role inst)) 0))
-       (store-result! (sl-raw-reg-dst inst) R-t0)]
-      [(sl-raw-set-reg? inst)
-       (operand->reg! (sl-raw-set-reg-src inst) R-t1)
-       (emit! (list 'addi (fixed-role-register (sl-raw-set-reg-role inst))
-                    R-t1 0))]
       [(sl-call? inst) (emit-dynamic-call! inst)]
       [(sl-call-direct? inst) (emit-direct-call! inst)]
       [else
@@ -850,8 +802,6 @@
        (emit! (list 'jalr R-zero R-t0 0))]
       [(sl-tailcall? term) (emit-dynamic-tailcall! term)]
       [(sl-tailcall-direct? term) (emit-direct-tailcall! term)]
-      [(sl-trap? term)
-       (emit! (jump-form (label-chain-for (sl-trap-label term))))]
       [else
        (error 'emit-scheme-program "unsupported located terminator in ~a: ~s"
               id term)]))
@@ -1051,50 +1001,20 @@
               (list (located-function-frame-size lf)
                     (sl-entry-label fid)
                     (located-function-nparams lf)))))
-  ;; runtime GC helper entry + static call-chain stack budget
-  (define located-by-id
-    (for/hash ([lf (in-vector functions)])
-      (values (sl-function-id (located-function-function lf)) lf)))
-  (define helper-id 'sc_gc_alloc_raw)
-  (define helper-lf
-    (hash-ref located-by-id helper-id
-              (lambda ()
-                (error 'emit-scheme-program
-                       "missing scheme-runtime helper ~a" helper-id))))
-  (define helper-frame-size (located-function-frame-size helper-lf))
-  (define helper-entry (sl-entry-label helper-id))
-  (define helper-budget
-    (let dfs ([id helper-id] [path '()])
-      (when (memq id path)
-        (error 'emit-scheme-program
-               "scheme-runtime helper call graph cycle at ~a" id))
-      (define lf
-        (hash-ref located-by-id id
-                  (lambda ()
-                    (error 'emit-scheme-program
-                           "runtime call target ~a missing" id))))
-      (define fs (located-function-frame-size lf))
-      (define body-fn (located-function-function lf))
-      (define callees
-        (remove-duplicates
-         (for*/list ([b (in-vector (sl-function-blocks body-fn))]
-                     [inst (in-vector (sl-block-instrs b))]
-                     #:when (sl-call-direct? inst))
-           (sl-call-direct-fn-id inst))))
-      (+ fs
-         (for/fold ([m 0]) ([c (in-list callees)])
-           (max m (dfs c (cons id path)))))))
+  ;; Runtime GC helper metadata from the srt bundle.
+  (define srt-bundle (load-srt-bundle))
+  (define helper (srt-bundle-helper srt-bundle))
+  (define helper-budget (srt-helper-budget helper))
   (define max-gc-stack (- rv64-segment-size abi-segment-first-frame-offset))
   (when (> helper-budget max-gc-stack)
     (error 'emit-scheme-program
            "runtime helper stack budget ~a exceeds segment capacity ~a"
            helper-budget max-gc-stack))
-  (define helper-info (list helper-frame-size helper-budget helper-entry))
 
   (define body-items
     (append*
      (for/list ([lf (in-vector functions)])
-       (emit-function lf fn-info helper-info))))
+       (emit-function lf fn-info helper))))
 
   (define function-metadata
     (for/list ([lf (in-vector functions)])
@@ -1158,22 +1078,14 @@
 
   (define cursor-chain (segment-cursor-chain))
   (define context-chain (list 'sc_context))
-  (define runtime-globals (located-program-runtime-globals program))
-  (define runtime-global-chains
-    (for/list ([g (in-vector runtime-globals)]) (list g)))
   (define bss-items
-    (append
-     (list (list 'align 8)
-           (cons 'label cursor-chain)
-           (list 'reserve 8)
-           (cons 'label context-chain)
-           (list 'reserve abi-scheme-context-bytes))
-     (append*
-      (for/list ([g (in-vector runtime-globals)])
-        (list (cons 'label (list g))
-              (list 'reserve 8))))))
+    (list (list 'align 8)
+          (cons 'label cursor-chain)
+          (list 'reserve 8)
+          (cons 'label context-chain)
+          (list 'reserve abi-scheme-context-bytes)))
   (define bss-labels
-    (append (list cursor-chain context-chain) runtime-global-chains))
+    (list cursor-chain context-chain))
 
   (define start-fn (located-program-start-fn program))
   (define boot-label 'sc_boot)

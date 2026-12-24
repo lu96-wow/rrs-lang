@@ -1,0 +1,108 @@
+(module (srt abi) srt
+  ;; Zero-argument compile-time macros for scheme ABI constants.
+  ;; Values are kept in sync with compiler-scheme/abi/scheme.rkt and
+  ;; compiler/abi/raw.rkt; tests/backend/scheme-srt-test.rkt checks them.
+  (provide abi)
+
+  (define-syntax abi
+    (syntax-rules (abi-scheme-frame-header-bytes
+                   abi-scheme-frame-parent-offset
+                   abi-scheme-frame-return-gc-info-offset
+                   abi-scheme-metadata-version
+                   abi-ctx-from-start-offset abi-ctx-from-end-offset
+                   abi-ctx-to-start-offset abi-ctx-to-end-offset
+                   abi-ctx-globals-start-offset abi-ctx-globals-end-offset
+                   abi-ctx-constants-start-offset abi-ctx-constants-end-offset
+                   abi-ctx-extra-roots-start-offset
+                   abi-ctx-extra-roots-end-offset
+                   abi-ctx-symbol-table-offset
+                   abi-ctx-current-exception-offset
+                   abi-ctx-current-parameters-offset
+                   abi-ctx-gc-count-offset
+                   abi-ctx-type-desc-table-offset
+                   abi-ctx-metadata-version-offset
+                   abi-gc-info-live-mask-ptr-offset
+                   abi-gc-info-frame-layout-ptr-offset
+                   abi-frame-layout-class-bitmap-ptr-offset
+                   abi-frame-layout-value-base-offset
+                   abi-frame-layout-value-count-offset
+                   abi-frame-layout-ptr-base-offset
+                   abi-frame-layout-ptr-count-offset
+                   abi-segment-link-offset abi-segment-flags-offset
+                   abi-segment-flag-bottom
+                   abi-segment-ur-ret-addr-offset
+                   abi-segment-ur-parent-sfp-offset
+                   abi-type-desc-ptr-off-offset abi-type-desc-n-ptr-offset
+                   abi-type-desc-layout-ptr-offset
+                   abi-type-desc-nptr-explicit abi-type-desc-ptr-explicit
+                   abi-object-layout-field-count-offset
+                   abi-object-layout-bitmap-ptr-offset
+                   abi-object-payload-offset
+                   abi-object-header-size-shift abi-object-header-type-shift
+                   abi-object-header-type-mask abi-tag-mask
+                   abi-tag-reserved-min abi-tag-heap-pointer
+                   abi-object-header-size-mask
+                   abi-exit-type abi-exit-arity
+                   abi-exit-arithmetic-overflow abi-exit-alloc-exhausted
+                   abi-exit-heap-corrupt abi-exit-invalid-tag
+                   abi-frame-header-bytes abi-frame-return-offset
+                   abi-frame-parent-offset
+                   rv64-boot-trap-address rv64-boot-trap-magic)
+      [(_ abi-scheme-frame-header-bytes) 24]
+      [(_ abi-scheme-frame-parent-offset) 8]
+      [(_ abi-scheme-frame-return-gc-info-offset) 16]
+      [(_ abi-scheme-metadata-version) 2]
+      [(_ abi-ctx-from-start-offset) 0]
+      [(_ abi-ctx-from-end-offset) 8]
+      [(_ abi-ctx-to-start-offset) 16]
+      [(_ abi-ctx-to-end-offset) 24]
+      [(_ abi-ctx-globals-start-offset) 32]
+      [(_ abi-ctx-globals-end-offset) 40]
+      [(_ abi-ctx-constants-start-offset) 48]
+      [(_ abi-ctx-constants-end-offset) 56]
+      [(_ abi-ctx-extra-roots-start-offset) 64]
+      [(_ abi-ctx-extra-roots-end-offset) 72]
+      [(_ abi-ctx-symbol-table-offset) 80]
+      [(_ abi-ctx-current-exception-offset) 88]
+      [(_ abi-ctx-current-parameters-offset) 96]
+      [(_ abi-ctx-gc-count-offset) 104]
+      [(_ abi-ctx-type-desc-table-offset) 112]
+      [(_ abi-ctx-metadata-version-offset) 120]
+      [(_ abi-gc-info-live-mask-ptr-offset) 8]
+      [(_ abi-gc-info-frame-layout-ptr-offset) 16]
+      [(_ abi-frame-layout-class-bitmap-ptr-offset) 96]
+      [(_ abi-frame-layout-value-base-offset) 80]
+      [(_ abi-frame-layout-value-count-offset) 88]
+      [(_ abi-frame-layout-ptr-base-offset) 48]
+      [(_ abi-frame-layout-ptr-count-offset) 56]
+      [(_ abi-segment-link-offset) 0]
+      [(_ abi-segment-flags-offset) 32]
+      [(_ abi-segment-flag-bottom) 2]
+      [(_ abi-segment-ur-ret-addr-offset) 40]
+      [(_ abi-segment-ur-parent-sfp-offset) 48]
+      [(_ abi-type-desc-ptr-off-offset) 16]
+      [(_ abi-type-desc-n-ptr-offset) 24]
+      [(_ abi-type-desc-layout-ptr-offset) 40]
+      [(_ abi-type-desc-nptr-explicit) -4]
+      [(_ abi-type-desc-ptr-explicit) -1]
+      [(_ abi-object-layout-field-count-offset) 8]
+      [(_ abi-object-layout-bitmap-ptr-offset) 16]
+      [(_ abi-object-payload-offset) 8]
+      [(_ abi-object-header-size-shift) 40]
+      [(_ abi-object-header-type-shift) 16]
+      [(_ abi-object-header-type-mask) 16777215]
+      [(_ abi-tag-mask) 7]
+      [(_ abi-tag-reserved-min) 5]
+      [(_ abi-tag-heap-pointer) 0]
+      [(_ abi-object-header-size-mask) 16777215]
+      [(_ abi-exit-type) 12]
+      [(_ abi-exit-arity) 13]
+      [(_ abi-exit-arithmetic-overflow) 14]
+      [(_ abi-exit-alloc-exhausted) 16]
+      [(_ abi-exit-heap-corrupt) 17]
+      [(_ abi-exit-invalid-tag) 18]
+      [(_ abi-frame-header-bytes) 16]
+      [(_ abi-frame-return-offset) 0]
+      [(_ abi-frame-parent-offset) 8]
+      [(_ rv64-boot-trap-address) 1048576]
+      [(_ rv64-boot-trap-magic) 21845])))

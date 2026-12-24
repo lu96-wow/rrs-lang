@@ -29,8 +29,11 @@ scheme source/file
   -> backend/scheme/lower-lir.rkt (Core IR -> scheme LIR 基本块/vreg)
   -> backend/scheme/optimize.rkt  (常量折叠/分支/死纯 def/同块传播/direct call)
   -> backend/scheme/liveness.rkt -> regalloc.rkt -> assign.rkt
-  -> scheme-runtime source (lang-lib/scheme-runtime/*.sr) -> runtime-lower.rkt
   -> backend/scheme/emit.rkt  (located LIR -> RV64 asm + metadata + entry stubs)
+runtime/srt/*.srt
+  -> compiler-scheme/srt/compile.rkt (srt reader/macro + 引用 rt raw passes
+     + srt 自有 24B frame/emit + srt_* labels) -> srt asm-program
+  -> srt/compile.rkt merge with scheme asm
   -> backend/rv64/image.rkt   (flat RV64 image)
 ```
 
@@ -72,15 +75,20 @@ scheme source/file
   表区间与 24B sentinel 帧，以及 fatal 出口；动态尾调用复用当前帧（staging
   复制参数、尾部 overflow 新段复制 header 中 return_pc/return_gc_info + underflow
   返回链）。
-- scheme-runtime / `lang-lib/scheme-runtime/gc.sr`：用 scheme 世界内部低层方言
-  实现 GC（`runtime-lower.rkt` 降到共享 raw LIR）：`sc_gc_alloc_raw` 从
-  `helper.return_gc_info` 开始回溯活动栈，每帧直接 O(1) 读取 frame header 的
-  `return_gc_info` → `gc_info` → `live_mask`/`frame_layout` 精确扫描
-  value/ptr 槽，跨段用 `seg.link`/`ur-ret`/`ur-parent` 回溯；扫描
-  globals/constants/extra-roots/context 固定值根；Cheney 扫描 to-space 对象
-  （`ctx.type_desc_table` → 56B type_desc 窗口或 object_layout bitmap）；交换
-  semispace 并按请求 size 分配；fatal 出口接共享 trap adapter。emitter 只保留
-  alloc slow-stub 建 helper frame/参数与机器入口 trampoline。
+- `runtime/srt/*.srt`（srt 语言；独立 srt reader/模块身份，复用 rt 既有 raw
+  typed/后端算法函数并用 srt 自有 24B frame 布局/emitter 编译，不修改 rt）实现 GC：scheme alloc slow
+  stub 按普通 scheme 直调构造 24B scheme frame
+  （raw 参数 `size/caller_sfp/gc_info/caller_seg/ctx` 从 slot0 起，不切换/保存
+  world 寄存器）并跳转 srt 编译的 `sc_gc_alloc_raw`；srt 帧不进入 GC 扫描，
+  GC 以显式参数为起点按 scheme 24B frame
+  header 的 `gc_info` → `live_mask`/`frame_layout` 精确扫描 value/ptr 槽，跨段
+  用 `seg.link`/`ur-ret`/`ur-parent` 回溯；扫描 globals/constants/extra-roots/
+  context 固定值根；Cheney 扫描 to-space 对象（`ctx.type_desc_table` → 56B
+  type_desc 窗口或 object_layout bitmap）；交换 semispace 并返回新对象地址，
+  scheme stub 依据 `rv/size/ctx.from-end` 重装 `ap/lim`；fatal 出口走
+  `runtime/srt/trap.srt` 的 QEMU finisher。emitter 只保留 alloc slow-stub
+  建 24B scheme frame/参数与机器入口 trampoline；`srt/compile.rkt` 负责 srt
+  bundle 元数据、静态栈预算与 asm artifact 合并。
 
 ## 2. closure / 调用约定（实现选择）
 

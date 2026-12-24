@@ -100,28 +100,6 @@
                      (sl-call-direct-fn-id inst)
                      (rv (sl-call-direct-args inst))
                      (sl-call-direct-site inst))]
-    [(sl-raw-binop? inst)
-     (sl-raw-binop (sl-raw-binop-op inst)
-                   (sl-raw-binop-dst inst)
-                   (r (sl-raw-binop-a inst))
-                   (r (sl-raw-binop-b inst)))]
-    [(sl-raw-unop? inst)
-     (sl-raw-unop (sl-raw-unop-op inst)
-                  (sl-raw-unop-dst inst)
-                  (r (sl-raw-unop-a inst)))]
-    [(sl-raw-load? inst)
-     (sl-raw-load (sl-raw-load-dst inst)
-                  (r (sl-raw-load-addr inst))
-                  (sl-raw-load-offset inst))]
-    [(sl-raw-store? inst)
-     (sl-raw-store (r (sl-raw-store-addr inst))
-                   (sl-raw-store-offset inst)
-                   (r (sl-raw-store-value inst)))]
-    [(sl-raw-label? inst) inst]
-    [(sl-raw-reg? inst) inst]
-    [(sl-raw-set-reg? inst)
-     (sl-raw-set-reg (sl-raw-set-reg-role inst)
-                     (r (sl-raw-set-reg-src inst)))]
     [else (error 'scheme-optimize "not a scheme LIR instruction: ~s" inst)]))
 
 ;; ---------------------------------------------------------------------------
@@ -436,5 +414,4 @@
                 (optimize-scheme-function f fn-nparams))
               (sl-program-globals program)
               (sl-program-constants program)
-              (sl-program-modules program)
-              (sl-program-runtime-globals program)))
+              (sl-program-modules program)))
