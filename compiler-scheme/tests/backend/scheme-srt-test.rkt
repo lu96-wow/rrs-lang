@@ -91,6 +91,7 @@
    (cons 'abi-segment-ur-ret-addr-offset abi-segment-ur-ret-addr-offset)
    (cons 'abi-segment-ur-parent-sfp-offset abi-segment-ur-parent-sfp-offset)
    (cons 'abi-segment-reserved-offset abi-segment-reserved-offset)
+   (cons 'abi-segment-free-next-offset abi-segment-free-next-offset)
    (cons 'abi-segment-first-frame-offset abi-segment-first-frame-offset)
    (cons 'abi-type-desc-kind-offset abi-type-desc-kind-offset)
    (cons 'abi-type-desc-ptr-off-offset abi-type-desc-ptr-off-offset)
@@ -152,7 +153,7 @@
 (define capture-helper (hash-ref (srt-bundle-helpers bundle) 'sc_stack_capture))
 (define restore-helper (hash-ref (srt-bundle-helpers bundle) 'sc_stack_restore))
 (check-equal? (vector-length (srt-helper-param-offsets capture-helper)) 6)
-(check-equal? (vector-length (srt-helper-param-offsets restore-helper)) 4)
+(check-equal? (vector-length (srt-helper-param-offsets restore-helper)) 5)
 
 ;; All runtime source functions/globals are compiled with the srt frame layout and
 ;; aliased under their source names for the scheme image.

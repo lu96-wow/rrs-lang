@@ -277,7 +277,7 @@
   (define helper-specs
     '((sc_gc_alloc_raw . 5)
       (sc_stack_capture . 6)
-      (sc_stack_restore . 4)))
+      (sc_stack_restore . 5)))
   (define helpers
     (for/hash ([spec (in-list helper-specs)])
       (values (car spec) (build-helper (car spec) (cdr spec)))))

@@ -312,10 +312,12 @@ seg+64  first frame     ; 24B frame header + slots；16B 对齐
 ```
 
 - 活动段位于固定 stack arena，不是 GC 对象；`link` 是 raw arena 地址，GC 不更新；
-- active 段从 arena free list 优先分配，无可用段时 bump；underflow/abort 后整段回收进
-  free list 复用；段不搬移；
+- active 段从 arena free list 优先分配，无可用段时 bump；underflow/abort/resume 丢弃后
+  整段回收进 free list 复用；段不搬移；
+- free list 复用段头的 reserved 字（`abi-segment-free-next-offset = 56`）存 next 指针，
+  段被重新分配为 active 时清零；
 - snapshot 与 active 段不共享字节（捕获复制、resume 复制），因此回收 dead segment 不需要
-  引用计数，GC 不扫描 free list；
+  引用计数，GC 不扫描 free list；静态 boot 段位于 arena 之外，永不进入 free list；
 - `seg` 指向当前段，`slim = seg + limit`，`sfp` 指向当前帧；
 - `ur` 记录跨段返回时恢复父段 caller 帧的位置；
 - active 段每次 GC 由显式 caller 参数开始扫描，帧槽中的堆指针原地更新；active 与 snapshot
@@ -488,7 +490,7 @@ runtime/prelude 组合出 `call/cc`、`call/ec` 等。
 
 - 恢复：从 `top_snapshot` 沿 `link` 取得各段 `used`/`limit`，从 arena free list/新段分配全新
   活动段链，复制 `[64, used)` 帧区、`limit/used/flags/ur`，重建 `link` 指向新活动段
-  （不指向 snapshot，不与 snapshot 共享字节）；
+  （不指向 snapshot，不与 snapshot 共享字节）；旧活动链上的 arena 段回收进 free list；
   切换 `R-seg/R-slim/R-sfp` 到新链顶部与 `top_sfp_offset`，设返回寄存器值并跳到 `resume_pc`；
 - 原 snapshot 和 continuation 一字节不改；每次 resume 独立；多 fiber/process 共享安全；
 - 禁止把 snapshot 直接当活动栈使用；

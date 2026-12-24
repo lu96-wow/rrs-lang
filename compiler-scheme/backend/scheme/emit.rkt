@@ -49,6 +49,7 @@
 
 (define (global-chain id) (list 'sc_global id))
 (define (segment-cursor-chain) (list 'sc_runtime 'segment_cursor))
+(define (segment-free-chain) (list 'sc_runtime 'segment_free))
 (define (runtime-scratch-chain) (list 'sc_runtime 'scratch))
 
 ;; Raw scratch slots in the scheme bss area (never part of GC root ranges).
@@ -623,6 +624,7 @@
     (define cont-l (fresh-label 'tovfc))
     (define self-max-l (fresh-label 'tselfmax))
     (define inherit-l (fresh-label 'ttinherit))
+    (define skip-free-l (fresh-label 'ttnofree))
     (define write-l (fresh-label 'ttwrite))
     (operand->reg! callee R-t0)
     (emit! (list 'ld R-t1 R-t0 abi-closure-code-desc-offset))
@@ -673,6 +675,16 @@
        (emit! (list 'addi R-t0 R-seg 0))
        (emit! (jump-form write-l R-t4))
        (emit! (list 'label inherit-l))
+       ;; Old segment has no caller frames left: push it onto the arena free
+       ;; list before loading its link/underflow record for the new segment.
+       ;; The static boot segment is below the arena and is never recycled.
+       (emit! (list 'li R-t0 rv64-segment-arena-start))
+       (emit! (branch-form 'bltu R-seg R-t0 skip-free-l))
+       (emit! (list 'la-pcrel R-t4 (segment-free-chain)))
+       (emit! (list 'ld R-t0 R-t4 0))
+       (emit! (list 'sd abi-segment-free-next-offset R-seg R-t0))
+       (emit! (list 'sd 0 R-t4 R-seg))
+       (emit! (list 'label skip-free-l))
        (emit! (list 'ld R-t0 R-seg abi-segment-link-offset))
        (emit! (list 'ld R-t2 R-seg abi-segment-ur-ret-addr-offset))
        (emit! (list 'ld R-t3 R-seg abi-segment-ur-parent-sfp-offset))
@@ -711,6 +723,7 @@
     (define ovf-l (fresh-label 'tdovf))
     (define cont-l (fresh-label 'tdovfc))
     (define inherit-l (fresh-label 'tdtinherit))
+    (define skip-free-l (fresh-label 'tdtnofree))
     (define write-l (fresh-label 'tdtwrite))
     (emit! (list 'li R-t4 max-size))
     (emit! (list 'add R-t4 R-sfp R-t4))
@@ -746,6 +759,16 @@
        (emit! (list 'addi R-t0 R-seg 0))
        (emit! (jump-form write-l R-t4))
        (emit! (list 'label inherit-l))
+       ;; Old segment has no caller frames left: push it onto the arena free
+       ;; list before loading its link/underflow record for the new segment.
+       ;; The static boot segment is below the arena and is never recycled.
+       (emit! (list 'li R-t0 rv64-segment-arena-start))
+       (emit! (branch-form 'bltu R-seg R-t0 skip-free-l))
+       (emit! (list 'la-pcrel R-t4 (segment-free-chain)))
+       (emit! (list 'ld R-t0 R-t4 0))
+       (emit! (list 'sd abi-segment-free-next-offset R-seg R-t0))
+       (emit! (list 'sd 0 R-t4 R-seg))
+       (emit! (list 'label skip-free-l))
        (emit! (list 'ld R-t0 R-seg abi-segment-link-offset))
        (emit! (list 'ld R-t2 R-seg abi-segment-ur-ret-addr-offset))
        (emit! (list 'ld R-t3 R-seg abi-segment-ur-parent-sfp-offset))
@@ -816,21 +839,40 @@
        (emit! (list 'sd (vector-ref restore-params 0) base R-t0))
        (write-helper-label! base (vector-ref restore-params 1)
                             (segment-cursor-chain))
-       (write-helper-const! base (vector-ref restore-params 2) rv64-segment-size)
-       (write-helper-const! base (vector-ref restore-params 3)
+       (write-helper-label! base (vector-ref restore-params 2)
+                            (segment-free-chain))
+       (write-helper-const! base (vector-ref restore-params 3) rv64-segment-size)
+       (write-helper-const! base (vector-ref restore-params 4)
                             rv64-segment-arena-end)))
-    ;; Helper returned new top segment base in rv.  Install the fresh stack and
+    ;; Helper returned the new top segment base in rv.  Recycle the old active
+    ;; segment chain into the arena free list before switching stacks.  The
+    ;; static boot segment lives below the arena and is retained.
+    (define free-loop-l (fresh-label 'resfree))
+    (define free-done-l (fresh-label 'resfreedone))
+    (emit! (list 'la-pcrel R-t2 (segment-free-chain)))
+    (emit! (list 'li R-t4 rv64-segment-arena-start))
+    (emit! (list 'addi R-t0 R-seg 0))
+    (emit! (list 'label free-loop-l))
+    (emit! (branch-form 'beq R-t0 R-zero free-done-l))
+    (emit! (branch-form 'bltu R-t0 R-t4 free-done-l))
+    (emit! (list 'ld R-t1 R-t0 abi-segment-link-offset))
+    (emit! (list 'ld R-t3 R-t2 0))
+    (emit! (list 'sd abi-segment-free-next-offset R-t0 R-t3))
+    (emit! (list 'sd 0 R-t2 R-t0))
+    (emit! (list 'addi R-t0 R-t1 0))
+    (emit! (jump-form free-loop-l))
+    (emit! (list 'label free-done-l))
+    ;; R-rv still holds the new top segment base.  Install the fresh stack and
     ;; jump to continuation.resume_pc with rv = delivered value.
-    (emit! (list 'addi R-t0 R-rv 0))
     (emit! (list 'la-pcrel R-t1 (runtime-scratch-chain)))
     (emit! (list 'ld R-t2 R-t1 scratch-resume-cont-offset))
     (emit! (list 'ld R-t3 R-t1 scratch-resume-value-offset))
     (emit! (list 'ld R-t4 R-t2 abi-continuation-resume-pc-offset))
     (emit! (list 'ld R-t2 R-t2 abi-continuation-top-sfp-offset))
-    (emit! (list 'add R-sfp R-t0 R-t2))
-    (emit! (list 'ld R-t1 R-t0 abi-segment-limit-offset))
-    (emit! (list 'add R-slim R-t0 R-t1))
-    (emit! (list 'addi R-seg R-t0 0))
+    (emit! (list 'add R-sfp R-rv R-t2))
+    (emit! (list 'ld R-t1 R-rv abi-segment-limit-offset))
+    (emit! (list 'add R-slim R-rv R-t1))
+    (emit! (list 'addi R-seg R-rv 0))
     (emit! (list 'addi R-rv R-t3 0))
     (emit! (list 'jalr R-zero R-t4 0)))
 
@@ -1243,18 +1285,21 @@
            (list 'sc_runtime_roots_end))))
 
   (define cursor-chain (segment-cursor-chain))
+  (define free-chain (segment-free-chain))
   (define scratch-chain (runtime-scratch-chain))
   (define context-chain (list 'sc_context))
   (define bss-items
     (list (list 'align 8)
           (cons 'label cursor-chain)
           (list 'reserve 8)
+          (cons 'label free-chain)
+          (list 'reserve 8)
           (cons 'label scratch-chain)
           (list 'reserve runtime-scratch-bytes)
           (cons 'label context-chain)
           (list 'reserve abi-scheme-context-bytes)))
   (define bss-labels
-    (list cursor-chain scratch-chain context-chain))
+    (list cursor-chain free-chain scratch-chain context-chain))
 
   (define start-fn (located-program-start-fn program))
   (define start-frame-size
@@ -1342,10 +1387,12 @@
       (sd ,abi-ctx-current-parameters-offset ,R-ctx ,R-t0)
       (sd ,abi-ctx-gc-count-offset ,R-ctx ,R-zero)
 
-      ;; segment arena cursor
+      ;; segment arena cursor + dead-segment free list
       (li ,R-t0 ,rv64-segment-arena-start)
       (la-pcrel ,R-t1 (sc_runtime segment_cursor))
       (sd 0 ,R-t1 ,R-t0)
+      (la-pcrel ,R-t1 (sc_runtime segment_free))
+      (sd 0 ,R-t1 ,R-zero)
       ,(jump-form (sl-entry-label start-fn))))
 
   (define finish-items
@@ -1384,8 +1431,18 @@
       ,(jump-form halt-label)))
 
   (define overflow-ok-l 'sc_stack_overflow_ok)
+  (define overflow-free-l 'sc_stack_overflow_free)
   (define overflow-items
     `((label ,overflow-helper)
+      ;; Reuse a dead arena segment when available.
+      (la-pcrel ,R-t0 (sc_runtime segment_free))
+      (ld ,R-t1 ,R-t0 0)
+      ,(branch-form 'beq R-t1 R-zero overflow-free-l)
+      (ld ,R-t2 ,R-t1 ,abi-segment-free-next-offset)
+      (sd 0 ,R-t0 ,R-t2)
+      (jalr ,R-zero ,R-t4 0)
+      (label ,overflow-free-l)
+      ;; Otherwise bump the arena cursor.
       (la-pcrel ,R-t0 (sc_runtime segment_cursor))
       (ld ,R-t0 ,R-t0 0)
       (li ,R-t2 ,rv64-segment-size)
@@ -1405,6 +1462,11 @@
       (ld ,R-t0 ,R-seg ,abi-segment-link-offset)
       (ld ,R-t2 ,R-seg ,abi-segment-ur-ret-addr-offset)
       (ld ,R-t3 ,R-seg ,abi-segment-ur-parent-sfp-offset)
+      ;; Retire the old segment into the arena free list.
+      (la-pcrel ,R-t1 (sc_runtime segment_free))
+      (ld ,R-t4 ,R-t1 0)
+      (sd ,abi-segment-free-next-offset ,R-seg ,R-t4)
+      (sd 0 ,R-t1 ,R-seg)
       (addi ,R-seg ,R-t0 0)
       (ld ,R-t4 ,R-seg ,abi-segment-limit-offset)
       (add ,R-slim ,R-seg ,R-t4)

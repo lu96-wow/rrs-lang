@@ -50,6 +50,7 @@
                    abi-segment-ur-ret-addr-offset
                    abi-segment-ur-parent-sfp-offset
                    abi-segment-reserved-offset
+                   abi-segment-free-next-offset
                    abi-segment-first-frame-offset
                    abi-type-code-continuation
                    abi-type-code-stack-snapshot
@@ -130,6 +131,7 @@
       [(_ abi-segment-ur-ret-addr-offset) 40]
       [(_ abi-segment-ur-parent-sfp-offset) 48]
       [(_ abi-segment-reserved-offset) 56]
+      [(_ abi-segment-free-next-offset) 56]
       [(_ abi-segment-first-frame-offset) 64]
       [(_ abi-type-code-continuation) 9]
       [(_ abi-type-code-stack-snapshot) 11]

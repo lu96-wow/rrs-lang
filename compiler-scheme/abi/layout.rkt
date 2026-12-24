@@ -52,6 +52,7 @@
                (cons 'ur-ret-addr abi-segment-ur-ret-addr-offset)
                (cons 'ur-parent-sfp abi-segment-ur-parent-sfp-offset)
                (cons 'reserved abi-segment-reserved-offset)
+               (cons 'free-next abi-segment-free-next-offset)
                (cons 'first-frame abi-segment-first-frame-offset)))
    (cons 'code-desc
          (list (cons 'bytes abi-code-desc-bytes)

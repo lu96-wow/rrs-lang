@@ -74,7 +74,7 @@
               6)
 (check-equal? (vector-length (srt-helper-param-offsets
                               (hash-ref helpers 'sc_stack_restore)))
-              4)
+              5)
 (define bss-labels (asm:asm-program-bss-labels asm))
 (check-true (and (member '(sc_runtime scratch) bss-labels) #t))
 

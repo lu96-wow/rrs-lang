@@ -287,8 +287,8 @@ copy_or_forward(value):
 - 活动段位于固定 stack arena，不是堆对象，不搬移；
 - 64B raw header + 帧区；`link`/`ur.ret-addr`/`ur.parent-sfp` 都是 raw；
 - 帧内 `parent_offset`、`ur.parent_sfp` 是相对段基址偏移；
-- overflow 从 arena free list 优先取空闲段，否则 bump 新段；underflow/abort 后整段回收进
-  free list 复用；
+- overflow 从 arena free list 优先取空闲段，否则 bump 新段；underflow/abort/resume 后整段
+  回收进 free list 复用；free next 存段头 reserved 字（+56）；
 - GC 只更新帧槽里的堆指针，不改段/帧地址；free list 段不属于 active chain，GC 不扫描。
 
 ### 6.2 快照与 continuation

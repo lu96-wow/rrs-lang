@@ -195,10 +195,10 @@
   ;; scans see ordinary consecutive objects).  Active segments are raw arena
   ;; memory and are never moved; snapshots are ordinary movable heap objects.
   ;;
-  ;; sc_stack_restore allocates fresh active segments from the arena bump
-  ;; cursor and copies snapshot frame regions into them.  It returns the new
-  ;; top segment base in rv; the scheme emit stub installs seg/slim/sfp and
-  ;; jumps to continuation.resume_pc.
+  ;; sc_stack_restore allocates fresh active segments from the arena free list
+  ;; first and then the bump cursor, copying snapshot frame regions into them
+  ;; without sharing.  It returns the new top segment base in rv; the scheme
+  ;; emit stub installs seg/slim/sfp and jumps to continuation.resume_pc.
 
   ;; Align a nonnegative byte count up to 8 bytes.
   (define (sc_stack_align8 (b64 n)) b64
@@ -279,56 +279,60 @@
         (return cont)))
     (return 0))
 
-  (define (sc_stack_restore (b64 cont) (b64 cursor_addr)
+  (define (sc_stack_restore (b64 cont) (b64 cursor_addr) (b64 free_addr)
                             (b64 seg_size) (b64 arena_end)) b64
     (let (((b64 top) (ld64 cont (abi abi-continuation-top-snapshot-offset))))
       (if (= top 0)
           (return 0)
           (begin))
-      ;; Count snapshots in the chain.
-      (let (((b64 count) 0)
-            ((b64 s) top))
-        (while (!= s 0)
-          (set! count (+ count 1))
-          (set! s (ld64 s (abi abi-snapshot-link-offset))))
-        (let (((b64 base) (ld64 cursor_addr 0))
-              ((b64 bytes) (* count seg_size))
-              ((b64 end) (+ base bytes)))
-          (if (> end arena_end)
-              (trap-segment)
-              (begin))
-          (st64 cursor_addr 0 end)
-          ;; Fill fresh active segments from snapshots top -> bottom.
-          (let (((b64 snap) top)
-                ((b64 seg) base))
-            (while (!= snap 0)
-              (let (((b64 next_snap)
-                     (ld64 snap (abi abi-snapshot-link-offset)))
-                    ((b64 used)
-                     (ld64 snap (abi abi-snapshot-used-offset)))
-                    ((b64 off)
-                     (abi abi-snapshot-first-frame-offset)))
-                (if (!= next_snap 0)
-                    (st64 seg (abi abi-segment-link-offset)
-                          (+ seg seg_size))
-                    (st64 seg (abi abi-segment-link-offset) 0))
-                (st64 seg (abi abi-segment-owner-offset) 0)
-                (st64 seg (abi abi-segment-limit-offset) seg_size)
-                (st64 seg (abi abi-segment-used-offset) used)
-                (st64 seg (abi abi-segment-flags-offset)
-                      (ld64 snap (abi abi-snapshot-flags-offset)))
-                (st64 seg (abi abi-segment-ur-ret-addr-offset)
-                      (ld64 snap (abi abi-snapshot-ur-ret-addr-offset)))
-                (st64 seg (abi abi-segment-ur-parent-sfp-offset)
-                      (ld64 snap (abi abi-snapshot-ur-parent-sfp-offset)))
-                (st64 seg (abi abi-segment-reserved-offset) 0)
-                (while (< off used)
-                  (st64 (+ seg off) 0 (ld64 (+ snap off) 0))
-                  (set! off (+ off 8)))
-                (set! snap next_snap)
-                (set! seg (+ seg seg_size))))
-            (return base)))))
-    (return 0))
+      ;; Fill fresh active segments from snapshots top -> bottom.  Segments
+      ;; from the arena free list are reused first; remaining segments bump
+      ;; the arena cursor.  Snapshot and active segments never share bytes.
+      (let (((b64 snap) top)
+            ((b64 base) 0)
+            ((b64 prev) 0)
+            ((b64 cursor) (ld64 cursor_addr 0))
+            ((b64 free_head) (ld64 free_addr 0)))
+        (while (!= snap 0)
+          (let (((b64 next_snap)
+                 (ld64 snap (abi abi-snapshot-link-offset)))
+                ((b64 used)
+                 (ld64 snap (abi abi-snapshot-used-offset)))
+                ((b64 seg) 0))
+            (if (!= free_head 0)
+                (begin
+                  (set! seg free_head)
+                  (set! free_head
+                        (ld64 free_head (abi abi-segment-free-next-offset))))
+                (begin
+                  (set! seg cursor)
+                  (set! cursor (+ cursor seg_size))
+                  (if (> cursor arena_end)
+                      (trap-segment)
+                      (begin))))
+            (if (!= prev 0)
+                (st64 prev (abi abi-segment-link-offset) seg)
+                (set! base seg))
+            (st64 seg (abi abi-segment-link-offset) 0)
+            (st64 seg (abi abi-segment-owner-offset) 0)
+            (st64 seg (abi abi-segment-limit-offset) seg_size)
+            (st64 seg (abi abi-segment-used-offset) used)
+            (st64 seg (abi abi-segment-flags-offset)
+                  (ld64 snap (abi abi-snapshot-flags-offset)))
+            (st64 seg (abi abi-segment-ur-ret-addr-offset)
+                  (ld64 snap (abi abi-snapshot-ur-ret-addr-offset)))
+            (st64 seg (abi abi-segment-ur-parent-sfp-offset)
+                  (ld64 snap (abi abi-snapshot-ur-parent-sfp-offset)))
+            (st64 seg (abi abi-segment-reserved-offset) 0)
+            (let (((b64 off) (abi abi-snapshot-first-frame-offset)))
+              (while (< off used)
+                (st64 (+ seg off) 0 (ld64 (+ snap off) 0))
+                (set! off (+ off 8))))
+            (set! prev seg)
+            (set! snap next_snap)))
+        (st64 cursor_addr 0 cursor)
+        (st64 free_addr 0 free_head)
+        (return base))))
 
   ;; -----------------------------------------------------------------------
   ;; Cheney object scan; returns object size

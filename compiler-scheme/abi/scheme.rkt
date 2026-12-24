@@ -140,6 +140,9 @@
  abi-snapshot-reserved-offset
  abi-snapshot-first-frame-offset
 
+ ;; dead segment free-list link (stored in segment header reserved word)
+ abi-segment-free-next-offset
+
  ;; runtime context / semispace / roots / fatal exits
  abi-scheme-context-bytes
  abi-ctx-from-start-offset abi-ctx-from-end-offset
@@ -457,6 +460,10 @@
 (define abi-snapshot-ur-parent-sfp-offset 48)
 (define abi-snapshot-reserved-offset 56)
 (define abi-snapshot-first-frame-offset 64)
+
+;; Free dead segments are linked through their reserved header word (56).
+;; The word is cleared when a segment is allocated as an active frame segment.
+(define abi-segment-free-next-offset 56)
 
 ;; ---------------------------------------------------------------------------
 ;; runtime context, semispace GC roots (design/scheme-gc.md)

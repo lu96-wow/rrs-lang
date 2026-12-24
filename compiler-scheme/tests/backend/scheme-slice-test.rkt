@@ -319,4 +319,20 @@
       (provide main))"))
 (exit-code img23 14 "multiplication overflow traps")
 
+;; 11B: dead segments are reused through the arena free list.  Each deep call
+;; crosses multiple stack segments and returns; repeating it would exhaust the
+;; 64-segment arena without reuse.
+(define img24
+  (compile-scheme-source
+   "(module (app) scheme
+      (define (deep n)
+        (if (= n 0) 42 (+ 0 (deep (- n 1)))))
+      (define (repeat n)
+        (if (= n 0)
+            42
+            (if (= (deep 5000) 42) (repeat (- n 1)) 0)))
+      (define (main) (repeat 30))
+      (provide main))"))
+(exit-code img24 42 "dead segment free-list reuse")
+
 (printf "tests/backend/scheme-slice: ok\n")

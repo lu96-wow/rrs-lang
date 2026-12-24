@@ -787,6 +787,17 @@
     (emit! (list 'ld R-t3 R-sfp abi-scheme-frame-return-offset))
     (emit! (jump-form (chain join-l)))
     (emit-label! edge-l)
+    ;; Old segment has no caller frames left: push it onto the shared arena
+    ;; free list (new segment base is already in R-t2).  Never recycle the
+    ;; static boot segment below the arena.
+    (let ([skip-free-l (fresh-label "tfree-skip")])
+      (emit! (list 'li R-t1 rv64-segment-arena-start))
+      (emit! (branch-form 'bltu R-seg R-t1 (chain skip-free-l)))
+      (emit! (list 'la-pcrel R-t1 (list 'sc_runtime 'segment_free)))
+      (emit! (list 'ld R-t0 R-t1 0))
+      (emit! (list 'sd abi-segment-free-next-offset R-seg R-t0))
+      (emit! (list 'sd 0 R-t1 R-seg))
+      (emit-label! skip-free-l))
     (emit! (list 'ld R-t4 R-seg abi-segment-link-offset))
     (emit! (list 'ld R-t3 R-seg abi-segment-ur-ret-addr-offset))
     (emit! (list 'ld R-t0 R-seg abi-segment-ur-parent-sfp-offset))
