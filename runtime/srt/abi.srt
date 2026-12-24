@@ -8,33 +8,48 @@
     (syntax-rules (abi-scheme-frame-header-bytes
                    abi-scheme-frame-parent-offset
                    abi-scheme-frame-return-gc-info-offset
-                   abi-scheme-metadata-version
                    abi-ctx-from-start-offset abi-ctx-from-end-offset
                    abi-ctx-to-start-offset abi-ctx-to-end-offset
                    abi-ctx-globals-start-offset abi-ctx-globals-end-offset
                    abi-ctx-constants-start-offset abi-ctx-constants-end-offset
                    abi-ctx-extra-roots-start-offset
                    abi-ctx-extra-roots-end-offset
+                   abi-ctx-runtime-roots-start-offset
+                   abi-ctx-runtime-roots-end-offset
                    abi-ctx-symbol-table-offset
                    abi-ctx-current-exception-offset
                    abi-ctx-current-parameters-offset
                    abi-ctx-gc-count-offset
                    abi-ctx-type-desc-table-offset
-                   abi-ctx-metadata-version-offset
                    abi-gc-info-live-mask-ptr-offset
-                   abi-gc-info-frame-layout-ptr-offset
-                   abi-frame-layout-class-bitmap-ptr-offset
-                   abi-frame-layout-value-base-offset
-                   abi-frame-layout-value-count-offset
-                   abi-frame-layout-ptr-base-offset
-                   abi-frame-layout-ptr-count-offset
+                   abi-gc-info-slot-count-offset
+                   abi-gc-info-site-kind-offset
+                   abi-gc-info-resume-pc-offset
+                   abi-gc-info-reserved-offset
+                   abi-continuation-kind-flags-offset
+                   abi-continuation-resume-pc-offset
+                   abi-continuation-resume-gc-info-offset
+                   abi-continuation-top-snapshot-offset
+                   abi-continuation-top-sfp-offset
+                   abi-continuation-fields-offset
+                   abi-snapshot-link-offset
+                   abi-snapshot-flags-offset
+                   abi-snapshot-ur-parent-sfp-offset
+                   abi-snapshot-first-frame-offset
                    abi-segment-link-offset abi-segment-flags-offset
                    abi-segment-flag-bottom
                    abi-segment-ur-ret-addr-offset
                    abi-segment-ur-parent-sfp-offset
-                   abi-type-desc-ptr-off-offset abi-type-desc-n-ptr-offset
+                   abi-type-desc-kind-offset abi-type-desc-ptr-off-offset
+                   abi-type-desc-n-ptr-offset
                    abi-type-desc-layout-ptr-offset
                    abi-type-desc-nptr-explicit abi-type-desc-ptr-explicit
+                   abi-type-desc-kind-continuation
+                   abi-type-desc-kind-prompt
+                   abi-type-desc-kind-stack-snapshot
+                   abi-type-desc-kind-record
+                   abi-type-desc-kind-winder
+                   abi-type-desc-kind-mark
                    abi-object-layout-field-count-offset
                    abi-object-layout-bitmap-ptr-offset
                    abi-object-payload-offset
@@ -51,7 +66,6 @@
       [(_ abi-scheme-frame-header-bytes) 24]
       [(_ abi-scheme-frame-parent-offset) 8]
       [(_ abi-scheme-frame-return-gc-info-offset) 16]
-      [(_ abi-scheme-metadata-version) 2]
       [(_ abi-ctx-from-start-offset) 0]
       [(_ abi-ctx-from-end-offset) 8]
       [(_ abi-ctx-to-start-offset) 16]
@@ -62,29 +76,45 @@
       [(_ abi-ctx-constants-end-offset) 56]
       [(_ abi-ctx-extra-roots-start-offset) 64]
       [(_ abi-ctx-extra-roots-end-offset) 72]
-      [(_ abi-ctx-symbol-table-offset) 80]
-      [(_ abi-ctx-current-exception-offset) 88]
-      [(_ abi-ctx-current-parameters-offset) 96]
-      [(_ abi-ctx-gc-count-offset) 104]
-      [(_ abi-ctx-type-desc-table-offset) 112]
-      [(_ abi-ctx-metadata-version-offset) 120]
-      [(_ abi-gc-info-live-mask-ptr-offset) 8]
-      [(_ abi-gc-info-frame-layout-ptr-offset) 16]
-      [(_ abi-frame-layout-class-bitmap-ptr-offset) 96]
-      [(_ abi-frame-layout-value-base-offset) 80]
-      [(_ abi-frame-layout-value-count-offset) 88]
-      [(_ abi-frame-layout-ptr-base-offset) 48]
-      [(_ abi-frame-layout-ptr-count-offset) 56]
+      [(_ abi-ctx-runtime-roots-start-offset) 80]
+      [(_ abi-ctx-runtime-roots-end-offset) 88]
+      [(_ abi-ctx-symbol-table-offset) 96]
+      [(_ abi-ctx-current-exception-offset) 104]
+      [(_ abi-ctx-current-parameters-offset) 112]
+      [(_ abi-ctx-gc-count-offset) 120]
+      [(_ abi-ctx-type-desc-table-offset) 128]
+      [(_ abi-gc-info-live-mask-ptr-offset) 0]
+      [(_ abi-gc-info-slot-count-offset) 8]
+      [(_ abi-gc-info-site-kind-offset) 16]
+      [(_ abi-gc-info-resume-pc-offset) 24]
+      [(_ abi-gc-info-reserved-offset) 32]
+      [(_ abi-continuation-kind-flags-offset) 8]
+      [(_ abi-continuation-resume-pc-offset) 16]
+      [(_ abi-continuation-resume-gc-info-offset) 24]
+      [(_ abi-continuation-top-snapshot-offset) 32]
+      [(_ abi-continuation-top-sfp-offset) 40]
+      [(_ abi-continuation-fields-offset) 48]
+      [(_ abi-snapshot-link-offset) 8]
+      [(_ abi-snapshot-flags-offset) 32]
+      [(_ abi-snapshot-ur-parent-sfp-offset) 48]
+      [(_ abi-snapshot-first-frame-offset) 64]
       [(_ abi-segment-link-offset) 0]
       [(_ abi-segment-flags-offset) 32]
       [(_ abi-segment-flag-bottom) 2]
       [(_ abi-segment-ur-ret-addr-offset) 40]
       [(_ abi-segment-ur-parent-sfp-offset) 48]
+      [(_ abi-type-desc-kind-offset) 8]
       [(_ abi-type-desc-ptr-off-offset) 16]
       [(_ abi-type-desc-n-ptr-offset) 24]
       [(_ abi-type-desc-layout-ptr-offset) 40]
       [(_ abi-type-desc-nptr-explicit) -4]
       [(_ abi-type-desc-ptr-explicit) -1]
+      [(_ abi-type-desc-kind-continuation) 8]
+      [(_ abi-type-desc-kind-prompt) 9]
+      [(_ abi-type-desc-kind-stack-snapshot) 10]
+      [(_ abi-type-desc-kind-record) 11]
+      [(_ abi-type-desc-kind-winder) 12]
+      [(_ abi-type-desc-kind-mark) 13]
       [(_ abi-object-layout-field-count-offset) 8]
       [(_ abi-object-layout-bitmap-ptr-offset) 16]
       [(_ abi-object-payload-offset) 8]

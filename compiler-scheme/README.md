@@ -43,7 +43,7 @@ scheme 自己的语义实现完全留在本目录：
 ```text
 compiler-scheme/
   abi/
-    scheme.rkt          scheme tagged value/对象/帧头/GC metadata v2 ABI
+    scheme.rkt          scheme tagged value/对象/帧头/GC metadata ABI
     layout.rkt          raw 机器常量 + scheme ABI 聚合 facade（引用 compiler/abi/raw.rkt）
     api.rkt             riscv64 profile + scheme ABI facade
   reader/               scheme policy 与 reader 入口
@@ -55,7 +55,7 @@ compiler-scheme/
                         预算、与 scheme asm 合并（源文件在顶层 runtime/srt/*.srt）
   backend/scheme/       scheme Core IR/LIR/优化/liveness/regalloc/assign/
                         emit（tagged 值/closure/box/尾调用/分段栈/精确 GC
-                        metadata v2）
+                        metadata）
   backend/rv64/         scheme 专属 target 扩展/metadata/frame/layout；
                         asm/jump/image 通过 facade 单向借用 compiler 实现
   lang-lib/

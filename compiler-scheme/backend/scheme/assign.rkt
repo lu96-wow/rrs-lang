@@ -204,19 +204,11 @@
           (error 'scheme-assign "safepoint item without site id in ~a" fn-id))
         (when (hash-has-key? site-map site)
           (error 'scheme-assign "duplicate safepoint site ~a in ~a" site fn-id))
-        ;; Safepoint roots are values live across the site, excluding the
-        ;; instruction's own defs (design/scheme-gc.md §2.2).  Allocation
-        ;; slow paths still need their source operands after the helper returns
-        ;; (box init / closure free values), so alloc sites also keep uses live.
-        (define live-out (liveness-item-live-out liveness bi ii))
-        (define defs-bits (bitset-from-ids (sl-info-defs info)))
-        (define live-bits (bitset-diff live-out defs-bits))
+        ;; Safepoint live-vreg set is defined by liveness (analyzer/liveness
+        ;; semantics); assign only maps those vregs to slots/save slots.
         (define live-ids
-          (bitset-members
-           (if (sl-info-alloc? info)
-               (bitset-union live-bits
-                             (bitset-from-ids (sl-info-uses info)))
-               live-bits)))
+          (safepoint-live-vregs info
+                                (liveness-item-live-out liveness bi ii)))
         (define slot-live
           (for/list ([v (in-list live-ids)]
                      #:when (not (vector-ref colors v)))

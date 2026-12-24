@@ -18,6 +18,7 @@
          "../../backend/scheme/emit.rkt"
          (prefix-in asm: "../../backend/rv64/asm.rkt")
          (prefix-in lir: "../../backend/scheme/lir.rkt")
+         (prefix-in ana: "../../backend/scheme/analyzer.rkt")
          (prefix-in core: "../../backend/scheme/lower.rkt")
          (prefix-in ll: "../../backend/scheme/lower-lir.rkt")
          (prefix-in lv: "../../backend/scheme/liveness.rkt")
@@ -80,8 +81,28 @@
            [slot (lir:sl-slot-index home)])
       (check-true (and (member slot dying-live-slots) #t))))
 
-;; Emitted program carries code table + GC helper + a PC label for every
-;; safepoint site (call return and alloc slow-stub resume).
+;; Explicit safepoint live-vreg contract (liveness-owned):
+;;   call: live-out - defs (dead args are roots? no; live-after values yes)
+;;   alloc: (live-out - defs) union uses (slow-stub init sources kept)
+(define call-info
+  (ana:analyze-sl-instr
+   (lir:sl-call (lir:sl-vreg 2) (lir:sl-vreg 0)
+                (vector (lir:sl-vreg 0)) 0)))
+(check-equal? (lv:safepoint-live-vregs call-info
+                                       (lv:bitset-from-ids '(1 2)))
+              '(1))
+(check-equal? (lv:safepoint-live-vregs call-info
+                                       (lv:bitset-from-ids '(0 2)))
+              '(0))
+(define alloc-info
+  (ana:analyze-sl-instr
+   (lir:sl-box-alloc (lir:sl-vreg 2) (lir:sl-vreg 1) 0)))
+(check-equal? (lv:safepoint-live-vregs alloc-info
+                                       (lv:bitset-from-ids '(2)))
+              '(1))
+
+;; Emitted program carries GC metadata + a PC label for every safepoint site
+;; (call return and alloc slow-stub resume).
 (define gc-prog-src
   "(module (app) scheme
      (define (helper x) (+ x 1))
@@ -133,31 +154,19 @@
   (define nparams (as:located-function-nparams lf))
   (check-equal? frame-size (abi-scheme-frame-size-for-slots slot-count))
   (check-true (>= frame-size 24))
-  ;; code-desc: 8 words, reserved at +40, frame_layout ptr at +56
+  ;; code-desc: 8 words, calling-convention fields only, no frame_layout ptr
   (define cd-label (list 'code_desc fid))
   (check-true (and (member cd-label rodata-labels) #t))
   (define cd-words (b64-run (rich-after-label cd-label)))
   (check-equal? (length cd-words) 8)
   (check-equal? (list-ref cd-words 1) frame-size)
   (check-equal? (list-ref cd-words 2) nparams)
-  (check-equal? (list-ref cd-words 4) abi-scheme-metadata-version)
+  (check-equal? (list-ref cd-words 3) (list 'param_slots fid))
+  (check-equal? (list-ref cd-words 4) 0)
   (check-equal? (list-ref cd-words 5) 0)
-  (check-equal? (list-ref cd-words 7) (list 'frame_layout fid))
-  ;; frame_layout: 14 words / 112B in v2 order
-  (define fl-label (list 'frame_layout fid))
-  (check-true (and (member fl-label rodata-labels) #t))
-  (define fl-words (b64-run (rich-after-label fl-label)))
-  (check-equal? (length fl-words) 14)
-  (check-equal? (list-ref fl-words 0) frame-size)
-  (check-equal? (list-ref fl-words 1) abi-frame-alignment)
-  (check-equal? (list-ref fl-words 2) slot-count)
-  (check-equal? (list-ref fl-words 3) nparams)
-  (check-equal? (list-ref fl-words 4) (list 'param_slots fid))
-  (check-equal? (list-ref fl-words 5) abi-scheme-metadata-version)
-  (check-equal? (list-ref fl-words 10) 0)
-  (check-equal? (list-ref fl-words 11) slot-count)
-  (check-equal? (list-ref fl-words 12) 0)
-  (check-equal? (list-ref fl-words 13) 0)
+  (check-equal? (list-ref cd-words 7) 0)
+  ;; no frame_layout metadata is emitted anymore
+  (check-false (and (member (list 'frame_layout fid) rodata-labels) #t))
   ;; each safepoint has a code resume label, live_mask and O(1) gc_info
   (for ([(site info) (in-hash (as:located-function-site-map lf))])
     (define site-label (as:sl-site-info-label info))
@@ -171,24 +180,33 @@
                   (max 1 (quotient (+ slot-count 63) 64)))
     (define gi-words (b64-run (rich-after-label gi-label)))
     (check-equal? (length gi-words) 6)
-    (check-equal? (bitwise-and (list-ref gi-words 0) #xffffffff)
-                  abi-scheme-metadata-version)
-    (check-equal? (list-ref gi-words 1) lm-label)
-    (check-equal? (list-ref gi-words 2) fl-label)
-    (check-equal? (list-ref gi-words 3) 0)
-    (check-equal? (list-ref gi-words 4) (list site-label))
+    (check-equal? (list-ref gi-words 0) lm-label)
+    (check-equal? (list-ref gi-words 1) slot-count)
+    (check-equal? (list-ref gi-words 2)
+                  (case (as:sl-site-info-kind info)
+                    [(call) abi-gc-info-site-kind-call-return]
+                    [(alloc) abi-gc-info-site-kind-alloc-slow-resume]
+                    [(capture) abi-gc-info-site-kind-continuation-capture]
+                    [else 0]))
+    (check-equal? (list-ref gi-words 3) (list site-label))
+    (check-equal? (list-ref gi-words 4) 0)
     (check-equal? (list-ref gi-words 5) 0)))
-;; type-desc v2 is 7 words (56B) with layout_ptr/reserved
-(for ([td (in-list '(pair closure box))])
+;; type-desc is 7 words (56B) without version fields; explicit kinds present
+(for ([td (in-list '(pair closure box continuation stack-snapshot))])
   (define td-words (b64-run (rich-after-label (list 'type_desc td))))
   (check-equal? (length td-words) 7)
   (check-equal? (list-ref td-words 5) 0)
   (check-equal? (list-ref td-words 6) 0))
-;; constants/extra roots data root tables exist
+(check-equal? (list-ref (b64-run (rich-after-label '(type_desc continuation))) 1)
+              abi-type-desc-kind-continuation)
+(check-equal? (list-ref (b64-run (rich-after-label '(type_desc stack-snapshot))) 1)
+              abi-type-desc-kind-stack-snapshot)
+;; constants/extra/runtime roots data root tables exist
 (define data-labels (asm:asm-program-data-labels asm))
 (for ([l (in-list '((sc_globals_start) (sc_globals_end)
                     (sc_constants_start) (sc_constants_end)
-                    (sc_extra_roots_start) (sc_extra_roots_end)))])
+                    (sc_extra_roots_start) (sc_extra_roots_end)
+                    (sc_runtime_roots_start) (sc_runtime_roots_end)))])
   (check-true (and (member l data-labels) #t)))
 (define bss-labels (asm:asm-program-bss-labels asm))
 (check-true (and (member (list 'sc_context) bss-labels) #t))

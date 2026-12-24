@@ -21,6 +21,8 @@
  liveness-predecessors
  liveness-rpo
  liveness-entry-live-in
+ safepoint-live-vregs
+ liveness-site-live-vregs
 
  ;; integer bitset helpers (reused by regalloc/assign/optimize/tests)
  bitset-empty?
@@ -324,3 +326,23 @@
 
 (define (liveness-entry-live-in result)
   (liveness-block-live-in result 0))
+
+;; Explicit safepoint live-vreg contract (design/scheme-gc.md §3.2/§7.3):
+;;   - call sites keep values live after the call, excluding the call's own
+;;     defs (the return value is written by the caller after return);
+;;   - alloc slow-stub sites additionally keep their source operands, because
+;;     header/field initialization reads them after the GC helper returns.
+(define (safepoint-live-vregs info live-out)
+  (unless (and (sl-info? info) (sl-info-safepoint? info))
+    (error 'scheme-liveness "safepoint-live-vregs expects safepoint sl-info"))
+  (define live-bits (bitset-diff live-out (bitset-from-ids (sl-info-defs info))))
+  (define live
+    (if (sl-info-alloc? info)
+        (bitset-union live-bits (bitset-from-ids (sl-info-uses info)))
+        live-bits))
+  (bitset-members live))
+
+(define (liveness-site-live-vregs result block-idx item-idx)
+  (define info (liveness-item-info result block-idx item-idx))
+  (define live-out (liveness-item-live-out result block-idx item-idx))
+  (safepoint-live-vregs info live-out))

@@ -37,5 +37,5 @@ Current srt modules:
   (values mirror `compiler-scheme/abi/scheme.rkt` and `compiler/abi/raw.rkt`).
 - `srt/prelude.srt`: raw memory/cast/comparison macro helpers.
 - `srt/trap.srt`: fatal exit through the platform QEMU virt test finisher.
-- `srt/gc.srt`: precise semispace Cheney GC compiled with the srt 24B
-  scheme frame layout/emitter.
+- `srt/gc.srt`: precise single-generation semispace Cheney GC compiled with
+  the srt 24B scheme frame layout/emitter, plus continuation/snapshot scanners.

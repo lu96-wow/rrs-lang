@@ -873,12 +873,7 @@
     (error 'emit-scheme-program
            "frame size ~a != align16(24 + 8*~a) in ~a"
            frame-size slot-count id))
-  (define fd (frame-desc-from-slot-classes frame-size nparams slot-classes))
-  (define-values (raw-window ptr-window value-window)
-    (frame-desc-class-windows fd))
-
   (define param-label (param-slots-label-name id))
-  (define frame-layout-label (frame-layout-label-name id))
   (define code-desc-label (code-desc-label-name id))
   (define code-desc-name-label (code-desc-name-label-name id))
   (define param-offsets
@@ -894,9 +889,8 @@
       (define mask-words
         (scheme-live-mask-words (sl-site-info-live-slots info)
                                 slot-count slot-classes))
-      (define flags-version
-        (abi-make-gc-info-flags-version
-         (site-kind-code-int (sl-site-info-kind info))))
+      (define site-kind
+        (site-kind-code-int (sl-site-info-kind info)))
       (define mask-items
         (append
          (list (list 'align 8)
@@ -908,12 +902,12 @@
         (list
          (list 'align 8)
          (cons 'label gc-info-label)
-         (list 'b64 flags-version)
-         (list 'b64 live-mask-label)
-         (list 'b64 frame-layout-label)
-         (list 'b64 0)             ; aux_ptr
-         (list 'b64 (list (sl-site-info-label info))) ; resume_pc code label
-         (list 'b64 0)))           ; reserved
+         (list 'b64 live-mask-label)  ; +0 live_mask_ptr
+         (list 'b64 slot-count)       ; +8 slot_count
+         (list 'b64 site-kind)        ; +16 site_kind
+         (list 'b64 (list (sl-site-info-label info))) ; +24 resume_pc
+         (list 'b64 0)                ; +32 reserved
+         (list 'b64 0)))              ; +40 reserved
       (list (append mask-items gc-info-items)
             (list gc-info-label live-mask-label))))
 
@@ -924,24 +918,6 @@
      (if (null? param-offsets)
          (list (list 'b64 0))
          (for/list ([off (in-list param-offsets)]) (list 'b64 off)))))
-  (define frame-layout-items
-    (list
-     (list 'align 8)
-     (cons 'label frame-layout-label)
-     (list 'b64 frame-size)
-     (list 'b64 abi-frame-alignment)
-     (list 'b64 slot-count)
-     (list 'b64 nparams)
-     (list 'b64 param-label)
-     (list 'b64 abi-scheme-metadata-version)
-     (list 'b64 (car ptr-window))
-     (list 'b64 (cdr ptr-window))
-     (list 'b64 (car raw-window))
-     (list 'b64 (cdr raw-window))
-     (list 'b64 (car value-window))
-     (list 'b64 (cdr value-window))
-     (list 'b64 0)                 ; class_bitmap_ptr
-     (list 'b64 0)))               ; reserved
   (define code-desc-items
     (list
      (list 'align 8)
@@ -950,10 +926,10 @@
      (list 'b64 frame-size)
      (list 'b64 nparams)
      (list 'b64 param-label)
-     (list 'b64 abi-scheme-metadata-version)
-     (list 'b64 0)                 ; reserved (v2 has no code-map ptr)
+     (list 'b64 0)                 ; reserved
+     (list 'b64 0)                 ; reserved
      (list 'b64 code-desc-name-label)
-     (list 'b64 frame-layout-label)))
+     (list 'b64 0)))               ; reserved (no frame-layout pointer)
   (define code-desc-name-items
     (list
      (list 'align 8)
@@ -963,13 +939,12 @@
   (define items
     (append
      param-items
-     frame-layout-items
      code-desc-name-items
      code-desc-items
      (append* (for/list ([sd (in-list site-data)]) (car sd)))))
   (define labels
     (append
-     (list param-label frame-layout-label code-desc-name-label code-desc-label)
+     (list param-label code-desc-name-label code-desc-label)
      (append* (for/list ([sd (in-list site-data)]) (cadr sd)))))
   (list items labels))
 
@@ -1063,8 +1038,13 @@
           (list 'label 'sc_extra_roots_start)
           (list 'b64 abi-immediate-undefined)
           (list 'label 'sc_extra_roots_end)))
+  (define runtime-roots-rich
+    (list (list 'align 8)
+          (list 'label 'sc_runtime_roots_start)
+          (list 'b64 abi-immediate-undefined)
+          (list 'label 'sc_runtime_roots_end)))
   (define data-rich-data
-    (append globals-rich constants-rich extra-roots-rich))
+    (append globals-rich constants-rich extra-roots-rich runtime-roots-rich))
   (define data-labels
     (append
      (list (list 'sc_globals_start))
@@ -1074,7 +1054,9 @@
            (list 'sc_constants_start)
            (list 'sc_constants_end)
            (list 'sc_extra_roots_start)
-           (list 'sc_extra_roots_end))))
+           (list 'sc_extra_roots_end)
+           (list 'sc_runtime_roots_start)
+           (list 'sc_runtime_roots_end))))
 
   (define cursor-chain (segment-cursor-chain))
   (define context-chain (list 'sc_context))
@@ -1148,12 +1130,14 @@
       (la-pcrel ,R-t1 (sc_extra_roots_end))
       (sd ,abi-ctx-extra-roots-start-offset ,R-ctx ,R-t0)
       (sd ,abi-ctx-extra-roots-end-offset ,R-ctx ,R-t1)
+      (la-pcrel ,R-t0 (sc_runtime_roots_start))
+      (la-pcrel ,R-t1 (sc_runtime_roots_end))
+      (sd ,abi-ctx-runtime-roots-start-offset ,R-ctx ,R-t0)
+      (sd ,abi-ctx-runtime-roots-end-offset ,R-ctx ,R-t1)
 
-      ;; metadata table + v2 metadata version
+      ;; type descriptor table
       (la-pcrel ,R-t0 ,(type-desc-table-label))
       (sd ,abi-ctx-type-desc-table-offset ,R-ctx ,R-t0)
-      (li ,R-t0 ,abi-scheme-metadata-version)
-      (sd ,abi-ctx-metadata-version-offset ,R-ctx ,R-t0)
 
       ;; context value roots start as undefined immediate; gc counter 0
       (li ,R-t0 ,abi-immediate-undefined)

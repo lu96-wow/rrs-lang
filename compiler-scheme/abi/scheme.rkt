@@ -69,50 +69,20 @@
  abi-code-desc-frame-size-offset
  abi-code-desc-nparam-offset
  abi-code-desc-param-slots-offset
- abi-code-desc-flags-offset
- abi-code-desc-flags-version-offset
  abi-code-desc-reserved-offset
  abi-code-desc-name-offset
- abi-code-desc-frame-layout-offset
- abi-frame-layout-bytes
- abi-frame-layout-size-offset
- abi-frame-layout-frame-size-offset
- abi-frame-layout-align-offset
- abi-frame-layout-slot-count-offset
- abi-frame-layout-nparam-offset
- abi-frame-layout-param-slots-offset
- abi-frame-layout-flags-offset
- abi-frame-layout-flags-version-offset
- abi-frame-layout-ptr-base-offset
- abi-frame-layout-ptr-count-offset
- abi-frame-layout-raw-base-offset
- abi-frame-layout-raw-count-offset
- abi-frame-layout-value-base-offset
- abi-frame-layout-value-count-offset
- abi-frame-layout-class-bitmap-ptr-offset
- abi-frame-layout-class-bitmap-offset
- abi-frame-layout-reserved-offset
+ abi-code-desc-reserved-tail-offset
  abi-gc-info-bytes
- abi-gc-info-flags-version-offset
- abi-gc-info-flags-offset
  abi-gc-info-live-mask-ptr-offset
  abi-gc-info-live-mask-offset
- abi-gc-info-frame-layout-ptr-offset
- abi-gc-info-frame-layout-offset
- abi-gc-info-aux-ptr-offset
- abi-gc-info-aux-offset
+ abi-gc-info-slot-count-offset
+ abi-gc-info-site-kind-offset
  abi-gc-info-resume-pc-offset
  abi-gc-info-reserved-offset
  abi-live-mask-word-bytes
- abi-code-map-count-bytes
- abi-code-map-entry-bytes
- abi-code-map-entry-pc-offset
- abi-code-map-entry-mask-offset
- abi-code-map-mask-word-bytes
  abi-type-desc-bytes
  abi-type-desc-type-offset
  abi-type-desc-kind-offset
- abi-type-desc-kind-flags-version-offset
  abi-type-desc-ptr-off-offset
  abi-type-desc-n-ptr-offset
  abi-type-desc-name-offset
@@ -120,30 +90,55 @@
  abi-type-desc-layout-offset
  abi-type-desc-reserved-offset
  abi-object-layout-bytes
- abi-object-layout-flags-version-offset
+ abi-object-layout-reserved-offset
  abi-object-layout-field-count-offset
  abi-object-layout-bitmap-ptr-offset
  abi-type-desc-kinds
  abi-type-desc-kind?
  abi-type-desc-kind-code
+ abi-type-desc-kind-normal
+ abi-type-desc-kind-pair
+ abi-type-desc-kind-string
+ abi-type-desc-kind-symbol
+ abi-type-desc-kind-vector
+ abi-type-desc-kind-bytevector
+ abi-type-desc-kind-closure
+ abi-type-desc-kind-box
+ abi-type-desc-kind-continuation
+ abi-type-desc-kind-prompt
+ abi-type-desc-kind-stack-snapshot
+ abi-type-desc-kind-record
+ abi-type-desc-kind-winder
+ abi-type-desc-kind-mark
  abi-type-desc-nptr-dynamic
  abi-type-desc-nptr-nfree
  abi-type-desc-nptr-fields
  abi-type-desc-nptr-explicit
  abi-type-desc-ptr-explicit
- abi-scheme-metadata-version
- abi-gc-info-version
- abi-type-desc-version
- abi-object-layout-version
  abi-gc-info-site-kind-call-return
  abi-gc-info-site-kind-alloc-slow-resume
  abi-gc-info-site-kind-continuation-capture
  abi-gc-info-site-kind-interrupt-polling
  abi-gc-info-site-kind-ffi-boundary
- abi-make-gc-info-flags-version
- abi-make-type-desc-kind-flags-version
  abi-scheme-frame-slot-offset
  abi-scheme-frame-size-for-slots
+
+ ;; continuation / stack-snapshot layout (design/scheme-abi.md §7.2/§10.1)
+ abi-continuation-fixed-bytes
+ abi-continuation-kind-flags-offset
+ abi-continuation-resume-pc-offset
+ abi-continuation-resume-gc-info-offset
+ abi-continuation-top-snapshot-offset
+ abi-continuation-top-sfp-offset
+ abi-continuation-fields-offset
+ abi-snapshot-link-offset
+ abi-snapshot-limit-offset
+ abi-snapshot-used-offset
+ abi-snapshot-flags-offset
+ abi-snapshot-ur-ret-addr-offset
+ abi-snapshot-ur-parent-sfp-offset
+ abi-snapshot-reserved-offset
+ abi-snapshot-first-frame-offset
 
  ;; runtime context / semispace / roots / fatal exits
  abi-scheme-context-bytes
@@ -152,14 +147,10 @@
  abi-ctx-globals-start-offset abi-ctx-globals-end-offset
  abi-ctx-constants-start-offset abi-ctx-constants-end-offset
  abi-ctx-extra-roots-start-offset abi-ctx-extra-roots-end-offset
+ abi-ctx-runtime-roots-start-offset abi-ctx-runtime-roots-end-offset
  abi-ctx-symbol-table-offset abi-ctx-current-exception-offset
  abi-ctx-current-parameters-offset abi-ctx-gc-count-offset
- abi-ctx-type-desc-table-offset abi-ctx-metadata-version-offset
- abi-scheme-code-table-entry-bytes
- abi-scheme-code-table-start-offset
- abi-scheme-code-table-end-offset
- abi-scheme-code-table-code-desc-offset
- abi-scheme-code-table-flags-offset
+ abi-ctx-type-desc-table-offset
  abi-exit-type abi-exit-arity abi-exit-arithmetic-overflow
  abi-exit-alloc-exhausted abi-exit-heap-corrupt abi-exit-invalid-tag)
 
@@ -269,7 +260,7 @@
     (box . 8)
     (continuation . 9)
     (prompt . 10)
-    (segment . 11)
+    (stack-snapshot . 11)
     (record . 12)
     ;; extended / reserved codes continue deterministically
     (winder . 13)
@@ -291,9 +282,9 @@
   (for/first ([kv (in-list abi-type-codes)] #:when (= (cdr kv) code))
     (car kv)))
 
-;; Descriptors describe the generic GC scan window.  Special types
-;; (continuation/prompt/segment/winder/mark) have explicit layouts in their
-;; runtime sections; their entries here only record the kind and base window.
+;; Descriptors describe the generic GC scan window.  Explicit types have
+;; layout-specific scanners in the runtime; their descriptor kind routes them
+;; there.  Active stack segments are raw arena memory and have no type code.
 (define abi-type-descriptors
   (list
    (list 'pair 'kind 'pair 'ptr-off 0 'n-ptr 2)
@@ -306,8 +297,10 @@
    (list 'box 'kind 'box 'ptr-off 0 'n-ptr 1)
    (list 'continuation 'kind 'continuation 'ptr-off 'explicit 'n-ptr 'explicit)
    (list 'prompt 'kind 'prompt 'ptr-off 'explicit 'n-ptr 'explicit)
-   (list 'segment 'kind 'segment 'ptr-off 'explicit 'n-ptr 'explicit)
-   (list 'record 'kind 'record 'ptr-off 0 'n-ptr 'fields)))
+   (list 'stack-snapshot 'kind 'stack-snapshot 'ptr-off 'explicit 'n-ptr 'explicit)
+   (list 'record 'kind 'record 'ptr-off 0 'n-ptr 'fields)
+   (list 'winder 'kind 'winder 'ptr-off 'explicit 'n-ptr 'explicit)
+   (list 'mark 'kind 'mark 'ptr-off 'explicit 'n-ptr 'explicit)))
 
 (define (abi-type-descriptor name)
   (or (for/first ([d (in-list abi-type-descriptors)] #:when (eq? (car d) name)) d)
@@ -356,59 +349,25 @@
 (define abi-scheme-frame-parent-offset 8)
 (define abi-scheme-frame-return-gc-info-offset 16)
 
-;; version tags for v2 metadata
-(define abi-scheme-metadata-version 2)
-(define abi-gc-info-version 2)
-(define abi-type-desc-version 2)
-(define abi-object-layout-version 2)
-
 ;; code metadata descriptors (design/scheme-abi.md §6.2/§6.3)
 (define abi-code-desc-bytes 64)
 (define abi-code-desc-entry-offset 0)
 (define abi-code-desc-frame-size-offset 8)
 (define abi-code-desc-nparam-offset 16)
 (define abi-code-desc-param-slots-offset 24)
-(define abi-code-desc-flags-offset 32)
-(define abi-code-desc-flags-version-offset 32)
-(define abi-code-desc-reserved-offset 40)
+(define abi-code-desc-reserved-offset 32)
 (define abi-code-desc-name-offset 48)
-(define abi-code-desc-frame-layout-offset 56)
+(define abi-code-desc-reserved-tail-offset 56)
 
-;; frame-layout descriptor (design/scheme-gc.md §4.3, 112B)
-;; +0 frame-size, +8 align, +16 slot-count, +24 n-param, +32 param-slots ptr,
-;; +40 flags_version, +48 ptr-base, +56 ptr-count, +64 raw-base, +72 raw-count,
-;; +80 value-base, +88 value-count, +96 class-bitmap ptr, +104 reserved
-(define abi-frame-layout-bytes 112)
-(define abi-frame-layout-size-offset 0)
-(define abi-frame-layout-frame-size-offset abi-frame-layout-size-offset)
-(define abi-frame-layout-align-offset 8)
-(define abi-frame-layout-slot-count-offset 16)
-(define abi-frame-layout-nparam-offset 24)
-(define abi-frame-layout-param-slots-offset 32)
-(define abi-frame-layout-flags-offset 40)
-(define abi-frame-layout-flags-version-offset 40)
-(define abi-frame-layout-ptr-base-offset 48)
-(define abi-frame-layout-ptr-count-offset 56)
-(define abi-frame-layout-raw-base-offset 64)
-(define abi-frame-layout-raw-count-offset 72)
-(define abi-frame-layout-value-base-offset 80)
-(define abi-frame-layout-value-count-offset 88)
-(define abi-frame-layout-class-bitmap-ptr-offset 96)
-(define abi-frame-layout-class-bitmap-offset 96)
-(define abi-frame-layout-reserved-offset 104)
-
-;; gc_info descriptor (48B, per safepoint; design/scheme-gc.md §4.1)
+;; gc_info descriptor (48B, per safepoint; design/scheme-gc.md §3.3)
+;; +0 live_mask_ptr, +8 slot_count, +16 site_kind, +24 resume_pc, +32..47 reserved
 (define abi-gc-info-bytes 48)
-(define abi-gc-info-flags-version-offset 0)
-(define abi-gc-info-flags-offset 0)
-(define abi-gc-info-live-mask-ptr-offset 8)
-(define abi-gc-info-live-mask-offset 8)
-(define abi-gc-info-frame-layout-ptr-offset 16)
-(define abi-gc-info-frame-layout-offset 16)
-(define abi-gc-info-aux-ptr-offset 24)
-(define abi-gc-info-aux-offset 24)
-(define abi-gc-info-resume-pc-offset 32)
-(define abi-gc-info-reserved-offset 40)
+(define abi-gc-info-live-mask-ptr-offset 0)
+(define abi-gc-info-live-mask-offset 0)
+(define abi-gc-info-slot-count-offset 8)
+(define abi-gc-info-site-kind-offset 16)
+(define abi-gc-info-resume-pc-offset 24)
+(define abi-gc-info-reserved-offset 32)
 (define abi-live-mask-word-bytes 8)
 
 (define abi-gc-info-site-kind-call-return 1)
@@ -417,27 +376,10 @@
 (define abi-gc-info-site-kind-interrupt-polling 4)
 (define abi-gc-info-site-kind-ffi-boundary 5)
 
-;; low 32 bits = metadata version, bits 32..39 = site kind, upper bits flags.
-(define (abi-make-gc-info-flags-version kind [flags 0])
-  (unless (and (exact-integer? kind) (<= 0 kind 255))
-    (raise-argument-error 'abi-make-gc-info-flags-version "site kind 0..255" kind))
-  (unless (and (exact-integer? flags) (<= 0 flags #xffffff))
-    (raise-argument-error 'abi-make-gc-info-flags-version "24-bit flags" flags))
-  (bitwise-ior abi-gc-info-version
-               (arithmetic-shift kind 32)
-               (arithmetic-shift flags 40)))
-
-(define abi-code-map-count-bytes 8)
-(define abi-code-map-entry-bytes 16)
-(define abi-code-map-entry-pc-offset 0)
-(define abi-code-map-entry-mask-offset 8)
-(define abi-code-map-mask-word-bytes 8)
-
-;; type-desc descriptor (56B; design/scheme-gc.md §4.5)
+;; type-desc descriptor (56B; design/scheme-gc.md §2.2)
 (define abi-type-desc-bytes 56)
 (define abi-type-desc-type-offset 0)
 (define abi-type-desc-kind-offset 8)
-(define abi-type-desc-kind-flags-version-offset 8)
 (define abi-type-desc-ptr-off-offset 16)
 (define abi-type-desc-n-ptr-offset 24)
 (define abi-type-desc-name-offset 32)
@@ -445,17 +387,11 @@
 (define abi-type-desc-layout-offset 40)
 (define abi-type-desc-reserved-offset 48)
 
-;; object_layout descriptor (24B; design/scheme-gc.md §4.5)
+;; object_layout descriptor (24B; design/scheme-gc.md §2.2)
 (define abi-object-layout-bytes 24)
-(define abi-object-layout-flags-version-offset 0)
+(define abi-object-layout-reserved-offset 0)
 (define abi-object-layout-field-count-offset 8)
 (define abi-object-layout-bitmap-ptr-offset 16)
-
-;; low 32 bits = kind code, upper 32 bits = type-desc version.
-(define (abi-make-type-desc-kind-flags-version kind)
-  (unless (and (exact-integer? kind) (<= 0 kind #xffffffff))
-    (raise-argument-error 'abi-make-type-desc-kind-flags-version "kind code" kind))
-  (bitwise-ior kind (arithmetic-shift abi-type-desc-version 32)))
 
 ;; kind encodings
 (define abi-type-desc-kinds
@@ -471,13 +407,29 @@
     (box . 7)
     (continuation . 8)
     (prompt . 9)
-    (segment . 10)
-    (record . 11)))
+    (stack-snapshot . 10)
+    (record . 11)
+    (winder . 12)
+    (mark . 13)))
 (define (abi-type-desc-kind? x) (and (assq x abi-type-desc-kinds) #t))
 (define (abi-type-desc-kind-code name)
   (define hit (assq name abi-type-desc-kinds))
   (unless hit (raise-argument-error 'abi-type-desc-kind-code "type-desc kind" name))
   (cdr hit))
+(define abi-type-desc-kind-normal (abi-type-desc-kind-code 'normal))
+(define abi-type-desc-kind-pair (abi-type-desc-kind-code 'pair))
+(define abi-type-desc-kind-string (abi-type-desc-kind-code 'utf-string))
+(define abi-type-desc-kind-symbol (abi-type-desc-kind-code 'symbol))
+(define abi-type-desc-kind-vector (abi-type-desc-kind-code 'vector))
+(define abi-type-desc-kind-bytevector (abi-type-desc-kind-code 'bytevector))
+(define abi-type-desc-kind-closure (abi-type-desc-kind-code 'closure))
+(define abi-type-desc-kind-box (abi-type-desc-kind-code 'box))
+(define abi-type-desc-kind-continuation (abi-type-desc-kind-code 'continuation))
+(define abi-type-desc-kind-prompt (abi-type-desc-kind-code 'prompt))
+(define abi-type-desc-kind-stack-snapshot (abi-type-desc-kind-code 'stack-snapshot))
+(define abi-type-desc-kind-record (abi-type-desc-kind-code 'record))
+(define abi-type-desc-kind-winder (abi-type-desc-kind-code 'winder))
+(define abi-type-desc-kind-mark (abi-type-desc-kind-code 'mark))
 
 ;; dynamic n-ptr / explicit encodings
 (define abi-type-desc-nptr-dynamic -1)
@@ -487,9 +439,29 @@
 (define abi-type-desc-ptr-explicit -1)
 
 ;; ---------------------------------------------------------------------------
-;; runtime context, semispace GC roots and code table (design/scheme-gc.md)
+;; continuation / stack-snapshot layouts (design/scheme-abi.md §7.2/§10.1)
 
-(define abi-scheme-context-bytes 128)
+(define abi-continuation-fixed-bytes 48)
+(define abi-continuation-kind-flags-offset 8)
+(define abi-continuation-resume-pc-offset 16)
+(define abi-continuation-resume-gc-info-offset 24)
+(define abi-continuation-top-snapshot-offset 32)
+(define abi-continuation-top-sfp-offset 40)
+(define abi-continuation-fields-offset 48)
+
+(define abi-snapshot-link-offset 8)
+(define abi-snapshot-limit-offset 16)
+(define abi-snapshot-used-offset 24)
+(define abi-snapshot-flags-offset 32)
+(define abi-snapshot-ur-ret-addr-offset 40)
+(define abi-snapshot-ur-parent-sfp-offset 48)
+(define abi-snapshot-reserved-offset 56)
+(define abi-snapshot-first-frame-offset 64)
+
+;; ---------------------------------------------------------------------------
+;; runtime context, semispace GC roots (design/scheme-gc.md)
+
+(define abi-scheme-context-bytes 144)
 (define abi-ctx-from-start-offset 0)
 (define abi-ctx-from-end-offset 8)
 (define abi-ctx-to-start-offset 16)
@@ -500,20 +472,13 @@
 (define abi-ctx-constants-end-offset 56)
 (define abi-ctx-extra-roots-start-offset 64)
 (define abi-ctx-extra-roots-end-offset 72)
-(define abi-ctx-symbol-table-offset 80)
-(define abi-ctx-current-exception-offset 88)
-(define abi-ctx-current-parameters-offset 96)
-(define abi-ctx-gc-count-offset 104)
-(define abi-ctx-type-desc-table-offset 112)
-(define abi-ctx-metadata-version-offset 120)
-
-;; scheme code table: count b64, then entries sorted by start PC.
-;; entry: +0 start_pc, +8 end_pc, +16 code_desc, +24 flags
-(define abi-scheme-code-table-entry-bytes 32)
-(define abi-scheme-code-table-start-offset 0)
-(define abi-scheme-code-table-end-offset 8)
-(define abi-scheme-code-table-code-desc-offset 16)
-(define abi-scheme-code-table-flags-offset 24)
+(define abi-ctx-runtime-roots-start-offset 80)
+(define abi-ctx-runtime-roots-end-offset 88)
+(define abi-ctx-symbol-table-offset 96)
+(define abi-ctx-current-exception-offset 104)
+(define abi-ctx-current-parameters-offset 112)
+(define abi-ctx-gc-count-offset 120)
+(define abi-ctx-type-desc-table-offset 128)
 
 ;; Fatal exit codes written through the boot trap adapter (R-rv = status).
 (define abi-exit-type 12)
