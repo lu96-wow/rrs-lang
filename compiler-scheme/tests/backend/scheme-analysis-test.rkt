@@ -18,7 +18,12 @@
          "../../backend/scheme/ir.rkt")
 
 (define (parse-src src)
-  (define mp (expand-program (read-program-string src '<scheme-analysis-test>)))
+  ;; Unit tests target user-module IR shapes; keep only the surface syntax
+  ;; default module (do not pull in the control runtime module).
+  (define mp (expand-program
+              (read-program-string
+               src '<scheme-analysis-test>
+               #:default-paths (list (first default-module-file-paths)))))
   (parse-scheme-program (macro-program-modules mp) #f))
 
 (define (all-ir-exprs e)

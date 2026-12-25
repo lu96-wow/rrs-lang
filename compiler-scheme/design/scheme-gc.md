@@ -20,6 +20,8 @@
 - **精确扫描**只看 live 槽和对象 type-desc，不猜地址、不做 conservative 堆扫描；
 - **复制式 GC**采用 Loko 风格的单代 semispace stop-and-copy（Cheney）；
 - **栈/延续**沿用分段活动栈 + 堆上不可变快照（Loko 风格栈复制/恢复）；
+- **GC/运行时栈独立**：srt helper（GC、capture、restore、abort、apply）运行在固定 runtime/GC stack，
+  不与 scheme 程序活动栈混用；GC 通过显式 caller 参数扫描 scheme 栈；
 - **Mezzano 吸收的是**：每个代码位置都有精确栈 layout/liveness 元数据、对象按类型/布局
   精确扫描、根来源显式枚举、GC 与编译器 metadata 强绑定；
 - **不引入** Mezzano 当前的多区/分代/写屏障/card table，也不引入 Loko 的 PC-keyed
@@ -104,12 +106,20 @@ tag 100  foreign pointer（不追踪、不搬移）
   - 无指针：string / bytevector；
   - 混合布局：可选的字段 bitmap（字段数 + bitmap 指针），用于未来 raw/value 混合的
     内置或 record 类型；
-  - 显式类型：continuation / snapshot / prompt / winder / mark 等由 runtime 显式扫描器
-    处理，type-desc 记录 kind 并路由到对应扫描器。
+  - 显式类型：continuation / snapshot / prompt / winder / mark / values 等由 runtime
+    显式扫描器处理，type-desc 记录 kind 并路由到对应扫描器；type_desc_table 必须按
+    `type_code-1` 连续索引，未实现的保留类型码放置占位 descriptor。
 - GC 按对象头的 type 在 `ctx.type_desc_table` 中取 descriptor，不按堆地址猜字段；
-- `abi-type-descriptors` 已覆盖内置普通对象与 continuation/prompt/stack-snapshot/winder/mark
-  等显式类型；GC 按 kind 路由到显式扫描器，continuation/stack-snapshot 链扫描已实现，
-  prompt/winder/mark 在布局落地前遇到即明确 fatal，不得误扫。
+- `abi-type-descriptors` 已覆盖内置普通对象与 continuation/prompt/stack-snapshot/winder/mark/
+  values/mark-set 等显式类型（并为保留 type code 15..19 提供占位 descriptor 保持表连续）；
+  GC 按 kind 路由到显式扫描器：continuation/snapshot 链扫描、prompt（+8..+48 六个 value
+  槽）、winder（before/after/parent/origin 四个 value 槽，跳过 raw depth）、mark（key/val/
+  next）、values/mark-set（+16..size 全 payload value 槽，共用 kind=values scanner）均已实现；
+- continuation marks 是 frame-indexed，不放在 continuation 对象或 context 动态根中；
+  S4.2 已落地 per-frame `mark_map`/`frame_id` 隐藏槽（参数槽之后）：
+  `mark_map` 是每个 safepoint live_mask 固定置位的 value root，GC 搬移时更新活动帧与
+  snapshot 帧中的指针；`frame_id` 为 interned symbol id 立即数不扫描；`gc_info+32` 记录
+  `aux_slot_base=nparams`。
 
 ### 2.3 分配与半初始化
 
@@ -178,9 +188,9 @@ frame+24  slot 0 ...            帧槽，全部是 tagged value
 gc_info (48B, per safepoint, rodata):
   +0  live_mask_ptr   ; -> live_mask words
   +8  slot_count      ; 当前帧槽数量（live_mask 有效位范围）
-  +16 site_kind       ; call / alloc / capture / poll / ...
+  +16 site_kind       ; call / alloc / capture / prompt-boundary / ...
   +24 resume_pc       ; 恢复/调试标签（不参与 GC 定位）
-  +32 reserved
+  +32 aux_slot_base   ; = nparams：定位 frame 隐藏 mark_map/frame_id 槽
   +40 reserved
 
 live_mask:
@@ -212,7 +222,8 @@ live_mask:
 4. **extra roots**：`[ctx.extra_roots_start, ctx.extra_roots_end)`；
 5. **runtime roots**：`[ctx.runtime_roots_start, ctx.runtime_roots_end)`；
    供 srt helper / FFI wrapper 临时持有的堆引用压栈使用；未用槽填 immediate undefined；
-6. **context value 根**：`symbol_table`、`current_exception`、`current_parameters` 等；
+6. **context value 根**：`symbol_table`、`current_exception`、`current_parameters`、
+   `current_prompt`、`current_winders`、`reserved_root`；marks 不在 context 根中；
 7. **continuation/snapshot 链**：由 continuation 对象显式扫描器继续；
 8. **Cheney 队列扫描**普通堆对象图。
 
@@ -260,7 +271,7 @@ copy_or_forward(value):
   - 动态窗口：`vector` 扫描 `(size-8)/8` 个 value；`closure` 从 `+16` 扫描到对象尾；
   - 无指针：string/bytevector 直接跳过；
   - 混合布局：按 bitmap 扫描；
-  - 显式类型：continuation/snapshot 等走显式扫描器；
+  - 显式类型：continuation/snapshot/prompt/winder/mark/values 等走显式扫描器；
 - 每个被扫描的 value 槽执行 `copy-or-forward` 并写回；
 - raw 字段/返回地址/metadata 指针永不进入扫描窗口；
 - 扫描对象类型/指针窗口非法直接 fatal `heap-corrupt`。
@@ -269,7 +280,7 @@ copy_or_forward(value):
 
 - GC 只在分配 slow path 触发；入口为 `sc_gc_alloc_raw(size, caller_sfp, gc_info,
   caller_seg, ctx)`；
-- GC 在当前活动栈上运行，不切换 GC stack；srt 帧不扫描；
+- GC 在独立 runtime/GC stack 上运行，不占用/不混入 scheme 活动栈；runtime/srt 帧不扫描；
 - 步骤：
   1. 读 ctx 的 from/to 区间，清空 to-space bump；
   2. 按固定顺序扫描全部根；
@@ -281,6 +292,9 @@ copy_or_forward(value):
 ---
 
 ## 6. 分段栈、快照与 continuation
+
+> S4 完整定界延续目标设计（prompt/winder/mark 显式 scanner、动态状态字段、
+> prompt barrier 与 composable slice）见 `design/scheme-continuation.md`。
 
 ### 6.1 活动段
 
@@ -299,15 +313,22 @@ copy_or_forward(value):
   `link` 是父 snapshot 的 value 指针（0 为链底）；
 - 捕获只在 safepoint 发生：逐段复制 `[64, used)` 帧区到 snapshot；边界段把边界帧
   `parent_offset` 置 0；原活动栈不改；active 与 snapshot 不共享任何字节；
-- 恢复：从 arena free list/新段分配等量活动段，复制 snapshot 帧区并重建段 `link`；
-  snapshot 不变，multi-shot 每次得到独立活动栈，不与 snapshot 共享字节；
+- 恢复：在独立 runtime/GC stack 上运行 restore；先回收旧活动链的 arena 段，再从 free list/
+  新段分配等量活动段，复制 snapshot 帧区并重建段 `link`；bottom snapshot 恢复进静态 boot
+  段；snapshot 不变，multi-shot 每次得到独立活动栈，不与 snapshot 共享字节；
 - 扫描 continuation 时：
   1. `copy-or-forward` `top_snapshot`；
   2. 扫描 continuation 自身 value 字段；
   3. 从 `top_snapshot + top_sfp_offset` 开始，用 `resume_gc_info` 和帧头
      `return_gc_info` 按同样的 `live_mask` 规则扫描各帧 value 槽；
   4. 跨段通过 `snapshot.link`（value，需更新）和 `snapshot.ur.parent_sfp` 进入父 snapshot；
-  5. 队列中遇到 stack-snapshot 不重复扫描帧区（已由链扫描器覆盖）；
+  5. 遇到 `flags.bottom` 或 delimited slice 的 `abi-snapshot-flag-cut` 时停止，不沿
+     link 越界扫描 boundary 以下帧；队列中遇到 stack-snapshot 不重复扫描帧区；
+  6. delimited capture 的相对 prompt/winder 克隆链是普通 prompt/winder 堆对象，由对应
+     显式 scanner 扫描；prompt barrier frame 的 slot0 由 slot_count=1 的
+     `prompt-boundary` gc_info 作为 value root 扫描；
+- continuation 的动态状态尾部字段（+48..+72，当前保存 prompt_chain/winders/boundary_tag/
+  reserved_state）按普通 value 槽扫描；
 - 快照对 mutator 只读；GC 只更新其中指针槽和 `link`。
 
 ---
@@ -339,20 +360,27 @@ copy_or_forward(value):
    - 确保 globals/constants/extra roots/context value 根与文档一致。
 
 5. **补全类型与显式扫描器**
-   - 给 `abi-type-descriptors` 补齐 continuation/stack-snapshot/prompt/winder/mark 等
-     类型路由；GC 中实现 continuation/snapshot 链扫描器；
+   - 给 `abi-type-descriptors` 补齐 continuation/stack-snapshot/prompt/winder/mark/values/
+     mark-set 等类型路由；GC 中实现 continuation/snapshot 链扫描器；保留 type code 15..19
+     的占位 descriptor 以保持 1-based 连续表；
    - 明确 record 全 value 扫描；若以后引入 raw/value 混合对象再用 compiler-generated
      field bitmap（不带版本）；
    - 新类型未实现扫描器时必须在编译期或明确 fatal 中发现，不能误扫。
 
 6. **栈/延续落地（capture/resume + snapshot 扫描已实现）**
    - 按 §6 实现 capture/resume 和 snapshot 扫描；活动段不搬移，snapshot 可搬移；
-   - scheme emitter 暴露底层 `%capture-continuation` / `%resume-continuation` 原语，
-     srt 提供 `sc_stack_capture` / `sc_stack_restore`，segment `used` 由各建帧点维护；
+   - scheme emitter 暴露底层 `%capture-continuation` / `%resume-continuation` /
+     `%abort-to-prompt` / `%resume-delimited-continuation` / `%resume-composable-continuation`
+     原语，srt 提供 `sc_stack_capture` / `sc_stack_restore` / `sc_stack_abort` /
+     `sc_stack_apply`，segment `used` 由各建帧点、abort 截断与 apply 切点维护；
    - 测试覆盖：跨段栈、multi-shot resume、GC 在 snapshot 存活期间搬移堆对象并更新
-     snapshot 帧槽/link、snapshot 不可达回收；prompt/winder/mark 路由仍按要求明确 fatal，
-     属后续 §10 完整定界延续；
-   - 快照边界在中段时的 prompt 截断随 prompt 实现补齐。
+     snapshot 帧槽/link、snapshot 不可达回收；prompt/winder/mark 显式 scanner 已落地并
+     有 GC 覆盖；frame-hidden mark_map 槽按 value root 扫描；
+   - 快照 cut 边界与 prompt barrier 已由 delimited capture 落地；abort 已通过
+     `sc_stack_abort` 直接截断 barrier 并回收旧段；delimited/composable frame splice 已由
+     `sc_stack_apply` 落地基础路径；`values` bundle 与 type 21 mark-set 显式 scanner
+     （共用 values kind）以及 mark-set collection 的动态 size allocation safepoint（经
+     `sc_gc_alloc_raw`）已落地并有 GC 压力测试。
 
 7. **保持简单，不提前做 Mezzano 全功能 GC**
    - 当前单代 semispace 足够验证精确根集/存活分析/栈扫描/延续；

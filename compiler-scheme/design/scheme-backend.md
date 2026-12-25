@@ -89,10 +89,13 @@ runtime/srt/*.srt
 ## 5. 实现边界与后续
 
 1. **语言字面量/对象**：char/string/symbol/vector/bytevector/record/equal? 按设计补齐；
-   GC 扫描器已覆盖 pair/symbol/vector/closure/box/record 的 type-desc 窗口与 string/bytevector
-   跳过；常量根物化即可复用。
-2. **完整定界延续**：prompt/abort/capture/resume/marks/winders；snapshot 与 continuation
-   显式扫描协作。
+   GC 扫描器已覆盖 pair/symbol/vector/closure/box/record 的 type-desc 窗口与
+   string/bytevector 跳过；S4.3 新增 values(20) 显式 scanner 与占位保留类型 descriptor；
+   常量根物化即可复用。
+2. **完整定界延续（S4 已落地）**：prompt/abort/capture/resume/marks/winders、prompt
+   barrier、相对动态链 splice、root default prompt/默认 handler、公开 call/cc/
+   composable/call/ec、多值 values/call-with-values 与 mark set API；variadic rest lambda
+   由后端统一支持（code-desc arity flags/min-nparam、argc slot）。
 3. **标准库与数值**：R7RS 子集/数值塔/字符串/向量/端口。
 4. **FFI**：消费 `rt-interface`，生成 scheme→rt 参数转换/frame/栈切换 wrapper 与 init 依赖
    调用。

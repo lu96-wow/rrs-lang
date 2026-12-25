@@ -63,18 +63,26 @@
 ;; Emitted image links both new runtime helpers and the raw scratch area.
 (define asm (compile-scheme-program/asm (parse-src capture-src)))
 (define defined (asm:asm-program-defined-labels asm))
-(for ([name (in-list '(sc_stack_capture sc_stack_restore))])
+(for ([name (in-list '(sc_stack_capture sc_stack_restore sc_stack_abort
+                       sc_stack_apply))])
   (check-true (and (member name defined) #t)))
 (define bundle (load-srt-bundle))
 (define helpers (srt-bundle-helpers bundle))
-(for ([name (in-list '(sc_gc_alloc_raw sc_stack_capture sc_stack_restore))])
+(for ([name (in-list '(sc_gc_alloc_raw sc_stack_capture sc_stack_restore
+                       sc_stack_abort sc_stack_apply))])
   (check-true (hash-has-key? helpers name)))
 (check-equal? (vector-length (srt-helper-param-offsets
                               (hash-ref helpers 'sc_stack_capture)))
-              6)
+              9)
 (check-equal? (vector-length (srt-helper-param-offsets
                               (hash-ref helpers 'sc_stack_restore)))
-              5)
+              8)
+(check-equal? (vector-length (srt-helper-param-offsets
+                              (hash-ref helpers 'sc_stack_abort)))
+              6)
+(check-equal? (vector-length (srt-helper-param-offsets
+                              (hash-ref helpers 'sc_stack_apply)))
+              13)
 (define bss-labels (asm:asm-program-bss-labels asm))
 (check-true (and (member '(sc_runtime scratch) bss-labels) #t))
 
@@ -202,5 +210,38 @@
              (begin (%capture-continuation) (loop (- n 1) acc)))))
      (provide main))")
  42 #:semispace 16384)
+
+;; Immediate resume from deep inside the stack must not need old + new stacks
+;; in the arena at the same time.  With ~35 segments live, the old ordering
+;; (allocate restored segments before recycling the old chain, plus an arena
+;; copy of the boot snapshot) exceeded the 64-segment arena.
+(check-cont
+ "continuation deep immediate resume reuses old segments"
+ (string-append
+  "(module (app) scheme\n"
+  "  (define saved #f)\n"
+  "  (define first #t)\n"
+  "  (define (deep n a b c d e f g h i j k l m o p q r s t u)\n"
+  "    (if (= n 0)\n"
+  "        (let ((v (%capture-continuation)))\n"
+  "          (if first\n"
+  "              (begin (set! first #f) (set! saved v)\n"
+  "                     (%resume-continuation v 42))\n"
+  "              v))\n"
+  "        (+ 0 (deep (- n 1) a b c d e f g h i j k l m o p q r s t u))))\n"
+  "  (define (main)\n"
+  "    (deep 11000 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1))\n"
+  "  (provide main saved))")
+ 42)
+
+;; The low-level resume primitive must reject non-continuation objects rather
+;; than dereferencing arbitrary memory as snapshot fields.
+(check-cont
+ "resume non-continuation traps type"
+ "(module (app) scheme
+    (define (main)
+      (begin (%resume-continuation 1 0) 0))
+    (provide main))"
+ 12)
 
 (printf "tests/backend/scheme-continuation: ok\n")

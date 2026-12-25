@@ -27,7 +27,7 @@
 (require racket/vector
          "../../../compiler/common/api.rkt")
 
-(struct sc-program (entry functions globals modules)
+(struct sc-program (entry entry-wrapper functions globals modules)
   #:property prop:printable
   (lambda (self) (sc-program->datum self)))
 (struct sc-module (path init-name globals items)
@@ -43,7 +43,7 @@
   #:property prop:printable
   (lambda (self) (list 'sc-define (sc-define-id self)
                        (sc-expr->datum (sc-define-expr self)))))
-(struct sc-function (id name param-ids free-ids body)
+(struct sc-function (id name param-ids rest-id free-ids body)
   #:property prop:printable
   (lambda (self) (sc-function->datum self)))
 
@@ -105,12 +105,14 @@
   (list 'sc-function
         (sc-function-id f)
         (vector->list (sc-function-param-ids f))
+        (sc-function-rest-id f)
         (vector->list (sc-function-free-ids f))
         (sc-expr->datum (sc-function-body f))))
 
 (define (sc-program->datum p)
   (list 'sc-program
         (sc-program-entry p)
+        (sc-program-entry-wrapper p)
         (for/list ([f (in-vector (sc-program-functions p))])
           (sc-function->datum f))
         (for/list ([g (in-vector (sc-program-globals p))])

@@ -65,6 +65,12 @@
         (error 'analyze-scheme-program
                "binding id ~a owned by multiple functions" bid))
       (hash-set! owner bid fid))
+    (define rest-bid (sc-function-rest-id f))
+    (when rest-bid
+      (when (hash-has-key? owner rest-bid)
+        (error 'analyze-scheme-program
+               "binding id ~a owned by multiple functions" rest-bid))
+      (hash-set! owner rest-bid fid))
     (walk-expr (sc-function-body f) assigned))
   (define captured (make-id-set))
   (for ([f (in-vector fns)])

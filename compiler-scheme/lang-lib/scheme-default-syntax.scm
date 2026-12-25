@@ -45,11 +45,6 @@
       [(_ e rest ...)
        (let ((tmp e)) rest ... tmp)]))
 
-  (define-syntax case-lambda
-    (syntax-rules ()
-      [(_ (formals body ...) ...)
-       (#%case-lambda (lambda formals body ...) ...)]))
-
   (define-syntax case-clauses
     (syntax-rules (else)
       [(_ key) #f]
@@ -105,11 +100,6 @@
       [(_ e) e]
       [(_ e rest ...) (let ((t e)) (if t t (or rest ...)))]))
 
-  (define-syntax with-continuation-mark
-    (syntax-rules ()
-      [(_ key val body ...)
-       (%with-continuation-mark key val (lambda () body ...))]))
-
   (define-syntax append
     (syntax-rules ()
       [(_) '()]
@@ -122,20 +112,30 @@
       [(_) '()]
       [(_ x rest ...) (cons x (list rest ...))]))
 
-  (define-syntax vector
+  ;; Install/replace one key in the current continuation frame's mark map.
+  ;; The helper lambda is called tail-position when the form is tail-position
+  ;; (tailcalls transfer mark_map/frame_id, so the same frame is updated), and
+  ;; non-tail-position otherwise (a fresh helper frame keeps the mark from
+  ;; leaking while outer-frame marks remain visible as a separate frame).
+  ;; key/val are evaluated as non-tail arguments before the mark is installed.
+  (define-syntax with-continuation-mark
     (syntax-rules ()
-      [(_ x ...) (list->vector (list x ...))]))
+      [(_ key val body)
+       ((lambda (keyv valv)
+          (%set-current-frame-marks!
+           (%mark-map-set (%get-current-frame-marks) keyv valv))
+          body)
+        key val)]))
 
-  (define-syntax define-struct
+  ;; dynamic-wind delegates to the trusted control-module wrapper so multiple
+  ;; values returned by thunk pass through before/after cleanup without being
+  ;; treated as a single-value context error.  Nonlocal exits are handled by
+  ;; %wind-step in the control layer.
+  (define-syntax dynamic-wind
     (syntax-rules ()
-      [(_ name (field ...))
-       (#%define-struct name (field ...))]))
+      [(_ before thunk after)
+       (%dynamic-wind before thunk after)]))
 
-  (define-syntax struct
-    (syntax-rules ()
-      [(_ name (field ...))
-       (#%define-struct name (field ...))]))
-
-  (provide define let let* letrec letrec* begin0 case-lambda case cond when
-           unless and or with-continuation-mark append list vector
-           define-struct struct))
+  (provide define let let* letrec letrec* begin0 case cond when
+           unless and or append list
+           with-continuation-mark dynamic-wind))

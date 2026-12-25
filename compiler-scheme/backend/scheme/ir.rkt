@@ -40,7 +40,11 @@
   #:property prop:printable
   (lambda (self) (sc-core-program->datum self)))
 
-(struct sc-core-function (id nparams free-count body)
+;; nparams counts ABI parameter slots excluding hidden self.  Normal functions
+;; have arity-flags=0 and exact min-nparams = 1+nparams.  Variadic functions
+;; reserve extra-arg/argc/rest slots in nparams (see design/scheme-continuation.md)
+;; and carry arity-flags=1 plus the minimum total nparam including self.
+(struct sc-core-function (id nparams free-count arity-flags min-nparams body)
   #:property prop:printable
   (lambda (self) (sc-core-function->datum self)))
 
@@ -114,6 +118,8 @@
         (sc-core-function-id f)
         (sc-core-function-nparams f)
         (sc-core-function-free-count f)
+        (sc-core-function-arity-flags f)
+        (sc-core-function-min-nparams f)
         (sc-expr->datum (sc-core-function-body f))))
 
 (define (sc-core-program->datum p)

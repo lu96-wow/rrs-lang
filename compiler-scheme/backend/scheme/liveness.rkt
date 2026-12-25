@@ -337,7 +337,7 @@
     (error 'scheme-liveness "safepoint-live-vregs expects safepoint sl-info"))
   (define live-bits (bitset-diff live-out (bitset-from-ids (sl-info-defs info))))
   (define live
-    (if (sl-info-alloc? info)
+    (if (or (sl-info-alloc? info) (sl-info-capture? info))
         (bitset-union live-bits (bitset-from-ids (sl-info-uses info)))
         live-bits))
   (bitset-members live))

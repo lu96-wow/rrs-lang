@@ -187,26 +187,48 @@
   (define els (syntax-list-elements s))
   (unless (and els (>= (length els) 3))
     (raise-syntax-error 'lambda "expected (lambda (id ...) body ...)" s))
-  (define formals (syntax-list-elements (cadr els)))
-  (unless (and formals (andmap identifier? formals))
-    (raise-syntax-error 'lambda "lambda formals must be identifiers" s))
-  (define names (map stx-e formals))
+  (define formals-stx (cadr els))
+  (define-values (formals rest-id)
+    (let loop ([x formals-stx] [acc '()])
+      (cond
+        [(syntax-null? x) (values (reverse acc) #f)]
+        [(syntax-pair? x)
+         (define id (syntax-car x))
+         (unless (identifier? id)
+           (raise-syntax-error 'lambda "lambda formals must be identifiers" formals-stx))
+         (loop (syntax-cdr x) (cons id acc))]
+        [(identifier? x) (values (reverse acc) x)]
+        [else
+         (raise-syntax-error 'lambda "lambda formals must be identifiers" formals-stx)])))
+  (define all-formals (if rest-id (append formals (list rest-id)) formals))
+  (define names (map stx-e all-formals))
   (unless (= (length names) (length (remove-duplicates names)))
     (raise-syntax-error 'lambda "duplicate lambda formal" s))
   (define local-scope (new-scope (ectx-world ctx) 'local))
   (define formals*
     (for/list ([id (in-list formals)]) (add-syntax-scope id local-scope)))
+  (define rest-id*
+    (and rest-id (add-syntax-scope rest-id local-scope)))
   (define body*
     (for/list ([b (in-list (cddr els))]) (add-syntax-scope b local-scope)))
-  (for ([id (in-list formals*)])
+  (for ([id (in-list (if rest-id* (append formals* (list rest-id*)) formals*))])
     (add-binding! (ectx-world ctx) (stx-scopes id) 'value (stx-e id)
                   (make-binding 'variable (make-key (ectx-world ctx) (stx-e id)))
                   phase-syntax))
   (define body-expanded (expand-phase-body body* ctx))
+  (define formals-out
+    (if (not rest-id*)
+        (syntax-list-rebuild formals* (stx-srcloc formals-stx)
+                             (stx-scopes formals-stx))
+        (let loop ([xs (reverse formals*)] [tail rest-id*])
+          (if (null? xs)
+              tail
+              (stx (cons (car xs) tail)
+                   (stx-scopes formals-stx)
+                   (stx-srcloc formals-stx)
+                   (stx-props formals-stx))))))
   (make-form-syntax 'lambda (stx-srcloc s) (stx-scopes s)
-                    (cons (syntax-list-rebuild formals* (stx-srcloc (cadr els))
-                                            (stx-scopes (cadr els)))
-                          body-expanded)))
+                    (cons formals-out body-expanded)))
 
 
 ;; Expand the internal form that binds the current syntax-case pattern-variable

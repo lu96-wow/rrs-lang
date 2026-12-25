@@ -17,7 +17,12 @@
          rv64-scheme-heap-a-start
          rv64-scheme-heap-a-end
          rv64-scheme-heap-b-start
-         rv64-scheme-heap-b-end)
+         rv64-scheme-heap-b-end
+         rv64-runtime-stack-address
+         rv64-runtime-stack-size
+         rv64-runtime-stack-limit
+         rv64-runtime-helper-frame-offset
+         rv64-runtime-sentinel-offset)
 
 (require "../../abi/api.rkt"
          "../../../compiler/backend/rv64/target.rkt")
@@ -46,3 +51,20 @@
   (+ rv64-scheme-heap-b-start rv64-scheme-semispace-bytes))
 (define rv64-scheme-heap-start rv64-scheme-heap-a-start)
 (define rv64-scheme-heap-end rv64-scheme-heap-b-end)
+
+;; Dedicated runtime/GC stack.  srt helpers (GC, capture, restore) run here
+;; instead of on the scheme segmented active stack, so GC stack frames and
+;; program frames never share bytes.  The region sits between the segmented
+;; stack arena and the semispace heap.
+(define rv64-runtime-stack-address #x80600000)
+(define rv64-runtime-stack-size #x10000)
+(define rv64-runtime-stack-limit
+  (+ rv64-runtime-stack-address rv64-runtime-stack-size))
+;; First helper frame base offset inside the runtime stack (8-byte aligned,
+;; matching the scheme frame convention where the frame base follows a 24B
+;; sentinel/header region).
+(define rv64-runtime-helper-frame-offset 64)
+;; Nonzero sentinel parent offset for the helper return frame.  srt return
+;; jumps back to the scheme stub's return label after setting sfp to this
+;; offset; the stub then restores the scheme stack registers from raw scratch.
+(define rv64-runtime-sentinel-offset 8)

@@ -100,9 +100,22 @@
                      (sl-call-direct-fn-id inst)
                      (rv (sl-call-direct-args inst))
                      (sl-call-direct-site inst))]
+    [(sl-call-with-prompt? inst)
+     (sl-call-with-prompt (sl-call-with-prompt-dst inst)
+                          (r (sl-call-with-prompt-proc inst))
+                          (r (sl-call-with-prompt-prompt inst))
+                          (sl-call-with-prompt-site inst))]
     [(sl-capture? inst) inst]
+    [(sl-capture-delimited? inst)
+     (sl-capture-delimited (sl-capture-delimited-dst inst)
+                           (r (sl-capture-delimited-tag inst))
+                           (sl-capture-delimited-site inst))]
     [(sl-resume? inst)
      (sl-resume (r (sl-resume-cont inst)) (r (sl-resume-value inst)))]
+    [(sl-marks-bundle? inst)
+     (sl-marks-bundle (sl-marks-bundle-dst inst)
+                      (r (sl-marks-bundle-tag inst))
+                      (sl-marks-bundle-site inst))]
     [else (error 'scheme-optimize "not a scheme LIR instruction: ~s" inst)]))
 
 ;; ---------------------------------------------------------------------------
@@ -338,7 +351,9 @@
                            (sl-function-nparams fn)
                            (sl-function-free-count fn)
                            (sl-function-nvregs fn)
-                           kept)
+                           kept
+                           (sl-function-arity-flags fn)
+                           (sl-function-min-nparams fn))
               #t)))
 
 ;; ---------------------------------------------------------------------------
@@ -373,7 +388,9 @@
                 (sl-function-nparams fn)
                 (sl-function-free-count fn)
                 (sl-function-nvregs fn)
-                new-blocks)
+                new-blocks
+                (sl-function-arity-flags fn)
+                (sl-function-min-nparams fn))
    changed?))
 
 ;; ---------------------------------------------------------------------------
@@ -394,7 +411,9 @@
                            (sl-function-nparams fn)
                            (sl-function-free-count fn)
                            (sl-function-nvregs fn)
-                           rewritten-blocks))
+                           rewritten-blocks
+                           (sl-function-arity-flags fn)
+                           (sl-function-min-nparams fn)))
   ;; pass 2: prune unreachable blocks
   (define-values (fn2 _pruned?) (prune-unreachable fn1))
   ;; pass 3: dead pure defs until fixpoint
@@ -408,9 +427,15 @@
 (define (optimize-scheme-program program)
   (unless (sl-program? program)
     (error 'scheme-optimize "expected sl-program, got ~s" program))
+  ;; Devirtualization is only valid for exact-arity targets; variadic
+  ;; closures keep their dynamic call so the runtime arity checks apply.
   (define fn-nparams
     (for/hash ([f (in-vector (sl-program-functions program))])
-      (values (sl-function-id f) (sl-function-nparams f))))
+      (values (sl-function-id f)
+              (if (= (sl-function-arity-flags f)
+                     abi-code-desc-arity-variadic)
+                  -1
+                  (sl-function-nparams f)))))
   (sl-program (sl-program-entry-global program)
               (sl-program-start-fn program)
               (for/vector ([f (in-vector (sl-program-functions program))])

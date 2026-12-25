@@ -58,7 +58,8 @@
       (lir:sl-param (lir:sl-vreg 0) 0)
       (lir:sl-const (lir:sl-vreg 1) (scheme-make-fixnum 7))
       (lir:sl-box-alloc (lir:sl-vreg 2) (lir:sl-vreg 1) 0))
-     (lir:sl-ret (lir:sl-vreg 2))))))
+     (lir:sl-ret (lir:sl-vreg 2))))
+   abi-code-desc-arity-normal 1))
 (define dying-lv (lv:analyze-liveness dying-init-fn))
 (define dying-alloc (ra:allocate-registers dying-init-fn dying-lv))
 (define dying-loc (as:assign-function dying-init-fn dying-lv dying-alloc))
@@ -148,7 +149,8 @@
     (cadr x)))
 
 (for ([lf (in-vector (as:located-program-functions located))])
-  (define fid (lir:sl-function-id (as:located-function-function lf)))
+  (define lfn (as:located-function-function lf))
+  (define fid (lir:sl-function-id lfn))
   (define frame-size (as:located-function-frame-size lf))
   (define slot-count (as:located-function-slot-count lf))
   (define nparams (as:located-function-nparams lf))
@@ -162,8 +164,8 @@
   (check-equal? (list-ref cd-words 1) frame-size)
   (check-equal? (list-ref cd-words 2) nparams)
   (check-equal? (list-ref cd-words 3) (list 'param_slots fid))
-  (check-equal? (list-ref cd-words 4) 0)
-  (check-equal? (list-ref cd-words 5) 0)
+  (check-equal? (list-ref cd-words 4) (lir:sl-function-arity-flags lfn))
+  (check-equal? (list-ref cd-words 5) (lir:sl-function-min-nparams lfn))
   (check-equal? (list-ref cd-words 7) 0)
   ;; no frame_layout metadata is emitted anymore
   (check-false (and (member (list 'frame_layout fid) rodata-labels) #t))
@@ -187,9 +189,10 @@
                     [(call) abi-gc-info-site-kind-call-return]
                     [(alloc) abi-gc-info-site-kind-alloc-slow-resume]
                     [(capture) abi-gc-info-site-kind-continuation-capture]
+                    [(prompt) abi-gc-info-site-kind-call-return]
                     [else 0]))
     (check-equal? (list-ref gi-words 3) (list site-label))
-    (check-equal? (list-ref gi-words 4) 0)
+    (check-equal? (list-ref gi-words 4) nparams) ; +32 aux_slot_base
     (check-equal? (list-ref gi-words 5) 0)))
 ;; type-desc is 7 words (56B) without version fields; explicit kinds present
 (for ([td (in-list '(pair closure box continuation stack-snapshot))])

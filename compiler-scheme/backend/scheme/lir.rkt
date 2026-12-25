@@ -42,8 +42,11 @@
  (struct-out sl-closure-alloc)
  (struct-out sl-call)
  (struct-out sl-call-direct)
+ (struct-out sl-call-with-prompt)
  (struct-out sl-capture)
+ (struct-out sl-capture-delimited)
  (struct-out sl-resume)
+ (struct-out sl-marks-bundle)
 
  ;; terminators
  (struct-out sl-jump)
@@ -111,10 +114,19 @@
 (struct sl-call (dst callee args site) #:transparent)
 ;; args vector includes hidden self as element 0.
 (struct sl-call-direct (dst fn-id args site) #:transparent)
+;; Dedicated prompt-barrier call: establishes a barrier frame holding prompt
+;; then calls proc (zero user args).
+(struct sl-call-with-prompt (dst proc prompt site) #:transparent)
 ;; Capture an immutable stack snapshot/continuation at a safepoint site.
 (struct sl-capture (dst site) #:transparent)
+;; Capture a delimited slice above the nearest prompt barrier with TAG.
+(struct sl-capture-delimited (dst tag site) #:transparent)
 ;; Non-returning resume/transfer to a captured continuation.
 (struct sl-resume (cont value) #:transparent)
+;; Collect all current continuation mark entries down to the nearest prompt
+;; barrier whose tag is TAG into an alternating (key value ...) values bundle.
+;; Allocates (safepoint) because the entry count is runtime-determined.
+(struct sl-marks-bundle (dst tag site) #:transparent)
 
 
 ;; ---------------------------------------------------------------------------
@@ -149,8 +161,11 @@
       (sl-closure-alloc? x)
       (sl-call? x)
       (sl-call-direct? x)
+      (sl-call-with-prompt? x)
       (sl-capture? x)
+      (sl-capture-delimited? x)
       (sl-resume? x)
+      (sl-marks-bundle? x)
 ))
 
 (define (sl-terminator? x)
@@ -181,8 +196,12 @@
   (entry-global start-fn functions globals constants modules)
   #:transparent)
 
-;; nparams includes hidden closure-self at slot 0.
-(struct sl-function (id nparams free-count nvregs blocks) #:transparent)
+;; nparams includes hidden closure-self at slot 0.  arity-flags=0 means exact
+;; arity nparams; 1 means variadic with minimum total nparams in min-nparams and
+;; the variadic layout described in backend/scheme/lower.rkt.
+(struct sl-function
+  (id nparams free-count nvregs blocks arity-flags min-nparams)
+  #:transparent)
 (struct sl-block (label instrs term) #:transparent)
 (struct sl-global (id) #:transparent)
 (struct sl-module (path init-fn) #:transparent)

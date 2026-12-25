@@ -276,8 +276,10 @@
   ;; Runtime entry points consumed by scheme emit, with required raw arity.
   (define helper-specs
     '((sc_gc_alloc_raw . 5)
-      (sc_stack_capture . 6)
-      (sc_stack_restore . 5)))
+      (sc_stack_capture . 9)
+      (sc_stack_restore . 8)
+      (sc_stack_abort . 6)
+      (sc_stack_apply . 13)))
   (define helpers
     (for/hash ([spec (in-list helper-specs)])
       (values (car spec) (build-helper (car spec) (cdr spec)))))

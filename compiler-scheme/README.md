@@ -6,8 +6,33 @@
 帧布局/emitter 编译（不修改 rt）。
 
 目标语言：**R7RS-small 变体**（Racket 风格模块/宏前端 + 定界延续）。
-当前低层 `%capture-continuation`/`%resume-continuation` 与 stack-snapshot
-仅覆盖捕获/恢复的基础设施，prompt/abort/marks/winders 等定界延续语义尚未完成。
+当前已落地底层 `%capture-continuation`/`%resume-continuation`、stack-snapshot，
+context 160B（prompt/winders 动态根），continuation 80B 动态状态字段，typed
+prompt/winder/mark 对象与显式 GC scanner、低层构造/访问原语，以及基于 typed prompt
+对象的 `call-with-continuation-prompt`/`abort-current-continuation`（default prompt
+tag、嵌套 prompt、跨栈段 abort、GC 与 continuation 恢复 prompt/winder 链）；
+GC/capture/restore 在独立 runtime/GC stack 上运行，resume 先回收旧活动段再恢复并
+复用到静态 boot 段。完整定界延续目标（Racket 语义）见 `design/scheme-continuation.md`；
+frame-indexed continuation marks（帧 hidden `mark_map`/`frame_id` 槽、`with-continuation-mark`、
+`%current-mark-set-first`）、`dynamic-wind` 正常路径与 abort 可重入 winder 转移已落地；
+prompt barrier 帧（`%call-with-prompt` 专用模板、`gc_info.site_kind=prompt-boundary`、
+mark 查询在 barrier 截断）、delimited slice capture（`%capture-delimited-continuation`、
+`flags.cut`/`cut_sfp_offset`、相对 prompt/winder 克隆链、GC cut 截断）、abort 直接
+截断（`%abort-to-prompt` + `sc_stack_abort`，回收旧段、支持溢出 barrier）以及 delimited
+apply/splice 基础路径（`sc_stack_apply`、barrier/shared-frame cutoff、composable caller
+返回重接）已落地；frame identity 采用 interned symbol id 立即数（可读名 `frame-<id>`）；
+相对动态链 splice（prompt entry_winders 重映射、winder origin 身份、`%wind-step` origin
+比较）与公开 `call/cc`、`call-with-composable-continuation`、`call/ec` 包装已落地；
+S4.3 收尾也已落地：编译器合成 entry wrapper 安装 root default prompt/barrier、`#f` 默认
+handler、prompt/`call/cc`/composable 的可选 tag、`values`/`call-with-values` 多值 bundle
+（type 20，显式 GC scanner）与最多 8 个 rest 实参的可变参数 lambda、
+`current-continuation-marks`/`continuation-mark-set-first`/`continuation-mark-set->list`
+mark set API（mark set 为独立 type 21 普通单值对象），以及按 Racket 语义在用户模块单值
+上下文插入 `%single-value` 检查（let 绑定/实参/if test/set! RHS/main 返回收到多值 bundle
+时 trap result-arity exit 20，受信 `(scheme control)` 模块内部豁免）和相应负例测试。
+下一步先实现基础数据类型（char/string/symbol/vector/bytevector/hash 等），避免长期依赖
+占位对象；随后按 `design/scheme-exceptions.md` 实现 Racket 风格 condition/异常系统与
+R7RS 兼容面，再推进 record/数值塔/端口/标准库、裸机平台抽象（PAL）与 scheme→rt FFI。
 
 ```text
 compiler/             rt 项目（独立，不引用 compiler-scheme）
@@ -63,6 +88,8 @@ compiler-scheme/
                         asm/jump/image 通过 facade 单向借用 compiler 实现
   lang-lib/
     scheme-default-syntax.scm
+    scheme-base.scm
+    scheme-control.scm
   driver.rkt            scheme source/file -> flat RV64 image
   tests/                scheme ABI/前端/后端/GC/QEMU 与 rt-interface 消费测试
   design/               scheme ABI/compiler/backend/runtime/GC/world 设计文档

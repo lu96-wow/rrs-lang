@@ -20,6 +20,8 @@
          live-mask-word-count
          scheme-gc-info-label-name
          scheme-live-mask-label-name
+         scheme-prompt-barrier-mask-label-name
+         scheme-prompt-barrier-info-label-name
          scheme-type-desc-label-name
          scheme-type-desc-name-label-name
          scheme-type-desc-table-label
@@ -51,6 +53,12 @@
 
 (define (scheme-live-mask-label-name fn-id site)
   (list 'live_mask fn-id site))
+
+(define (scheme-prompt-barrier-mask-label-name fn-id site)
+  (list 'prompt_barrier_mask fn-id site))
+
+(define (scheme-prompt-barrier-info-label-name fn-id site)
+  (list 'prompt_barrier_info fn-id site))
 
 (define (live-mask-word-count slot-count)
   (unless (and (exact-nonnegative-integer? slot-count))

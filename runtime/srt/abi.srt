@@ -6,6 +6,7 @@
 
   (define-syntax abi
     (syntax-rules (abi-scheme-frame-header-bytes
+                   abi-scheme-frame-return-offset
                    abi-scheme-frame-parent-offset
                    abi-scheme-frame-return-gc-info-offset
                    abi-ctx-from-start-offset abi-ctx-from-end-offset
@@ -21,11 +22,16 @@
                    abi-ctx-current-parameters-offset
                    abi-ctx-gc-count-offset
                    abi-ctx-type-desc-table-offset
+                   abi-ctx-current-prompt-offset
+                   abi-ctx-current-winders-offset
+                   abi-ctx-reserved-root-offset
                    abi-gc-info-live-mask-ptr-offset
                    abi-gc-info-slot-count-offset
                    abi-gc-info-site-kind-offset
                    abi-gc-info-resume-pc-offset
                    abi-gc-info-reserved-offset
+                   abi-gc-info-aux-base-offset
+                   abi-gc-info-site-kind-prompt-boundary
                    abi-continuation-fixed-bytes
                    abi-continuation-kind-flags-offset
                    abi-continuation-resume-pc-offset
@@ -33,6 +39,37 @@
                    abi-continuation-top-snapshot-offset
                    abi-continuation-top-sfp-offset
                    abi-continuation-fields-offset
+                   abi-continuation-dynamic-state-offset
+                   abi-continuation-prompt-chain-offset
+                   abi-continuation-winders-offset
+                   abi-continuation-boundary-tag-offset
+                   abi-continuation-reserved-state-offset
+                   abi-continuation-capture-bytes
+                   abi-continuation-flag-full-boundary
+                   abi-continuation-flag-delimited-boundary
+                   abi-prompt-size
+                   abi-prompt-tag-offset
+                   abi-prompt-handler-offset
+                   abi-prompt-parent-offset
+                   abi-prompt-outer-k-offset
+                   abi-prompt-entry-winders-offset
+                   abi-prompt-reserved-value-offset
+                   abi-prompt-boundary-flags-offset
+                   abi-prompt-barrier-frame-bytes
+                   abi-prompt-barrier-prompt-offset
+                   abi-mark-size
+                   abi-mark-key-offset
+                   abi-mark-val-offset
+                   abi-mark-next-offset
+                   abi-winder-size
+                   abi-winder-before-offset
+                   abi-winder-after-offset
+                   abi-winder-parent-offset
+                   abi-winder-origin-offset
+                   abi-winder-depth-offset
+                   abi-values-header-bytes
+                   abi-values-count-offset
+                   abi-values-data-offset
                    abi-snapshot-link-offset
                    abi-snapshot-limit-offset
                    abi-snapshot-used-offset
@@ -40,6 +77,8 @@
                    abi-snapshot-ur-ret-addr-offset
                    abi-snapshot-ur-parent-sfp-offset
                    abi-snapshot-reserved-offset
+                   abi-snapshot-cut-sfp-offset
+                   abi-snapshot-flag-cut
                    abi-snapshot-first-frame-offset
                    abi-segment-link-offset
                    abi-segment-owner-offset
@@ -54,6 +93,10 @@
                    abi-segment-first-frame-offset
                    abi-type-code-continuation
                    abi-type-code-stack-snapshot
+                   abi-type-code-prompt
+                   abi-type-code-winder
+                   abi-type-code-mark
+                   abi-type-code-values
                    abi-type-desc-kind-offset
                    abi-type-desc-ptr-off-offset
                    abi-type-desc-n-ptr-offset
@@ -66,6 +109,7 @@
                    abi-type-desc-kind-record
                    abi-type-desc-kind-winder
                    abi-type-desc-kind-mark
+                   abi-type-desc-kind-values
                    abi-object-layout-field-count-offset
                    abi-object-layout-bitmap-ptr-offset
                    abi-object-payload-offset
@@ -73,16 +117,21 @@
                    abi-object-header-type-shift
                    abi-object-header-type-mask
                    abi-tag-mask
+                   abi-tag-symbol
                    abi-tag-reserved-min
                    abi-tag-heap-pointer
+                   abi-immediate-null
                    abi-object-header-size-mask
                    abi-exit-type abi-exit-arity
                    abi-exit-arithmetic-overflow abi-exit-alloc-exhausted
                    abi-exit-heap-corrupt abi-exit-invalid-tag
+                   abi-exit-no-prompt
+                   abi-exit-result-arity
                    abi-frame-header-bytes abi-frame-return-offset
                    abi-frame-parent-offset
                    rv64-boot-trap-address rv64-boot-trap-magic)
       [(_ abi-scheme-frame-header-bytes) 24]
+      [(_ abi-scheme-frame-return-offset) 0]
       [(_ abi-scheme-frame-parent-offset) 8]
       [(_ abi-scheme-frame-return-gc-info-offset) 16]
       [(_ abi-ctx-from-start-offset) 0]
@@ -102,17 +151,53 @@
       [(_ abi-ctx-current-parameters-offset) 112]
       [(_ abi-ctx-gc-count-offset) 120]
       [(_ abi-ctx-type-desc-table-offset) 128]
+      [(_ abi-ctx-current-prompt-offset) 136]
+      [(_ abi-ctx-current-winders-offset) 144]
+      [(_ abi-ctx-reserved-root-offset) 152]
       [(_ abi-gc-info-live-mask-ptr-offset) 0]
       [(_ abi-gc-info-slot-count-offset) 8]
       [(_ abi-gc-info-site-kind-offset) 16]
       [(_ abi-gc-info-resume-pc-offset) 24]
       [(_ abi-gc-info-reserved-offset) 32]
+      [(_ abi-gc-info-aux-base-offset) 32]
+      [(_ abi-gc-info-site-kind-prompt-boundary) 6]
       [(_ abi-continuation-kind-flags-offset) 8]
       [(_ abi-continuation-resume-pc-offset) 16]
       [(_ abi-continuation-resume-gc-info-offset) 24]
       [(_ abi-continuation-top-snapshot-offset) 32]
       [(_ abi-continuation-top-sfp-offset) 40]
       [(_ abi-continuation-fields-offset) 48]
+      [(_ abi-continuation-dynamic-state-offset) 48]
+      [(_ abi-continuation-prompt-chain-offset) 48]
+      [(_ abi-continuation-winders-offset) 56]
+      [(_ abi-continuation-boundary-tag-offset) 64]
+      [(_ abi-continuation-reserved-state-offset) 72]
+      [(_ abi-continuation-capture-bytes) 80]
+      [(_ abi-continuation-flag-full-boundary) 8]
+      [(_ abi-continuation-flag-delimited-boundary) 16]
+      [(_ abi-prompt-size) 64]
+      [(_ abi-prompt-tag-offset) 8]
+      [(_ abi-prompt-handler-offset) 16]
+      [(_ abi-prompt-parent-offset) 24]
+      [(_ abi-prompt-outer-k-offset) 32]
+      [(_ abi-prompt-entry-winders-offset) 40]
+      [(_ abi-prompt-reserved-value-offset) 48]
+      [(_ abi-prompt-boundary-flags-offset) 56]
+      [(_ abi-prompt-barrier-frame-bytes) 32]
+      [(_ abi-prompt-barrier-prompt-offset) 24]
+      [(_ abi-mark-size) 32]
+      [(_ abi-mark-key-offset) 8]
+      [(_ abi-mark-val-offset) 16]
+      [(_ abi-mark-next-offset) 24]
+      [(_ abi-winder-size) 48]
+      [(_ abi-winder-before-offset) 8]
+      [(_ abi-winder-after-offset) 16]
+      [(_ abi-winder-parent-offset) 24]
+      [(_ abi-winder-origin-offset) 32]
+      [(_ abi-winder-depth-offset) 40]
+      [(_ abi-values-header-bytes) 16]
+      [(_ abi-values-count-offset) 8]
+      [(_ abi-values-data-offset) 16]
       [(_ abi-continuation-fixed-bytes) 48]
       [(_ abi-snapshot-link-offset) 8]
       [(_ abi-snapshot-limit-offset) 16]
@@ -121,6 +206,8 @@
       [(_ abi-snapshot-ur-ret-addr-offset) 40]
       [(_ abi-snapshot-ur-parent-sfp-offset) 48]
       [(_ abi-snapshot-reserved-offset) 56]
+      [(_ abi-snapshot-cut-sfp-offset) 56]
+      [(_ abi-snapshot-flag-cut) 4]
       [(_ abi-snapshot-first-frame-offset) 64]
       [(_ abi-segment-link-offset) 0]
       [(_ abi-segment-owner-offset) 8]
@@ -135,6 +222,10 @@
       [(_ abi-segment-first-frame-offset) 64]
       [(_ abi-type-code-continuation) 9]
       [(_ abi-type-code-stack-snapshot) 11]
+      [(_ abi-type-code-prompt) 10]
+      [(_ abi-type-code-winder) 13]
+      [(_ abi-type-code-mark) 14]
+      [(_ abi-type-code-values) 20]
       [(_ abi-type-desc-kind-offset) 8]
       [(_ abi-type-desc-ptr-off-offset) 16]
       [(_ abi-type-desc-n-ptr-offset) 24]
@@ -147,6 +238,7 @@
       [(_ abi-type-desc-kind-record) 11]
       [(_ abi-type-desc-kind-winder) 12]
       [(_ abi-type-desc-kind-mark) 13]
+      [(_ abi-type-desc-kind-values) 14]
       [(_ abi-object-layout-field-count-offset) 8]
       [(_ abi-object-layout-bitmap-ptr-offset) 16]
       [(_ abi-object-payload-offset) 8]
@@ -154,8 +246,10 @@
       [(_ abi-object-header-type-shift) 16]
       [(_ abi-object-header-type-mask) 16777215]
       [(_ abi-tag-mask) 7]
-      [(_ abi-tag-reserved-min) 5]
+      [(_ abi-tag-symbol) 5]
+      [(_ abi-tag-reserved-min) 6]
       [(_ abi-tag-heap-pointer) 0]
+      [(_ abi-immediate-null) 19]
       [(_ abi-object-header-size-mask) 16777215]
       [(_ abi-exit-type) 12]
       [(_ abi-exit-arity) 13]
@@ -163,6 +257,8 @@
       [(_ abi-exit-alloc-exhausted) 16]
       [(_ abi-exit-heap-corrupt) 17]
       [(_ abi-exit-invalid-tag) 18]
+      [(_ abi-exit-no-prompt) 19]
+      [(_ abi-exit-result-arity) 20]
       [(_ abi-frame-header-bytes) 16]
       [(_ abi-frame-return-offset) 0]
       [(_ abi-frame-parent-offset) 8]

@@ -207,6 +207,15 @@ safepoint?, alloc-size-raw?, ...)`；liveness、优化、干涉图、assign、me
 
 ### 2.5 优化（顺序：lower -> optimize -> liveness -> regalloc -> assign -> emit）
 
+新增 S4.3 LIR/编译约定：`%make-values-*` 降为 `sl-obj-alloc` + raw count/value stores；
+`%current-marks-bundle` 降为 `sl-marks-bundle`（alloc safepoint，动态 size 模板内分配
+type 21 mark-set）；variadic closure 的 call/tailcall/direct-call/overflow 路径检查 arity
+范围并写 argc 槽，`code-desc +32/+40` 记录 arity flags/min-nparam；optimizer 跳过
+variadic 目标的去虚拟化；parser 在用户模块的单值上下文（操作数/实参、if test、set!/
+define RHS、main 返回）插入 `%single-value`（values bundle 命中时 trap exit 20），受信
+`(scheme control)` 模块豁免；`dynamic-wind` 多值 thunk 通过受信 `%dynamic-wind` 包装。
+
+
 只做确定性、高收益规则：
 
 1. tagged fixnum 常量折叠（溢出保守不折叠）；
@@ -236,10 +245,12 @@ safepoint?, alloc-size-raw?, ...)`；liveness、优化、干涉图、assign、me
 
 ## 4. 完整定界延续
 
-语义/对象字段按 `design/scheme-abi.md §10`；实现拆成可测子步骤：
+基础 ABI 见 `design/scheme-abi.md §10`；S4 完整设计（动态状态对象、prompt barrier、
+切片/composable、marks/winders、call/cc、多值）见 `design/scheme-continuation.md`；
+实现拆成可测子步骤：
 
-1. **marks/winders**：`with-continuation-mark` / `dynamic-wind` 链对象
-   (`type=mark/winder`) 插入 Core IR/runtime；对象字段按 GC 窗口/布局扫描。
+1. **marks/winders**：frame-indexed mark-map/frame-id 隐藏槽与 `with-continuation-mark`
+   语义、`dynamic-wind` 链对象（type=winder）与可重入转移；对象字段按 GC 显式扫描。
 2. **prompt/abort**：`prompt` 对象记录 `(seg, sfp)` 边界、handler、parent、marks/winders；
    abort 截断活动栈到边界并执行 winder post/pre 转移。
 3. **capture/snapshot**：在 safepoint 把目标边界到当前段顶的帧切片复制为新的
@@ -250,8 +261,25 @@ safepoint?, alloc-size-raw?, ...)`；liveness、优化、干涉图、assign、me
    snapshot 帧区，重建 link；**active 与 snapshot 不共享字节**；原 snapshot 不改、无 consumed
    状态；underflow/abort 后的 dead segment 回收进 free list；non-composable 中止当前上下文；
    composable 与当前上下文组合；escape continuation 用 fresh prompt+abort 构造。
-   当前已落地的底层原语为 `%capture-continuation` / `%resume-continuation`（全栈
-   capture/resume + snapshot 扫描）；prompt/abort/winder/mark 组合在其上继续实现。
+   当前已落地（S4.1）：`%capture-continuation` / `%resume-continuation` 全栈
+   capture/resume + snapshot 扫描；context 160B prompt/winders 动态根；continuation 80B
+   四动态字段；typed prompt(10)/winder(13)/mark(14) 对象、显式 GC scanner 与低层构造/访问
+   原语；`(scheme control)` 已迁移到 typed prompt 对象实现
+   `call-with-continuation-prompt` / `abort-current-continuation`（default tag、嵌套
+   prompt、跨段 abort）。S4.2 前半已落地：frame hidden `mark_map`/`frame_id` 槽
+   （assign 槽后移、call/overflow 初始化、tailcall 搬运、boot 初始化、live_mask root、
+   `gc_info+32 aux_slot_base`）、frame-indexed continuation marks
+   （`with-continuation-mark` tail/非 tail、`%current-mark-set-first`、`%mark-map-set`）、
+   `dynamic-wind` 宏与 abort 的可重入 `%wind-step` 转移、`%continuation-winders`。
+   S4.2 已落地：`%call-with-prompt` 专用 LIR/发射模板（barrier frame + prompt-boundary
+   gc_info）、`%capture-delimited-continuation`、`flags.cut`/`cut_sfp_offset`、相对
+   prompt/winder 克隆链与 GC cut 扫描停止；`%abort-to-prompt` 内联发射调用 srt
+   `sc_stack_abort` 直接截断到匹配 barrier 并回收旧段。后续已落地：delimited
+   apply/splice、composable continuation、公开 call/cc/call-with-composable-continuation/
+   call/ec、root default prompt/默认 handler、可选 tag、多值 values/call-with-values
+   与 mark set API；另加入 dotted/rest lambda（最多 8 个余下实参）与 variadic closure
+   code-desc arity flags/min-nparam；编译器为入口合成 `sc_root_thunk`/`sc_start`，在默认
+   模块初始化后以 `(scheme control)` 的 `%run-under-root-prompt` 包裹 `main`。
 5. **GC 协作**：snapshot 是普通可搬堆对象，随 continuation 对象图可达；不可达后由 GC 正常
    回收；active 段链由 GC 显式入口原地扫描；多 shot 在 GC 下反复 resume 正确。
 
@@ -263,7 +291,9 @@ with-continuation-mark 传递、GC 压力下 snapshot 存活与回收。
 ## 5. 标准库与数值
 
 - 初始范围：`(scheme base)` + 运行测试必需的 `write`/`read`/字符/列表库；
-  `file/process/time/eval/load/repl` 后置；
+  `file/process/time/eval/load/repl` 后置；当前 `(scheme base)` 仍为 facade 占位，
+  `(scheme control)` 已提供控制/多值/mark API，默认语法提供 `append`（经 `%append2`）
+  与 `list` 等，未实现的 `case-lambda`/`vector`/`define-struct` 占位宏已清理；
 - 核心原语保持最小：对象/算术/控制/IO；
 - R7RS 子集以 scheme 源码库分层实现（类比 chibi 的分层库），默认语法模块只保留必要宏；
 - 数值塔分阶段：先 fixnum + flonum + bignum，rational/complex 后置；

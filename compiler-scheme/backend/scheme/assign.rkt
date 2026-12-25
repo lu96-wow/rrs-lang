@@ -20,6 +20,7 @@
          "analyzer.rkt"
          "liveness.rkt"
          "regalloc.rkt"
+         "../../abi/api.rkt"
          "../rv64/layout.rkt")
 
 (struct sl-site-info (site label live-slots save-map kind) #:transparent)
@@ -133,12 +134,27 @@
                      (sl-call-direct-fn-id inst)
                      (rewrite-args (sl-call-direct-args inst) home nvregs)
                      (sl-call-direct-site inst))]
+    [(sl-call-with-prompt? inst)
+     (define dst (sl-call-with-prompt-dst inst))
+     (sl-call-with-prompt (and dst (rewrite-operand dst home nvregs))
+                          (rewrite-operand (sl-call-with-prompt-proc inst) home nvregs)
+                          (rewrite-operand (sl-call-with-prompt-prompt inst) home nvregs)
+                          (sl-call-with-prompt-site inst))]
     [(sl-capture? inst)
      (sl-capture (rewrite-operand (sl-capture-dst inst) home nvregs)
                  (sl-capture-site inst))]
+    [(sl-capture-delimited? inst)
+     (sl-capture-delimited
+      (rewrite-operand (sl-capture-delimited-dst inst) home nvregs)
+      (rewrite-operand (sl-capture-delimited-tag inst) home nvregs)
+      (sl-capture-delimited-site inst))]
     [(sl-resume? inst)
      (sl-resume (rewrite-operand (sl-resume-cont inst) home nvregs)
                 (rewrite-operand (sl-resume-value inst) home nvregs))]
+    [(sl-marks-bundle? inst)
+     (sl-marks-bundle (rewrite-operand (sl-marks-bundle-dst inst) home nvregs)
+                      (rewrite-operand (sl-marks-bundle-tag inst) home nvregs)
+                      (sl-marks-bundle-site inst))]
     [else (error 'scheme-assign "not a scheme LIR instruction: ~s" inst)]))
 
 (define (rewrite-term term home nvregs)
@@ -168,6 +184,7 @@
   (define spilled-mask (allocation-spilled alloc))
   (define graph (allocation-interference alloc))
   (define spilled-ids (bitset-members spilled-mask))
+  (define spill-base (+ nparams abi-frame-aux-slot-count))
   (define (spilled-degree v)
     (bitset-count (bitset-intersect (vector-ref graph v) spilled-mask)))
   (define order
@@ -186,19 +203,20 @@
         (vector-ref slot-of n)))
     (define color
       (for/first ([c (in-naturals)]
-                  #:unless (set-member? neighbor-slots (+ nparams c)))
+                  #:unless (set-member? neighbor-slots (+ spill-base c)))
         c))
-    (vector-set! slot-of v (+ nparams color)))
+    (vector-set! slot-of v (+ spill-base color)))
   (define spill-slot-count
     (for/fold ([m 0]) ([v (in-list spilled-ids)])
-      (max m (add1 (- (vector-ref slot-of v) nparams)))))
+      (max m (add1 (- (vector-ref slot-of v) spill-base)))))
   (values slot-of spill-slot-count))
 
 (define (collect-site-map fn liveness colors slot-of nparams spill-slot-count)
   (define blocks (sl-function-blocks fn))
   (define fn-id (sl-function-id fn))
   (define site-map (make-hash))
-  (define save-base (+ nparams spill-slot-count))
+  (define mark-slot (+ nparams abi-frame-mark-slot-delta))
+  (define save-base (+ nparams abi-frame-aux-slot-count spill-slot-count))
   (define max-save-count 0)
   (for ([b (in-vector blocks)] [bi (in-naturals)])
     (define m (vector-length (sl-block-instrs b)))
@@ -229,13 +247,15 @@
         (set! max-save-count (max max-save-count (length save-pairs)))
         (define live-slots
           (sort (remove-duplicates
-                 (append slot-live
+                 (append (list mark-slot)
+                         slot-live
                          (for/list ([p (in-list save-pairs)]) (cdr p))))
                 <))
         (define kind
           (cond
             [(sl-info-capture? info) 'capture]
             [(sl-info-alloc? info) 'alloc]
+            [(sl-info-prompt-call? info) 'prompt]
             [(sl-info-call? info) 'call]
             [else (error 'scheme-assign
                          "safepoint item in ~a is neither alloc/call/capture: ~s"
@@ -266,7 +286,8 @@
     (if c
         (vector-set! home v (sl-preg c))
         (vector-set! home v (sl-slot (vector-ref slot-of v)))))
-  (define slot-count (+ nparams spill-slot-count max-save-count))
+  (define slot-count (+ nparams abi-frame-aux-slot-count
+                          spill-slot-count max-save-count))
   (define slot-classes (make-vector slot-count 'value))
   (define frame-size (scheme-frame-size-for-slots slot-count))
   (define located-fn
@@ -280,7 +301,9 @@
         (sl-block-label b)
         (for/vector ([inst (in-vector (sl-block-instrs b))])
           (rewrite-instr inst home nvregs))
-        (rewrite-term (sl-block-term b) home nvregs)))))
+        (rewrite-term (sl-block-term b) home nvregs)))
+     (sl-function-arity-flags fn)
+     (sl-function-min-nparams fn)))
   (located-function located-fn home nparams slot-count frame-size
                     slot-classes site-map liveness alloc))
 

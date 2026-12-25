@@ -16,7 +16,10 @@
 7. **栈模型**：固定 arena 中的不可搬分段活动栈 + 堆分配的不可变 continuation 栈快照；
    **不共享**：捕获时复制成 snapshot，每次 resume 从 snapshot 复制到全新活动段；
    active 段与 snapshot 禁止共享字节。underflow/abort 后不再活跃的整段回收到 arena free list 复用。
-8. **GC**：精确单代 semispace stop-and-copy；无分代/写屏障/GC stack 切换。
+   独立的固定 runtime/GC stack 专供 srt helper（GC、capture、restore、abort）运行，不与 scheme
+   活动栈混用；scheme→srt 调用切换 `seg/sfp/slim` 到 runtime stack，返回再恢复。
+8. **GC**：精确单代 semispace stop-and-copy；无分代/写屏障；GC 在独立 runtime/GC stack
+   上运行，通过显式 `(caller_seg, caller_sfp, gc_info)` 扫描 scheme 活动栈。
 9. **ABI 分离**：scheme 值/对象/GC/continuation/live-map/stack-snapshot 属于本文；
    rt raw 寄存器/帧/段调用骨架见 `design/rt-abi.md`；两套语义不共享内部 ABI。
 
@@ -93,7 +96,8 @@ F/D 寄存器登记为浮点寄存器文件；若使用 FPR 传递/保存浮点�
 | `010` | char | Unicode scalar 左移 3 位后置 `010` |
 | `011` | 其它 immediate | `#f/#t/'()/eof/undefined/unspecified/tombstone` |
 | `100` | foreign pointer | `addr | 100`；8 字节对齐且非 0；不追踪、不移动 |
-| `101`–`111` | 保留 | 在 value/ptr 槽出现即堆损坏并 trap |
+| `101` | interned symbol id | `(id << 3) | 101`，61-bit 无符号符号编号；不追踪、按数字身份比较 |
+| `110`–`111` | 保留 | 在 value/ptr 槽出现即堆损坏并 trap |
 
 Immediate 固定编码：
 
@@ -102,6 +106,7 @@ Immediate 固定编码：
 eof         = 27     undefined   = 35     unspecified = 43
 tombstone   = 51
 fixnum 0    =  1     fixnum 1    =  9
+symbol id 0 =  5     symbol id 1 = 13
 ```
 
 规则：
@@ -140,7 +145,7 @@ fixnum 0    =  1     fixnum 1    =  9
 | 1 | `pair` | `car, cdr` | `(0,2)` | 24B；可变 |
 | 2 | `utf-string` | `len(b32), bytes...` | 无 | R7RS 可变字符串；字面量可用 flags 标 immutable |
 | 3 | `utf-string-zero` | `bytes..., 0` | 无 | immutable；边界/常量用 |
-| 4 | `symbol` | `name` | `(0,1)` | interned；immutable |
+| 4 | `symbol` | `name` | `(0,1)` | 预留（运行期符号现为 tag `101` interned id 立即数） |
 | 5 | `vector` | `elems...` | `(0,n)` | 长度由 size 推导 |
 | 6 | `bytevector` | `bytes...` | 无 | 可变 |
 | 7 | `closure` | `code-desc(raw), free...` | `(1,n-free)` | closure 头 16B |
@@ -149,9 +154,15 @@ fixnum 0    =  1     fixnum 1    =  9
 | 10 | `prompt` | 见 §10 | 显式/按布局 | 可搬 |
 | 11 | `stack-snapshot` | 64B 段头 + 帧区 | 显式快照链扫描 | **可搬堆对象** |
 | 12 | `record` | 字段... | `(0,n)` | 用户 struct 独立类型码 |
+| 13 | `winder` | 见 §10 | 显式扫描 | 动态 winder 链节点 |
+| 14 | `mark` | `key,val,next` | 显式扫描 | frame mark map 节点 |
+| 15..19 | `bignum`/`hash`/`hash-storage`/`case-closure`/`flonum` | 预留 | 占位 descriptor（0 字段） | 尚未分配；占位保证 `type_desc_table` 按 `type_code-1` 连续索引 |
+| 20 | `values` | `count raw, values...` | 显式扫描 `+16..size` | 多值 bundle（size=16+8*count；`(values x)` 归一化为单值）；不视为普通单值 |
+| 21 | `mark-set` | `count raw, key/val...` | 复用 values 显式扫描 `+16..size` | continuation mark set 普通单值对象（type 21，避免复用 values bundle） |
 
-扩展类型（`winder`、`mark`、`bignum`、`hash`、`hash-storage`、`case-closure`、boxed flonum 等）
-按 type code 继续分配；不实现也不得复用其 type code。
+扩展类型（`winder`、`mark`、`bignum`、`hash`、`hash-storage`、`case-closure`、flonum 等）
+按 type code 继续分配；不实现也不得复用其 type code。`abi-type-descriptors` 必须覆盖
+`1..max-builtin-code` 的连续表项，因为 GC 用 `type_desc_table[type_code-1]` 直接索引。
 
 说明：
 
@@ -238,7 +249,8 @@ live_mask:
 ```
 
 - 每帧扫描固定读取 `gc_info+0/+8`，无搜索、无哈希、无 range lookup；
-- site kind：call-return、alloc-slow-resume、continuation-capture、interrupt/polling、FFI-boundary；
+- site kind：call-return=1、alloc-slow-resume=2、continuation-capture=3、
+  interrupt/polling=4、FFI-boundary=5、prompt-boundary=6；
 - `live_mask` 可去重共享；只描述 GC roots，continuation 冻结整帧字节；
 - 无 `frame_layout`、无 `class_bitmap`，无 metadata/type-desc version 字段；
 - `gc_info`/`live_mask`/`type_desc`/`object_layout` 字段偏移以
@@ -252,8 +264,8 @@ code_desc (64B, per function):
   +8   frame_size
   +16  nparam
   +24  param_slots_ptr
-  +32  reserved
-  +40  reserved
+  +32  arity_flags      ; 0 = exact arity；1 = variadic（rest lambda）
+  +40  min_nparam       ; variadic 最小总 nparam（含 hidden self）
   +48  name_ptr
   +56  reserved
 
@@ -273,6 +285,9 @@ object_layout (24B):
 ```
 
 - `code_desc` 由 closure 动态调用和调试共享；只保留调用约定字段，不含 code-map/frame-layout；
+  正常 closure `arity_flags=0` 且 `min_nparam=nparam`；variadic closure `nparam` 为固定
+  布局总槽数（self + required + 8 extra-args + argc + rest），`arity_flags=1`、
+  `min_nparam=1+required`；调用者检查动态/直接调用的 arity 范围，并写入 tagged argc 槽；
 - `type_desc` 简单对象走 `ptr_off/n_ptr`；混合 boxed/unboxed 对象走 `object_layout`；
   explicit 类型（continuation/prompt/stack-snapshot/winder/mark 等）由运行时显式扫描器路由；
 - 编译器与 runtime 同源生成，无 version 协商字段；ctx 只保存 `type_desc_table`。
@@ -314,6 +329,10 @@ seg+64  first frame     ; 24B frame header + slots；16B 对齐
 - 活动段位于固定 stack arena，不是 GC 对象；`link` 是 raw arena 地址，GC 不更新；
 - active 段从 arena free list 优先分配，无可用段时 bump；underflow/abort/resume 丢弃后
   整段回收进 free list 复用；段不搬移；
+- 独立 runtime/GC stack 位于 arena 与 semispace heap 之间（`0x80600000..0x80610000`，
+  64KiB），固定 helper frame base 在 +64；srt helper 静态调用链预算必须装入该栈，因此 srt
+  内部调用不会走 scheme 的 overflow/underflow；helper 返回通过非零 sentinel parent offset
+  回到 scheme stub，再恢复 scheme `seg/sfp/slim`；
 - free list 复用段头的 reserved 字（`abi-segment-free-next-offset = 56`）存 next 指针，
   段被重新分配为 active 时清零；
 - snapshot 与 active 段不共享字节（捕获复制、resume 复制），因此回收 dead segment 不需要
@@ -378,8 +397,27 @@ jr r
 
 - header 第 3 字 `return_gc_info` 只供 GC 扫描 caller 使用，返回本身不读它；
 - 单值返回在 `rv`（`x10`）；
-- closure 函数 hidden self 参数 slot 0，用户参数从 slot 1 起；`code-desc.nparam = 1 + user-arity`；
-- 多值协议后续扩展；第一版按单值处理；
+- closure 函数 hidden self 参数 slot 0，用户参数从 slot 1 起；正常 closure
+  `code-desc.nparam = 1 + user-arity`；
+- variadic closure（rest lambda，`abi-max-extra-args=8`）布局：
+  ```text
+  slot 0                      hidden self
+  slot 1..required            required user params
+  slot required+1..+8         extra args（user arg i 始终写入 slot 1+i）
+  slot required+9             argc（tagged fixnum，总用户实参数）
+  slot required+10            rest list（callee 入口按 argc 分支构造，最多 8 个元素）
+  slot nparam                  hidden mark_map
+  slot nparam+1                hidden frame_id
+  ```
+  其中 `nparam = required + 11`；extra args 超过 8 个走 runtime arity trap；
+- 多值协议：单值直接 `rv`；多值用 type 20 `values` bundle（`+8` 为 raw payload count，
+  `+16` 起为 payload values；`(values)` 为 count=0 bundle，`(values x)` 归一化为 `x`）。
+  bundle 只在受信控制层内部（`(scheme control)`）和 `call-with-values`/handler/
+  `dynamic-wind`/prompt 等专用边界传输；普通源语言单值上下文由编译器插入
+  `%single-value` 检查：若结果为 values bundle 走 `abi-exit-result-arity = 20`。
+  continuation 应用/abort handler/prompt handler 与普通返回一致交付 bundle，由
+  `call-with-values`/handler 调用层按 count 解包；`(scheme control)` 是唯一豁免模块
+  内部检查的受信 facade；
 - 本 ABI 无 callee-saved scratch；跨调用存活值由 caller 放入帧槽。
 
 ### 8.3 尾调用
@@ -436,50 +474,86 @@ jump mem[old+40]            ; ur.ret-addr
 
 - 堆为两个等大 semispace `from`/`to`；`R-ap`/`R-lim` 始终指向当前 from 空间；
 - 对象指针仅按地址区间判定；forwarding 使用对象首字低 bit=1（`new_addr | 1`）；
-- `value` 槽仅 tag `000` 且在堆区间时追踪；`ptr` 槽无条件追踪；tag `100` 不追踪；
-  tag `101..111` fatal；
+- `value` 槽仅 tag `000` 且在堆区间时追踪；`ptr` 槽无条件追踪；tag `100`、`101`
+  （foreign pointer / interned symbol id）不追踪；tag `110..111` fatal；
 - GC 搬移对象后更新所有扫描到的堆指针槽；活动栈槽原地更新，活动段不搬移；
 - continuation snapshot 由堆对象图和显式扫描器覆盖；无全局 continuation 表；
-- GC 在当前活动栈上由 srt 显式入口运行；无 GC stack 切换；
+- GC 在独立 runtime/GC stack 上由 srt 显式入口运行；runtime/srt helper 帧不进入 scheme
+  活动栈，也不被 GC 扫描；scheme 活动栈只通过显式 `(caller_seg, caller_sfp, gc_info)` 参数扫描；
 - 算法、root 顺序、扫描规则见 `design/scheme-gc.md §6`；
-- context 语义字段（144B）：堆区间、globals/constants/extra_roots/runtime_roots 区间、
-  `symbol_table`/`current_exception`/`current_parameters` value 根、`gc_count`、
-  `type_desc_table`；偏移由 `compiler-scheme/abi/scheme.rkt` 定义。
+- context 语义字段（160B）：堆区间、globals/constants/extra_roots/runtime_roots 区间、
+  `symbol_table`/`current_exception`/`current_parameters`/`current_prompt`/
+  `current_winders`/`reserved_root` value 根、`gc_count`、`type_desc_table`；偏移由
+  `compiler-scheme/abi/scheme.rkt` 定义。`current_prompt` 位于 +136，
+  `current_winders` 位于 +144，`reserved_root` 位于 +152；GC 与 continuation
+  resume 同步保存/恢复 prompt/winder 动态状态。continuation marks 是 frame-indexed，
+  不占 context 动态根。
 
 ---
 
 ## 10. 完整定界延续（scheme）
+
+> 本节记录已落地/冻结的 ABI 与基本语义；S4 完整目标设计（动态状态三字段、
+> prompt/winder/mark 对象、prompt barrier、切片/composable、call/cc、多值）
+> 见 `design/scheme-continuation.md`。
 
 控制语义对齐 Racket；底层暴露 prompt/abort/capture/resume/marks/winders 操作，由
 runtime/prelude 组合出 `call/cc`、`call/ec` 等。
 
 ### 10.1 核心对象
 
-- `continuation`（type 9）固定头（48B）：
+- `continuation`（type 9）固定头（48B）+ 4 个动态状态 value 字段（当前 capture 80B）：
 
   ```text
   +0  object header
-  +8  kind/flags          ; raw：call/cc/composable/escape 等
-  +16 resume_pc           ; raw code label
-  +24 resume_gc_info      ; raw rodata ptr（顶部 frame safepoint gc_info）
-  +32 top_snapshot        ; value heap ptr -> 顶部 stack-snapshot
-  +40 top_sfp_offset      ; raw offset（顶部 frame 在 top_snapshot 内的偏移）
-  +48 ...                 ; 可选尾部 value 字段：prompt 边界/marks/winders 等
+  +8  kind/flags                ; raw：call/cc/composable/escape/full/delimited flags
+  +16 resume_pc                 ; raw code label
+  +24 resume_gc_info            ; raw rodata ptr（顶部 frame safepoint gc_info）
+  +32 top_snapshot              ; value heap ptr -> 顶部 stack-snapshot
+  +40 top_sfp_offset            ; raw offset（顶部 frame 在 top_snapshot 内的偏移）
+  +48 prompt_chain              ; value：slice 内相对 prompt 链
+  +56 winders                   ; value：slice 内相对 winder 链
+  +64 boundary_tag              ; value：定界 prompt tag；full 为 null
+  +72 reserved_state            ; value：保留（当前 null）
   ```
 
-  尾部 value 字段由 continuation 的显式 scanner/布局描述扫描。
+  continuation 分配 80B；GC 按 +48..size 的尾部 value 字段扫描；full capture 写
+  `full-boundary` flag 并把 `ctx.current_prompt/current_winders` 保存进对应字段，resume
+  时写回；`abi-continuation-dynamic-state-offset = 48`、
+  `abi-continuation-capture-bytes = 80`。marks 不在这里，随 snapshot 帧隐藏槽携带。
 
-- `prompt`（type 10）：`tag`、`handler`、`parent`、边界位置、marks/winders 关联、resume 信息；
-- `winder`/`mark`：`dynamic-wind` 与 `with-continuation-mark` 的记录链；
+- `prompt`（type 10，size 64，已落地）：`tag(+8)`、`handler(+16)`、`parent(+24)`、
+  `outer_k(+32)`、`entry_winders(+40)`、`reserved_value(+48)`、`boundary_flags raw(+56)`；
+  `(scheme control)` 已迁移到 typed prompt 对象，GC `sc_gc_scan_prompt` 扫描六个 value 槽；
+  没有 `entry_marks`（marks 是 frame-indexed）；
+- `winder`（type 13，size 48）：`before(+8)/after(+16)/parent(+24)/origin(+32)` value 字段与
+  raw `depth(+40)`；`origin` 让相对 clone 节点保留原动态 extent 身份；
+- `mark`（type 14，size 32）：`key/val/next` value 字段；Racket continuation marks 按
+  continuation frame 索引，目标实现把 per-frame mark map 放在帧隐藏 value 槽中（S4.2），
+  不使用全局动态 extent 链；
 - `stack-snapshot`（type 11）：不可变、可搬的栈快照链，见 §7.2；
+- `values`（type 20，size=16+8*count）：`+8` raw count，`+16..size` 全 value payload 槽；
+  GC `sc_gc_scan_values` 扫描 payload，`%values-count`/`%values-ref` 做边界检查；源语言
+  单值上下文由 `%single-value` 检查拒绝 leak 的 bundle（exit 20）；
+- `mark-set`（type 21，size=16+8*count）：与 values 同扫描布局（type-desc kind 复用
+  values scanner），表示 mark set 普通单值对象；提供 `%mark-set?`/`%mark-set-count`/
+  `%mark-set-ref`，不再把 mark set 伪装成 values bundle；
+- root default prompt：编译器在默认模块初始化后以 `%run-under-root-prompt` 建立 default tag
+  的 root prompt/barrier 包裹 `main`；`(scheme control)` 提供 handler=#f 默认 handler
+  （接受单 thunk 并在同 tag prompt 下调用）、可选 prompt tag 与 mark set API；
 - 所有对象字段按 GC 显式/type-desc 窗口标记 raw/value/ptr。
 
 ### 10.2 捕获（capture）
 
 - 捕获点必须位于 safepoint，所有 live 值已 spill；
-- 目标边界：full call/cc 为最老 bottom sentinel；prompt 为对应 `(seg, sfp_offset)`；
-- 边界在段中间时只复制边界帧及其上方帧；边界帧 `parent_offset` 置 0，链底 snapshot
-  `flags.bottom=1`、`link=0`；
+- 目标边界：full call/cc 为最老 bottom sentinel；delimited capture 为最近匹配 tag 的
+  prompt barrier frame（32B，slot0=prompt；`abi-prompt-barrier-frame-bytes=32`、
+  `abi-prompt-barrier-prompt-offset=24`），proc 帧 `return_gc_info` 使用
+  `site_kind=prompt-boundary` 的 barrier gc_info（slot_count=1、slot0 live）；
+- delimited slice 只复制 barrier 之上的帧（不包含 barrier 本身），最低被复制帧
+  `parent_offset=0`；链底 snapshot `flags.bottom=0`、`flags.cut=abi-snapshot-flag-cut(4)`、
+  `link=0`，`cut_sfp_offset(=+56)` 保存最低被复制帧偏移；GC 扫描遇到 cut flag 即停止；
+- full capture 仍复制到 boot bottom sentinel，链底 snapshot 保留 `flags.bottom=1`、`link=0`；
 - 把活动段有效帧区复制为新的 `stack-snapshot` 链（堆分配）；
 - 不保留任何指向原活动段的指针，不与原活动段共享任何字节；原活动栈不修改；
 - 填 continuation 的 `resume_pc`/`resume_gc_info`/`top_snapshot`/`top_sfp_offset`；
@@ -488,20 +562,27 @@ runtime/prelude 组合出 `call/cc`、`call/ec` 等。
 
 ### 10.3 恢复（resume）与 abort
 
-- 恢复：从 `top_snapshot` 沿 `link` 取得各段 `used`/`limit`，从 arena free list/新段分配全新
-  活动段链，复制 `[64, used)` 帧区、`limit/used/flags/ur`，重建 `link` 指向新活动段
-  （不指向 snapshot，不与 snapshot 共享字节）；旧活动链上的 arena 段回收进 free list；
-  切换 `R-seg/R-slim/R-sfp` 到新链顶部与 `top_sfp_offset`，设返回寄存器值并跳到 `resume_pc`；
+- 恢复：restore helper 在独立 runtime/GC stack 上运行；先回收旧活动链上的 arena 段进
+  free list（静态 boot 段保留），再从 `top_snapshot` 沿 `link` 取得各段 `used`/`limit`，
+  从 arena free list/新段分配全新活动段链，复制 `[64, used)` 帧区、`limit/used/flags/ur`，
+  重建 `link` 指向新活动段（不指向 snapshot，不与 snapshot 共享字节）；flags.bottom 的底
+  snapshot 恢复进静态 boot 段，不再额外占用 arena 段；最后切换 `R-seg/R-slim/R-sfp` 到
+  新链顶部与 `top_sfp_offset`，设返回寄存器值并跳到 `resume_pc`；
 - 原 snapshot 和 continuation 一字节不改；每次 resume 独立；多 fiber/process 共享安全；
 - 禁止把 snapshot 直接当活动栈使用；
 - resume 不分配堆对象，不触发 GC；若实现需要临时堆对象，必须通过 `runtime_roots`/scheme
   live 槽保活；
-- abort 到 prompt：截断活动栈到目标 prompt 边界，按 winder 链执行必要的 `post`/`pre` 转移，
-  调用 prompt handler；
+- abort 到 prompt：按 winder 链执行必要的 `post`/`pre` 转移后，由 `sc_stack_abort` 在
+  runtime stack 上沿帧 metadata 找最近匹配 tag 的 barrier，截断活动栈到该 barrier 的返回
+  目标，回收其上 arena 段并收缩同段 `used`；barrier 在溢出段首帧时经段 underflow 记录
+  返回父段。操作不分配、不触发 GC，之后在 prompt 外调用 handler；
 - composable continuation：应用时与当前 continuation 组合，保留当前上下文继续点，恢复目标
   snapshot 切片并在边界返回时交付结果；
 - non-composable（`call/cc`）：应用时中止当前上下文到目标 prompt 边界（不调用该 prompt 的
-  abort handler），恢复捕获栈并交付值；
+  abort handler），恢复捕获栈并交付值；`sc_stack_apply` 已实现 barrier/shared-frame cutoff
+  与 slice frame splice 基础路径；
+- composable splice：`sc_stack_apply` mode 1 保留调用者帧并将 slice 拼接到其父 frame，
+  最低 slice 帧经 underflow 返回调用点；
 - escape continuation（`call/ec`）：由 fresh prompt + abort 构造，不持有大段快照链。
 
 ### 10.4 不变量
@@ -510,7 +591,12 @@ runtime/prelude 组合出 `call/cc`、`call/ec` 等。
 - 捕获的栈段只包含 scheme 帧；rt 不回调 scheme，故 continuation 中不出现 rt 帧；
 - continuation/snapshot 是普通 GC 对象：不可达即由 GC 回收，无特殊 root 表、无 consumed 状态；
 - snapshot 不可写；active 与 snapshot 链禁止共享段；multi-shot 每次 resume 复制；
-- marks/winders/prompt chain 与 continuation 一起恢复/截断。
+- marks 随帧 hidden mark_map 槽复制/恢复/截断；`with-continuation-mark` 已按 Racket
+  tail 替换/非 tail 独立 frame 语义实现，`%current-mark-set-first` 沿帧 metadata 查询；
+- winder/prompt chain 以相对 slice 的链保存并在应用时拼接；`dynamic-wind` 正常路径与
+  abort 的可重入 after/before 转移已落地；
+- `call/cc` 在 Racket 语义下是按 prompt tag 定界、不可组合的 continuation；应用时删到当前
+  最近同 tag prompt 或最近共享 continuation frame，再拼接捕获 slice，不调用 handler。
 
 ---
 

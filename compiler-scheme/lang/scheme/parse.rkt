@@ -14,6 +14,7 @@
          "../../../compiler/common/api.rkt"
          "../../../compiler/common/topo.rkt"
          "../../../compiler/macro/model.rkt"
+         (prefix-in mp: "module-project.rkt")
          "ast.rkt")
 
 (define parse-error raise-syntax-error)
@@ -28,7 +29,40 @@
     (= . 2) (< . 2) (<= . 2) (> . 2) (>= . 2)
     (cons . 2) (car . 1) (cdr . 1)
     (pair? . 1) (null? . 1) (eq? . 2) (not . 1)
-    (%capture-continuation . 0) (%resume-continuation . 2)))
+    (%capture-continuation . 0) (%resume-continuation . 2)
+    (%capture-delimited-continuation . 1)
+    (%resume-delimited-continuation . 2)
+    (%resume-composable-continuation . 2)
+    (%apply-delimited-continuation . 4)
+    (%apply-composable-continuation . 4)
+    (%abort-to-prompt . 2)
+    (%call-with-prompt . 2)
+    (%get-current-prompt . 0) (%set-current-prompt! . 1)
+    (%get-current-winders . 0) (%set-current-winders! . 1)
+    (%get-current-frame-marks . 0) (%set-current-frame-marks! . 1)
+    (%get-current-frame-id . 0)
+    (%current-mark-set-first . 2)
+    (%continuation-winders . 1)
+    (%continuation-prompt-chain . 1)
+    (%continuation-boundary-tag . 1)
+    (%no-matching-prompt . 0)
+    (%make-prompt . 5)
+    (%prompt-tag . 1) (%prompt-handler . 1) (%prompt-parent . 1)
+    (%prompt-outer-k . 1) (%prompt-entry-winders . 1)
+    (%make-mark . 3)
+    (%mark-key . 1) (%mark-val . 1) (%mark-next . 1)
+    (%make-winder . 3) (%make-winder-clone . 4)
+    (%winder-before . 1) (%winder-after . 1)
+    (%winder-parent . 1) (%winder-origin . 1) (%winder-depth . 1)
+    (%make-values-0 . 0)
+    (%make-values-2 . 2) (%make-values-3 . 3) (%make-values-4 . 4)
+    (%make-values-5 . 5) (%make-values-6 . 6) (%make-values-7 . 7)
+    (%make-values-8 . 8)
+    (%values? . 1) (%values-count . 1) (%values-ref . 2)
+    (%mark-set? . 1) (%mark-set-count . 1) (%mark-set-ref . 2)
+    (%single-value . 1)
+    (%current-marks-bundle . 1)
+    (%arity-error . 0)))
 
 (define (primitive-arity name)
   (define hit (assq name primitive-arities))
@@ -59,7 +93,7 @@
 
 ;; context for one lifted function
 (struct fctx (parent visible param-set free-rev) #:mutable)
-(struct parse-state (functions-rev fn-counter binding-counter) #:mutable)
+(struct parse-state (functions-rev fn-counter binding-counter check-single?) #:mutable)
 
 (define (record-binding-use! ctx bid)
   (when ctx
@@ -78,8 +112,21 @@
   (set-parse-state-fn-counter! state (add1 n))
   (string->symbol (format "sc_fn_~a" n)))
 
+(define (trivially-single? e)
+  ;; Constants, lexical/global variable references, and closure literals can
+  ;; never be a multi-value bundle: user code cannot bind/create one without a
+  ;; checked expression.  Skipping checks here keeps normal calls/devirt shapes.
+  (or (sc-const? e) (sc-var? e) (sc-global-ref? e) (sc-closure? e)))
+
+(define (wrap-single state e)
+  (if (and (parse-state-check-single? state)
+           (not (trivially-single? e)))
+      (sc-prim '%single-value (vector e))
+      e))
+
 (define (parse-expr who stx ctx globals state)
   (define (expr x) (parse-expr who x ctx globals state))
+  (define (single x) (wrap-single state (expr x)))
   (cond
     [(fixnum-or-bool-or-null? stx)
      (datum->constant who stx)]
@@ -111,7 +158,7 @@
        [(if)
         (unless (= (length els) 4)
           (parse-error who "if requires test, then, else" stx))
-        (sc-if (expr (cadr els)) (expr (caddr els)) (expr (cadddr els)))]
+        (sc-if (single (cadr els)) (expr (caddr els)) (expr (cadddr els)))]
        [(begin)
         (parse-begin who (cdr els) ctx globals state stx)]
        [(lambda)
@@ -127,11 +174,11 @@
         (cond
           [bid
            (record-binding-use! ctx bid)
-           (sc-set! bid (expr (caddr els)))]
+           (sc-set! bid (single (caddr els)))]
           [else
            (define gid (hash-ref globals name #f))
            (if gid
-               (sc-global-set! gid (expr (caddr els)))
+               (sc-global-set! gid (single (caddr els)))
                (parse-error who (format "set! of unbound variable: ~a" name) stx))])]
        [(#%app)
         (unless (>= (length els) 2)
@@ -150,7 +197,7 @@
             (let ([args (cdr els)])
               (unless (= (length args) arity)
                 (parse-error who (format "primitive ~a expects ~a args" head arity) stx))
-              (sc-prim head (list->vector (for/list ([a (in-list args)]) (expr a)))))
+              (sc-prim head (list->vector (for/list ([a (in-list args)]) (single a)))))
             (parse-application who head-stx (cdr els) ctx globals state stx))])]
     [else
      (parse-error who (format "unsupported scheme expression: ~s" (stx->datum stx)) stx)]))
@@ -183,21 +230,32 @@
         (sc-prim head
                  (list->vector
                   (for/list ([a (in-list arg-stxs)])
-                    (parse-expr who a ctx globals state)))))
-      (sc-app (parse-expr who callee-stx ctx globals state)
+                    (wrap-single state (parse-expr who a ctx globals state))))))
+      (sc-app (wrap-single state (parse-expr who callee-stx ctx globals state))
               (list->vector
                (for/list ([a (in-list arg-stxs)])
-                 (parse-expr who a ctx globals state))))))
+                 (wrap-single state (parse-expr who a ctx globals state)))))))
+
+(define (parse-formals who formals-stx)
+  ;; Returns (values required-stx-list rest-stx-or-#f).
+  (let loop ([x formals-stx] [acc '()])
+    (cond
+      [(null? (stx-e x)) (values (reverse acc) #f)]
+      [(syntax-pair? x)
+       (define id (syntax-car x))
+       (unless (identifier? id)
+         (parse-error who "lambda formals must be identifiers" formals-stx))
+       (loop (syntax-cdr x) (cons id acc))]
+      [(identifier? x) (values (reverse acc) x)]
+      [else
+       (parse-error who "lambda formals must be an identifier list" formals-stx)])))
 
 (define (parse-lambda who stx ctx globals state)
   (define els (stx-elems who stx))
   (unless (>= (length els) 3)
     (parse-error who "lambda requires formals and body" stx))
   (define formals-stx (cadr els))
-  (define formal-ids (stx-elems who formals-stx))
-  (for ([f (in-list formal-ids)])
-    (unless (identifier? f)
-      (parse-error who "lambda formals must be identifiers" formals-stx)))
+  (define-values (formal-ids rest-stx) (parse-formals who formals-stx))
   (define visible
     (hash-copy (if ctx (fctx-visible ctx) (make-hash))))
   (define param-set (make-hash))
@@ -207,11 +265,17 @@
       (hash-set! visible (stx-e f) bid)
       (hash-set! param-set bid #t)
       bid))
+  (define rest-id
+    (and rest-stx
+         (let ([bid (fresh-binding! state)])
+           (hash-set! visible (stx-e rest-stx) bid)
+           (hash-set! param-set bid #t)
+           bid)))
   (define child (fctx ctx visible param-set '()))
   (define body (parse-begin who (cddr els) child globals state stx))
   (define fn-id (fresh-fn-id! state))
   (define free-ids (list->vector (reverse (fctx-free-rev child))))
-  (define fn (sc-function fn-id fn-id param-ids free-ids body))
+  (define fn (sc-function fn-id fn-id param-ids rest-id free-ids body))
   (set-parse-state-functions-rev!
    state (cons fn (parse-state-functions-rev state)))
   (sc-closure fn-id free-ids))
@@ -241,28 +305,6 @@
     [(or (symbol? d) (list? d)) (datum->module-path d)]
     [else (raise-argument-error 'normalize-module-path "module path" d)]))
 
-(define (parse-require-form who form)
-  (define els (stx-elems who form))
-  (for/list ([spec (in-list (cdr els))])
-    (define d (stx->datum spec))
-    (cond
-      [(symbol? d) (datum->module-path (list d))]
-      [(and (pair? d) (andmap symbol? d)) (datum->module-path d)]
-      [else
-       (parse-error who (format "unsupported scheme require spec: ~s" d) spec)])))
-
-(define (parse-provide-form who form)
-  (define els (stx-elems who form))
-  (for/list ([spec (in-list (cdr els))])
-    (define d (stx->datum spec))
-    (cond
-      [(symbol? d) d]
-      [(and (pair? d) (= (length d) 3) (eq? (car d) 'rename)
-            (symbol? (caddr d)))
-       (caddr d)]
-      [else
-       (parse-error who (format "unsupported scheme provide spec: ~s" d) spec)])))
-
 (define (parse-raw-module module)
   (define who 'scheme-parse)
   (unless (macro-module? module)
@@ -280,9 +322,9 @@
     (define h (syntax-head-symbol f))
     (cond
       [(eq? h 'require)
-       (set! requires-rev (append (parse-require-form who f) requires-rev))]
+       (set! requires-rev (append (mp:parse-scheme-require-form f) requires-rev))]
       [(eq? h 'provide)
-       (set! provides-rev (append (parse-provide-form who f) provides-rev))]
+       (set! provides-rev (append (mp:parse-scheme-provide-form f) provides-rev))]
       [(eq? h '#%define-values)
        (define els (stx-elems who f))
        (unless (= (length els) 3)
@@ -317,28 +359,31 @@
 
 (define (parse-raw-program raw-mods entry-key)
   (define who 'scheme-parse)
-  (define default-key (datum->module-path '#%scheme-default-syntax))
   (define by-path (make-hash))
   (for ([m (in-list raw-mods)])
     (define p (raw-scm-path m))
     (when (hash-has-key? by-path p)
       (parse-error who (format "duplicate scheme module: ~a" p) #f))
     (hash-set! by-path p m))
-  ;; resolve require edges to user scheme modules
+  ;; Resolve require edges to scheme modules; built-in protocol/base modules
+  ;; are handled by the parser and do not participate in the runtime module graph.
   (define deps-by-path (make-hash))
   (for ([m (in-list raw-mods)])
     (define p (raw-scm-path m))
     (define deps
-      (for/list ([r (in-list (raw-scm-requires m))]
-                 #:unless (module-path=? r default-key))
-        (cond
-          [(hash-has-key? by-path r)
-           (unless (equal? r p) r)]
-          [else
-           (parse-error who
-                        (format "module ~a requires unknown scheme module ~a" p r)
-                        #f)])))
-    (hash-set! deps-by-path p (remove-duplicates deps)))
+      (remove-duplicates
+       (append*
+        (for/list ([r (in-list (raw-scm-requires m))])
+          (for/list ([dep (in-list (mp:require-spec-dependency-paths r))])
+            (cond
+              [(hash-has-key? by-path dep)
+               (unless (equal? dep p) dep)]
+              [else
+               (parse-error who
+                            (format "module ~a requires unknown scheme module ~a"
+                                    p dep)
+                            #f)]))))))
+    (hash-set! deps-by-path p deps))
   (define ordered-paths
     (topological-order
      (map raw-scm-path raw-mods)
@@ -350,7 +395,7 @@
      #:error-name 'scheme-parse
      #:error-kind 'module
      #:cycle-label "scheme module require"))
-  ;; assign globally unique global ids to each module's definitions
+  ;; Assign globally unique global ids to each module's own definitions.
   (define defs-by-path (make-hash)) ; path -> hash name->gid
   (define globals-by-path (make-hash)) ; path -> vector sc-global
   (define module-counter 0)
@@ -372,32 +417,41 @@
     (hash-set! globals-by-path p
                (list->vector (filter (lambda (x) x) gdefs)))
     (set! module-counter (add1 module-counter)))
-  ;; build per-module visible global environment (own + direct provides)
-  (define global-env-by-path (make-hash))
-  (for ([m (in-list raw-mods)])
-    (define p (raw-scm-path m))
-    (define visible (make-hash))
-    (for ([(name gid) (in-hash (hash-ref defs-by-path p))])
-      (hash-set! visible name gid))
-    (for ([dep (in-list (hash-ref deps-by-path p))])
-      (define dep-m (hash-ref by-path dep))
-      (for ([export (in-list (raw-scm-provides dep-m))])
-        (define gid (hash-ref (hash-ref defs-by-path dep) export #f))
-        (unless gid
-          (parse-error who
-                       (format "module ~a provides undefined binding ~a" dep export)
-                       #f))
-        (define old (hash-ref visible export #f))
-        (when (and old (not (equal? old gid)))
-          (parse-error who (format "binding ~a conflicts in module ~a" export p) #f))
-        (hash-set! visible export gid)))
-    (hash-set! global-env-by-path p visible))
-  ;; parse module items in provider-first order with shared state
-  (define state (parse-state '() 0 0))
+  ;; Build per-module visible value environments and export maps in
+  ;; provider-first order, applying require/provide projection specs.
+  (define env-by-path (make-hash)) ; path -> hash local-name -> (cons gid source-path)
+  (define exports-by-path (make-hash)) ; path -> hash public-name -> gid
+  (for ([p (in-list ordered-paths)])
+    (define m (hash-ref by-path p))
+    (define local-defs (hash-ref defs-by-path p))
+    (define env (make-hash))
+    (for ([(name gid) (in-hash local-defs)])
+      (hash-set! env name (cons gid p)))
+    (define imports
+      (mp:project-require-specs (raw-scm-requires m) exports-by-path))
+    (for ([(name entry) (in-hash imports)])
+      (define old (hash-ref env name #f))
+      (when (and old (not (equal? (car old) (car entry))))
+        (parse-error who (format "binding ~a conflicts in module ~a" name p) #f))
+      (hash-set! env name entry))
+    (define exports
+      (mp:materialize-provide-specs (raw-scm-provides m) p local-defs env
+                                    exports-by-path))
+    (hash-set! env-by-path p env)
+    (hash-set! exports-by-path p exports))
+  ;; Parse module items in provider-first order with shared state.  The
+  ;; trusted (scheme control) runtime facade manages values bundles internally;
+  ;; all user modules get single-value context checks inserted.
+  (define control-path (datum->module-path '(scheme control)))
+  (define state (parse-state '() 0 0 #t))
   (define parsed-modules
     (for/hash ([p (in-list ordered-paths)])
+      (set-parse-state-check-single?! state (not (module-path=? p control-path)))
       (define m (hash-ref by-path p))
-      (define gmap (hash-ref global-env-by-path p))
+      (define env (hash-ref env-by-path p))
+      (define gmap
+        (for/hash ([(name entry) (in-hash env)])
+          (values name (car entry))))
       (define defs-map (hash-ref defs-by-path p))
       (define items
         (for/vector ([item (in-list (raw-scm-items m))])
@@ -406,8 +460,10 @@
              (define name (raw-scm-define-name item))
              (define gid (hash-ref defs-map name))
              (sc-define gid
-                        (parse-expr who (raw-scm-define-expr-stx item)
-                                    #f gmap state))]
+                        (wrap-single
+                         state
+                         (parse-expr who (raw-scm-define-expr-stx item)
+                                     #f gmap state)))]
             [else
              (parse-expr who (raw-scm-expr-expr-stx item)
                          #f gmap state)])))
@@ -423,7 +479,20 @@
     (hash-ref (hash-ref defs-by-path entry-key) 'main #f))
   (unless entry-gid
     (parse-error who "entry scheme module must define main" #f))
+  ;; The default (scheme control) module supplies %run-under-root-prompt; when
+  ;; present the synthesized entry wrapper installs a root default prompt and
+  ;; barrier around program initialization and main.  Programs compiled with
+  ;; custom default paths that omit it fall back to the bare entry call.
+  (define entry-wrapper
+    (let ([control-raw
+           (for/first ([m (in-list raw-mods)]
+                       #:when (module-path=? (raw-scm-path m) control-path))
+             m)])
+      (and control-raw
+           (let ([defs (hash-ref defs-by-path control-path (lambda () #f))])
+             (and defs (hash-ref defs '%run-under-root-prompt #f))))))
   (sc-program entry-gid
+              entry-wrapper
               (list->vector (reverse (parse-state-functions-rev state)))
               globals
               modules))
@@ -436,10 +505,9 @@
   (define who 'scheme-parse)
   (define scheme-mods
     (filter (lambda (m) (eq? (macro-module-lang m) 'scheme)) modules))
-  (define default-path (datum->module-path '#%scheme-default-syntax))
   (define user-modules
     (filter (lambda (m)
-              (not (module-path=? (macro-module-path m) default-path)))
+              (not (mp:builtin-scheme-module-path? (macro-module-path m))))
             scheme-mods))
   (unless (pair? user-modules)
     (error who "no scheme module to compile"))

@@ -123,8 +123,18 @@
     (error 'lower-scheme-program "expected sc-function, got ~s" f))
   (define id (ast:sc-function-id f))
   (define params (ast:sc-function-param-ids f))
+  (define rest-id (ast:sc-function-rest-id f))
   (define frees (ast:sc-function-free-ids f))
-  (define nparams (vector-length params))
+  (define required (vector-length params))
+  (define max-extra abi-max-extra-args)
+  ;; Variadic layout (design/scheme-continuation.md §5):
+  ;;   slot 0                 hidden self
+  ;;   slots 1..required      required params
+  ;;   slots required+1..     extra args (slot 1+i for user arg i)
+  ;;   slot required+max+1    argc (tagged fixnum, total user args)
+  ;;   slot required+max+2    rest list
+  (define argc-slot (+ required max-extra 1))
+  (define rest-slot (+ required max-extra 2))
   (define env (make-hash))
   (define boxing-stmts '())
   ;; local slot 0 is the hidden closure-self parameter
@@ -140,6 +150,35 @@
                 (cons (sc-set-local! slot (sc-box-alloc (sc-local slot)))
                       boxing-stmts)))
         (hash-set! env bid (cons 'local slot))))
+  (define rest-stmt
+    (if (not rest-id)
+        #f
+        (let ()
+           (define aux (lambda (op args) (sc-prim op (list->vector args))))
+           (define (rest-list-expr k)
+             ;; Build (arg_r ... arg_{r+k-1}) from static extra-arg slots.
+             (let loop ([j (sub1 k)] [acc (sc-const abi-immediate-null)])
+               (if (< j 0)
+                   acc
+                   (loop (sub1 j)
+                         (aux 'cons (list (sc-local (+ 1 required j)) acc))))))
+           (define (branch-chain extra)
+             (define rest-expr (rest-list-expr extra))
+             (if (= extra max-extra)
+                 rest-expr
+                 (sc-if
+                  (aux '= (list (sc-local argc-slot)
+                                (sc-const (scheme-make-fixnum (+ required extra)))))
+                  rest-expr
+                  (branch-chain (add1 extra)))))
+           (define rest-expr (branch-chain 0))
+           (if (sc-analysis-binding-boxed? analysis rest-id)
+               (begin
+                 (hash-set! env rest-id (cons 'local-box rest-slot))
+                 (sc-set-local! rest-slot (sc-box-alloc rest-expr)))
+               (begin
+                 (hash-set! env rest-id (cons 'local rest-slot))
+                 (sc-set-local! rest-slot rest-expr))))))
   (for ([bid (in-vector frees)] [i (in-naturals)])
     (when (hash-has-key? env bid)
       (error 'lower-scheme-program "binding id ~a is both param and free in ~a"
@@ -149,13 +188,22 @@
         (hash-set! env bid (cons 'free i))))
   (define body (lower-expr (ast:sc-function-body f) env fn-map analysis
                            'lower-scheme-program #t))
+  (define pre-stmts
+    (append (reverse boxing-stmts)
+            (if rest-stmt (list rest-stmt) '())))
   (define full-body
-    (if (null? boxing-stmts)
+    (if (null? pre-stmts)
         body
-        (sc-begin (vector-append
-                   (list->vector (reverse boxing-stmts))
-                   (vector body)))))
-  (sc-core-function id nparams (vector-length frees) full-body))
+        (sc-begin (vector-append (list->vector pre-stmts) (vector body)))))
+  (if rest-id
+      (sc-core-function id rest-slot (vector-length frees)
+                        abi-code-desc-arity-variadic
+                        (add1 required)
+                        full-body)
+      (sc-core-function id required (vector-length frees)
+                        abi-code-desc-arity-normal
+                        (add1 required)
+                        full-body)))
 
 (define (module-init-fn-id i)
   (string->symbol (format "sc_init_~a" i)))
@@ -176,20 +224,52 @@
     (if (null? body-exprs)
         (sc-const unspecified-value)
         (sc-begin (list->vector body-exprs))))
-  (sc-core-function id 0 0 body))
+  (sc-core-function id 0 0 abi-code-desc-arity-normal 1 body))
 
-(define (lower-start-fn entry-global init-fn-ids)
+(define (lower-init-and-entry-body entry-global init-fn-ids)
   (define init-calls
     (for/list ([id (in-list init-fn-ids)])
       ;; Init functions never touch closure-self; pass #f as a valid value.
       (sc-direct-app id (sc-const false-value) #())))
-  ;; The entry call is in tail position of sc_start: main's return goes
-  ;; straight back to sc_start's caller (finish) without growing the stack.
+  ;; The entry call is in tail position of its thunk/start: main's return goes
+  ;; straight back to the caller (finish) without growing the stack.
   (define entry-call
     (sc-tail-app (sc-global-ref entry-global) #()))
-  (define body
-    (sc-begin (list->vector (append init-calls (list entry-call)))))
-  (sc-core-function 'sc_start 0 0 body))
+  (sc-begin (list->vector (append init-calls (list entry-call)))))
+
+(define (lower-init-calls init-fn-ids)
+  (for/list ([id (in-list init-fn-ids)])
+    ;; Init functions never touch closure-self; pass #f as a valid value.
+    (sc-direct-app id (sc-const false-value) #())))
+
+(define (lower-start-fn entry-global init-fn-ids entry-wrapper)
+  (define init-calls (lower-init-calls init-fn-ids))
+  ;; The program entry result is the process exit code; require exactly one
+  ;; value (matching single-value context semantics for main).
+  (define checked-entry-call
+    (sc-prim '%single-value
+             (vector (sc-app (sc-global-ref entry-global) #()))))
+  (if (not entry-wrapper)
+      (values (sc-core-function
+               'sc_start 0 0 abi-code-desc-arity-normal 1
+               (sc-begin (list->vector (append init-calls
+                                               (list checked-entry-call)))))
+              #f)
+      (let* ([thunk-body checked-entry-call]
+             [thunk (sc-core-function 'sc_root_thunk 0 0 abi-code-desc-arity-normal 1
+                                      thunk-body)]
+             [thunk-closure (sc-closure 'sc_root_thunk #())]
+             ;; Module initialization runs first so the control library's
+             ;; wrapper/default-tag globals are initialized; main then runs
+             ;; under the root prompt barrier.
+             [start-body (sc-begin
+                          (list->vector
+                           (append init-calls
+                                   (list (sc-tail-app (sc-global-ref entry-wrapper)
+                                                      (vector thunk-closure))))))]
+             [start (sc-core-function 'sc_start 0 0 abi-code-desc-arity-normal 1
+                                      start-body)])
+        (values start thunk))))
 
 (define (lower-scheme-program program)
   (unless (ast:sc-program? program)
@@ -209,11 +289,15 @@
   (define core-modules
     (for/vector ([m (in-vector modules)] [i (in-naturals)])
       (sc-core-module (ast:sc-module-path m) (module-init-fn-id i))))
-  (define start-fn (lower-start-fn (ast:sc-program-entry program)
-                                   (for/list ([f (in-vector init-fns)])
-                                     (sc-core-function-id f))))
+  (define init-ids (for/list ([f (in-vector init-fns)])
+                     (sc-core-function-id f)))
+  (define-values (start-fn root-thunk)
+    (lower-start-fn (ast:sc-program-entry program) init-ids
+                    (ast:sc-program-entry-wrapper program)))
   (define functions
-    (vector-append lowered-user init-fns (vector start-fn)))
+    (vector-append lowered-user init-fns
+                   (if root-thunk (vector root-thunk) (vector))
+                   (vector start-fn)))
   (define globals
     (for/vector ([g (in-vector (ast:sc-program-globals program))])
       (sc-core-global (ast:sc-global-id g))))

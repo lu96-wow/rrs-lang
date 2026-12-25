@@ -167,12 +167,30 @@
         (define site (fresh-site! st))
         (emit-instr! st (sl-capture dst site))
         dst]
+       [(%capture-delimited-continuation)
+        (unless (= (vector-length args) 1)
+          (error 'lower-scheme-lir
+                 "%capture-delimited-continuation expects 1 arg in ~a"
+                 (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-capture-delimited dst (vector-ref args 0) site))
+        dst]
        [(%resume-continuation)
         (unless (= (vector-length args) 2)
           (error 'lower-scheme-lir "%resume-continuation expects 2 args in ~a"
                  (lstate-id st)))
         (emit-instr! st (sl-resume (vector-ref args 0) (vector-ref args 1)))
         (emit-const-vreg! st unspecified-value)]
+       [(%call-with-prompt)
+        (unless (= (vector-length args) 2)
+          (error 'lower-scheme-lir "%call-with-prompt expects 2 args in ~a"
+                 (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-call-with-prompt dst (vector-ref args 0)
+                                             (vector-ref args 1) site))
+        dst]
        [(cons)
         (unless (= (vector-length args) 2)
           (error 'lower-scheme-lir "cons expects 2 args in ~a" (lstate-id st)))
@@ -183,6 +201,98 @@
                                   abi-pair-car-offset))
         (emit-instr! st (sl-store 'value (vector-ref args 1) dst
                                   abi-pair-cdr-offset))
+        dst]
+       [(%make-prompt)
+        (unless (= (vector-length args) 5)
+          (error 'lower-scheme-lir "%make-prompt expects 5 args in ~a"
+                 (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-obj-alloc dst 'prompt abi-prompt-size site))
+        (emit-instr! st (sl-store 'value (vector-ref args 0) dst
+                                  abi-prompt-tag-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 1) dst
+                                  abi-prompt-handler-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 2) dst
+                                  abi-prompt-parent-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 3) dst
+                                  abi-prompt-outer-k-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 4) dst
+                                  abi-prompt-entry-winders-offset))
+        (emit-instr! st (sl-store 'value (sl-imm abi-immediate-null) dst
+                                  abi-prompt-reserved-value-offset))
+        ;; Boundary flags is a raw word; GC's prompt scanner stops before it.
+        (emit-instr! st (sl-store 'value (sl-imm 0) dst
+                                  abi-prompt-boundary-flags-offset))
+        dst]
+       [(%make-mark)
+        (unless (= (vector-length args) 3)
+          (error 'lower-scheme-lir "%make-mark expects 3 args in ~a"
+                 (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-obj-alloc dst 'mark abi-mark-size site))
+        (emit-instr! st (sl-store 'value (vector-ref args 0) dst
+                                  abi-mark-key-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 1) dst
+                                  abi-mark-val-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 2) dst
+                                  abi-mark-next-offset))
+        dst]
+       [(%make-winder %make-winder-clone)
+        (define clone? (eq? op '%make-winder-clone))
+        (define expected (if clone? 4 3))
+        (unless (= (vector-length args) expected)
+          (error 'lower-scheme-lir "~a expects ~a args in ~a"
+                 op expected (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-obj-alloc dst 'winder abi-winder-size site))
+        (emit-instr! st (sl-store 'value (vector-ref args 0) dst
+                                  abi-winder-before-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 1) dst
+                                  abi-winder-after-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 2) dst
+                                  abi-winder-parent-offset))
+        (emit-instr! st (sl-store 'value
+                                  (if clone?
+                                      (vector-ref args 3)
+                                      (sl-imm abi-immediate-null))
+                                  dst abi-winder-origin-offset))
+        (emit-instr! st (sl-store 'value (sl-imm 0) dst
+                                  abi-winder-depth-offset))
+        (define tmp (fresh-vreg! st))
+        (emit-instr! st (sl-prim '%winder-compute-depth! tmp (vector dst)))
+        dst]
+       [(%current-marks-bundle)
+        (unless (= (vector-length args) 1)
+          (error 'lower-scheme-lir "%current-marks-bundle expects 1 arg in ~a"
+                 (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-marks-bundle dst (vector-ref args 0) site))
+        dst]
+       [(%make-values-0 %make-values-2 %make-values-3 %make-values-4
+         %make-values-5 %make-values-6 %make-values-7 %make-values-8)
+        (define n (vector-length args))
+        (define expected
+          (case op
+            [(%make-values-0) 0]
+            [(%make-values-2) 2] [(%make-values-3) 3] [(%make-values-4) 4]
+            [(%make-values-5) 5] [(%make-values-6) 6] [(%make-values-7) 7]
+            [(%make-values-8) 8]
+            [else (error 'lower-scheme-lir "bad values constructor ~a" op)]))
+        (unless (= n expected)
+          (error 'lower-scheme-lir "~a expects ~a args in ~a" op expected (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (define size (+ abi-values-header-bytes (* 8 expected)))
+        (emit-instr! st (sl-obj-alloc dst 'values size site))
+        (emit-instr! st (sl-store 'raw (sl-imm expected) dst
+                                  abi-values-count-offset))
+        (for ([i (in-range expected)])
+          (emit-instr! st (sl-store 'value (vector-ref args i) dst
+                                    (+ abi-values-data-offset (* 8 i)))))
         dst]
        [else
         (define dst (fresh-vreg! st))
@@ -246,6 +356,8 @@
   (define id (sc-core-function-id f))
   (define user-nparams (sc-core-function-nparams f))
   (define total-nparams (add1 user-nparams))
+  (define arity-flags (sc-core-function-arity-flags f))
+  (define min-nparams (sc-core-function-min-nparams f))
   (define pv (make-vector total-nparams #f))
   (for ([i (in-range total-nparams)])
     (vector-set! pv i (sl-vreg i)))
@@ -261,7 +373,9 @@
   (sl-function id total-nparams
                (sc-core-function-free-count f)
                (lstate-nvregs st)
-               blocks))
+               blocks
+               arity-flags
+               min-nparams))
 
 (define (lower-scheme-lir-program program)
   (unless (sc-core-program? program)

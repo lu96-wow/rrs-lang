@@ -8,12 +8,13 @@
 (provide scheme-abi-version
          scheme-make-fixnum scheme-fixnum? scheme-fixnum-value
          scheme-make-char scheme-char? scheme-char-code
+         scheme-make-symbol-id scheme-symbol-id? scheme-symbol-id-value
          scheme-make-foreign-pointer scheme-foreign-pointer?
          scheme-foreign-address
  ;; tags / immediates
  abi-tag-bits abi-tag-mask abi-tag-shift
  abi-tag-heap-pointer abi-tag-fixnum abi-tag-char abi-tag-immediate
- abi-tag-foreign-pointer abi-tag-reserved-min abi-tag-reserved-max
+ abi-tag-foreign-pointer abi-tag-symbol abi-tag-reserved-min abi-tag-reserved-max
  abi-reserved-tags
  abi-fixnum-shift abi-fixnum-least abi-fixnum-greatest
  abi-immediate-false abi-immediate-true abi-immediate-null
@@ -53,6 +54,15 @@
  abi-vector-data-offset abi-bytevector-data-offset
  abi-record-fields-offset
  abi-type-descriptor-name
+ abi-prompt-size abi-prompt-tag-offset abi-prompt-handler-offset
+ abi-prompt-parent-offset abi-prompt-outer-k-offset
+ abi-prompt-entry-winders-offset abi-prompt-reserved-value-offset
+ abi-prompt-boundary-flags-offset
+ abi-prompt-barrier-frame-bytes abi-prompt-barrier-prompt-offset
+ abi-mark-size abi-mark-key-offset abi-mark-val-offset abi-mark-next-offset
+ abi-values-header-bytes abi-values-count-offset abi-values-data-offset
+ abi-winder-size abi-winder-before-offset abi-winder-after-offset
+ abi-winder-parent-offset abi-winder-origin-offset abi-winder-depth-offset
 
  ;; slot classes
  abi-slot-classes abi-slot-class?
@@ -70,8 +80,13 @@
  abi-code-desc-nparam-offset
  abi-code-desc-param-slots-offset
  abi-code-desc-reserved-offset
+ abi-code-desc-arity-flags-offset
+ abi-code-desc-min-nparam-offset
+ abi-code-desc-arity-normal
+ abi-code-desc-arity-variadic
  abi-code-desc-name-offset
  abi-code-desc-reserved-tail-offset
+ abi-max-extra-args
  abi-gc-info-bytes
  abi-gc-info-live-mask-ptr-offset
  abi-gc-info-live-mask-offset
@@ -79,7 +94,11 @@
  abi-gc-info-site-kind-offset
  abi-gc-info-resume-pc-offset
  abi-gc-info-reserved-offset
+ abi-gc-info-aux-base-offset
  abi-live-mask-word-bytes
+ abi-frame-aux-slot-count
+ abi-frame-mark-slot-delta
+ abi-frame-frame-id-slot-delta
  abi-type-desc-bytes
  abi-type-desc-type-offset
  abi-type-desc-kind-offset
@@ -110,6 +129,7 @@
  abi-type-desc-kind-record
  abi-type-desc-kind-winder
  abi-type-desc-kind-mark
+ abi-type-desc-kind-values
  abi-type-desc-nptr-dynamic
  abi-type-desc-nptr-nfree
  abi-type-desc-nptr-fields
@@ -120,6 +140,7 @@
  abi-gc-info-site-kind-continuation-capture
  abi-gc-info-site-kind-interrupt-polling
  abi-gc-info-site-kind-ffi-boundary
+ abi-gc-info-site-kind-prompt-boundary
  abi-scheme-frame-slot-offset
  abi-scheme-frame-size-for-slots
 
@@ -131,6 +152,17 @@
  abi-continuation-top-snapshot-offset
  abi-continuation-top-sfp-offset
  abi-continuation-fields-offset
+ abi-continuation-dynamic-state-offset
+ abi-continuation-prompt-chain-offset
+ abi-continuation-winders-offset
+ abi-continuation-boundary-tag-offset
+ abi-continuation-reserved-state-offset
+ abi-continuation-capture-bytes
+ abi-continuation-flag-callcc
+ abi-continuation-flag-composable
+ abi-continuation-flag-escape
+ abi-continuation-flag-full-boundary
+ abi-continuation-flag-delimited-boundary
  abi-snapshot-link-offset
  abi-snapshot-limit-offset
  abi-snapshot-used-offset
@@ -138,6 +170,8 @@
  abi-snapshot-ur-ret-addr-offset
  abi-snapshot-ur-parent-sfp-offset
  abi-snapshot-reserved-offset
+ abi-snapshot-cut-sfp-offset
+ abi-snapshot-flag-cut
  abi-snapshot-first-frame-offset
 
  ;; dead segment free-list link (stored in segment header reserved word)
@@ -153,9 +187,11 @@
  abi-ctx-runtime-roots-start-offset abi-ctx-runtime-roots-end-offset
  abi-ctx-symbol-table-offset abi-ctx-current-exception-offset
  abi-ctx-current-parameters-offset abi-ctx-gc-count-offset
- abi-ctx-type-desc-table-offset
+ abi-ctx-type-desc-table-offset abi-ctx-current-prompt-offset
+ abi-ctx-current-winders-offset abi-ctx-reserved-root-offset
  abi-exit-type abi-exit-arity abi-exit-arithmetic-overflow
- abi-exit-alloc-exhausted abi-exit-heap-corrupt abi-exit-invalid-tag)
+ abi-exit-alloc-exhausted abi-exit-heap-corrupt abi-exit-invalid-tag
+ abi-exit-no-prompt abi-exit-result-arity)
 
 (define scheme-abi-version 'scheme-abi-v1)
 
@@ -171,9 +207,14 @@
 (define abi-tag-char 2)
 (define abi-tag-immediate 3)
 (define abi-tag-foreign-pointer 4)
-(define abi-tag-reserved-min 5)
+;; S4.2 interned symbol IDs: immediate payload is the unique symbol number.
+;; Frame/continuation identity uses these so snapshot copying needs no heap
+;; allocation and identity is a direct word comparison; human-readable names
+;; live in the symbol table.
+(define abi-tag-symbol 5)
+(define abi-tag-reserved-min 6)
 (define abi-tag-reserved-max 7)
-(define abi-reserved-tags '(5 6 7))
+(define abi-reserved-tags '(6 7))
 
 (define abi-fixnum-shift abi-tag-bits)
 (define abi-fixnum-least (- (expt 2 60)))
@@ -272,7 +313,9 @@
     (hash . 16)
     (hash-storage . 17)
     (case-closure . 18)
-    (flonum . 19)))
+    (flonum . 19)
+    (values . 20)
+    (mark-set . 21)))
 
 (define abi-builtin-type-max 31)
 
@@ -303,7 +346,18 @@
    (list 'stack-snapshot 'kind 'stack-snapshot 'ptr-off 'explicit 'n-ptr 'explicit)
    (list 'record 'kind 'record 'ptr-off 0 'n-ptr 'fields)
    (list 'winder 'kind 'winder 'ptr-off 'explicit 'n-ptr 'explicit)
-   (list 'mark 'kind 'mark 'ptr-off 'explicit 'n-ptr 'explicit)))
+   (list 'mark 'kind 'mark 'ptr-off 'explicit 'n-ptr 'explicit)
+   ;; Reserved numeric/closure extension codes keep the table 1-based
+   ;; contiguous (type_desc_table[type_code-1]); they are not allocated yet.
+   (list 'bignum 'kind 'normal 'ptr-off 0 'n-ptr 0)
+   (list 'hash 'kind 'normal 'ptr-off 0 'n-ptr 0)
+   (list 'hash-storage 'kind 'normal 'ptr-off 0 'n-ptr 0)
+   (list 'case-closure 'kind 'normal 'ptr-off 0 'n-ptr 0)
+   (list 'flonum 'kind 'normal 'ptr-off 0 'n-ptr 0)
+   (list 'values 'kind 'values 'ptr-off 'explicit 'n-ptr 'explicit)
+   ;; Mark sets use the same explicit +16..size value scanner layout as values
+   ;; bundles, but are a distinct ordinary object type (never a multi-value).
+   (list 'mark-set 'kind 'values 'ptr-off 'explicit 'n-ptr 'explicit)))
 
 (define (abi-type-descriptor name)
   (or (for/first ([d (in-list abi-type-descriptors)] #:when (eq? (car d) name)) d)
@@ -337,6 +391,40 @@
 (define abi-bytevector-data-offset 8)
 (define abi-record-fields-offset 8)
 
+;; S4 dynamic-state/control objects (design/scheme-continuation.md §2).
+;; Mark objects are immutable nodes; Racket continuation marks are frame-indexed
+;; (stored in per-frame metadata), so a mark node carries only key/val/next.
+(define abi-prompt-size 64)
+(define abi-prompt-tag-offset 8)
+(define abi-prompt-handler-offset 16)
+(define abi-prompt-parent-offset 24)
+(define abi-prompt-outer-k-offset 32)
+(define abi-prompt-entry-winders-offset 40)
+(define abi-prompt-reserved-value-offset 48)
+(define abi-prompt-boundary-flags-offset 56)
+;; S4.2 prompt barrier frame: ordinary 24B scheme header + fixed slot0 prompt
+;; object (frame size align16(24 + 8*1) = 32; slot0 at +24).
+(define abi-prompt-barrier-frame-bytes 32)
+(define abi-prompt-barrier-prompt-offset 24)
+
+(define abi-mark-size 32)
+(define abi-mark-key-offset 8)
+(define abi-mark-val-offset 16)
+(define abi-mark-next-offset 24)
+
+;; values bundle (design/scheme-continuation.md §5.3): +8 raw count, +16 values...
+(define abi-values-header-bytes 16)
+(define abi-values-count-offset 8)
+(define abi-values-data-offset 16)
+(define abi-winder-size 48)
+(define abi-winder-before-offset 8)
+(define abi-winder-after-offset 16)
+(define abi-winder-parent-offset 24)
+;; origin preserves dynamic-extent identity when a relative chain node is
+;; cloned for a continuation (null on ordinary winders).
+(define abi-winder-origin-offset 32)
+(define abi-winder-depth-offset 40)
+
 ;; ---------------------------------------------------------------------------
 ;; slot classes (design/scheme-abi.md §5)
 
@@ -358,7 +446,14 @@
 (define abi-code-desc-frame-size-offset 8)
 (define abi-code-desc-nparam-offset 16)
 (define abi-code-desc-param-slots-offset 24)
+;; Reserved code-desc words are now assigned: +32 arity flags, +40 minimum
+;; nparam for variadic closures.  Normal closures keep flags=0 and exact arity.
 (define abi-code-desc-reserved-offset 32)
+(define abi-code-desc-arity-flags-offset 32)
+(define abi-code-desc-min-nparam-offset 40)
+(define abi-code-desc-arity-normal 0)
+(define abi-code-desc-arity-variadic 1)
+(define abi-max-extra-args 8)
 (define abi-code-desc-name-offset 48)
 (define abi-code-desc-reserved-tail-offset 56)
 
@@ -371,13 +466,23 @@
 (define abi-gc-info-site-kind-offset 16)
 (define abi-gc-info-resume-pc-offset 24)
 (define abi-gc-info-reserved-offset 32)
+;; S4.2 frame metadata: +32 reserved word carries aux_slot_base = nparams so
+;; frame walkers can locate the hidden mark_map / frame_id slots.
+(define abi-gc-info-aux-base-offset 32)
 (define abi-live-mask-word-bytes 8)
+
+;; S4.2 hidden frame slots (design/scheme-continuation.md §2.4):
+;; slot nparams = mark_map value root; slot nparams+1 = frame_id interned symbol ID.
+(define abi-frame-aux-slot-count 2)
+(define abi-frame-mark-slot-delta 0)
+(define abi-frame-frame-id-slot-delta 1)
 
 (define abi-gc-info-site-kind-call-return 1)
 (define abi-gc-info-site-kind-alloc-slow-resume 2)
 (define abi-gc-info-site-kind-continuation-capture 3)
 (define abi-gc-info-site-kind-interrupt-polling 4)
 (define abi-gc-info-site-kind-ffi-boundary 5)
+(define abi-gc-info-site-kind-prompt-boundary 6)
 
 ;; type-desc descriptor (56B; design/scheme-gc.md §2.2)
 (define abi-type-desc-bytes 56)
@@ -413,7 +518,8 @@
     (stack-snapshot . 10)
     (record . 11)
     (winder . 12)
-    (mark . 13)))
+    (mark . 13)
+    (values . 14)))
 (define (abi-type-desc-kind? x) (and (assq x abi-type-desc-kinds) #t))
 (define (abi-type-desc-kind-code name)
   (define hit (assq name abi-type-desc-kinds))
@@ -433,6 +539,7 @@
 (define abi-type-desc-kind-record (abi-type-desc-kind-code 'record))
 (define abi-type-desc-kind-winder (abi-type-desc-kind-code 'winder))
 (define abi-type-desc-kind-mark (abi-type-desc-kind-code 'mark))
+(define abi-type-desc-kind-values (abi-type-desc-kind-code 'values))
 
 ;; dynamic n-ptr / explicit encodings
 (define abi-type-desc-nptr-dynamic -1)
@@ -451,6 +558,22 @@
 (define abi-continuation-top-snapshot-offset 32)
 (define abi-continuation-top-sfp-offset 40)
 (define abi-continuation-fields-offset 48)
+;; S4 dynamic state: trailing value fields hold the captured prompt state,
+;; captured winder state, the delimiter/boundary tag, and one reserved value.
+;; Captured continuations allocate fixed fields + four value words; GC scans
+;; +48..size as values.  Marks are frame-indexed (stored in frames), not here.
+(define abi-continuation-dynamic-state-offset 48)
+(define abi-continuation-prompt-chain-offset 48)
+(define abi-continuation-winders-offset 56)
+(define abi-continuation-boundary-tag-offset 64)
+(define abi-continuation-reserved-state-offset 72)
+(define abi-continuation-capture-bytes 80)
+
+(define abi-continuation-flag-callcc 1)
+(define abi-continuation-flag-composable 2)
+(define abi-continuation-flag-escape 4)
+(define abi-continuation-flag-full-boundary 8)
+(define abi-continuation-flag-delimited-boundary 16)
 
 (define abi-snapshot-link-offset 8)
 (define abi-snapshot-limit-offset 16)
@@ -459,7 +582,11 @@
 (define abi-snapshot-ur-ret-addr-offset 40)
 (define abi-snapshot-ur-parent-sfp-offset 48)
 (define abi-snapshot-reserved-offset 56)
+(define abi-snapshot-cut-sfp-offset 56)
 (define abi-snapshot-first-frame-offset 64)
+;; Snapshot flags share the segment flags word layout; cut snapshots are the
+;; bottom of a delimited slice and never carry the boot bottom flag (2).
+(define abi-snapshot-flag-cut 4)
 
 ;; Free dead segments are linked through their reserved header word (56).
 ;; The word is cleared when a segment is allocated as an active frame segment.
@@ -468,7 +595,7 @@
 ;; ---------------------------------------------------------------------------
 ;; runtime context, semispace GC roots (design/scheme-gc.md)
 
-(define abi-scheme-context-bytes 144)
+(define abi-scheme-context-bytes 160)
 (define abi-ctx-from-start-offset 0)
 (define abi-ctx-from-end-offset 8)
 (define abi-ctx-to-start-offset 16)
@@ -486,6 +613,9 @@
 (define abi-ctx-current-parameters-offset 112)
 (define abi-ctx-gc-count-offset 120)
 (define abi-ctx-type-desc-table-offset 128)
+(define abi-ctx-current-prompt-offset 136)
+(define abi-ctx-current-winders-offset 144)
+(define abi-ctx-reserved-root-offset 152)
 
 ;; Fatal exit codes written through the boot trap adapter (R-rv = status).
 (define abi-exit-type 12)
@@ -494,6 +624,10 @@
 (define abi-exit-alloc-exhausted 16)
 (define abi-exit-heap-corrupt 17)
 (define abi-exit-invalid-tag 18)
+;; Language-level control error until the Scheme condition system lands.
+(define abi-exit-no-prompt 19)
+;; Single-value context received a zero/multiple-values bundle.
+(define abi-exit-result-arity 20)
 
 ;; scheme v2 frame slot addressing helpers (slot i = 24 + 8*i, frame 16-aligned)
 (define (abi-scheme-frame-slot-offset index)
@@ -545,6 +679,22 @@
 (define (scheme-char-code v)
   (unless (scheme-char? v)
     (raise-argument-error 'scheme-char-code "tagged scheme char" v))
+  (arithmetic-shift v (- abi-tag-bits)))
+
+(define (scheme-make-symbol-id id)
+  (unless (and (exact-nonnegative-integer? id)
+               (< id (expt 2 61)))
+    (raise-argument-error 'scheme-make-symbol-id
+                          "nonnegative 61-bit symbol id" id))
+  (bitwise-ior (arithmetic-shift id abi-tag-bits) abi-tag-symbol))
+
+(define (scheme-symbol-id? v)
+  (and (exact-integer? v)
+       (= (bitwise-and v abi-tag-mask) abi-tag-symbol)))
+
+(define (scheme-symbol-id-value v)
+  (unless (scheme-symbol-id? v)
+    (raise-argument-error 'scheme-symbol-id-value "interned symbol id" v))
   (arithmetic-shift v (- abi-tag-bits)))
 
 (define (scheme-make-foreign-pointer addr)

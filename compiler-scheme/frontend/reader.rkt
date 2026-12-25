@@ -30,7 +30,9 @@
 
 (define-runtime-path lang-lib-dir "../lang-lib")
 (define default-module-file-paths
-  (list (build-path lang-lib-dir "scheme-default-syntax.scm")))
+  (list (build-path lang-lib-dir "scheme-default-syntax.scm")
+        (build-path lang-lib-dir "scheme-base.scm")
+        (build-path lang-lib-dir "scheme-control.scm")))
 
 (define (selector-fail name start end msg)
   (raise-reader-error msg (srcloc name start end)))

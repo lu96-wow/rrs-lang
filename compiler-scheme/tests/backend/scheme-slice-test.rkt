@@ -335,4 +335,19 @@
       (provide main))"))
 (exit-code img24 42 "dead segment free-list reuse")
 
+;; module require/provide projection at runtime
+(define img25
+  (compile-scheme-source
+   "(module (m) scheme
+      (define a 10)
+      (define b 32)
+      (provide (rename-out (a x)) b))
+    (module (app) scheme
+      (require (scheme base)
+               (only-in (m) x)
+               (prefix-in n: (m)))
+      (define (main) (if (= (+ x n:b) 42) 42 0))
+      (provide main))"))
+(exit-code img25 42 "module require/provide projection")
+
 (printf "tests/backend/scheme-slice: ok\n")

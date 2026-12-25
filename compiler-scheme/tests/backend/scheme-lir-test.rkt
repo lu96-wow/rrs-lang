@@ -25,7 +25,12 @@
          (prefix-in asm: "../../backend/rv64/asm.rkt"))
 
 (define (parse-src src)
-  (define mp (expand-program (read-program-string src '<scheme-lir-test>)))
+  ;; Unit tests target user-module IR shapes; keep only the surface syntax
+  ;; default module (do not pull in the control runtime module).
+  (define mp (expand-program
+              (read-program-string
+               src '<scheme-lir-test>
+               #:default-paths (list (first default-module-file-paths)))))
   (parse-scheme-program (macro-program-modules mp) #f))
 
 (define (lir-of src)
@@ -107,7 +112,8 @@
       (lir:sl-const (lir:sl-vreg 2) (scheme-make-fixnum 2))
       (lir:sl-prim '+ (lir:sl-vreg 3)
                    (vector (lir:sl-vreg 1) (lir:sl-vreg 2))))
-     (lir:sl-ret (lir:sl-vreg 3))))))
+     (lir:sl-ret (lir:sl-vreg 3))))
+   abi-code-desc-arity-normal 1))
 
 (define simple-lv (lv:analyze-liveness simple-fn))
 (check-equal? (lv:liveness-block-live-in simple-lv 0) 0)
@@ -142,7 +148,8 @@
                    (vector (lir:sl-vreg 2)) 1)
       (lir:sl-prim '+ (lir:sl-vreg 5)
                    (vector (lir:sl-vreg 3) (lir:sl-vreg 4))))
-     (lir:sl-ret (lir:sl-vreg 5))))))
+     (lir:sl-ret (lir:sl-vreg 5))))
+   abi-code-desc-arity-normal 1))
 
 (define sp-lv (lv:analyze-liveness safepoint-fn))
 (define sp-alloc (ra:allocate-registers safepoint-fn sp-lv))
@@ -184,7 +191,8 @@
       (lir:sl-block
        'entry
        (vector-append const-instrs (vector call sum))
-       ret)))))
+       ret)))
+   abi-code-desc-arity-normal 1))
 (define p-lv (lv:analyze-liveness pressure-fn))
 (define p-alloc (ra:allocate-registers pressure-fn p-lv))
 (check-true (> (lv:bitset-count (ra:allocation-spilled p-alloc)) 0))
@@ -257,8 +265,11 @@
 (check-true (for/or ([i (in-list (all-program-items opt-devirt))])
               (and (lir:sl-call-direct? i)
                    (= (vector-length (lir:sl-call-direct-args i)) 2))))
-(check-false (for/or ([i (in-list (all-program-items opt-devirt))])
-               (lir:sl-call? i)))
+(check-false
+ (for/or ([fn (in-vector (lir:sl-program-functions opt-devirt))]
+          #:unless (memq (lir:sl-function-id fn) '(sc_start sc_root_thunk))
+          [i (in-list (all-items-of-fn fn))])
+   (lir:sl-call? i)))
 
 ;; closure-alloc -> direct tailcall devirtualization
 (define opt-devirt-tail (folded-source

@@ -20,6 +20,7 @@
          sl-info-alloc?
          sl-info-safepoint?
          sl-info-capture?
+         sl-info-prompt-call?
          sl-info-site
          sl-info-tailcall?
          sl-info-uses-set
@@ -35,7 +36,8 @@
 ;; Safepoint sites are classified by alloc?/call?/capture?; capture allocates a
 ;; continuation/snapshot region through its runtime helper.
 (struct sl-info
-  (uses defs all-vregs effects clobbers safepoint site alloc call tailcall capture)
+  (uses defs all-vregs effects clobbers safepoint site alloc call tailcall capture
+    prompt-call)
   #:transparent)
 
 (define (sorted-unique xs) (sort (remove-duplicates xs) <))
@@ -65,17 +67,40 @@
                    #:alloc? [alloc #f]
                    #:call? [call #f]
                    #:tailcall? [tailcall #f]
-                   #:capture? [capture #f])
+                   #:capture? [capture #f]
+                   #:prompt-call? [prompt-call #f])
   (define u (sorted-unique uses))
   (define d (sorted-unique defs))
   (sl-info u d (sorted-unique (append u d))
            (sorted-effects effects) clobbers safepoint site
-           alloc call tailcall capture))
+           alloc call tailcall capture prompt-call))
 
 (define (prim-effects op)
   (case op
-    [(eq? not null? pair?) '(pure)]
+    [(eq? not null? pair? %values? %mark-set?) '(pure)]
+    [(%values-count %values-ref %mark-set-count %mark-set-ref)
+     '(reads-memory trap)]
+    [(%single-value) '(reads-memory trap)]
+    [(%arity-error) '(trap)]
     [(car cdr) '(reads-memory trap)]
+    [(%get-current-prompt %get-current-winders %get-current-frame-marks
+      %get-current-frame-id)
+     '(reads-memory)]
+    [(%set-current-prompt! %set-current-winders! %set-current-frame-marks!)
+     '(writes-memory)]
+    [(%current-mark-set-first) '(reads-memory trap)]
+    [(%continuation-winders %continuation-prompt-chain
+      %continuation-boundary-tag) '(reads-memory trap)]
+    [(%no-matching-prompt) '(trap)]
+    [(%abort-to-prompt) '(reads-memory writes-memory trap)]
+    [(%resume-delimited-continuation %resume-composable-continuation
+      %apply-delimited-continuation %apply-composable-continuation)
+     '(call reads-memory writes-memory trap)]
+    [(%prompt-tag %prompt-handler %prompt-parent %prompt-outer-k
+      %prompt-entry-winders %mark-key %mark-val %mark-next
+      %winder-before %winder-after %winder-parent %winder-origin %winder-depth)
+     '(reads-memory trap)]
+    [(%winder-compute-depth!) '(writes-memory trap)]
     [(+ - * = < <= > >=) '(trap)]
     [else (error 'scheme-analyzer "unknown scheme primitive ~a" op)]))
 
@@ -186,6 +211,18 @@
                 #:safepoint? #t
                 #:site (sl-call-direct-site inst)
                 #:call? #t)]
+    [(sl-call-with-prompt? inst)
+     (make-info (filter values
+                        (list (operand-vreg-id (sl-call-with-prompt-proc inst))
+                              (operand-vreg-id (sl-call-with-prompt-prompt inst))))
+                (filter values
+                        (list (optional-vreg-id (sl-call-with-prompt-dst inst))))
+                #:clobbers 'all
+                #:effects '(call reads-memory writes-memory trap)
+                #:safepoint? #t
+                #:site (sl-call-with-prompt-site inst)
+                #:call? #t
+                #:prompt-call? #t)]
     [(sl-capture? inst)
      (make-info '()
                 (filter values (list (optional-vreg-id (sl-capture-dst inst))))
@@ -194,6 +231,14 @@
                 #:safepoint? #t
                 #:site (sl-capture-site inst)
                 #:capture? #t)]
+    [(sl-capture-delimited? inst)
+     (make-info (filter values (list (operand-vreg-id (sl-capture-delimited-tag inst))))
+                (filter values (list (optional-vreg-id (sl-capture-delimited-dst inst))))
+                #:clobbers 'all
+                #:effects '(alloc reads-memory writes-memory trap)
+                #:safepoint? #t
+                #:site (sl-capture-delimited-site inst)
+                #:capture? #t)]
     [(sl-resume? inst)
      (make-info (filter values
                         (list (operand-vreg-id (sl-resume-cont inst))
@@ -201,6 +246,15 @@
                 '()
                 #:clobbers 'all
                 #:effects '(call reads-memory writes-memory trap))]
+    [(sl-marks-bundle? inst)
+     (make-info (filter values
+                        (list (operand-vreg-id (sl-marks-bundle-tag inst))))
+                (filter values
+                        (list (optional-vreg-id (sl-marks-bundle-dst inst))))
+                #:effects '(alloc reads-memory writes-memory trap)
+                #:safepoint? #t
+                #:site (sl-marks-bundle-site inst)
+                #:alloc? #t)]
     [else
      (error 'scheme-analyzer "not a scheme LIR instruction: ~s" inst)]))
 
@@ -266,6 +320,7 @@
 (define (sl-info-safepoint? info) (and (sl-info-safepoint info) #t))
 (define (sl-info-tailcall? info) (and (sl-info-tailcall info) #t))
 (define (sl-info-capture? info) (and (sl-info-capture info) #t))
+(define (sl-info-prompt-call? info) (and (sl-info-prompt-call info) #t))
 (define (sl-info-uses-set info)
   (for/set ([v (in-list (sl-info-uses info))]) v))
 (define (sl-info-defs-set info)

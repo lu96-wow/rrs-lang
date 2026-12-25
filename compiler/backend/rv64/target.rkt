@@ -84,11 +84,14 @@
 (define rv64-boot-trap-magic #x5555)
 
 ;; Flat image section map: code / rodata / data / bss.
+;; Fixed VM address map; capacities are generous so code/runtime growth does
+;; not force implementation compromises.  The image stops below the boot stack
+;; at #x80100000.
 (define rv64-image-code-start #x80000000)
-(define rv64-image-code-end #x80010000)
-(define rv64-image-rodata-start #x80010000)
-(define rv64-image-rodata-end #x80020000)
-(define rv64-image-data-start #x80020000)
-(define rv64-image-data-end #x80030000)
-(define rv64-image-bss-start #x80030000)
-(define rv64-image-bss-end #x80040000)
+(define rv64-image-code-end #x80080000)   ; 512 KiB
+(define rv64-image-rodata-start #x80080000)
+(define rv64-image-rodata-end #x800A0000) ; 128 KiB
+(define rv64-image-data-start #x800A0000)
+(define rv64-image-data-end #x800B0000)   ; 64 KiB
+(define rv64-image-bss-start #x800B0000)
+(define rv64-image-bss-end #x800C0000)    ; 64 KiB

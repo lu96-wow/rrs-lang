@@ -14,7 +14,91 @@
            (srt trap))
 
   (provide sc_gc_alloc_raw sc_gc_copy_forward
-           sc_stack_capture sc_stack_restore)
+           sc_stack_capture sc_stack_restore sc_stack_abort sc_stack_apply)
+
+  ;; Named accessors for the tiny raw apply-plan scratch struct used by
+  ;; sc_stack_apply.  The layout is internal to this file and the scheme
+  ;; emitter (scratch-apply-* offsets); names keep the scan/restore code
+  ;; readable while expanding to plain fixed-offset loads/stores.
+  ;;
+  ;;  0 target_seg   8 target_sfp  16 target_pc   24 target_prompt 32 target_winders
+  ;; 40 cur_* (seg/frame/np/fsize/is_barrier/has_id)
+  ;; 88 cap_* (snap/off/np/is_barrier/valid)
+  ;; 128 last_* (snap/off/valid)
+  ;; 152 found, 160 cut_kind, 168 cut_seg, 176 cut_off, 184 cut_fsize, 192 cut_prompt
+  ;; 200 boundary_tag, 208 override_pc, 216 no_restore, 224 bottom_snap, 232 bottom_low_off
+  (define-syntax sc_plan_get
+    (syntax-rules (target_seg target_sfp target_pc target_prompt target_winders cur_seg
+                   cur_frame cur_np cur_fsize cur_is_barrier cur_has_id cap_snap cap_off cap_np
+                   cap_is_barrier cap_valid last_snap last_off last_valid found cut_kind
+                   cut_seg cut_off cut_fsize cut_prompt boundary_tag override_pc no_restore
+                   bottom_snap bottom_low_off)
+      [(_ base target_seg) (ld64 base 0)]
+      [(_ base target_sfp) (ld64 base 8)]
+      [(_ base target_pc) (ld64 base 16)]
+      [(_ base target_prompt) (ld64 base 24)]
+      [(_ base target_winders) (ld64 base 32)]
+      [(_ base cur_seg) (ld64 base 40)]
+      [(_ base cur_frame) (ld64 base 48)]
+      [(_ base cur_np) (ld64 base 56)]
+      [(_ base cur_fsize) (ld64 base 64)]
+      [(_ base cur_is_barrier) (ld64 base 72)]
+      [(_ base cur_has_id) (ld64 base 80)]
+      [(_ base cap_snap) (ld64 base 88)]
+      [(_ base cap_off) (ld64 base 96)]
+      [(_ base cap_np) (ld64 base 104)]
+      [(_ base cap_is_barrier) (ld64 base 112)]
+      [(_ base cap_valid) (ld64 base 120)]
+      [(_ base last_snap) (ld64 base 128)]
+      [(_ base last_off) (ld64 base 136)]
+      [(_ base last_valid) (ld64 base 144)]
+      [(_ base found) (ld64 base 152)]
+      [(_ base cut_kind) (ld64 base 160)]
+      [(_ base cut_seg) (ld64 base 168)]
+      [(_ base cut_off) (ld64 base 176)]
+      [(_ base cut_fsize) (ld64 base 184)]
+      [(_ base cut_prompt) (ld64 base 192)]
+      [(_ base boundary_tag) (ld64 base 200)]
+      [(_ base override_pc) (ld64 base 208)]
+      [(_ base no_restore) (ld64 base 216)]
+      [(_ base bottom_snap) (ld64 base 224)]
+      [(_ base bottom_low_off) (ld64 base 232)]))
+  (define-syntax sc_plan_set!
+    (syntax-rules (target_seg target_sfp target_pc target_prompt target_winders cur_seg
+                   cur_frame cur_np cur_fsize cur_is_barrier cur_has_id cap_snap cap_off cap_np
+                   cap_is_barrier cap_valid last_snap last_off last_valid found cut_kind
+                   cut_seg cut_off cut_fsize cut_prompt boundary_tag override_pc no_restore
+                   bottom_snap bottom_low_off)
+      [(_ base target_seg val) (st64 base 0 val)]
+      [(_ base target_sfp val) (st64 base 8 val)]
+      [(_ base target_pc val) (st64 base 16 val)]
+      [(_ base target_prompt val) (st64 base 24 val)]
+      [(_ base target_winders val) (st64 base 32 val)]
+      [(_ base cur_seg val) (st64 base 40 val)]
+      [(_ base cur_frame val) (st64 base 48 val)]
+      [(_ base cur_np val) (st64 base 56 val)]
+      [(_ base cur_fsize val) (st64 base 64 val)]
+      [(_ base cur_is_barrier val) (st64 base 72 val)]
+      [(_ base cur_has_id val) (st64 base 80 val)]
+      [(_ base cap_snap val) (st64 base 88 val)]
+      [(_ base cap_off val) (st64 base 96 val)]
+      [(_ base cap_np val) (st64 base 104 val)]
+      [(_ base cap_is_barrier val) (st64 base 112 val)]
+      [(_ base cap_valid val) (st64 base 120 val)]
+      [(_ base last_snap val) (st64 base 128 val)]
+      [(_ base last_off val) (st64 base 136 val)]
+      [(_ base last_valid val) (st64 base 144 val)]
+      [(_ base found val) (st64 base 152 val)]
+      [(_ base cut_kind val) (st64 base 160 val)]
+      [(_ base cut_seg val) (st64 base 168 val)]
+      [(_ base cut_off val) (st64 base 176 val)]
+      [(_ base cut_fsize val) (st64 base 184 val)]
+      [(_ base cut_prompt val) (st64 base 192 val)]
+      [(_ base boundary_tag val) (st64 base 200 val)]
+      [(_ base override_pc val) (st64 base 208 val)]
+      [(_ base no_restore val) (st64 base 216 val)]
+      [(_ base bottom_snap val) (st64 base 224 val)]
+      [(_ base bottom_low_off val) (st64 base 232 val)]))
 
   ;; GC working state (raw globals in the rt bss section).
   (define (b64 sc_gc_from_start))
@@ -132,6 +216,42 @@
   ;; is scanned with the same live_mask rules.  Snapshot link is a movable
   ;; value pointer; frame slots are updated in the copied snapshot object.
 
+  ;; Scan a run of value slots inside an object [start_off, end_off).
+  (define (sc_gc_scan_value_fields (b64 obj) (b64 start_off) (b64 end_off)) b64
+    (let (((b64 cur) (+ obj start_off))
+          ((b64 end) (+ obj end_off)))
+      (while (< cur end)
+        (st64 cur 0 (sc_gc_copy_forward (ld64 cur 0)))
+        (set! cur (+ cur 8))))
+    (return 0))
+
+  ;; Explicit scanners for S4 control objects (design/scheme-continuation.md §2).
+  (define (sc_gc_scan_prompt (b64 obj)) b64
+    (sc_gc_scan_value_fields obj
+                             (abi abi-prompt-tag-offset)
+                             (abi abi-prompt-boundary-flags-offset))
+    (return 0))
+
+  (define (sc_gc_scan_mark (b64 obj)) b64
+    (sc_gc_scan_value_fields obj
+                             (abi abi-mark-key-offset)
+                             (abi abi-mark-size))
+    (return 0))
+
+  (define (sc_gc_scan_winder (b64 obj)) b64
+    (sc_gc_scan_value_fields obj
+                             (abi abi-winder-before-offset)
+                             (abi abi-winder-depth-offset))
+    (return 0))
+
+  ;; Multi-value bundle: size already includes the +8 count word, payload
+  ;; values start at data offset and run to the object end.
+  (define (sc_gc_scan_values (b64 obj) (b64 obj_size)) b64
+    (sc_gc_scan_value_fields obj
+                             (abi abi-values-data-offset)
+                             obj_size)
+    (return 0))
+
   (define (sc_gc_scan_snapshot_chain (b64 snap) (b64 sfp_off) (b64 info)) b64
     (while (!= info 0)
       (let (((b64 frame) (+ snap sfp_off)))
@@ -152,6 +272,8 @@
                      (ld64 snap (abi abi-snapshot-flags-offset))))
                 (if (!= (band flags (abi abi-segment-flag-bottom)) 0)
                     (set! info 0)
+                    (if (!= (band flags (abi abi-snapshot-flag-cut)) 0)
+                        (set! info 0)
                     (let (((b64 link_addr)
                            (+ snap (abi abi-snapshot-link-offset))))
                       (let (((b64 parent_snap)
@@ -164,7 +286,7 @@
                                     (ld64 snap
                                            (abi abi-snapshot-ur-parent-sfp-offset)))
                               (set! snap parent_snap)
-                              (set! info next_info)))))))))))
+                              (set! info next_info))))))))))))
     (return 0))
 
   (define (sc_gc_scan_continuation (b64 obj) (b64 obj_size)) b64
@@ -195,10 +317,15 @@
   ;; scans see ordinary consecutive objects).  Active segments are raw arena
   ;; memory and are never moved; snapshots are ordinary movable heap objects.
   ;;
-  ;; sc_stack_restore allocates fresh active segments from the arena free list
-  ;; first and then the bump cursor, copying snapshot frame regions into them
-  ;; without sharing.  It returns the new top segment base in rv; the scheme
-  ;; emit stub installs seg/slim/sfp and jumps to continuation.resume_pc.
+  ;; sc_stack_restore runs on the dedicated runtime stack.  It first reclaims
+  ;; the old active arena segment chain into the arena free list, then restores
+  ;; the snapshot chain top -> bottom into fresh active segments (free list
+  ;; first, then bump cursor), copying frame regions without sharing.  The
+  ;; bottom (flags.bottom) snapshot is restored into the static boot segment so
+  ;; resume never needs an extra arena segment for the boot sentinel copy and
+  ;; can always reuse the old active chain's segments.  It returns the new top
+  ;; segment base in rv; the scheme emit stub installs seg/slim/sfp and jumps
+  ;; to continuation.resume_pc.
 
   ;; Align a nonnegative byte count up to 8 bytes.
   (define (sc_stack_align8 (b64 n)) b64
@@ -212,127 +339,959 @@
           (begin))
       (return (sc_stack_align8 used))))
 
-  (define (sc_stack_capture (b64 caller_sfp) (b64 gc_info) (b64 caller_seg)
-                            (b64 ctx) (b64 resume_pc) (b64 scratch)) b64
-    ;; Pass 1: total bytes for continuation + snapshot chain.
-    (let (((b64 total) (abi abi-continuation-fixed-bytes))
-          ((b64 seg) caller_seg))
-      (while (!= seg 0)
-        (set! total (+ total (sc_stack_snapshot_bytes seg)))
-        (set! seg (ld64 seg (abi abi-segment-link-offset))))
-      ;; Allocate the whole contiguous region through GC so scheme live roots
-      ;; (including the capture site's save slots) are preserved and updated.
-      (let (((b64 obj)
-             (sc_gc_alloc_raw total caller_sfp gc_info caller_seg ctx))
-            ((b64 cont) 0)
-            ((b64 cursor) 0)
-            ((b64 seg) caller_seg))
-        (set! cont obj)
-        (set! cursor (+ obj (abi abi-continuation-fixed-bytes)))
-        ;; Continuation header + fixed fields.
-        (st64 cont 0
-              (bor (shl (abi abi-continuation-fixed-bytes)
-                        (abi abi-object-header-size-shift))
-                   (shl (abi abi-type-code-continuation)
-                        (abi abi-object-header-type-shift))))
-        (st64 cont (abi abi-continuation-kind-flags-offset) 0)
-        (st64 cont (abi abi-continuation-resume-pc-offset) resume_pc)
-        (st64 cont (abi abi-continuation-resume-gc-info-offset) gc_info)
-        (st64 cont (abi abi-continuation-top-snapshot-offset)
-              (+ obj (abi abi-continuation-fixed-bytes)))
-        (st64 cont (abi abi-continuation-top-sfp-offset)
-              (- caller_sfp caller_seg))
-        ;; Carve snapshots top -> bottom.  Because they are allocated in that
-        ;; order, each snapshot's parent link is exactly the next carved
-        ;; object at cursor+size, and the bottom link is 0.
-        (while (!= seg 0)
-          (let (((b64 size) (sc_stack_snapshot_bytes seg))
-                ((b64 next_seg) (ld64 seg (abi abi-segment-link-offset)))
-                ((b64 off) 0))
-            (st64 cursor 0
-                  (bor (shl size (abi abi-object-header-size-shift))
-                       (shl (abi abi-type-code-stack-snapshot)
-                            (abi abi-object-header-type-shift))))
-            (if (!= next_seg 0)
-                (st64 cursor (abi abi-snapshot-link-offset) (+ cursor size))
-                (st64 cursor (abi abi-snapshot-link-offset) 0))
-            (st64 cursor (abi abi-snapshot-limit-offset)
-                  (ld64 seg (abi abi-segment-limit-offset)))
-            (st64 cursor (abi abi-snapshot-used-offset) size)
-            (st64 cursor (abi abi-snapshot-flags-offset)
-                  (ld64 seg (abi abi-segment-flags-offset)))
-            (st64 cursor (abi abi-snapshot-ur-ret-addr-offset)
-                  (ld64 seg (abi abi-segment-ur-ret-addr-offset)))
-            (st64 cursor (abi abi-snapshot-ur-parent-sfp-offset)
-                  (ld64 seg (abi abi-segment-ur-parent-sfp-offset)))
-            (st64 cursor (abi abi-snapshot-reserved-offset) 0)
-            ;; Copy frame region [64, size) using 8-byte words.
-            (set! off (abi abi-snapshot-first-frame-offset))
-            (while (< off size)
-              (st64 (+ cursor off) 0 (ld64 (+ seg off) 0))
-              (set! off (+ off 8)))
-            (set! cursor (+ cursor size))
-            (set! seg next_seg)))
-        ;; Return total allocated bytes to the scheme capture stub so it can
-        ;; set R-ap = obj + total and R-lim = ctx.from_end.
-        (st64 scratch 0 total)
-        (return cont)))
+  ;; Clone a relative prompt/winder chain into freshly carved contiguous heap
+  ;; objects.  Used by delimited capture; src nodes are walked via parent (+24).
+  (define (sc_stack_clone_chain (b64 src) (b64 base) (b64 count)
+                                (b64 nwords) (b64 objsize)
+                                (b64 set_depth)) b64
+    (let (((b64 i) 0)
+          ((b64 j) 0)
+          ((b64 dst) 0)
+          ((b64 parentv) 0))
+      (while (< i count)
+        (set! dst (+ base (* i objsize)))
+        (set! j 0)
+        (while (< j nwords)
+          (st64 dst (shl j 3) (ld64 src (shl j 3)))
+          (set! j (+ j 1)))
+        (set! parentv (abi abi-immediate-null))
+        (if (< (+ i 1) count)
+            (set! parentv (+ base (* (+ i 1) objsize)))
+            (begin))
+        (st64 dst (abi abi-winder-parent-offset) parentv)
+        (if (!= set_depth 0)
+            (begin
+              (st64 dst (abi abi-winder-depth-offset) (- count i))
+              ;; Preserve the original dynamic-extent identity across clones.
+              (if (= (ld64 dst (abi abi-winder-origin-offset))
+                     (abi abi-immediate-null))
+                  (st64 dst (abi abi-winder-origin-offset) src)
+                  (begin)))
+            (begin))
+        (set! src (ld64 src (abi abi-winder-parent-offset)))
+        (set! i (+ i 1))))
     (return 0))
 
-  (define (sc_stack_restore (b64 cont) (b64 cursor_addr) (b64 free_addr)
-                            (b64 seg_size) (b64 arena_end)) b64
+  (define (sc_stack_capture (b64 caller_sfp) (b64 gc_info) (b64 caller_seg)
+                            (b64 ctx) (b64 resume_pc) (b64 scratch)
+                            (b64 mode) (b64 tag_value) (b64 tag_slot_addr)) b64
+    (let (((b64 tag) tag_value)
+          ((b64 cur_seg) caller_seg)
+          ((b64 cur_frame) caller_sfp)
+          ((b64 cur_info) gc_info)
+          ((b64 found) 0)
+          ((b64 bnd_seg) 0)
+          ((b64 bnd_frame) 0)
+          ((b64 bnd_prompt) 0)
+          ((b64 low_seg) 0)
+          ((b64 cut_off) 0)
+          ((b64 pcount) 0)
+          ((b64 wcount) 0))
+      ;; Delimited capture: locate nearest matching prompt barrier and relative
+      ;; prompt/winder chain lengths.  Full capture skips this and walks to 0.
+      (if (= mode 1)
+          (let (((b64 pcur) 0)
+                ((b64 wbase) 0)
+                ((b64 wcur) 0))
+            (if (!= tag_slot_addr 0)
+                (set! tag (ld64 tag_slot_addr 0))
+                (begin))
+            (while (= found 0)
+              (if (= cur_info 0)
+                  (set! found 2)
+                  (let (((b64 ret_info)
+                         (ld64 cur_frame
+                               (abi abi-scheme-frame-return-gc-info-offset)))
+                        ((b64 parent_off)
+                         (ld64 cur_frame (abi abi-scheme-frame-parent-offset)))
+                        ((b64 pseg) 0)
+                        ((b64 pframe) 0)
+                        ((b64 pkind) 0))
+                    (if (!= parent_off 0)
+                        (begin
+                          (set! pseg cur_seg)
+                          (set! pframe (+ cur_seg parent_off)))
+                        (let (((b64 flags)
+                               (ld64 cur_seg
+                                     (abi abi-segment-flags-offset))))
+                          (if (!= (band flags (abi abi-segment-flag-bottom)) 0)
+                              (begin (set! pseg 0) (set! pframe 0))
+                              (let (((b64 pseg0)
+                                     (ld64 cur_seg
+                                           (abi abi-segment-link-offset))))
+                                (if (= pseg0 0)
+                                    (begin (set! pseg 0) (set! pframe 0))
+                                    (begin
+                                      (set! pseg pseg0)
+                                      (set! pframe
+                                            (+ pseg0
+                                               (ld64 cur_seg
+                                                     (abi abi-segment-ur-parent-sfp-offset))))))))))
+                    (if (= pseg 0)
+                        (set! found 2)
+                        (begin
+                          (if (= ret_info 0)
+                              (set! pkind 0)
+                              (set! pkind
+                                    (ld64 ret_info
+                                          (abi abi-gc-info-site-kind-offset))))
+                          (if (= pkind
+                                 (abi abi-gc-info-site-kind-prompt-boundary))
+                              (let (((b64 prompt)
+                                     (ld64 pframe
+                                           (abi abi-prompt-barrier-prompt-offset))))
+                                (if (= (ld64 prompt (abi abi-prompt-tag-offset))
+                                       tag)
+                                    (begin
+                                      (set! found 1)
+                                      (set! bnd_seg pseg)
+                                      (set! bnd_frame pframe)
+                                      (set! low_seg cur_seg)
+                                      (set! cut_off (- cur_frame cur_seg)))
+                                    (begin
+                                      (set! cur_seg pseg)
+                                      (set! cur_frame pframe)
+                                      (set! cur_info ret_info))))
+                              (begin
+                                (set! cur_seg pseg)
+                                (set! cur_frame pframe)
+                                (set! cur_info ret_info))))))))
+            (if (!= found 1)
+                (return 0)
+                (begin))
+            (set! bnd_prompt
+                  (ld64 bnd_frame (abi abi-prompt-barrier-prompt-offset)))
+            (set! pcur (ld64 ctx (abi abi-ctx-current-prompt-offset)))
+            (while (!= pcur (abi abi-immediate-null))
+              (if (= pcur bnd_prompt)
+                  (set! pcur (abi abi-immediate-null))
+                  (begin
+                    (set! pcount (+ pcount 1))
+                    (set! pcur (ld64 pcur (abi abi-prompt-parent-offset))))))
+            (set! wbase (ld64 bnd_prompt (abi abi-prompt-entry-winders-offset)))
+            (set! wcur (ld64 ctx (abi abi-ctx-current-winders-offset)))
+            (while (!= wcur wbase)
+              (if (= wcur (abi abi-immediate-null))
+                  (set! wcur wbase)
+                  (begin
+                    (set! wcount (+ wcount 1))
+                    (set! wcur (ld64 wcur (abi abi-winder-parent-offset)))))))
+          (begin))
+      ;; Total bytes: continuation + selected snapshots + relative clones.
+      (let (((b64 total)
+             (+ (abi abi-continuation-capture-bytes)
+                (+ (shl pcount 6) (+ (shl wcount 5) (shl wcount 4)))))
+            ((b64 seg) caller_seg))
+        (while (!= seg 0)
+          (set! total (+ total (sc_stack_snapshot_bytes seg)))
+          (if (= seg low_seg)
+              (set! seg 0)
+              (set! seg (ld64 seg (abi abi-segment-link-offset)))))
+        (let (((b64 obj)
+               (sc_gc_alloc_raw total caller_sfp gc_info caller_seg ctx))
+              ((b64 cont) 0)
+              ((b64 cursor) 0)
+              ((b64 seg2) caller_seg))
+          (set! cont obj)
+          (set! cursor (+ obj (abi abi-continuation-capture-bytes)))
+          (if (!= tag_slot_addr 0)
+              (set! tag (ld64 tag_slot_addr 0))
+              (begin))
+          (if (!= bnd_frame 0)
+              (set! bnd_prompt
+                    (ld64 bnd_frame
+                          (abi abi-prompt-barrier-prompt-offset)))
+              (begin))
+          ;; Continuation header + dynamic fields.
+          (let (((b64 kind) (abi abi-continuation-flag-full-boundary))
+                ((b64 btag) (abi abi-immediate-null)))
+            (if (= mode 1)
+                (begin
+                  (set! kind (abi abi-continuation-flag-delimited-boundary))
+                  (set! btag tag))
+                (begin))
+            (st64 cont 0
+                  (bor (shl (abi abi-continuation-capture-bytes)
+                            (abi abi-object-header-size-shift))
+                       (shl (abi abi-type-code-continuation)
+                            (abi abi-object-header-type-shift))))
+            (st64 cont (abi abi-continuation-kind-flags-offset) kind)
+            (st64 cont (abi abi-continuation-resume-pc-offset) resume_pc)
+            (st64 cont (abi abi-continuation-resume-gc-info-offset) gc_info)
+            (st64 cont (abi abi-continuation-top-snapshot-offset) cursor)
+            (st64 cont (abi abi-continuation-top-sfp-offset)
+                  (- caller_sfp caller_seg))
+            (st64 cont (abi abi-continuation-boundary-tag-offset) btag)
+            (st64 cont (abi abi-continuation-reserved-state-offset)
+                  (abi abi-immediate-null))
+            (if (= mode 1)
+                (begin
+                  (st64 cont (abi abi-continuation-prompt-chain-offset)
+                        (abi abi-immediate-null))
+                  (st64 cont (abi abi-continuation-winders-offset)
+                        (abi abi-immediate-null)))
+                (begin
+                  (st64 cont (abi abi-continuation-prompt-chain-offset)
+                        (ld64 ctx (abi abi-ctx-current-prompt-offset)))
+                  (st64 cont (abi abi-continuation-winders-offset)
+                        (ld64 ctx (abi abi-ctx-current-winders-offset))))))
+          ;; Carve snapshot chain (full: caller_seg..0; delimited: ..low_seg).
+          (while (!= seg2 0)
+            (let (((b64 size) (sc_stack_snapshot_bytes seg2))
+                  ((b64 next_seg)
+                   (ld64 seg2 (abi abi-segment-link-offset)))
+                  ((b64 flags)
+                   (ld64 seg2 (abi abi-segment-flags-offset)))
+                  ((b64 is_bottom) 0)
+                  ((b64 copy_start)
+                   (abi abi-snapshot-first-frame-offset))
+                  ((b64 off) 0))
+              (if (= seg2 low_seg)
+                  (begin
+                    (set! is_bottom 1)
+                    (set! flags (abi abi-snapshot-flag-cut))
+                    (if (= low_seg bnd_seg)
+                        (set! copy_start cut_off)
+                        (set! copy_start
+                              (abi abi-snapshot-first-frame-offset))))
+                  (begin))
+              (if (= is_bottom 1)
+                  (set! next_seg 0)
+                  (begin))
+              (st64 cursor 0
+                    (bor (shl size (abi abi-object-header-size-shift))
+                         (shl (abi abi-type-code-stack-snapshot)
+                              (abi abi-object-header-type-shift))))
+              (if (!= next_seg 0)
+                  (st64 cursor (abi abi-snapshot-link-offset) (+ cursor size))
+                  (st64 cursor (abi abi-snapshot-link-offset) 0))
+              (st64 cursor (abi abi-snapshot-limit-offset)
+                    (ld64 seg2 (abi abi-segment-limit-offset)))
+              (st64 cursor (abi abi-snapshot-used-offset) size)
+              (st64 cursor (abi abi-snapshot-flags-offset) flags)
+              (st64 cursor (abi abi-snapshot-ur-ret-addr-offset)
+                    (ld64 seg2 (abi abi-segment-ur-ret-addr-offset)))
+              (st64 cursor (abi abi-snapshot-ur-parent-sfp-offset)
+                    (ld64 seg2 (abi abi-segment-ur-parent-sfp-offset)))
+              (if (= is_bottom 1)
+                  (st64 cursor (abi abi-snapshot-reserved-offset) cut_off)
+                  (st64 cursor (abi abi-snapshot-reserved-offset) 0))
+              (set! off (abi abi-snapshot-first-frame-offset))
+              (while (< off size)
+                (if (< off copy_start)
+                    (st64 (+ cursor off) 0 0)
+                    (st64 (+ cursor off) 0 (ld64 (+ seg2 off) 0)))
+                (set! off (+ off 8)))
+              (if (= is_bottom 1)
+                  (st64 (+ cursor cut_off)
+                        (abi abi-scheme-frame-parent-offset) 0)
+                  (begin))
+              (set! cursor (+ cursor size))
+              (set! seg2 next_seg)))
+          ;; Relative prompt/winder clones (counts are 0 for full capture).
+          (let (((b64 pbase) cursor)
+                ((b64 wbase2) 0))
+            (sc_stack_clone_chain
+             (ld64 ctx (abi abi-ctx-current-prompt-offset))
+             pbase pcount 8 64 0)
+            (if (!= pcount 0)
+                (st64 cont
+                      (abi abi-continuation-prompt-chain-offset) pbase)
+                (begin))
+            (set! wbase2 (+ pbase (* pcount 64)))
+            (sc_stack_clone_chain
+             (ld64 ctx (abi abi-ctx-current-winders-offset))
+             wbase2 wcount 6 48 1)
+            (if (!= wcount 0)
+                (st64 cont (abi abi-continuation-winders-offset) wbase2)
+                (begin))
+            ;; Remap each cloned prompt's entry_winders from the original active
+            ;; chain into the relative cloned winder chain (or null baseline).
+            (if (!= pcount 0)
+                (let (((b64 pi) 0))
+                  (while (< pi pcount)
+                    (let (((b64 pnode) (+ pbase (* pi (abi abi-prompt-size))))
+                          ((b64 entry)
+                           (ld64 pnode (abi abi-prompt-entry-winders-offset)))
+                          ((b64 wcur)
+                           (ld64 ctx (abi abi-ctx-current-winders-offset)))
+                          ((b64 wclone) wbase2)
+                          ((b64 wi) 0)
+                          ((b64 matched) 0))
+                      (while (= matched 0)
+                        (if (< wi wcount)
+                            (if (= entry wcur)
+                                (begin
+                                  (st64 pnode
+                                        (abi abi-prompt-entry-winders-offset)
+                                        wclone)
+                                  (set! matched 1))
+                                (begin
+                                  (set! wcur
+                                        (ld64 wcur
+                                              (abi abi-winder-parent-offset)))
+                                  (set! wclone
+                                        (+ wclone (abi abi-winder-size)))
+                                  (set! wi (+ wi 1))))
+                            (begin
+                              (st64 pnode
+                                    (abi abi-prompt-entry-winders-offset)
+                                    (abi abi-immediate-null))
+                              (set! matched 2)))))
+                    (set! pi (+ pi 1))))
+                (begin)))
+          (st64 scratch 0 total)
+          (return cont))))
+    (return 0))
+
+  ;; Push an arena segment onto the dead-segment free list.  Segments below
+  ;; arena_start (the static boot segment) are never recycled.
+  (define (sc_stack_push_free (b64 seg) (b64 free_head) (b64 arena_start)) b64
+    (if (< seg arena_start)
+        (return free_head)
+        (begin))
+    (st64 seg (abi abi-segment-free-next-offset) free_head)
+    (return seg))
+
+  ;; Truncate the active segmented stack to the nearest active prompt barrier
+  ;; whose prompt tag matches TAG.  Discarded arena segments are returned to
+  ;; the free list; frames above the barrier in its own segment are dropped by
+  ;; lowering segment.used.  The resulting return target is written to
+  ;; out[0..2] = (target_seg, target_sfp, target_pc) and 1 is returned.  A
+  ;; missing barrier returns 0 without modifying the active stack.
+  (define (sc_stack_abort (b64 caller_sfp) (b64 caller_seg)
+                          (b64 tag) (b64 out_addr)
+                          (b64 free_addr) (b64 arena_start)) b64
+    (let (((b64 cur_seg) caller_seg)
+          ((b64 cur_frame) caller_sfp)
+          ((b64 found) 0)
+          ((b64 bnd_seg) 0)
+          ((b64 bnd_frame) 0))
+      ;; Walk frames from the primitive caller towards the bottom, looking for
+      ;; a parent frame described by a prompt-boundary gc_info.
+      (while (= found 0)
+        (if (= cur_seg 0)
+            (set! found 2)
+            (let (((b64 ret_info)
+                   (ld64 cur_frame
+                         (abi abi-scheme-frame-return-gc-info-offset)))
+                  ((b64 parent_off)
+                   (ld64 cur_frame (abi abi-scheme-frame-parent-offset)))
+                  ((b64 pseg) 0)
+                  ((b64 pframe) 0)
+                  ((b64 pkind) 0))
+              (if (!= parent_off 0)
+                  (begin
+                    (set! pseg cur_seg)
+                    (set! pframe (+ cur_seg parent_off)))
+                  (let (((b64 flags)
+                         (ld64 cur_seg (abi abi-segment-flags-offset))))
+                    (if (!= (band flags (abi abi-segment-flag-bottom)) 0)
+                        (begin (set! pseg 0) (set! pframe 0))
+                        (let (((b64 link)
+                               (ld64 cur_seg (abi abi-segment-link-offset))))
+                          (if (= link 0)
+                              (begin (set! pseg 0) (set! pframe 0))
+                              (begin
+                                (set! pseg link)
+                                (set! pframe
+                                      (+ link
+                                         (ld64 cur_seg
+                                               (abi abi-segment-ur-parent-sfp-offset))))))))))
+              (if (= pseg 0)
+                  (set! found 2)
+                  (begin
+                    (if (= ret_info 0)
+                        (set! pkind 0)
+                        (set! pkind
+                              (ld64 ret_info
+                                    (abi abi-gc-info-site-kind-offset))))
+                    (if (= pkind
+                           (abi abi-gc-info-site-kind-prompt-boundary))
+                        (let (((b64 prompt)
+                               (ld64 pframe
+                                     (abi abi-prompt-barrier-prompt-offset))))
+                          (if (= (ld64 prompt (abi abi-prompt-tag-offset)) tag)
+                              (begin
+                                (set! found 1)
+                                (set! bnd_seg pseg)
+                                (set! bnd_frame pframe))
+                              (begin
+                                (set! cur_seg pseg)
+                                (set! cur_frame pframe))))
+                        (begin
+                          (set! cur_seg pseg)
+                          (set! cur_frame pframe))))))))
+      (if (!= found 1)
+          (return 0)
+          (begin))
+      (let (((b64 parent_off)
+             (ld64 bnd_frame (abi abi-scheme-frame-parent-offset)))
+            ((b64 ret_pc)
+             (ld64 bnd_frame (abi abi-scheme-frame-return-offset)))
+            ((b64 target_seg) 0)
+            ((b64 target_sfp) 0)
+            ((b64 target_pc) ret_pc)
+            ((b64 free_head) (ld64 free_addr 0))
+            ((b64 seg) caller_seg))
+        (if (!= parent_off 0)
+            (begin
+              ;; Barrier returns to its parent frame in the same segment.
+              (set! target_seg bnd_seg)
+              (set! target_sfp (+ bnd_seg parent_off))
+              (while (!= seg bnd_seg)
+                (if (= seg 0)
+                    (set! seg bnd_seg)
+                    (let (((b64 next_seg)
+                           (ld64 seg (abi abi-segment-link-offset))))
+                      (set! free_head
+                            (sc_stack_push_free seg free_head arena_start))
+                      (set! seg next_seg))))
+              ;; The barrier frame starts immediately after its parent frame,
+              ;; so B's offset is the new active high-water mark.
+              (st64 bnd_seg (abi abi-segment-used-offset)
+                    (- bnd_frame bnd_seg)))
+            (begin
+              ;; Barrier is the first frame of its segment: return through the
+              ;; segment underflow record to the parent segment.
+              (set! target_seg
+                    (ld64 bnd_seg (abi abi-segment-link-offset)))
+              (if (= target_seg 0)
+                  (return 0)
+                  (begin))
+              (set! target_sfp
+                    (+ target_seg
+                       (ld64 bnd_seg (abi abi-segment-ur-parent-sfp-offset))))
+              (set! target_pc
+                    (ld64 bnd_seg (abi abi-segment-ur-ret-addr-offset)))
+              ;; Reclaim all segments above and including the barrier segment.
+              (while (!= seg 0)
+                (if (= seg bnd_seg)
+                    (begin
+                      (set! free_head
+                            (sc_stack_push_free seg free_head arena_start))
+                      (set! seg 0))
+                    (let (((b64 next_seg)
+                           (ld64 seg (abi abi-segment-link-offset))))
+                      (set! free_head
+                            (sc_stack_push_free seg free_head arena_start))
+                      (set! seg next_seg))))))
+        (st64 free_addr 0 free_head)
+        (st64 out_addr 0 target_seg)
+        (st64 out_addr 8 target_sfp)
+        (st64 out_addr 16 target_pc)
+        (return 1)))
+    (return 0))
+
+  ;; Frame size (align16(24 + 8*slot_count)) derived from a gc_info descriptor.
+  (define (sc_stack_frame_size_from_info (b64 info)) b64
+    (if (= info 0)
+        (return 0)
+        (begin))
+    (let (((b64 slots) (ld64 info (abi abi-gc-info-slot-count-offset)))
+          ((b64 raw) (+ (abi abi-scheme-frame-header-bytes) (shl slots 3))))
+      (return (shl (shr (+ raw 15) 4) 4))))
+
+  ;; -----------------------------------------------------------------------
+  ;; Delimited continuation apply/splice plan/result helpers.
+  ;; The scratch layout is documented beside sc_plan_get/sc_plan_set! above;
+  ;; cut_kind values are 1 = prompt barrier, 2 = shared frame, 3 = composable.
+  ;; -----------------------------------------------------------------------
+
+  ;; Advance the current active frame one step toward its caller.  Handles
+  ;; barrier frames and stops on a matching prompt barrier or stack bottom.
+  (define (sc_stack_cur_step (b64 st)) void
+    (let (((b64 cur_seg) (sc_plan_get st cur_seg))
+          ((b64 cur_frame) (sc_plan_get st cur_frame)))
+      (let (((b64 ret_info)
+             (ld64 cur_frame (abi abi-scheme-frame-return-gc-info-offset)))
+            ((b64 parent_off)
+             (ld64 cur_frame (abi abi-scheme-frame-parent-offset)))
+            ((b64 pseg) 0)
+            ((b64 pframe) 0))
+        (if (!= parent_off 0)
+            (begin
+              (set! pseg cur_seg)
+              (set! pframe (+ cur_seg parent_off)))
+            (let (((b64 flags)
+                   (ld64 cur_seg (abi abi-segment-flags-offset))))
+              (if (!= (band flags (abi abi-segment-flag-bottom)) 0)
+                  (begin (set! pseg 0) (set! pframe 0))
+                  (let (((b64 link)
+                         (ld64 cur_seg (abi abi-segment-link-offset))))
+                    (if (= link 0)
+                        (begin (set! pseg 0) (set! pframe 0))
+                        (begin
+                          (set! pseg link)
+                          (set! pframe
+                                (+ link
+                                   (ld64 cur_seg
+                                         (abi abi-segment-ur-parent-sfp-offset))))))))))
+        (if (= pseg 0)
+            (sc_plan_set! st found 2)
+            (let (((b64 pkind)
+                   (if (= ret_info 0)
+                       0
+                       (ld64 ret_info
+                             (abi abi-gc-info-site-kind-offset)))))
+              (if (= pkind (abi abi-gc-info-site-kind-prompt-boundary))
+                  (let (((b64 prompt)
+                         (ld64 pframe (abi abi-prompt-barrier-prompt-offset))))
+                    (if (= (ld64 prompt (abi abi-prompt-tag-offset))
+                           (sc_plan_get st boundary_tag))
+                        (begin
+                          (sc_plan_set! st found 1)
+                          (sc_plan_set! st cut_kind 1)
+                          (sc_plan_set! st cut_seg pseg)
+                          (sc_plan_set! st cut_off (- pframe pseg))
+                          (sc_plan_set! st cut_prompt prompt))
+                        (begin
+                          (sc_plan_set! st cur_seg pseg)
+                          (sc_plan_set! st cur_frame pframe)
+                          (sc_plan_set! st cur_np 0)
+                          (sc_plan_set! st cur_fsize (abi abi-prompt-barrier-frame-bytes))
+                          (sc_plan_set! st cur_is_barrier 1)
+                          (sc_plan_set! st cur_has_id 0))))
+                  (begin
+                    (sc_plan_set! st cur_seg pseg)
+                    (sc_plan_set! st cur_frame pframe)
+                    (sc_plan_set! st cur_is_barrier 0)
+                    (if (= ret_info 0)
+                        (begin
+                          (sc_plan_set! st cur_np 0)
+                          (sc_plan_set! st cur_fsize 0)
+                          (sc_plan_set! st cur_has_id 0))
+                        (begin
+                          (sc_plan_set! st cur_np
+                                (ld64 ret_info
+                                      (abi abi-gc-info-aux-base-offset)))
+                          (sc_plan_set! st cur_fsize
+                                (sc_stack_frame_size_from_info ret_info))
+                          (sc_plan_set! st cur_has_id 1)))))))))
+    (begin))
+
+  ;; Advance the captured snapshot frame cursor one step toward the boundary.
+  (define (sc_stack_cap_step (b64 st)) void
+    (let (((b64 snap) (sc_plan_get st cap_snap))
+          ((b64 off) (sc_plan_get st cap_off)))
+      (let (((b64 frame) (+ snap off)))
+        ;; The frame being left is the immediate child of the next captured
+        ;; frame; remember it in case the next frame is a shared cutoff.
+        (sc_plan_set! st last_snap snap)
+        (sc_plan_set! st last_off off)
+        (sc_plan_set! st last_valid 1)
+        (let (((b64 ret_info)
+               (ld64 frame (abi abi-scheme-frame-return-gc-info-offset)))
+              ((b64 parent_off)
+               (ld64 frame (abi abi-scheme-frame-parent-offset)))
+              ((b64 old_snap) snap)
+              ((b64 valid) 1))
+          (if (!= parent_off 0)
+              (begin
+                (set! off parent_off)
+                (sc_plan_set! st cap_off off))
+              (let (((b64 flags)
+                     (ld64 snap (abi abi-snapshot-flags-offset))))
+                (if (!= (band flags (abi abi-snapshot-flag-cut)) 0)
+                    (set! valid 0)
+                    (let (((b64 link)
+                           (ld64 snap (abi abi-snapshot-link-offset))))
+                      (if (= link 0)
+                          (set! valid 0)
+                          (begin
+                            (set! snap link)
+                            (set! off
+                                  (ld64 old_snap
+                                        (abi abi-snapshot-ur-parent-sfp-offset)))
+                            (sc_plan_set! st cap_snap snap)
+                            (sc_plan_set! st cap_off off)))))))
+          (sc_plan_set! st cap_valid valid)
+          (if (!= valid 0)
+              (let (((b64 pkind)
+                     (if (= ret_info 0)
+                         0
+                         (ld64 ret_info
+                               (abi abi-gc-info-site-kind-offset)))))
+                (if (= pkind (abi abi-gc-info-site-kind-prompt-boundary))
+                    (begin
+                      (sc_plan_set! st cap_is_barrier 1)
+                      (sc_plan_set! st cap_np 0))
+                    (begin
+                      (sc_plan_set! st cap_is_barrier 0)
+                      (if (= ret_info 0)
+                          (begin
+                            (sc_plan_set! st cap_np 0))
+                          (begin
+                            (sc_plan_set! st cap_np
+                                  (ld64 ret_info
+                                        (abi abi-gc-info-aux-base-offset))))))))
+              (begin)))))
+    (begin))
+
+  ;; Apply a delimited continuation slice (mode 0: non-composable cutoff at
+  ;; prompt barrier or shared frame_id; mode 1: composable splice above the
+  ;; wrapper caller's parent frame).  Reclaims discarded arena segments, copies
+  ;; only the unshared slice frames into fresh segments, rewires the lowest
+  ;; restored frame's parent/underflow record, and returns target transfer data
+  ;; through out[0..4] = (seg, sfp, pc, prompt, winders).  Returns 1 on success.
+  (define (sc_stack_apply (b64 caller_sfp) (b64 caller_fsize)
+                          (b64 caller_np) (b64 caller_seg)
+                          (b64 cont) (b64 mode) (b64 ctx) (b64 out_addr)
+                          (b64 cursor_addr) (b64 free_addr) (b64 seg_size)
+                          (b64 arena_start) (b64 arena_end)) b64
+    (let (((b64 top_snap)
+           (ld64 cont (abi abi-continuation-top-snapshot-offset)))
+          ((b64 top_sfp_off)
+           (ld64 cont (abi abi-continuation-top-sfp-offset)))
+          ((b64 resume_pc)
+           (ld64 cont (abi abi-continuation-resume-pc-offset)))
+          ((b64 resume_info)
+           (ld64 cont (abi abi-continuation-resume-gc-info-offset)))
+          ((b64 boundary_tag)
+           (ld64 cont (abi abi-continuation-boundary-tag-offset)))
+          ((b64 free_head) (ld64 free_addr 0))
+          ((b64 cursor) (ld64 cursor_addr 0))
+          ((b64 orig_seg) caller_seg)
+          ((b64 cut_kind) 0)
+          ((b64 target_seg) 0)
+          ((b64 target_frame_off) 0)
+          ((b64 target_used) 0)
+          ((b64 shrink_used) 0)
+          ((b64 override_pc) 0)
+          ((b64 bottom_snap) 0)
+          ((b64 bottom_low_off) 0)
+          ((b64 no_restore) 0))
+      (if (= top_snap 0)
+          (return 0)
+          (begin))
+      ;; Seed traversal state in scratch.
+      (sc_plan_set! out_addr cur_seg caller_seg)
+      (sc_plan_set! out_addr cur_frame caller_sfp)
+      (sc_plan_set! out_addr cur_np caller_np)
+      (sc_plan_set! out_addr cur_fsize caller_fsize)
+      (sc_plan_set! out_addr cur_is_barrier 0)
+      (sc_plan_set! out_addr cur_has_id 1)
+      (sc_plan_set! out_addr cap_snap top_snap)
+      (sc_plan_set! out_addr cap_off top_sfp_off)
+      (sc_plan_set! out_addr cap_is_barrier 0)
+      (sc_plan_set! out_addr cap_valid 1)
+      (sc_plan_set! out_addr last_snap 0)
+      (sc_plan_set! out_addr last_off 0)
+      (sc_plan_set! out_addr last_valid 0)
+      (sc_plan_set! out_addr found 0)
+      (sc_plan_set! out_addr cut_kind 0)
+      (sc_plan_set! out_addr cut_seg 0)
+      (sc_plan_set! out_addr cut_off 0)
+      (sc_plan_set! out_addr cut_fsize 0)
+      (sc_plan_set! out_addr cut_prompt 0)
+      (sc_plan_set! out_addr boundary_tag boundary_tag)
+      (sc_plan_set! out_addr override_pc 0)
+      (sc_plan_set! out_addr no_restore 0)
+      (sc_plan_set! out_addr bottom_snap 0)
+      (sc_plan_set! out_addr bottom_low_off 0)
+      (if (= resume_info 0)
+          (sc_plan_set! out_addr cap_np 0)
+          (begin
+            (sc_plan_set! out_addr cap_np
+                  (ld64 resume_info (abi abi-gc-info-aux-base-offset)))))
+      (if (= mode 1)
+          ;; Composable: discard the wrapper frame executing the primitive and
+          ;; splice the entire slice above its parent caller frame.
+          (let (((b64 c_parent)
+                 (ld64 caller_sfp (abi abi-scheme-frame-parent-offset)))
+                ((b64 c_retpc)
+                 (ld64 caller_sfp (abi abi-scheme-frame-return-offset))))
+            (if (!= c_parent 0)
+                (begin
+                  (set! target_seg caller_seg)
+                  (set! target_frame_off c_parent)
+                  (set! target_used (- caller_sfp caller_seg))
+                  (set! shrink_used 1))
+                (let (((b64 pseg)
+                       (ld64 caller_seg (abi abi-segment-link-offset))))
+                  (if (= pseg 0)
+                      (return 0)
+                      (begin))
+                  (set! target_seg pseg)
+                  (set! target_frame_off
+                        (ld64 caller_seg
+                              (abi abi-segment-ur-parent-sfp-offset)))
+                  (set! shrink_used 0)))
+            (set! override_pc c_retpc)
+            (set! cut_kind 3))
+          (begin
+            ;; Non-composable: merge-walk current and captured frame chains by
+            ;; monotonic interned symbol frame_id, stopping at the first
+            ;; matching prompt barrier or shared frame.
+            (while (= (sc_plan_get out_addr found) 0)
+              (let (((b64 cap_valid) (sc_plan_get out_addr cap_valid))
+                    ((b64 cap_barrier) (sc_plan_get out_addr cap_is_barrier))
+                    ((b64 cur_barrier) (sc_plan_get out_addr cur_is_barrier)))
+                (if (= cap_valid 1)
+                    (if (= cap_barrier 1)
+                        (sc_stack_cap_step out_addr)
+                        (if (= cur_barrier 1)
+                            (sc_stack_cur_step out_addr)
+                            (if (= (sc_plan_get out_addr cur_has_id) 0)
+                                (sc_stack_cur_step out_addr)
+                                (let (((b64 cur_id)
+                                       (ld64 (+ (sc_plan_get out_addr cur_frame)
+                                                (+ (abi abi-scheme-frame-header-bytes)
+                                                   (shl (+ (sc_plan_get out_addr cur_np) 1) 3)))
+                                             0))
+                                      ((b64 cap_id)
+                                       (ld64 (+ (+ (sc_plan_get out_addr cap_snap)
+                                                   (sc_plan_get out_addr cap_off))
+                                                (+ (abi abi-scheme-frame-header-bytes)
+                                                   (shl (+ (sc_plan_get out_addr cap_np) 1) 3)))
+                                             0)))
+                                  ;; Compare symbol payload ids (drop tag bits).
+                                  (if (> (shr cur_id 3) (shr cap_id 3))
+                                      (sc_stack_cur_step out_addr)
+                                      (if (< (shr cur_id 3) (shr cap_id 3))
+                                          (sc_stack_cap_step out_addr)
+                                          (begin
+                                            (sc_plan_set! out_addr found 1)
+                                            (sc_plan_set! out_addr cut_kind 2)
+                                            (sc_plan_set! out_addr cut_seg (sc_plan_get out_addr cur_seg))
+                                            (sc_plan_set! out_addr cut_off
+                                                  (- (sc_plan_get out_addr cur_frame)
+                                                     (sc_plan_get out_addr cur_seg)))
+                                            (sc_plan_set! out_addr cut_fsize (sc_plan_get out_addr cur_fsize))
+                                            (if (= (sc_plan_get out_addr last_valid) 0)
+                                                (begin
+                                                  (sc_plan_set! out_addr no_restore 1)
+                                                  (sc_plan_set! out_addr bottom_snap 0)
+                                                  (sc_plan_set! out_addr bottom_low_off 0))
+                                                (begin
+                                                  (sc_plan_set! out_addr no_restore 0)
+                                                  (sc_plan_set! out_addr bottom_snap
+                                                        (sc_plan_get out_addr last_snap))
+                                                  (sc_plan_set! out_addr bottom_low_off
+                                                        (sc_plan_get out_addr last_off)))))))))))
+                    (sc_stack_cur_step out_addr))))
+            (let (((b64 found) (sc_plan_get out_addr found)))
+              (if (!= found 1)
+                  (return 0)
+                  (begin)))
+            (set! cut_kind (sc_plan_get out_addr cut_kind))
+            (if (= cut_kind 1)
+                (begin
+                  (set! target_seg (sc_plan_get out_addr cut_seg))
+                  (set! target_frame_off (sc_plan_get out_addr cut_off))
+                  (set! target_used (+ target_frame_off (abi abi-prompt-barrier-frame-bytes)))
+                  (set! shrink_used 1)
+                  (set! no_restore 0)
+                  (set! bottom_snap 0))
+                (begin
+                  ;; Shared frame match.
+                  (set! target_seg (sc_plan_get out_addr cut_seg))
+                  (set! target_frame_off (sc_plan_get out_addr cut_off))
+                  (set! target_used
+                        (+ target_frame_off (sc_plan_get out_addr cut_fsize)))
+                  (set! shrink_used 1)
+                  (set! no_restore (sc_plan_get out_addr no_restore))
+                  (set! bottom_snap (sc_plan_get out_addr bottom_snap))
+                  (set! bottom_low_off (sc_plan_get out_addr bottom_low_off))))))
+      ;; Reclaim active arena segments above the retained target segment.
+      (let (((b64 seg) orig_seg))
+        (while (!= seg target_seg)
+          (if (= seg 0)
+              (set! seg target_seg)
+              (let (((b64 next_seg)
+                     (ld64 seg (abi abi-segment-link-offset))))
+                (set! free_head
+                      (sc_stack_push_free seg free_head arena_start))
+                (set! seg next_seg)))))
+      (if (!= shrink_used 0)
+          (st64 target_seg (abi abi-segment-used-offset) target_used)
+          (begin))
+      (if (= no_restore 1)
+          (begin
+            ;; Shared top frame: keep the current frame in place and resume.
+            (sc_plan_set! out_addr target_seg target_seg)
+            (sc_plan_set! out_addr target_sfp (+ target_seg target_frame_off))
+            (sc_plan_set! out_addr target_pc resume_pc)
+            (sc_plan_set! out_addr target_prompt (ld64 ctx (abi abi-ctx-current-prompt-offset)))
+            (sc_plan_set! out_addr target_winders (ld64 ctx (abi abi-ctx-current-winders-offset))))
+          (let (((b64 top_rest) 0)
+                ((b64 prev_seg) 0)
+                ((b64 snap) top_snap)
+                ((b64 done_snap) 0)
+                ((b64 bottom_seg) 0))
+            (while (!= snap 0)
+              (let (((b64 next_snap)
+                     (ld64 snap (abi abi-snapshot-link-offset)))
+                    ((b64 used)
+                     (ld64 snap (abi abi-snapshot-used-offset)))
+                    ((b64 stop) 0)
+                    ((b64 seg) 0))
+                (if (= bottom_snap 0)
+                    (if (= next_snap 0) (set! stop 1) (begin))
+                    (if (= snap bottom_snap) (set! stop 1) (begin)))
+                ;; Allocate a fresh active segment from free list or arena.
+                (if (!= free_head 0)
+                    (begin
+                      (set! seg free_head)
+                      (set! free_head
+                            (ld64 free_head
+                                  (abi abi-segment-free-next-offset))))
+                    (begin
+                      (set! seg cursor)
+                      (set! cursor (+ cursor seg_size))
+                      (if (> cursor arena_end)
+                          (trap-segment)
+                          (begin))))
+                (if (!= prev_seg 0)
+                    (st64 prev_seg (abi abi-segment-link-offset) seg)
+                    (set! top_rest seg))
+                (st64 seg (abi abi-segment-link-offset) 0)
+                (st64 seg (abi abi-segment-owner-offset) 0)
+                (st64 seg (abi abi-segment-limit-offset)
+                      (ld64 snap (abi abi-snapshot-limit-offset)))
+                (st64 seg (abi abi-segment-used-offset) used)
+                (st64 seg (abi abi-segment-flags-offset) 0)
+                (st64 seg (abi abi-segment-ur-ret-addr-offset)
+                      (ld64 snap (abi abi-snapshot-ur-ret-addr-offset)))
+                (st64 seg (abi abi-segment-ur-parent-sfp-offset)
+                      (ld64 snap (abi abi-snapshot-ur-parent-sfp-offset)))
+                (st64 seg (abi abi-segment-reserved-offset) 0)
+                (let (((b64 off) (abi abi-snapshot-first-frame-offset)))
+                  (while (< off used)
+                    (st64 (+ seg off) 0 (ld64 (+ snap off) 0))
+                    (set! off (+ off 8))))
+                (set! prev_seg seg)
+                (if (= stop 1)
+                    (begin
+                      (set! bottom_seg seg)
+                      (set! done_snap snap)
+                      (set! snap 0))
+                    (begin (set! snap next_snap)))))
+            ;; Wire the bottom restored segment's underflow to the cut point.
+            (let (((b64 low_off) bottom_low_off))
+              (if (= cut_kind 2)
+                  (begin)
+                  (begin
+                    (set! low_off
+                          (ld64 done_snap
+                                (abi abi-snapshot-cut-sfp-offset)))))
+              (st64 bottom_seg (abi abi-segment-link-offset) target_seg)
+              (st64 bottom_seg (abi abi-segment-ur-parent-sfp-offset)
+                    target_frame_off)
+              (st64 (+ bottom_seg low_off)
+                    (abi abi-scheme-frame-parent-offset) 0)
+              (if (= cut_kind 3)
+                  (begin
+                    (st64 (+ bottom_seg low_off)
+                          (abi abi-scheme-frame-return-offset) override_pc)
+                    (st64 bottom_seg (abi abi-segment-ur-ret-addr-offset)
+                          override_pc))
+                  (begin
+                    (st64 bottom_seg (abi abi-segment-ur-ret-addr-offset)
+                          (ld64 (+ bottom_seg low_off)
+                                (abi abi-scheme-frame-return-offset))))))
+            (sc_plan_set! out_addr target_seg top_rest)
+            (sc_plan_set! out_addr target_sfp (+ top_rest top_sfp_off))
+            (sc_plan_set! out_addr target_pc resume_pc)
+            ;; Dynamic-root handoff: for the initial frame-splice path a
+            ;; barrier cut with empty relative chains installs the target prompt
+            ;; and its entry winders; non-empty relative chains currently hand
+            ;; over the captured chain directly.  Full clone-and-splice of
+            ;; relative prompt/winder chains (and winder transitions) is added
+            ;; with the public control wrappers in a later step.
+            (if (= cut_kind 1)
+                (let (((b64 bprompt) (sc_plan_get out_addr cut_prompt))
+                      ((b64 pchain)
+                       (ld64 cont (abi abi-continuation-prompt-chain-offset)))
+                      ((b64 wchain)
+                       (ld64 cont (abi abi-continuation-winders-offset))))
+                  (if (= pchain (abi abi-immediate-null))
+                      (sc_plan_set! out_addr target_prompt bprompt)
+                      (sc_plan_set! out_addr target_prompt pchain))
+                  (if (= wchain (abi abi-immediate-null))
+                      (sc_plan_set! out_addr target_winders
+                            (ld64 bprompt
+                                  (abi abi-prompt-entry-winders-offset)))
+                      (sc_plan_set! out_addr target_winders wchain)))
+                (begin
+                  (sc_plan_set! out_addr target_prompt
+                        (ld64 ctx (abi abi-ctx-current-prompt-offset)))
+                  (sc_plan_set! out_addr target_winders
+                        (ld64 ctx (abi abi-ctx-current-winders-offset)))))))
+      (st64 cursor_addr 0 cursor)
+      (st64 free_addr 0 free_head)
+      (return 1))
+    (return 0))
+
+  (define (sc_stack_restore (b64 cont) (b64 old_seg) (b64 cursor_addr)
+                            (b64 free_addr) (b64 seg_size) (b64 arena_start)
+                            (b64 arena_end) (b64 boot_base)) b64
     (let (((b64 top) (ld64 cont (abi abi-continuation-top-snapshot-offset))))
       (if (= top 0)
           (return 0)
           (begin))
-      ;; Fill fresh active segments from snapshots top -> bottom.  Segments
-      ;; from the arena free list are reused first; remaining segments bump
-      ;; the arena cursor.  Snapshot and active segments never share bytes.
-      (let (((b64 snap) top)
-            ((b64 base) 0)
-            ((b64 prev) 0)
-            ((b64 cursor) (ld64 cursor_addr 0))
+      ;; Reclaim the old active arena chain before allocating restored segments.
+      ;; The static boot segment (below arena_start) is retained and reused.
+      (let (((b64 cursor) (ld64 cursor_addr 0))
             ((b64 free_head) (ld64 free_addr 0)))
-        (while (!= snap 0)
-          (let (((b64 next_snap)
-                 (ld64 snap (abi abi-snapshot-link-offset)))
-                ((b64 used)
-                 (ld64 snap (abi abi-snapshot-used-offset)))
-                ((b64 seg) 0))
-            (if (!= free_head 0)
-                (begin
-                  (set! seg free_head)
-                  (set! free_head
-                        (ld64 free_head (abi abi-segment-free-next-offset))))
-                (begin
-                  (set! seg cursor)
-                  (set! cursor (+ cursor seg_size))
-                  (if (> cursor arena_end)
-                      (trap-segment)
-                      (begin))))
-            (if (!= prev 0)
-                (st64 prev (abi abi-segment-link-offset) seg)
-                (set! base seg))
-            (st64 seg (abi abi-segment-link-offset) 0)
-            (st64 seg (abi abi-segment-owner-offset) 0)
-            (st64 seg (abi abi-segment-limit-offset) seg_size)
-            (st64 seg (abi abi-segment-used-offset) used)
-            (st64 seg (abi abi-segment-flags-offset)
-                  (ld64 snap (abi abi-snapshot-flags-offset)))
-            (st64 seg (abi abi-segment-ur-ret-addr-offset)
-                  (ld64 snap (abi abi-snapshot-ur-ret-addr-offset)))
-            (st64 seg (abi abi-segment-ur-parent-sfp-offset)
-                  (ld64 snap (abi abi-snapshot-ur-parent-sfp-offset)))
-            (st64 seg (abi abi-segment-reserved-offset) 0)
-            (let (((b64 off) (abi abi-snapshot-first-frame-offset)))
-              (while (< off used)
-                (st64 (+ seg off) 0 (ld64 (+ snap off) 0))
-                (set! off (+ off 8))))
-            (set! prev seg)
-            (set! snap next_snap)))
-        (st64 cursor_addr 0 cursor)
-        (st64 free_addr 0 free_head)
-        (return base))))
+        (let (((b64 seg) old_seg))
+          (while (!= seg 0)
+            (if (< seg arena_start)
+                (set! seg 0)
+                (let (((b64 next_seg)
+                       (ld64 seg (abi abi-segment-link-offset))))
+                  (st64 seg (abi abi-segment-free-next-offset) free_head)
+                  (set! free_head seg)
+                  (set! seg next_seg)))))
+        ;; Fill fresh active segments from snapshots top -> bottom.
+        (let (((b64 snap) top)
+              ((b64 base) 0)
+              ((b64 prev) 0))
+          (while (!= snap 0)
+            (let (((b64 next_snap)
+                   (ld64 snap (abi abi-snapshot-link-offset)))
+                  ((b64 used)
+                   (ld64 snap (abi abi-snapshot-used-offset)))
+                  ((b64 flags)
+                   (ld64 snap (abi abi-snapshot-flags-offset)))
+                  ((b64 seg) 0))
+              (if (!= (band flags (abi abi-segment-flag-bottom)) 0)
+                  (set! seg boot_base)
+                  (if (!= free_head 0)
+                      (begin
+                        (set! seg free_head)
+                        (set! free_head
+                              (ld64 free_head
+                                     (abi abi-segment-free-next-offset))))
+                      (begin
+                        (set! seg cursor)
+                        (set! cursor (+ cursor seg_size))
+                        (if (> cursor arena_end)
+                            (trap-segment)
+                            (begin)))))
+              (if (!= prev 0)
+                  (st64 prev (abi abi-segment-link-offset) seg)
+                  (set! base seg))
+              (st64 seg (abi abi-segment-link-offset) 0)
+              (st64 seg (abi abi-segment-owner-offset) 0)
+              (st64 seg (abi abi-segment-limit-offset)
+                    (ld64 snap (abi abi-snapshot-limit-offset)))
+              (st64 seg (abi abi-segment-used-offset) used)
+              (st64 seg (abi abi-segment-flags-offset) flags)
+              (st64 seg (abi abi-segment-ur-ret-addr-offset)
+                    (ld64 snap (abi abi-snapshot-ur-ret-addr-offset)))
+              (st64 seg (abi abi-segment-ur-parent-sfp-offset)
+                    (ld64 snap (abi abi-snapshot-ur-parent-sfp-offset)))
+              (st64 seg (abi abi-segment-reserved-offset) 0)
+              (let (((b64 off) (abi abi-snapshot-first-frame-offset)))
+                (while (< off used)
+                  (st64 (+ seg off) 0 (ld64 (+ snap off) 0))
+                  (set! off (+ off 8))))
+              (set! prev seg)
+              (set! snap next_snap)))
+          (st64 cursor_addr 0 cursor)
+          (st64 free_addr 0 free_head)
+          (return base)))))
 
   ;; -----------------------------------------------------------------------
   ;; Cheney object scan; returns object size
@@ -360,11 +1319,17 @@
                 (when (= kind (abi abi-type-desc-kind-stack-snapshot))
                   (return obj_size))
                 (when (= kind (abi abi-type-desc-kind-prompt))
-                  (trap-heap-corrupt))
+                  (sc_gc_scan_prompt obj)
+                  (return obj_size))
                 (when (= kind (abi abi-type-desc-kind-winder))
-                  (trap-heap-corrupt))
+                  (sc_gc_scan_winder obj)
+                  (return obj_size))
                 (when (= kind (abi abi-type-desc-kind-mark))
-                  (trap-heap-corrupt))
+                  (sc_gc_scan_mark obj)
+                  (return obj_size))
+                (when (= kind (abi abi-type-desc-kind-values))
+                  (sc_gc_scan_values obj obj_size)
+                  (return obj_size))
                 (let (((b64 layout)
                        (ld64 desc (abi abi-type-desc-layout-ptr-offset))))
                   (when (!= layout 0)
@@ -472,6 +1437,15 @@
       (st64 ctx (abi abi-ctx-current-parameters-offset)
             (sc_gc_copy_forward
              (ld64 ctx (abi abi-ctx-current-parameters-offset))))
+      (st64 ctx (abi abi-ctx-current-prompt-offset)
+            (sc_gc_copy_forward
+             (ld64 ctx (abi abi-ctx-current-prompt-offset))))
+      (st64 ctx (abi abi-ctx-current-winders-offset)
+            (sc_gc_copy_forward
+             (ld64 ctx (abi abi-ctx-current-winders-offset))))
+      (st64 ctx (abi abi-ctx-reserved-root-offset)
+            (sc_gc_copy_forward
+             (ld64 ctx (abi abi-ctx-reserved-root-offset))))
 
       ;; Cheney scan of to-space
       (let (((b64 scan) to_start))

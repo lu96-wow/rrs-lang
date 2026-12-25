@@ -103,12 +103,16 @@ rt 接口不含 `state-param / may-gc? / leaf`：
 3. **精确 GC 与运行时**：`design/scheme-gc.md`、`design/scheme-srt.md`；
 4. **编译器流水线与控制/库实现**：`design/scheme-compiler.md`；
 5. **后端结构**：`design/scheme-backend.md`；
-6. **模块/宏协议**：`design/module-syntax.md`。
+6. **模块/宏协议**：`design/module-syntax.md`；
+7. **完整定界延续**：`design/scheme-continuation.md`；
+8. **异常与条件系统**：`design/scheme-exceptions.md`。
 
 ## 4. 路线
 
 1. 前端/Core IR/LIR/后端基础与精简优化；
 2. 语言核心与对象/字面量/可变捕获/尾调用；
 3. 精确 GC、分段栈、continuation 快照与定界延续；
-4. 标准库/数值塔/端口；
-5. 消费 `rt-interface` 的 scheme→rt FFI wrapper。
+4. 基础数据类型（char/string/symbol/vector/bytevector/hash 等）；
+5. 异常与条件系统（`design/scheme-exceptions.md`）；
+6. 标准库/数值塔/端口与裸机平台抽象；
+7. 消费 `rt-interface` 的 scheme→rt FFI wrapper。
