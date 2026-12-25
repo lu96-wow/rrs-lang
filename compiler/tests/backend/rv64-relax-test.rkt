@@ -153,6 +153,38 @@
               '(branch-jal beq x7 x8 (end)))
 (check-with-external-layout! propagate-code)
 
+;; A label left inside block items is still a valid local target for the fast
+;; path.
+(define inner-label-code
+  (relax-code target
+              (make-code
+               (list (make-block (list '(entry))
+                                 (list (list 'beq '(mid) 'x5 'x6)
+                                       (list 'pad 5000)
+                                       (list 'label 'mid))))
+               '())
+              '()
+              (make-layout-spec)
+              '()))
+(check-equal? (find-first inner-label-code
+                          (lambda (it) (and (pair? it) (eq? (car it) 'branch-jal))))
+              '(branch-jal beq x5 x6 (mid)))
+
+;; ---------------------------------------------------------------------------
+;; non-local targets fall back to measured layout and use extern addresses
+
+(define external-branch-code
+  (relax-code target
+              (blockify (list (list 'label 'entry)
+                              (list 'beq '(far) 'x5 'x6)))
+              '()
+              (make-layout-spec)
+              '((symbol (far) 2000000))))
+(check-equal? (find-first external-branch-code
+                          (lambda (it)
+                            (and (pair? it) (eq? (car it) 'branch-auipc-jalr))))
+              `(branch-auipc-jalr ,scratch beq x5 x6 (far)))
+
 ;; ---------------------------------------------------------------------------
 ;; beyond ±2 GiB is a hard error
 

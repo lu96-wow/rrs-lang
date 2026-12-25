@@ -105,6 +105,8 @@
                        (image-error "RV64 layout/encode failed: ~a"
                                     (exn-message e)))])
       (run-flow rv64-target pre-relax-stages seeds)))
+  ;; Relaxation runs on validated code before layout/check.  Its `externs`
+  ;; input uses the same normalized row format as layout-program.
   (define relaxed-code
     (with-handlers ([exn:fail?
                      (lambda (e)
@@ -114,7 +116,7 @@
                   (flow-value ctx0 'code)
                   (flow-value ctx0 'data-items)
                   layout-spec
-                  (hash-ref ctx0 'externs '())
+                  (extern-rows (hash-ref ctx0 'externs '()))
                   #:scratch (rv64-relax-scratch-register))))
   (hash-set! ctx0 'code relaxed-code)
   (define ctx
