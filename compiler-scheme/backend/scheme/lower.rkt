@@ -72,6 +72,12 @@
     (list->vector (for/list ([x (in-vector xs)]) (expr x))))
   (cond
     [(ast:sc-const? stx) (sc-const (ast:sc-const-value stx))]
+    [(ast:sc-string-lit? stx) (sc-core-string-lit (ast:sc-string-lit-value stx))]
+    [(ast:sc-bytes-lit? stx) (sc-core-bytes-lit (ast:sc-bytes-lit-value stx))]
+    [(ast:sc-vector-lit? stx)
+     (sc-core-vector-lit
+      (for/vector ([it (in-vector (ast:sc-vector-lit-items stx))])
+        (expr it)))]
     [(ast:sc-var? stx) (binding-read env (ast:sc-var-binding-id stx) who)]
     [(ast:sc-global-ref? stx) (sc-global-ref (ast:sc-global-ref-id stx))]
     [(ast:sc-global-set!? stx)

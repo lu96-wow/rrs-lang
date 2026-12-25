@@ -68,6 +68,28 @@
 (define unspecified-value abi-immediate-unspecified)
 (define false-value abi-immediate-false)
 
+(define (align8 n)
+  (* 8 (quotient (+ n 7) 8)))
+
+(define (pack-codepoint-words s)
+  (define cps (list->vector (map char->integer (string->list s))))
+  (define n (vector-length cps))
+  (define nwords (quotient (+ (* 4 n) 7) 8))
+  (for/list ([k (in-range nwords)])
+    (define lo (if (< (* 2 k) n) (vector-ref cps (* 2 k)) 0))
+    (define hi (if (< (+ (* 2 k) 1) n) (vector-ref cps (+ (* 2 k) 1)) 0))
+    (bitwise-ior lo (arithmetic-shift hi 32))))
+
+(define (pack-byte-words bs)
+  (define n (bytes-length bs))
+  (define nwords (quotient (+ n 7) 8))
+  (for/list ([k (in-range nwords)])
+    (for/fold ([w 0]) ([j (in-range 8)])
+      (define idx (+ (* k 8) j))
+      (if (< idx n)
+          (bitwise-ior w (arithmetic-shift (bytes-ref bs idx) (* j 8)))
+          w))))
+
 (define (lower-args st args)
   (for/vector ([a (in-vector args)])
     (lower-expr st a)))
@@ -76,6 +98,46 @@
   (cond
     [(sc-const? e)
      (emit-const-vreg! st (sc-const-value e))]
+    [(sc-core-string-lit? e)
+     (define str (sc-core-string-lit-value e))
+     (define len (string-length str))
+     (define size (align8 (+ abi-string-header-bytes (* 4 len))))
+     (define dst (fresh-vreg! st))
+     (define site (fresh-site! st))
+     (emit-instr! st (sl-obj-alloc dst (cons 'utf-string abi-object-flag-immutable)
+                                   size site))
+     (emit-instr! st (sl-store 'value (sl-imm (scheme-make-fixnum len)) dst
+                               abi-string-length-offset))
+     (for ([w (in-list (pack-codepoint-words str))] [k (in-naturals)])
+       (emit-instr! st (sl-store 'raw (sl-imm w) dst
+                                 (+ abi-string-data-offset (* 8 k)))))
+     dst]
+    [(sc-core-bytes-lit? e)
+     (define bs (sc-core-bytes-lit-value e))
+     (define len (bytes-length bs))
+     (define size (align8 (+ abi-bytevector-header-bytes len)))
+     (define dst (fresh-vreg! st))
+     (define site (fresh-site! st))
+     (emit-instr! st (sl-obj-alloc dst (cons 'bytevector abi-object-flag-immutable)
+                                   size site))
+     (emit-instr! st (sl-store 'value (sl-imm (scheme-make-fixnum len)) dst
+                               abi-bytevector-length-offset))
+     (for ([w (in-list (pack-byte-words bs))] [k (in-naturals)])
+       (emit-instr! st (sl-store 'raw (sl-imm w) dst
+                                 (+ abi-bytevector-data-offset (* 8 k)))))
+     dst]
+    [(sc-core-vector-lit? e)
+     (define vals (lower-args st (sc-core-vector-lit-items e)))
+     (define n (vector-length vals))
+     (define size (+ abi-object-payload-offset (* 8 n)))
+     (define dst (fresh-vreg! st))
+     (define site (fresh-site! st))
+     (emit-instr! st (sl-obj-alloc dst (cons 'vector abi-object-flag-immutable)
+                                   size site))
+     (for ([v (in-vector vals)] [i (in-naturals)])
+       (emit-instr! st (sl-store 'value v dst
+                                 (+ abi-vector-data-offset (* 8 i)))))
+     dst]
     [(sc-local? e)
      (define slot (sc-local-slot e))
      (define pv (lstate-param-vregs st))
@@ -263,6 +325,33 @@
                                   abi-winder-depth-offset))
         (define tmp (fresh-vreg! st))
         (emit-instr! st (sl-prim '%winder-compute-depth! tmp (vector dst)))
+        dst]
+       [(%make-vector %make-string %make-bytevector)
+        (unless (= (vector-length args) 2)
+          (error 'lower-scheme-lir "~a expects 2 args in ~a" op (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (define ty
+          (case op
+            [(%make-vector) 'vector]
+            [(%make-string) 'utf-string]
+            [else 'bytevector]))
+        (emit-instr! st (sl-alloc-dyn dst ty (vector-ref args 0)
+                                      (vector-ref args 1) site))
+        dst]
+       [(%make-hash-object)
+        (unless (= (vector-length args) 2)
+          (error 'lower-scheme-lir "%make-hash-object expects 2 args in ~a"
+                 (lstate-id st)))
+        (define dst (fresh-vreg! st))
+        (define site (fresh-site! st))
+        (emit-instr! st (sl-obj-alloc dst 'hash abi-hash-size site))
+        (emit-instr! st (sl-store 'value (vector-ref args 0) dst
+                                  abi-hash-buckets-offset))
+        (emit-instr! st (sl-store 'value (sl-imm (scheme-make-fixnum 0)) dst
+                                  abi-hash-count-offset))
+        (emit-instr! st (sl-store 'value (vector-ref args 1) dst
+                                  abi-hash-mode-offset))
         dst]
        [(%current-marks-bundle)
         (unless (= (vector-length args) 1)

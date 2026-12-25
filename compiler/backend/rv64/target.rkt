@@ -88,10 +88,10 @@
 ;; not force implementation compromises.  The image stops below the boot stack
 ;; at #x80100000.
 (define rv64-image-code-start #x80000000)
-(define rv64-image-code-end #x80080000)   ; 512 KiB
-(define rv64-image-rodata-start #x80080000)
-(define rv64-image-rodata-end #x800A0000) ; 128 KiB
-(define rv64-image-data-start #x800A0000)
-(define rv64-image-data-end #x800B0000)   ; 64 KiB
-(define rv64-image-bss-start #x800B0000)
-(define rv64-image-bss-end #x800C0000)    ; 64 KiB
+(define rv64-image-code-end #x800D0000)   ; 832 KiB
+(define rv64-image-rodata-start #x800D0000)
+(define rv64-image-rodata-end #x800F0000) ; 128 KiB
+(define rv64-image-data-start #x800F0000)
+(define rv64-image-data-end #x800F8000)   ; 32 KiB
+(define rv64-image-bss-start #x800F8000)
+(define rv64-image-bss-end #x80100000)    ; 32 KiB

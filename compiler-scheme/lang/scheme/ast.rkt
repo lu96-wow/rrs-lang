@@ -13,6 +13,9 @@
  (struct-out sc-define)
  (struct-out sc-function)
  (struct-out sc-const)
+ (struct-out sc-string-lit)
+ (struct-out sc-bytes-lit)
+ (struct-out sc-vector-lit)
  (struct-out sc-var)
  (struct-out sc-global-ref)
  (struct-out sc-global-set!)
@@ -50,6 +53,15 @@
 (struct sc-const (value)
   #:property prop:printable
   (lambda (self) (sc-expr->datum self)))
+(struct sc-string-lit (value)
+  #:property prop:printable
+  (lambda (self) (list 'string-lit (sc-string-lit-value self))))
+(struct sc-bytes-lit (value)
+  #:property prop:printable
+  (lambda (self) (list 'bytes-lit (bytes-length (sc-bytes-lit-value self)))))
+(struct sc-vector-lit (items)
+  #:property prop:printable
+  (lambda (self) (list 'vector-lit (expr-list-datum (sc-vector-lit-items self)))))
 (struct sc-var (binding-id)
   #:property prop:printable
   (lambda (self) (sc-expr->datum self)))
@@ -84,6 +96,9 @@
 (define (sc-expr->datum e)
   (cond
     [(sc-const? e) (list 'const (sc-const-value e))]
+    [(sc-string-lit? e) (list 'string-lit (sc-string-lit-value e))]
+    [(sc-bytes-lit? e) (list 'bytes-lit (bytes-length (sc-bytes-lit-value e)))]
+    [(sc-vector-lit? e) (list 'vector-lit (expr-list-datum (sc-vector-lit-items e)))]
     [(sc-var? e) (list 'var (sc-var-binding-id e))]
     [(sc-global-ref? e) (list 'global-ref (sc-global-ref-id e))]
     [(sc-global-set!? e) (list 'global-set! (sc-global-set!-id e)

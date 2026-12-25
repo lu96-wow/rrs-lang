@@ -26,7 +26,10 @@
 
 (define (walk-expr e assigned)
   (cond
-    [(sc-const? e) (void)]
+    [(or (sc-const? e) (sc-string-lit? e) (sc-bytes-lit? e)) (void)]
+    [(sc-vector-lit? e)
+     (for ([x (in-vector (sc-vector-lit-items e))])
+       (walk-expr x assigned))]
     [(sc-var? e) (void)]
     [(sc-global-ref? e) (void)]
     [(sc-closure? e) (void)]

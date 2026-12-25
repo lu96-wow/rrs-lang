@@ -29,7 +29,7 @@
  abi-object-header-gc-shift abi-object-header-gc-mask
  abi-object-header-flags-shift abi-object-header-flags-mask
  abi-object-header-tag-mask
- abi-object-flags
+ abi-object-flags abi-object-flag-immutable
  abi-make-object-header
  abi-object-header-size
  abi-object-header-type
@@ -49,9 +49,13 @@
  abi-pair-size abi-pair-car-offset abi-pair-cdr-offset
  abi-closure-header-size abi-closure-code-desc-offset abi-closure-free-offset
  abi-box-size abi-box-value-offset
- abi-string-length-offset abi-string-bytes-offset abi-string-zero-bytes-offset
+ abi-string-header-bytes abi-string-length-offset abi-string-bytes-offset
+ abi-string-data-offset abi-string-zero-bytes-offset
  abi-symbol-name-offset abi-symbol-hash-offset
- abi-vector-data-offset abi-bytevector-data-offset
+ abi-vector-data-offset
+ abi-bytevector-header-bytes abi-bytevector-length-offset
+ abi-bytevector-data-offset
+ abi-hash-size abi-hash-buckets-offset abi-hash-count-offset abi-hash-mode-offset
  abi-record-fields-offset
  abi-type-descriptor-name
  abi-prompt-size abi-prompt-tag-offset abi-prompt-handler-offset
@@ -263,6 +267,7 @@
     (forwarded . #b00100)
     (weak      . #b01000)
     (frozen    . #b10000)))
+(define abi-object-flag-immutable #b00001)
 
 (define (check-field who v bits)
   (unless (and (exact-integer? v) (<= 0 v) (< v (expt 2 bits)))
@@ -350,7 +355,7 @@
    ;; Reserved numeric/closure extension codes keep the table 1-based
    ;; contiguous (type_desc_table[type_code-1]); they are not allocated yet.
    (list 'bignum 'kind 'normal 'ptr-off 0 'n-ptr 0)
-   (list 'hash 'kind 'normal 'ptr-off 0 'n-ptr 0)
+   (list 'hash 'kind 'normal 'ptr-off 0 'n-ptr 3)
    (list 'hash-storage 'kind 'normal 'ptr-off 0 'n-ptr 0)
    (list 'case-closure 'kind 'normal 'ptr-off 0 'n-ptr 0)
    (list 'flonum 'kind 'normal 'ptr-off 0 'n-ptr 0)
@@ -380,15 +385,26 @@
 (define abi-box-size 16)
 (define abi-box-value-offset 8)
 
+(define abi-string-header-bytes 16)
 (define abi-string-length-offset 8)
-(define abi-string-bytes-offset 12)
+(define abi-string-bytes-offset 16)
+(define abi-string-data-offset 16)
 (define abi-string-zero-bytes-offset 8)
 
 (define abi-symbol-name-offset 8)
 (define abi-symbol-hash-offset 16)
 
 (define abi-vector-data-offset 8)
-(define abi-bytevector-data-offset 8)
+(define abi-bytevector-header-bytes 16)
+(define abi-bytevector-length-offset 8)
+(define abi-bytevector-data-offset 16)
+
+;; Hash table object: all three payload words are scheme values (buckets vector,
+;; tagged fixnum count, tagged fixnum mode).  GC generic window scans +8..+24.
+(define abi-hash-size 32)
+(define abi-hash-buckets-offset 8)
+(define abi-hash-count-offset 16)
+(define abi-hash-mode-offset 24)
 (define abi-record-fields-offset 8)
 
 ;; S4 dynamic-state/control objects (design/scheme-continuation.md §2).

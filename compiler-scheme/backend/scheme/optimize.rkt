@@ -69,6 +69,12 @@
     [(sl-box-set!? inst)
      (sl-box-set! (r (sl-box-set!-box inst)) (r (sl-box-set!-src inst)))]
     [(sl-obj-alloc? inst) inst]
+    [(sl-alloc-dyn? inst)
+     (sl-alloc-dyn (sl-alloc-dyn-dst inst)
+                   (sl-alloc-dyn-type inst)
+                   (r (sl-alloc-dyn-len inst))
+                   (r (sl-alloc-dyn-fill inst))
+                   (sl-alloc-dyn-site inst))]
     [(sl-load? inst)
      (sl-load (sl-load-type inst)
               (sl-load-dst inst)

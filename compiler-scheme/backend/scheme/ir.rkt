@@ -16,6 +16,9 @@
  (struct-out sc-core-global)
  (struct-out sc-core-module)
  (struct-out sc-const)
+ (struct-out sc-core-string-lit)
+ (struct-out sc-core-bytes-lit)
+ (struct-out sc-core-vector-lit)
  (struct-out sc-local)
  (struct-out sc-free)
  (struct-out sc-global-ref)
@@ -58,6 +61,9 @@
                        (sc-core-module-init-fn self))))
 
 (struct sc-const (value))
+(struct sc-core-string-lit (value))
+(struct sc-core-bytes-lit (value))
+(struct sc-core-vector-lit (items))
 (struct sc-local (slot))
 (struct sc-free (index))
 (struct sc-global-ref (id))
@@ -86,6 +92,9 @@
 (define (sc-expr->datum e)
   (cond
     [(sc-const? e) (list 'const (sc-const-value e))]
+    [(sc-core-string-lit? e) (list 'string-lit (sc-core-string-lit-value e))]
+    [(sc-core-bytes-lit? e) (list 'bytes-lit (bytes-length (sc-core-bytes-lit-value e)))]
+    [(sc-core-vector-lit? e) (list 'vector-lit (expr-list-datum (sc-core-vector-lit-items e)))]
     [(sc-local? e) (list 'local (sc-local-slot e))]
     [(sc-free? e) (list 'free (sc-free-index e))]
     [(sc-global-ref? e) (list 'global-ref (sc-global-ref-id e))]

@@ -34,6 +34,7 @@
  (struct-out sl-box-ref)
  (struct-out sl-box-set!)
  (struct-out sl-obj-alloc)
+ (struct-out sl-alloc-dyn)
  (struct-out sl-load)
  (struct-out sl-store)
  (struct-out sl-global-load)
@@ -102,6 +103,10 @@
 (struct sl-box-ref (dst box) #:transparent)
 (struct sl-box-set! (box src) #:transparent)
 (struct sl-obj-alloc (dst type size site) #:transparent)
+;; Runtime-sized heap allocation for vector/utf-string/bytevector.  LEN is a
+;; tagged fixnum operand; FILL is the fill value/char/byte.  Emitter computes
+;; byte size, allocates at SITE, stores length where needed, and fills data.
+(struct sl-alloc-dyn (dst type len fill site) #:transparent)
 (struct sl-load (type dst addr offset) #:transparent)
 (struct sl-store (type value addr offset) #:transparent)
 (struct sl-global-load (dst gid) #:transparent)
@@ -153,6 +158,7 @@
       (sl-box-ref? x)
       (sl-box-set!? x)
       (sl-obj-alloc? x)
+      (sl-alloc-dyn? x)
       (sl-load? x)
       (sl-store? x)
       (sl-global-load? x)

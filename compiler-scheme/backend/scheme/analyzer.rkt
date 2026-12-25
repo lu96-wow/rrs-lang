@@ -82,6 +82,22 @@
      '(reads-memory trap)]
     [(%single-value) '(reads-memory trap)]
     [(%arity-error) '(trap)]
+    [(%type-error) '(trap)]
+    [(%unspecified) '(pure)]
+    [(boolean? fixnum? char? string? vector? bytevector? symbol?
+      hash? procedure?)
+     '(pure)]
+    [(char->integer integer->char) '(trap)]
+    [(char=? char<? char<=? char>? char>=?) '(trap)]
+    [(string-length vector-length bytevector-length)
+     '(reads-memory trap)]
+    [(string-ref vector-ref bytevector-u8-ref)
+     '(reads-memory trap)]
+    [(string-set! vector-set! bytevector-u8-set!)
+     '(writes-memory trap)]
+    [(%symbol-id %symbol-from-id) '(trap)]
+    [(%hash-buckets %hash-count %hash-mode) '(reads-memory trap)]
+    [(%hash-count-set!) '(writes-memory trap)]
     [(car cdr) '(reads-memory trap)]
     [(%get-current-prompt %get-current-winders %get-current-frame-marks
       %get-current-frame-id)
@@ -153,6 +169,15 @@
                 #:effects '(alloc)
                 #:safepoint? #t
                 #:site (sl-obj-alloc-site inst)
+                #:alloc? #t)]
+    [(sl-alloc-dyn? inst)
+     (make-info (filter values
+                        (list (operand-vreg-id (sl-alloc-dyn-len inst))
+                              (operand-vreg-id (sl-alloc-dyn-fill inst))))
+                (filter values (list (optional-vreg-id (sl-alloc-dyn-dst inst))))
+                #:effects '(alloc trap)
+                #:safepoint? #t
+                #:site (sl-alloc-dyn-site inst)
                 #:alloc? #t)]
     [(sl-load? inst)
      (make-info (filter values (list (operand-vreg-id (sl-load-addr inst))))

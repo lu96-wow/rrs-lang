@@ -97,6 +97,12 @@
                    (sl-obj-alloc-type inst)
                    (sl-obj-alloc-size inst)
                    (sl-obj-alloc-site inst))]
+    [(sl-alloc-dyn? inst)
+     (sl-alloc-dyn (rewrite-operand (sl-alloc-dyn-dst inst) home nvregs)
+                   (sl-alloc-dyn-type inst)
+                   (rewrite-operand (sl-alloc-dyn-len inst) home nvregs)
+                   (rewrite-operand (sl-alloc-dyn-fill inst) home nvregs)
+                   (sl-alloc-dyn-site inst))]
     [(sl-load? inst)
      (sl-load (sl-load-type inst)
               (rewrite-operand (sl-load-dst inst) home nvregs)

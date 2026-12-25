@@ -20,7 +20,28 @@
            continuation-mark-set->list
            %mark-map-set
            %dynamic-wind
-           %run-under-root-prompt)
+           %run-under-root-prompt
+           ;; Basic data types (Racket/R7RS surface).
+             
+               make-string string
+           string=? string<? string<=? string>? string>=?
+           string-append substring string->list list->string
+           string-copy string-fill!
+            symbol->string string->symbol
+              
+           make-vector vector vector->list list->vector
+           vector-fill! vector-copy
+              
+           make-bytevector bytevector bytevector->list list->bytevector
+           bytevector=? bytevector-append
+           bytes? bytes-length bytes-ref bytes-set! make-bytes
+           bytes=? bytes-append bytes->list list->bytes
+            make-hash make-hasheq make-hasheqv hash
+           hash-ref hash-set! hash-remove! hash-has-key? hash-count
+           hash-keys hash-values hash->list hash-clear! hash-empty? hash-copy
+           equal? eqv?  void
+           length list-ref list-tail reverse
+           memq memv member assq assv assoc)
 
   ;; Unique identity used to distinguish an abort value delivered to the
   ;; prompt wrapper's return site from a normal proc result.
@@ -549,4 +570,577 @@
   ;; Reverse a list built by %mark-set-collect so innermost comes first.
   (#%define-values (%mark-set-reverse)
     (lambda (xs acc)
-      (if (null? xs) acc (%mark-set-reverse (cdr xs) (cons (car xs) acc))))))
+      (if (null? xs) acc (%mark-set-reverse (cdr xs) (cons (car xs) acc)))))
+
+  ;; --------------------------------------------------------------------
+  ;; Basic data types (char/string/symbol/vector/bytevector/hash).
+  ;; Low-level predicates/accessors are direct parser primitives; higher-level
+  ;; R7RS/Racket procedures are implemented here in trusted core Scheme.
+
+  (#%define-values (void) (lambda () (%unspecified)))
+
+  ;; String operations ---------------------------------------------------
+  (#%define-values (%string-cmp)
+    (lambda (a b i n)
+      (if (>= i n)
+          0
+          (if (char<? (string-ref a i) (string-ref b i))
+              -1
+              (if (char<? (string-ref b i) (string-ref a i))
+                  1
+                  (%string-cmp a b (+ i 1) n))))))
+
+  (#%define-values (string=?)
+    (lambda (a b)
+      (if (= (string-length a) (string-length b))
+          (= (%string-cmp a b 0 (string-length a)) 0)
+          #f)))
+  (#%define-values (string<?)
+    (lambda (a b)
+      (< (%string-cmp a b 0
+                      (if (< (string-length a) (string-length b))
+                          (string-length a)
+                          (string-length b)))
+         0)))
+  (#%define-values (string<=?)
+    (lambda (a b)
+      (<= (%string-cmp a b 0
+                       (if (< (string-length a) (string-length b))
+                           (string-length a)
+                           (string-length b)))
+          0)))
+  (#%define-values (string>?)
+    (lambda (a b)
+      (> (%string-cmp a b 0
+                      (if (< (string-length a) (string-length b))
+                          (string-length a)
+                          (string-length b)))
+         0)))
+  (#%define-values (string>=?)
+    (lambda (a b)
+      (>= (%string-cmp a b 0
+                       (if (< (string-length a) (string-length b))
+                           (string-length a)
+                           (string-length b)))
+          0)))
+
+  (#%define-values (%string-copy-range!)
+    (lambda (dst doff src soff n)
+      (if (= n 0)
+          dst
+          (begin
+            (string-set! dst doff (string-ref src soff))
+            (%string-copy-range! dst (+ doff 1) src (+ soff 1) (- n 1))))))
+
+  (#%define-values (%string-fill-loop!)
+    (lambda (s i n c)
+      (if (= i n)
+          s
+          (begin
+            (string-set! s i c)
+            (%string-fill-loop! s (+ i 1) n c)))))
+
+  (#%define-values (make-string)
+    (lambda (n . rest)
+      (if (null? rest)
+          (%make-string n #\nul)
+          (if (null? (cdr rest))
+              (%make-string n (car rest))
+              (%arity-error)))))
+
+  (#%define-values (%list-fill-string!)
+    (lambda (s xs i)
+      (if (null? xs)
+          s
+          (begin
+            (string-set! s i (car xs))
+            (%list-fill-string! s (cdr xs) (+ i 1))))))
+
+  (#%define-values (list->string)
+    (lambda (xs)
+      (%list-fill-string! (%make-string (%list-length xs) #\nul) xs 0)))
+
+  (#%define-values (string) (lambda args (list->string args)))
+
+  (#%define-values (%string->list-loop)
+    (lambda (s i acc)
+      (if (< i 0)
+          acc
+          (%string->list-loop s (- i 1) (cons (string-ref s i) acc)))))
+
+  (#%define-values (string->list)
+    (lambda (s) (%string->list-loop s (- (string-length s) 1) (quote ()))))
+
+  (#%define-values (%string-copy-new)
+    (lambda (s start n)
+      (%string-copy-range! (%make-string n #\nul) 0 s start n)))
+
+  (#%define-values (string-copy)
+    (lambda (s) (%string-copy-new s 0 (string-length s))))
+
+  (#%define-values (string-fill!)
+    (lambda (s c) (%string-fill-loop! s 0 (string-length s) c)))
+
+  (#%define-values (%string-total-length)
+    (lambda (strs)
+      (if (null? strs)
+          0
+          (+ (string-length (car strs))
+             (%string-total-length (cdr strs))))))
+
+  (#%define-values (%strings-copy!)
+    (lambda (dst off strs)
+      (if (null? strs)
+          dst
+          (begin
+            (%string-copy-range! dst off (car strs) 0 (string-length (car strs)))
+            (%strings-copy! dst (+ off (string-length (car strs))) (cdr strs))))))
+
+  (#%define-values (string-append)
+    (lambda strs
+      (%strings-copy!
+       (%make-string (%string-total-length strs) #\nul) 0 strs)))
+
+  (#%define-values (substring)
+    (lambda (s start end) (%string-copy-new s start (- end start))))
+
+  ;; Symbols -------------------------------------------------------------
+  (#%define-values (symbol->string)
+    (lambda (sym)
+      (if (hash-has-key? %symbol-by-id (%symbol-id sym))
+          (hash-ref %symbol-by-id (%symbol-id sym))
+          (%make-string 0 #\nul))))
+
+  (#%define-values (%symbol-add!)
+    (lambda (s id)
+      (begin
+        (hash-set! %symbol-by-name s (%symbol-from-id id))
+        (hash-set! %symbol-by-id id s)
+        (set! %symbol-next-id (+ id 1))
+        (%symbol-from-id id))))
+
+  (#%define-values (string->symbol)
+    (lambda (s)
+      (if (hash-has-key? %symbol-by-name s)
+          (hash-ref %symbol-by-name s)
+          (%symbol-add! s %symbol-next-id))))
+
+  ;; Vector operations ---------------------------------------------------
+  (#%define-values (make-vector)
+    (lambda (n . rest)
+      (if (null? rest)
+          (%make-vector n 0)
+          (if (null? (cdr rest))
+              (%make-vector n (car rest))
+              (%arity-error)))))
+
+  (#%define-values (%vector-fill-loop!)
+    (lambda (v i n fill)
+      (if (= i n)
+          v
+          (begin
+            (vector-set! v i fill)
+            (%vector-fill-loop! v (+ i 1) n fill)))))
+
+  (#%define-values (vector-fill!)
+    (lambda (v fill) (%vector-fill-loop! v 0 (vector-length v) fill)))
+
+  (#%define-values (%vector->list-loop)
+    (lambda (v i acc)
+      (if (< i 0)
+          acc
+          (%vector->list-loop v (- i 1) (cons (vector-ref v i) acc)))))
+
+  (#%define-values (vector->list)
+    (lambda (v) (%vector->list-loop v (- (vector-length v) 1) (quote ()))))
+
+  (#%define-values (%list-fill-vector!)
+    (lambda (v xs i)
+      (if (null? xs)
+          v
+          (begin
+            (vector-set! v i (car xs))
+            (%list-fill-vector! v (cdr xs) (+ i 1))))))
+
+  (#%define-values (list->vector)
+    (lambda (xs)
+      (%list-fill-vector! (%make-vector (%list-length xs) 0) xs 0)))
+
+  (#%define-values (vector) (lambda args (list->vector args)))
+
+  (#%define-values (%vector-copy-loop!)
+    (lambda (dst src dst-i src-i n)
+      (if (= n 0)
+          dst
+          (begin
+            (vector-set! dst dst-i (vector-ref src src-i))
+            (%vector-copy-loop! dst src (+ dst-i 1) (+ src-i 1) (- n 1))))))
+
+  (#%define-values (vector-copy)
+    (lambda (v)
+      (%vector-copy-loop!
+       (%make-vector (vector-length v) 0) v 0 0 (vector-length v))))
+
+  ;; Bytevector operations ----------------------------------------------
+  (#%define-values (make-bytevector)
+    (lambda (n . rest)
+      (if (null? rest)
+          (%make-bytevector n 0)
+          (if (null? (cdr rest))
+              (%make-bytevector n (car rest))
+              (%arity-error)))))
+
+  (#%define-values (%bytevector-fill-loop!)
+    (lambda (b i n fill)
+      (if (= i n)
+          b
+          (begin
+            (bytevector-u8-set! b i fill)
+            (%bytevector-fill-loop! b (+ i 1) n fill)))))
+
+  (#%define-values (%bytevector->list-loop)
+    (lambda (b i acc)
+      (if (< i 0)
+          acc
+          (%bytevector->list-loop b (- i 1)
+                                  (cons (bytevector-u8-ref b i) acc)))))
+
+  (#%define-values (bytevector->list)
+    (lambda (b)
+      (%bytevector->list-loop b (- (bytevector-length b) 1) (quote ()))))
+
+  (#%define-values (%list-fill-bytevector!)
+    (lambda (b xs i)
+      (if (null? xs)
+          b
+          (begin
+            (bytevector-u8-set! b i (car xs))
+            (%list-fill-bytevector! b (cdr xs) (+ i 1))))))
+
+  (#%define-values (list->bytevector)
+    (lambda (xs)
+      (%list-fill-bytevector! (%make-bytevector (%list-length xs) 0) xs 0)))
+
+  (#%define-values (bytevector) (lambda args (list->bytevector args)))
+
+  (#%define-values (%bytevector-eq-loop?)
+    (lambda (a b i n)
+      (if (= i n)
+          #t
+          (if (= (bytevector-u8-ref a i) (bytevector-u8-ref b i))
+              (%bytevector-eq-loop? a b (+ i 1) n)
+              #f))))
+
+  (#%define-values (bytevector=?)
+    (lambda (a b)
+      (if (= (bytevector-length a) (bytevector-length b))
+          (%bytevector-eq-loop? a b 0 (bytevector-length a))
+          #f)))
+
+  (#%define-values (%bytevector-total-length)
+    (lambda (bs)
+      (if (null? bs)
+          0
+          (+ (bytevector-length (car bs))
+             (%bytevector-total-length (cdr bs))))))
+
+  (#%define-values (%bytevector-copy-range!)
+    (lambda (dst doff src soff n)
+      (if (= n 0)
+          dst
+          (begin
+            (bytevector-u8-set! dst doff (bytevector-u8-ref src soff))
+            (%bytevector-copy-range! dst (+ doff 1) src (+ soff 1) (- n 1))))))
+
+  (#%define-values (%bytevectors-copy!)
+    (lambda (dst off bs)
+      (if (null? bs)
+          dst
+          (begin
+            (%bytevector-copy-range!
+             dst off (car bs) 0 (bytevector-length (car bs)))
+            (%bytevectors-copy!
+             dst (+ off (bytevector-length (car bs))) (cdr bs))))))
+
+  (#%define-values (%bytevector-append-list)
+    (lambda (bs)
+      (%bytevectors-copy!
+       (%make-bytevector (%bytevector-total-length bs) 0) 0 bs)))
+
+  (#%define-values (bytevector-append)
+    (lambda bs (%bytevector-append-list bs)))
+
+  ;; Racket bytes aliases.
+  (#%define-values (bytes?) (lambda (x) (bytevector? x)))
+  (#%define-values (bytes-length) (lambda (b) (bytevector-length b)))
+  (#%define-values (bytes-ref) (lambda (b i) (bytevector-u8-ref b i)))
+  (#%define-values (bytes-set!) (lambda (b i x) (bytevector-u8-set! b i x)))
+  (#%define-values (make-bytes)
+    (lambda (n . rest)
+      (if (null? rest)
+          (%make-bytevector n 0)
+          (if (null? (cdr rest))
+              (%make-bytevector n (car rest))
+              (%arity-error)))))
+  (#%define-values (bytes=?) (lambda (a b) (bytevector=? a b)))
+  (#%define-values (bytes-append) (lambda args (%bytevector-append-list args)))
+  (#%define-values (bytes->list) (lambda (b) (bytevector->list b)))
+  (#%define-values (list->bytes) (lambda (xs) (list->bytevector xs)))
+
+  ;; Equality / list helpers --------------------------------------------
+  (#%define-values (%equal-vector-loop?)
+    (lambda (a b i n)
+      (if (>= i n)
+          #t
+          (if (equal? (vector-ref a i) (vector-ref b i))
+              (%equal-vector-loop? a b (+ i 1) n)
+              #f))))
+
+  (#%define-values (%equal-bytevector-loop?)
+    (lambda (a b i n)
+      (if (>= i n)
+          #t
+          (if (= (bytevector-u8-ref a i) (bytevector-u8-ref b i))
+              (%equal-bytevector-loop? a b (+ i 1) n)
+              #f))))
+
+  (#%define-values (equal?)
+    (lambda (a b)
+      (if (eq? a b)
+          #t
+          (if (pair? a)
+              (if (pair? b)
+                  (if (equal? (car a) (car b))
+                      (equal? (cdr a) (cdr b))
+                      #f)
+                  #f)
+              (if (string? a)
+                  (if (string? b) (string=? a b) #f)
+                  (if (vector? a)
+                      (if (vector? b)
+                          (if (= (vector-length a) (vector-length b))
+                              (%equal-vector-loop? a b 0 (vector-length a))
+                              #f)
+                          #f)
+                      (if (bytevector? a)
+                          (if (bytevector? b)
+                              (if (= (bytevector-length a) (bytevector-length b))
+                                  (%equal-bytevector-loop? a b 0 (bytevector-length a))
+                                  #f)
+                              #f)
+                          #f)))))))
+
+  (#%define-values (eqv?) (lambda (a b) (eq? a b)))
+
+  (#%define-values (length) (lambda (xs) (%list-length xs)))
+  (#%define-values (list-ref) (lambda (xs i) (%list-ref xs i)))
+  (#%define-values (list-tail)
+    (lambda (xs i)
+      (if (= i 0)
+          xs
+          (if (< i 0) (%type-error) (list-tail (cdr xs) (- i 1))))))
+  (#%define-values (%reverse-loop)
+    (lambda (xs acc)
+      (if (null? xs) acc (%reverse-loop (cdr xs) (cons (car xs) acc)))))
+  (#%define-values (reverse)
+    (lambda (xs) (%reverse-loop xs (quote ()))))
+  (#%define-values (memq)
+    (lambda (x xs)
+      (if (null? xs) #f
+          (if (eq? x (car xs)) xs (memq x (cdr xs))))))
+  (#%define-values (memv) (lambda (x xs) (memq x xs)))
+  (#%define-values (member)
+    (lambda (x xs)
+      (if (null? xs) #f
+          (if (equal? x (car xs)) xs (member x (cdr xs))))))
+  (#%define-values (assq)
+    (lambda (x xs)
+      (if (null? xs) #f
+          (if (eq? x (car (car xs))) (car xs) (assq x (cdr xs))))))
+  (#%define-values (assv) (lambda (x xs) (assq x xs)))
+  (#%define-values (assoc)
+    (lambda (x xs)
+      (if (null? xs) #f
+          (if (equal? x (car (car xs))) (car xs) (assoc x (cdr xs))))))
+
+  ;; Hash tables ---------------------------------------------------------
+  (#%define-values (%make-empty-hash)
+    (lambda (mode)
+      (%make-hash-object (%make-vector 16 (quote ())) mode)))
+  (#%define-values (%hash-key=?)
+    (lambda (a b mode)
+      (if (= mode 0)
+          (eq? a b)
+          (if (= mode 1) (eq? a b) (equal? a b)))))
+  (#%define-values (%hash-find)
+    (lambda (alist key mode)
+      (if (null? alist)
+          #f
+          (if (%hash-key=? (car (car alist)) key mode)
+              (car alist)
+              (%hash-find (cdr alist) key mode)))))
+  (#%define-values (%hash-alist-put)
+    (lambda (alist key val mode)
+      (if (null? alist)
+          (cons (cons key val) (quote ()))
+          (if (%hash-key=? (car (car alist)) key mode)
+              (cons (cons key val) (cdr alist))
+              (cons (car alist)
+                    (%hash-alist-put (cdr alist) key val mode))))))
+  (#%define-values (%hash-alist-remove)
+    (lambda (alist key mode)
+      (if (null? alist)
+          (quote ())
+          (if (%hash-key=? (car (car alist)) key mode)
+              (%hash-alist-remove (cdr alist) key mode)
+              (cons (car alist)
+                    (%hash-alist-remove (cdr alist) key mode))))))
+  (#%define-values (%hash-set-bucket!)
+    (lambda (h alist)
+      (vector-set! (%hash-buckets h) 0 alist)))
+  (#%define-values (hash-count) (lambda (h) (%hash-count h)))
+  (#%define-values (hash-empty?) (lambda (h) (= (hash-count h) 0)))
+  (#%define-values (%hash-set-finish)
+    (lambda (h key val mode alist)
+      (begin
+        (%hash-set-bucket!
+         h
+         (if (%hash-find alist key mode)
+             (%hash-alist-put alist key val mode)
+             (begin
+               (%hash-count-set! h (+ (hash-count h) 1))
+               (cons (cons key val) alist))))
+        (%unspecified))))
+  (#%define-values (hash-set!)
+    (lambda (h key val)
+      (%hash-set-finish
+       h key val (%hash-mode h) (vector-ref (%hash-buckets h) 0))))
+  (#%define-values (%hash-ref-missing)
+    (lambda (rest)
+      (if (null? rest)
+          (%type-error)
+          (if (null? (cdr rest))
+              (if (procedure? (car rest)) ((car rest)) (car rest))
+              (%arity-error)))))
+  (#%define-values (%hash-ref-entry)
+    (lambda (entry rest)
+      (if entry
+          (cdr entry)
+          (%hash-ref-missing rest))))
+  (#%define-values (hash-ref)
+    (lambda (h key . rest)
+      (%hash-ref-entry
+       (%hash-find (vector-ref (%hash-buckets h) 0) key (%hash-mode h))
+       rest)))
+  (#%define-values (hash-has-key?)
+    (lambda (h key)
+      (if (%hash-find (vector-ref (%hash-buckets h) 0) key (%hash-mode h))
+          #t
+          #f)))
+  (#%define-values (%hash-remove-step)
+    (lambda (h key mode alist)
+      (if (%hash-find alist key mode)
+          (begin
+            (%hash-set-bucket! h (%hash-alist-remove alist key mode))
+            (%hash-count-set! h (- (hash-count h) 1)))
+          (%unspecified))
+      (%unspecified)))
+  (#%define-values (hash-remove!)
+    (lambda (h key)
+      (%hash-remove-step h key (%hash-mode h)
+                         (vector-ref (%hash-buckets h) 0))))
+  (#%define-values (%hash-keys-alist)
+    (lambda (alist acc)
+      (if (null? alist)
+          acc
+          (%hash-keys-alist (cdr alist)
+                            (cons (car (car alist)) acc)))))
+  (#%define-values (%hash-values-alist)
+    (lambda (alist acc)
+      (if (null? alist)
+          acc
+          (%hash-values-alist (cdr alist)
+                              (cons (cdr (car alist)) acc)))))
+  (#%define-values (%hash-pairs-alist)
+    (lambda (alist acc)
+      (if (null? alist)
+          acc
+          (%hash-pairs-alist (cdr alist) (cons (car alist) acc)))))
+  (#%define-values (%hash-collect-keys)
+    (lambda (vec i acc)
+      (if (>= i (vector-length vec))
+          acc
+          (%hash-collect-keys vec (+ i 1)
+                              (%hash-keys-alist (vector-ref vec i) acc)))))
+  (#%define-values (%hash-collect-values)
+    (lambda (vec i acc)
+      (if (>= i (vector-length vec))
+          acc
+          (%hash-collect-values vec (+ i 1)
+                                (%hash-values-alist (vector-ref vec i) acc)))))
+  (#%define-values (%hash-collect-pairs)
+    (lambda (vec i acc)
+      (if (>= i (vector-length vec))
+          acc
+          (%hash-collect-pairs vec (+ i 1)
+                               (%hash-pairs-alist (vector-ref vec i) acc)))))
+  (#%define-values (hash-keys)
+    (lambda (h) (%hash-collect-keys (%hash-buckets h) 0 (quote ()))))
+  (#%define-values (hash-values)
+    (lambda (h) (%hash-collect-values (%hash-buckets h) 0 (quote ()))))
+  (#%define-values (hash->list)
+    (lambda (h) (%hash-collect-pairs (%hash-buckets h) 0 (quote ()))))
+  (#%define-values (%vector-clear-loop!)
+    (lambda (v i n)
+      (if (= i n)
+          v
+          (begin
+            (vector-set! v i (quote ()))
+            (%vector-clear-loop! v (+ i 1) n)))))
+  (#%define-values (hash-clear!)
+    (lambda (h)
+      (begin
+        (%vector-clear-loop! (%hash-buckets h) 0
+                             (vector-length (%hash-buckets h)))
+        (%hash-count-set! h 0)
+        (%unspecified))))
+  (#%define-values (%hash-add-assocs!)
+    (lambda (h assocs)
+      (if (null? assocs)
+          h
+          (begin
+            (hash-set! h (car (car assocs)) (cdr (car assocs)))
+            (%hash-add-assocs! h (cdr assocs))))))
+  (#%define-values (%make-hash-with-mode)
+    (lambda (mode rest)
+      (if (null? rest)
+          (%make-empty-hash mode)
+          (if (null? (cdr rest))
+              (%hash-add-assocs! (%make-empty-hash mode) (car rest))
+              (%arity-error)))))
+  (#%define-values (make-hash)
+    (lambda rest (%make-hash-with-mode 2 rest)))
+  (#%define-values (make-hasheq)
+    (lambda rest (%make-hash-with-mode 0 rest)))
+  (#%define-values (make-hasheqv)
+    (lambda rest (%make-hash-with-mode 1 rest)))
+  (#%define-values (%hash-from-arg-list)
+    (lambda (h xs)
+      (if (null? xs)
+          h
+          (if (null? (cdr xs))
+              (%arity-error)
+              (begin
+                (hash-set! h (car xs) (car (cdr xs)))
+                (%hash-from-arg-list h (cdr (cdr xs))))))))
+  (#%define-values (hash)
+    (lambda args (%hash-from-arg-list (%make-empty-hash 2) args)))
+  (#%define-values (hash-copy)
+    (lambda (h)
+      (%hash-add-assocs! (%make-empty-hash (%hash-mode h)) (hash->list h))))
+
+  ;; Symbol table (initialized after all helper definitions).
+  (#%define-values (%symbol-by-name) (%make-empty-hash 2))
+  (#%define-values (%symbol-by-id) (%make-empty-hash 0))
+  (#%define-values (%symbol-next-id) 4294967296)
+)

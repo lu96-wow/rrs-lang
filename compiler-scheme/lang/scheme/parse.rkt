@@ -54,6 +54,20 @@
     (%make-winder . 3) (%make-winder-clone . 4)
     (%winder-before . 1) (%winder-after . 1)
     (%winder-parent . 1) (%winder-origin . 1) (%winder-depth . 1)
+    (%make-vector . 2) (%make-string . 2) (%make-bytevector . 2)
+    (%make-hash-object . 2)
+    (boolean? . 1) (fixnum? . 1) (char? . 1)
+    (char->integer . 1) (integer->char . 1)
+    (char=? . 2) (char<? . 2) (char<=? . 2) (char>? . 2) (char>=? . 2)
+    (string? . 1) (string-length . 1) (string-ref . 2) (string-set! . 3)
+    (vector? . 1) (vector-length . 1) (vector-ref . 2) (vector-set! . 3)
+    (bytevector? . 1) (bytevector-length . 1)
+    (bytevector-u8-ref . 2) (bytevector-u8-set! . 3)
+    (symbol? . 1) (%symbol-id . 1) (%symbol-from-id . 1)
+    (hash? . 1) (%hash-buckets . 1) (%hash-count . 1) (%hash-mode . 1)
+    (%hash-count-set! . 2)
+    (procedure? . 1)
+    (%type-error . 0) (%unspecified . 0)
     (%make-values-0 . 0)
     (%make-values-2 . 2) (%make-values-3 . 3) (%make-values-4 . 4)
     (%make-values-5 . 5) (%make-values-6 . 6) (%make-values-7 . 7)
@@ -91,9 +105,122 @@
     [else
      (parse-error who (format "unsupported quoted constant: ~s" datum) form)]))
 
+(define (char-name->codepoint who name form)
+  (define s (symbol->string name))
+  (cond
+    [(string=? s "space") #x20]
+    [(string=? s "newline") #x0a]
+    [(string=? s "tab") #x09]
+    [(string=? s "return") #x0d]
+    [(string=? s "nul") #x00]
+    [(string=? s "null") #x00]
+    [(string=? s "alarm") #x07]
+    [(string=? s "backspace") #x08]
+    [(string=? s "escape") #x1b]
+    [(string=? s "delete") #x7f]
+    [(= (string-length s) 1) (char->integer (string-ref s 0))]
+    [(and (>= (string-length s) 2) (char=? (string-ref s 0) #\x))
+     (define v (string->number (substring s 2)))
+     (if (and (exact-integer? v) (<= 0 v #x10FFFF)
+              (not (<= #xD800 v #xDFFF)))
+         v
+         (parse-error who (format "invalid character literal: ~a" s) form))]
+    [else (parse-error who (format "unsupported character name: ~a" s) form)]))
+
+(define (bytes-form-bytes who els form)
+  (unless (and (pair? els) (eq? (stx-e (car els)) '#%bytes))
+    (parse-error who "expected #%bytes form" form))
+  (list->bytes
+   (for/list ([x (in-list (cdr els))])
+     (define d (stx-e x))
+     (unless (and (exact-integer? d) (<= 0 d 255))
+       (parse-error who "bytevector literal element must be a byte" form))
+     d)))
+
+(define (parse-string-form who els form)
+  (define bs (bytes-form-bytes* who els form))
+  (with-handlers ([exn:fail?
+                   (lambda (_)
+                     (parse-error who "invalid UTF-8 string literal" form))])
+    (sc-string-lit (bytes->string/utf-8 bs))))
+
+(define (bytes-form-bytes* who els form)
+  (unless (and (pair? els) (eq? (stx-e (car els)) '#%string))
+    (parse-error who "expected #%string form" form))
+  (list->bytes
+   (for/list ([x (in-list (cdr els))])
+     (define d (stx-e x))
+     (unless (and (exact-integer? d) (<= 0 d 255))
+       (parse-error who "string literal element must be a byte" form))
+     d)))
+
+(define (parse-char-form who els form)
+  (unless (and (= (length els) 2) (identifier? (cadr els)))
+    (parse-error who "malformed character literal" form))
+  (sc-const (scheme-make-char
+             (char-name->codepoint who (stx-e (cadr els)) form))))
+
+(define (parse-quoted-list who stx globals state)
+  (cond
+    [(syntax-null? stx) (sc-const abi-immediate-null)]
+    [(identifier? stx)
+     (define gid (parse-state-symbol-intern-gid state))
+     (unless gid
+       (parse-error who "symbol literal requires trusted string->symbol" stx))
+     (sc-app (sc-global-ref gid)
+             (vector (sc-string-lit (symbol->string (stx-e stx)))))]
+    [(syntax-pair? stx)
+     (define head-stx (syntax-car stx))
+     (define head (and (identifier? head-stx) (stx-e head-stx)))
+     (case head
+       [(#%string)
+        (define els (stx-elems who stx))
+        (parse-string-form who els stx)]
+       [(#%bytes)
+        (define els (stx-elems who stx))
+        (sc-bytes-lit (bytes-form-bytes who els stx))]
+       [(#%utf8)
+        (define els (stx-elems who stx))
+        (parse-char-form who els stx)]
+       [(#%vector)
+        (define els (stx-elems who stx))
+        (sc-vector-lit
+         (list->vector (for/list ([x (in-list (cdr els))])
+                         (parse-quoted-list who x globals state))))]
+       [else
+        (sc-prim 'cons
+                 (vector (parse-quoted-list who head-stx globals state)
+                         (parse-quoted-list who (syntax-cdr stx) globals state)))])]
+    [else
+     (define d (stx-e stx))
+     (cond
+       [(exact-integer? d) (datum->constant who stx)]
+       [(boolean? d) (datum->constant who stx)]
+       [(null? d) (datum->constant who stx)]
+       [(char? d) (sc-const (scheme-make-char (char->integer d)))]
+       [(string? d) (sc-string-lit d)]
+       [else
+        (parse-error who (format "unsupported quoted constant: ~s" (stx->datum stx)) stx)])]))
+
+(define (parse-expr-form-literal who head els globals state form)
+  (case head
+    [(#%string)
+     (parse-string-form who els form)]
+    [(#%bytes)
+     (sc-bytes-lit (bytes-form-bytes who els form))]
+    [(#%utf8)
+     (parse-char-form who els form)]
+    [(#%vector)
+     (sc-vector-lit
+      (list->vector (for/list ([x (in-list (cdr els))])
+                      (parse-quoted-list who x globals state))))]
+    [else
+     (parse-error who (format "unsupported literal form: ~a" head) form)]))
+
 ;; context for one lifted function
 (struct fctx (parent visible param-set free-rev) #:mutable)
-(struct parse-state (functions-rev fn-counter binding-counter check-single?) #:mutable)
+(struct parse-state (functions-rev fn-counter binding-counter check-single?
+                     symbol-intern-gid) #:mutable)
 
 (define (record-binding-use! ctx bid)
   (when ctx
@@ -150,7 +277,9 @@
        [(quote)
         (unless (= (length els) 2)
           (parse-error who "quote expects one datum" stx))
-        (tagged-datum->constant who (stx->datum (cadr els)) stx)]
+        (parse-quoted-list who (cadr els) globals state)]
+       [(#%string #%bytes #%utf8 #%vector)
+        (parse-expr-form-literal who head els globals state stx)]
        [(#%datum)
         (unless (= (length els) 2)
           (parse-error who "#%datum expects one datum" stx))
@@ -443,7 +572,10 @@
   ;; trusted (scheme control) runtime facade manages values bundles internally;
   ;; all user modules get single-value context checks inserted.
   (define control-path (datum->module-path '(scheme control)))
-  (define state (parse-state '() 0 0 #t))
+  (define state
+    (parse-state '() 0 0 #t
+                 (let ([cdefs (hash-ref defs-by-path control-path (lambda () (hash)))])
+                   (hash-ref cdefs 'string->symbol #f))))
   (define parsed-modules
     (for/hash ([p (in-list ordered-paths)])
       (set-parse-state-check-single?! state (not (module-path=? p control-path)))
