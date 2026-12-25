@@ -128,13 +128,14 @@ compiler/
     emit.rkt             located LIR -> RV64 asm items/metadata/data
     compile.rkt          后端编排 facade
   backend/rv64/
-    target.rkt           平台 profile/内存图/寄存器角色/scratch 集合
+    target.rkt           平台 profile/内存图/寄存器角色/emitter scratch 与 relax 预留 scratch
     frame.rkt            frame builder 契约
     metadata.rkt         code-desc/frame-layout/code-map/descriptor data
-    jump.rkt             短/长分支与跳转策略
+    jump.rkt             逻辑控制转移（短 branch/jal）+ 数值范围 helper
+    relax.rkt            控制转移松弛层（B→branch-jal→auipc，JAL→auipc，±2GiB）
     runtime-abi.rkt      平台 boot/栈 adapter 标签契约
     asm.rkt              asm 容器
-    image.rkt            多段布局 -> flat image 适配外部编码器
+    image.rkt            校验 -> 松弛 -> 多段布局 -> flat image 适配外部编码器
   driver.rkt             source/file -> image / interface / artifact
 lang-lib/
   rt-default-syntax.rt   默认语法模块：cond/unless 与便利宏
@@ -884,11 +885,17 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
 - **分段栈**：64B 段头（link/owner/limit/used/flags/ur.ret/ur.parent/reserved）；
   overflow 从 segment arena bump 分配新段、写 underflow 记录、在新段首帧建帧；段底
   underflow 恢复父 seg/slim/sfp 与返回地址；初始段/stack reserve 固定 profile；
-- **长跳转/分支**：所有条件分支/跳转/调用使用显式长跳转形式（现有 `jump.rkt`
-  branch-jal / jump-auipc-jalr 策略或等价确定性 relaxation），不依赖外部汇编器短跳
-  自动扩展；range/overflow 诊断；`jump.rkt` 同时适配 `refs/.../riscv-help`：符号形式
-  保留待外部 layout/encode 解析，已知数值偏移的 helper（`jump-instructions` /
-  `branch-instructions`）与范围判断（`fits-*`）直接委托给 riscv-help；
+- **控制转移松弛**：emitter 只发逻辑短形式（B-type branch、`jal zero`），不传 scratch；
+  共享 `backend/rv64/relax.rkt` 在 validate 后、layout/check 前统一选择
+  `B ±4KiB -> branch-jal ±1MiB -> branch-auipc-jalr ±2GiB` 和
+  `jal x0 ±1MiB -> jump-auipc-jalr ±2GiB`，超 ±2GiB 报错。RISC-V 指令长度固定：
+  正常路径以固定 slot 大小建 Fenwick 前缀和 + 静态区间点查询树，做单调 worklist
+  （仅重查依赖区间包含已增长 slot 的分支；每个分支最多升级两次），不含 align 的
+  代码无需重复全 layout；含显式 align 的代码回退到 measured-layout 迭代到最后稳定。
+  长形式 scratch 使用 target profile 预留的 `R-t5`，allocator 通过
+  `rv64-reserved-registers` 排除 emitter scratch 与 relax scratch，模板不依赖“某处
+  t0/t4 已死”。`jump.rkt` 的数值 helper（`jump-instructions` / `branch-instructions`）
+  与范围判断（`fits-*`）直接委托给 riscv-help；
 - **asm/emit**：located asm 已 materialize；raw instr 原样输出为 raw asm item；普通
   指令按模板展开（slot operand load/store、立即数、比较、算术宽度/符号规范化）；聚合
   `copy-bytes`/`zero-bytes` 全部由 emit 内联展开（小常量直接 load/store，大块生成本地

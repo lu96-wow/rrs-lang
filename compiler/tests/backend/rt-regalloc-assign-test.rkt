@@ -152,9 +152,10 @@
 ;; ---------------------------------------------------------------------------
 ;; available registers and simple allocation
 
-(check-equal? (length (available-registers)) 19)
+(check-equal? (length (available-registers)) 18)
 (for ([r (in-list (available-registers))])
   (check-false (memq r rv64-emitter-scratch-registers))
+  (check-false (memq r rv64-relax-scratch-registers))
   (check-false (riscv64-fixed-role-of-register
                 (riscv64-register-number r))))
 

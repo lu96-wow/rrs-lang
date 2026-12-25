@@ -130,6 +130,7 @@
     (define scratch
       (for/first ([r (in-list rv64-emitter-scratch-registers)]
                   #:unless (member r used-rev)
+                  #:unless (memq r rv64-relax-scratch-registers)
                   #:unless
                   (and external-output?
                        (let ([other (if (eq? r R-t3) R-t4 R-t3)])

@@ -42,6 +42,7 @@ source/file
   -> lower (scheme Core IR)
   -> lower-lir (scheme LIR)
   -> optimize -> liveness -> regalloc -> assign -> emit
+  -> shared rv64 relax (short B/jal -> branch-jal/jump-auipc-jalr, ±2GiB)
   -> flat RV64 image
 ```
 
@@ -188,7 +189,7 @@ safepoint?, alloc-size-raw?, ...)`；liveness、优化、干涉图、assign、me
   - 永久 slot-home vreg 直接在其 slot（class=value）；
   - register-home vreg 分配该 site save 槽；emitter 在进入 safepoint 慢路径前保存、恢复后重载；
   - live 槽集合 = 永久 value 槽 ∪ 本 site save 槽；写入 site 的 `live_mask`；
-- 可分配寄存器为 scratch 去掉 emitter 保留寄存器；固定角色
+- 可分配寄存器为 scratch 去掉 emitter 保留寄存器与松弛层预留 scratch（`t5`）；固定角色
   `rv/ctx/seg/slim/lim/ap/sfp` 永不分配；
 - 帧槽布局全部为 `value` class（参数槽 0..nparams-1 固定，其后 spill/save/staging 槽）；
   safepoint 只通过 `live_mask` 描述根，不做 class 窗口布局。

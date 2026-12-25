@@ -3,8 +3,12 @@
 ;; Scheme located LIR -> RV64 asm items + ABI metadata (S2).
 ;;
 ;; Values live in allocated registers or frame-slot homes; templates use the
-;; reserved emitter scratch registers t0..t4.  Frame convention and safepoint
-;; save slots follow design/scheme-abi.md and design/scheme-compiler.md §2.5.
+;; reserved emitter scratch registers t0..t4.  Control transfers are emitted
+;; logically (short branch / jal x0); the shared rv64 relaxation layer chooses
+;; medium/long forms with the allocator-reserved relax scratch (t5), so no
+;; emitter template passes or depends on a jump scratch.  Frame convention and
+;; safepoint save slots follow design/scheme-abi.md and design/scheme-compiler.md
+;; §2.5.
 ;; GC metadata (design/scheme-gc.md): every safepoint site emits a 48B
 ;; gc_info + live_mask; frame headers carry return_gc_info directly (24B scheme
 ;; frame header) and GC scans frames in O(1) without PC-keyed tables.
@@ -387,7 +391,7 @@
        (emit! (list 'add R-ap R-t0 R-t2))
        (emit! (list 'addi R-t2 R-ap 0))
        (emit! (list 'ld R-lim R-ctx abi-ctx-from-end-offset))
-       (emit! (jump-form init-l R-t4)))))
+       (emit! (jump-form init-l)))))
 
   (define (emit-alloc-dyn! inst)
     (define dst (sl-alloc-dyn-dst inst))
@@ -510,7 +514,7 @@
        (emit! (list 'add R-ap R-t0 R-t2))
        (emit! (list 'addi R-t2 R-ap 0))
        (emit! (list 'ld R-lim R-ctx abi-ctx-from-end-offset))
-       (emit! (jump-form init-l R-t4)))))
+       (emit! (jump-form init-l)))))
 
   ;; S4.2 hidden frame slots: mark_map at slot nparams, frame_id at nparams+1.
   (define (hidden-mark-slot-offset np)
@@ -885,7 +889,7 @@
        (emit! (list 'add R-t2 R-t0 R-t2))
        (emit! (list 'addi R-ap R-t2 0))
        (emit! (list 'ld R-lim R-ctx abi-ctx-from-end-offset))
-       (emit! (jump-form init-l R-t4)))))
+       (emit! (jump-form init-l)))))
 
   ;; Primitive templates ---------------------------------------------------
   (define (emit-prim! op args dst)
@@ -1949,7 +1953,7 @@
        (emit! (list 'addi R-t3 R-t0 0))
        (emit! (list 'ld R-t2 R-sfp abi-scheme-frame-return-offset))
        (emit! (list 'addi R-t0 R-seg 0))
-       (emit! (jump-form write-l R-t4))
+       (emit! (jump-form write-l))
        (emit! (list 'label inherit-l))
        ;; Old segment has no caller frames left: push it onto the arena free
        ;; list before loading its link/underflow record for the new segment.
@@ -2056,7 +2060,7 @@
        (emit! (list 'addi R-t3 R-t0 0))
        (emit! (list 'ld R-t2 R-sfp abi-scheme-frame-return-offset))
        (emit! (list 'addi R-t0 R-seg 0))
-       (emit! (jump-form write-l R-t4))
+       (emit! (jump-form write-l))
        (emit! (list 'label inherit-l))
        ;; Old segment has no caller frames left: push it onto the arena free
        ;; list before loading its link/underflow record for the new segment.
@@ -2086,7 +2090,7 @@
        (emit-set-new-seg-used-imm! R-t1 target-frame-size)
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
-       (emit! (jump-form target-entry R-t4)))))
+       (emit! (jump-form target-entry)))))
 
   (define (operand-safepoint-slot-index o info)
     (cond

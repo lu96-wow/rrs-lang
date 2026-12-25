@@ -54,8 +54,9 @@ runtime/              srt 运行时源模块（runtime/srt/*.srt，模块语言 
 - `compiler/reader/{datum,module,loader,policy,error}.rkt`：共享 datum 词法/
   模块归一化/文件加载，scheme 侧只提供自己的 policy；
 - `compiler/abi/{riscv64,raw}.rkt`：平台寄存器 profile 与 raw 分段栈/帧机器常量；
-- `compiler/backend/rv64/{target,asm,jump,image}.rkt`：语言无关的 RV64 目标
-  内存图、asm 容器、长跳转展开与 flat image 组装；
+- `compiler/backend/rv64/{target,asm,jump,relax,image}.rkt`：语言无关的 RV64 目标
+  内存图、asm 容器、逻辑控制转移 API、分支/跳转松弛层（±2GiB，预留 relax scratch）
+  与 flat image 组装；
 - `compiler/lang/rt/interface.rkt`（及 `interface-io.rkt`）：scheme FFI 侧消费的
   rt raw 接口产物（只读，不含 scheme 转换/GC 语义）；
 - `compiler/lang/rt/{declare,frontend,ast,declarations}.rkt`、

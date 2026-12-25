@@ -60,6 +60,8 @@ runtime/srt/gc.srt        precise semispace GC + snapshot/stack runtime
    检环并拒绝超段容量；
 8. 将机器标签 `rt_*` 重命名为 `srt_*`，生成源名 alias；
 9. 与 scheme asm-program 合并（code/rodata/data/bss、alias、source map）；
+   合并后的代码整体进入共享 `backend/rv64/relax.rkt`，srt 与 scheme 之间的跨段跳转
+   也由同一松弛层选择短/中/长形式；
 10. `srt-bundle` 进程内缓存，编译确定、可复现。
 
 ### srt frame 布局（compiler-scheme/srt/frame.rkt）

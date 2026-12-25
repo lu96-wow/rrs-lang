@@ -51,8 +51,10 @@
                               (arithmetic-shift 1 a)))))
 
 (define (available-registers)
+  ;; Both emitter template scratch and the relaxation layer's reserved scratch
+  ;; are owned by the backend, so register allocation never assigns them.
   (for/list ([r (in-list riscv64-scratch-registers)]
-             #:unless (memq r rv64-emitter-scratch-registers))
+             #:unless (memq r rv64-reserved-registers))
     r))
 
 ;; Compute call-live bitset at an instruction/terminator item.

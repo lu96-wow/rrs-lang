@@ -1,17 +1,23 @@
 #lang racket/base
 
-;; Explicit long control-transfer forms for the RV64 backend.
+;; Logical RV64 control-transfer forms + numeric range/expansion helpers.
 ;;
-;; The external riscv-compiler does not auto-relax short branches/jumps.
-;; We therefore emit fixed long forms:
-;;   - conditional branch: (branch-jal cond rs1 rs2 target)
-;;   - unconditional jump: (jump-auipc-jalr x0 scratch target)
+;; Emitters express control flow logically:
+;;   - conditional branch: (branch-form cond rs1 rs2 target) -> native short
+;;     B-type form (cond target rs1 rs2), initially 4 bytes (range ±4 KiB);
+;;   - unconditional jump: (jump-form target) -> short (jal zero target),
+;;     initially 4 bytes (range ±1 MiB).
 ;;
-;; Symbolic forms stay label-based until the external layout/encode pass
-;; resolves offsets.  For known numeric offsets (future relaxation / helper
-;; code), the numeric helpers below delegate to refs/.../riscv-help so branch
-;; and jump selection/range checking uses the reference implementation instead
-;; of a second local table.
+;; The shared rv64 relaxation pass (relax.rkt) promotes symbolic forms based on
+;; actual layout:
+;;   B-type ±4 KiB -> branch-jal ±1 MiB -> branch-auipc-jalr ±2 GiB
+;;   jal x0 ±1 MiB -> jump-auipc-jalr ±2 GiB
+;; and reports an error beyond ±2 GiB.  Emitters never pick long forms and
+;; never pass a scratch register; the relaxation layer owns the reserved relax
+;; scratch register from target.rkt.
+;;
+;; Numeric helpers below are pure helpers for known offsets / tests.  Their
+;; default scratch is the target's reserved relax register, never hardcoded t0.
 
 (provide branch-form
          jump-form
@@ -33,7 +39,8 @@
 
 ;; Concrete native-order jump sequence for a known numeric PC-relative offset.
 ;; The returned instructions use riscv-compiler's native operand order.
-(define (jump-instructions offset [scratch R-t0])
+(define (jump-instructions offset
+                           [scratch (rv64-relax-scratch-register)])
   (cond
     [(fits-jal? offset)
      (jump-jal 'x0 offset)]
@@ -51,7 +58,8 @@
 ;; (mnemonic rs1 rs2 offset) order; convert the branch item(s) to native
 ;; (mnemonic offset rs1 rs2) order while leaving jump-jal / jump-auipc-jalr
 ;; output (already native) unchanged.
-(define (branch-instructions condition rs1 rs2 offset [scratch R-t0])
+(define (branch-instructions condition rs1 rs2 offset
+                              [scratch (rv64-relax-scratch-register)])
   (cond
     [(fits-branch? offset)
      (for/list ([ins (in-list (branch-b condition rs1 rs2 offset))])
@@ -66,13 +74,12 @@
            (cdr insns))]))
 
 (define (branch-form condition rs1 rs2 target)
-  ;; Validate the condition mnemonic through riscv-help's B-type branch API;
-  ;; the symbolic form itself is expanded by the external riscv-compiler.
+  ;; Validate the condition mnemonic through riscv-help's B-type branch API,
+  ;; then emit the logical short native branch.  Relaxation owns promotion.
   (branch-b condition rs1 rs2 0)
-  (list 'branch-jal condition rs1 rs2 (label-chain target)))
+  (list condition (label-chain target) rs1 rs2))
 
-(define (jump-form target [scratch R-t0])
-  ;; Validate the scratch/base structural constraints using the same rules as
-  ;; riscv-help's auipc+jalr expansion (non-zero scratch; x0 link).
-  (jump-auipc-jalr 'x0 0 #:scratch (list scratch) #:word-size 'rv64)
-  (list 'jump-auipc-jalr R-zero scratch (label-chain target)))
+(define (jump-form target)
+  ;; Logical unconditional jump: short jal x0.  Relaxation owns promotion and
+  ;; scratch selection; no caller-provided scratch is accepted.
+  (list 'jal R-zero (label-chain target)))

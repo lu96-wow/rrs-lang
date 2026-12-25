@@ -1,8 +1,11 @@
 # 分支松弛层完成后设计审计清单
 
-> 状态：**待 POST-RELAX 审计**。后端分支松弛层由用户独立实现；本文只记录
-> “因为当前缺少松弛层/长跳转与 scratch 暴露在 emitter 层，而受到影响、需要在
-> 后端完成后回头审计并纠正的设计点”。本文不是后端松弛层实现规范。
+> 状态：**松弛层已实现，清单用于回归审计**。实现落点：
+> `compiler/backend/rv64/relax.rkt`（固定长度 slot/Fenwick + 区间 worklist，
+> align 回退 measured-layout 迭代；±2GiB 上限）、`jump.rkt`（逻辑短形式 API）、
+> `target.rkt`（预留 relax scratch `t5` + `rv64-reserved-registers`）、
+> `image.rkt`（validate -> relax -> layout/check/bind/encode）以及 rt/scheme
+> allocator 同步排除预留 scratch。下文保留原始审计条目与本轮基线供后续核对。
 >
 > 背景缺陷：当前 `compiler/backend/rv64/jump.rkt` 的 `branch-form`/`jump-form`
 > 直接生成固定长形式；`jump-form` 暴露并默认 `R-t0` 作为 scratch；外部

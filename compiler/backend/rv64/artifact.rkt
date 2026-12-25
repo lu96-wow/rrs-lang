@@ -19,6 +19,7 @@
 
 (require racket/list
          racket/vector
+         "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
          "asm.rkt"
          "../../lang/rt/interface.rkt")
 
@@ -109,14 +110,15 @@
       (set! out (cons (raw-relocation 'code 'code-target target) out))))
   (for ([it (in-list items)])
     (when (pair? it)
-      (case (car it)
-        [(la-pcrel)
+      (cond
+        ;; Logical short branches/jumps and explicit long forms all share the
+        ;; external control-form target classification.
+        [(control-form? it)
+         (define t (normalize-path (control-target it)))
+         (when t (add t))]
+        [(eq? (car it) 'la-pcrel)
          (when (>= (length it) 3) (add (normalize-target (caddr it))))]
-        [(branch-jal)
-         (when (>= (length it) 5) (add (normalize-target (list-ref it 4))))]
-        [(jump-auipc-jalr)
-         (when (>= (length it) 4) (add (normalize-target (list-ref it 3))))]
-        [(la-pcrel-li-add)
+        [(eq? (car it) 'la-pcrel-li-add)
          (when (>= (length it) 5) (add (normalize-target (list-ref it 4))))]
         [else (void)])))
   (reverse out))

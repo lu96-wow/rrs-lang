@@ -31,6 +31,7 @@ runtime/srt/*.srt
   -> compiler-scheme/srt/compile.rkt (srt reader/macro + 引用 rt raw passes
      + srt 自有 24B frame/emit + srt_* labels) -> srt asm-program
   -> srt/compile.rkt merge with scheme asm
+  -> backend/rv64/relax.rkt (合并后统一短/中/长分支跳转松弛，±2GiB)
   -> backend/rv64/image.rkt
 ```
 
@@ -47,13 +48,15 @@ runtime/srt/*.srt
 - `analyzer.rkt`：统一 `sl-info`（uses/defs/effects/clobbers/safepoint/site/alloc/call/tailcall）；
   prim 的 pure/trap/read-memory 分类集中在此。
 - `liveness.rkt`：块级整数 bitset fixpoint + 逐 item live 边界。
-- `regalloc.rkt`：干涉图 Chaitin simplify/select + spill cost/move hint。
+- `regalloc.rkt`：干涉图 Chaitin simplify/select + spill cost/move hint；可分配集排除
+  emitter scratch `t0..t4` 与松弛预留 scratch `t5`。
 - `assign.rkt`：分配 preg/slot home、复用 spill 槽、为每个 safepoint site 生成
   `site-info(label, live-slots, save-map, kind)`；所有帧槽 class=value，ABI 参槽 0..nparams-1
   固定，spill/save 槽在后。
 - `optimize.rkt`：tagged fixnum 常量折叠、同块 const/mov 传播、常量分支折叠、不可达块裁剪、
   closure-alloc->call-direct 去虚拟化、死纯 def 删除。
-- `emit.rkt`：只消费 located LIR；scratch `t0..t4`；call/call-direct 按 save-map 保存/恢复；
+- `emit.rkt`：只消费 located LIR；模板 scratch `t0..t4`；控制转移只发逻辑短分支/`jal zero`，
+  不传 scratch；call/call-direct 按 save-map 保存/恢复；
   24B 帧头带 `return_gc_info`；每 safepoint 发射 48B `gc_info` + 精确 `live_mask`；
   alloc bump fast path + per-site slow stub（24B helper 帧调 srt GC）；boot 初始化
   `sc_context`（type_desc_table、globals/constants/extra/runtime root 区间）、semispace A/B、

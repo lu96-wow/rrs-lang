@@ -1188,7 +1188,7 @@
     `((la-pcrel ,R-t2 (rt_bss_start))
       (la-pcrel ,R-t1 (rt_bss_end))
       (label rt_bss_zero_loop)
-      (branch-jal beq ,R-t2 ,R-t1 (rt_bss_zero_done))
+      ,(branch-form 'beq R-t2 R-t1 (chain 'rt_bss_zero_done))
       (sb 0 ,R-t2 ,R-zero)
       (addi ,R-t2 ,R-t2 1)
       ,(jump-form (chain 'rt_bss_zero_loop))

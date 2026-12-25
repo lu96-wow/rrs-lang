@@ -17,6 +17,7 @@
          "asm.rkt"
          "metadata.rkt"
          "target.rkt"
+         "relax.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
 
 (define current-image-loc (make-parameter #f))
@@ -28,8 +29,14 @@
 
 (define rv64-target target-rv64-base)
 
-(define flow-stages
-  '(flatten lower-code validate layout check bind-labels encode))
+;; Frontend-facing stages run first; control-transfer relaxation then chooses
+;; the final short/medium/long forms on the validated code, and the external
+;; layout/check/bind/encode stages validate the relaxed final code.
+(define pre-relax-stages
+  '(flatten lower-code validate))
+
+(define post-relax-stages
+  '(layout check bind-labels encode))
 
 (define (build-segments build)
   (filter (lambda (x) (and (pair? x) (eq? (car x) 'segment))) (cdr build)))
@@ -92,12 +99,30 @@
     (list (cons 'program-items program-items)
           (cons 'data-items all-data-items)
           (cons 'layout-spec layout-spec)))
+  (define ctx0
+    (with-handlers ([exn:fail?
+                     (lambda (e)
+                       (image-error "RV64 layout/encode failed: ~a"
+                                    (exn-message e)))])
+      (run-flow rv64-target pre-relax-stages seeds)))
+  (define relaxed-code
+    (with-handlers ([exn:fail?
+                     (lambda (e)
+                       (image-error "RV64 branch relaxation failed: ~a"
+                                    (exn-message e)))])
+      (relax-code rv64-target
+                  (flow-value ctx0 'code)
+                  (flow-value ctx0 'data-items)
+                  layout-spec
+                  (hash-ref ctx0 'externs '())
+                  #:scratch (rv64-relax-scratch-register))))
+  (hash-set! ctx0 'code relaxed-code)
   (define ctx
     (with-handlers ([exn:fail?
                      (lambda (e)
                        (image-error "RV64 layout/encode failed: ~a"
                                     (exn-message e)))])
-      (run-flow rv64-target flow-stages seeds)))
+      (run-flow rv64-target post-relax-stages ctx0)))
   (define build
     (with-handlers ([exn:fail?
                      (lambda (e)

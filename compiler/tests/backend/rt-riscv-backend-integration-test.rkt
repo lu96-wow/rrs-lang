@@ -134,14 +134,16 @@
 (check-false (rv64-fits-s12? -2049))
 (check-false (rv64-fits-s12? 2048))
 
+;; Emitters express logical short forms; relaxation owns medium/long forms.
 (check-equal? (branch-form 'beq 't0 't1 '(target))
-              '(branch-jal beq t0 t1 (target)))
+              '(beq (target) t0 t1))
 (check-equal? (jump-form '(target))
-              '(jump-auipc-jalr zero t0 (target)))
+              '(jal zero (target)))
 (check-exn exn:fail?
            (lambda () (jump-form '(target) R-zero)))
 
 ;; Numeric helpers delegate to riscv-help and produce native operand order.
+;; Their default scratch is the target's reserved relax register, never t0.
 (check-equal? (jump-instructions 8) '((jal x0 8)))
 (check-equal? (branch-instructions 'beq 'x5 'x6 8)
               '((beq 8 x5 x6)))
@@ -151,6 +153,8 @@
 (check-equal? (car (car far-branch)) 'bne)
 (check-equal? (cadr (car far-branch)) 12) ; inverse branch skip over 12-byte jump
 (check-equal? (car (cadr far-branch)) 'auipc)
+(check-equal? (cadr (cadr far-branch))
+              (rv64-relax-scratch-register))
 (check-equal? (car (caddr far-branch)) 'jalr)
 
 (printf "tests/backend/rt-riscv-backend-integration: ok\n")

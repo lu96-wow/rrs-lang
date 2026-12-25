@@ -14,7 +14,8 @@
          "../../backend/rv64/artifact.rkt"
          "../../backend/rv64/link.rkt"
          "../../backend/rv64/metadata.rkt"
-         "../../lang/rt/interface.rkt")
+         "../../lang/rt/interface.rkt"
+         "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
 
 (define src
   "(module (base) rt
@@ -77,13 +78,12 @@
               (eq? (raw-relocation-kind r) 'data-address)))
 (check-true (for/or ([r (in-list relocs)])
               (eq? (raw-relocation-kind r) 'code-target)))
-;; branch-jal targets (conditional branches) are code relocations too.
+;; Logical short branches/jumps and explicit long forms all contribute
+;; code-target relocations.
 (define branch-targets
   (for/list ([it (in-list (raw-artifact-code-items artifact))]
-             #:when (and (pair? it) (eq? (car it) 'branch-jal)
-                         (>= (length it) 5)))
-    (let ([t (list-ref it 4)])
-      (if (list? t) t (list t)))))
+             #:when (and (pair? it) (control-form? it)))
+    (normalize-path (control-target it))))
 (define code-target-labels
   (for/set ([r (in-list relocs)]
             #:when (eq? (raw-relocation-kind r) 'code-target))
@@ -91,6 +91,13 @@
 (check-true (pair? branch-targets))
 (for ([t (in-list branch-targets)])
   (check-true (set-member? code-target-labels t)))
+;; Emitters now produce short logical forms; relaxation happens at image time.
+(check-true
+ (for/or ([it (in-list (raw-artifact-code-items artifact))])
+   (and (pair? it) (memq (car it) '(beq bne blt bge bltu bgeu)) #t)))
+(check-true
+ (for/or ([it (in-list (raw-artifact-code-items artifact))])
+   (and (pair? it) (eq? (car it) 'jal) #t)))
 
 ;; artifact is deterministic and links to the same image
 (define-values (_i2 _if2 artifact2)

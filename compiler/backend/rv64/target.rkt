@@ -6,6 +6,9 @@
 (provide R-sfp R-seg R-slim R-lim R-ap R-ctx R-rv R-zero
          R-t0 R-t1 R-t2 R-t3 R-t4 R-t5 R-t6
          rv64-emitter-scratch-registers
+         rv64-relax-scratch-registers
+         rv64-reserved-registers
+         rv64-relax-scratch-register
          rv64-register-number*
          rv64-canonical-preg
          rv64-boot-stack-address
@@ -64,6 +67,23 @@
 ;; chooses a disjoint scratch set at each asm site.
 (define rv64-emitter-scratch-registers
   (list R-t0 R-t1 R-t2 R-t3 R-t4))
+
+;; Registers reserved for the control-transfer relaxation layer.  A relaxed
+;; conditional branch or unconditional jump may need one scratch/base register
+;; (auipc + jalr), and that need is only known after layout.  Keeping this
+;; register outside both emitter templates and the register allocator makes the
+;; expansion valid at every PC without per-site liveness or "t0 is dead here"
+;; assumptions.  R-t6 stays allocatable; R-t5 is the dedicated relax scratch.
+(define rv64-relax-scratch-registers
+  (list R-t5))
+
+(define (rv64-relax-scratch-register)
+  (car rv64-relax-scratch-registers))
+
+;; Full reserved set: neither emitter templates nor relaxation scratch may be
+;; assigned to a vreg.
+(define rv64-reserved-registers
+  (append rv64-emitter-scratch-registers rv64-relax-scratch-registers))
 
 ;; Boot segment and segmented-stack arena.
 (define rv64-boot-stack-address #x80100000)

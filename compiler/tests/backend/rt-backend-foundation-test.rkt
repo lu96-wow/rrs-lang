@@ -39,6 +39,12 @@
 (check-equal? R-rv (riscv64-abi-name 10))
 (check-true (andmap (lambda (r) (and (memq r riscv64-scratch-registers) #t))
                     rv64-emitter-scratch-registers))
+(check-true (andmap (lambda (r) (and (memq r riscv64-scratch-registers) #t))
+                    rv64-relax-scratch-registers))
+(check-true (andmap (lambda (r) (not (memq r rv64-emitter-scratch-registers)))
+                    rv64-relax-scratch-registers))
+(check-true (andmap (lambda (r) (not (memq r rv64-relax-scratch-registers)))
+                    rv64-emitter-scratch-registers))
 
 ;; ---------------------------------------------------------------------------
 ;; helpers
