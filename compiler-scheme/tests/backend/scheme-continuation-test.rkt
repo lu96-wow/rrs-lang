@@ -1,19 +1,13 @@
 #lang racket/base
 
 ;; Scheme stack-snapshot capture/resume + snapshot GC scanning tests.
-;;
-;; Host checks cover the new LIR capture safepoint kind and srt helper metadata;
-;; QEMU vertical tests cover simple capture/resume, multi-shot resume under GC
-;; pressure, cross-segment snapshots, and reclamation of unreachable snapshots.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
-         racket/file
-         racket/vector
-         "../../driver.rkt"
+         "../qemu-support.rkt"
          "../../abi/api.rkt"
-         "../../backend/scheme/emit.rkt"
+         (prefix-in pf: "../../backend/scheme/pre-frame.rkt")
          "../../backend/scheme/compile.rkt"
          "../../backend/rv64/target.rkt"
          "../../srt/compile.rkt"
@@ -23,8 +17,6 @@
          (prefix-in core: "../../backend/scheme/lower.rkt")
          (prefix-in ll: "../../backend/scheme/lower-lir.rkt")
          (prefix-in lv: "../../backend/scheme/liveness.rkt")
-         (prefix-in ra: "../../backend/scheme/regalloc.rkt")
-         (prefix-in as: "../../backend/scheme/assign.rkt")
          (prefix-in opt: "../../backend/scheme/optimize.rkt")
          "../../../compiler/macro/expand-program.rkt"
          "../../../compiler/macro/model.rkt"
@@ -43,21 +35,19 @@
      (provide main p))")
 
 ;; Capture produces a safepoint site of kind capture with normal live slots.
-(define located
+(define capture-opt
   (let* ([core (core:lower-scheme-program (parse-src capture-src))]
-         [lir (ll:lower-scheme-lir-program core)]
-         [opt (opt:optimize-scheme-program lir)]
-         [lvs (for/hash ([fn (in-vector (lir:sl-program-functions opt))])
-                (values (lir:sl-function-id fn) (lv:analyze-liveness fn)))]
-         [als (for/hash ([fn (in-vector (lir:sl-program-functions opt))])
-                (define id (lir:sl-function-id fn))
-                (values id (ra:allocate-registers fn (hash-ref lvs id))))])
-    (as:assign-program opt lvs als)))
+         [lir (ll:lower-scheme-lir-program core)])
+    (opt:optimize-scheme-program lir)))
+(define capture-plans
+  (for/hash ([fn (in-vector (lir:sl-program-functions capture-opt))])
+    (values (lir:sl-function-id fn)
+            (pf:build-scheme-pre-frame-plan fn (lv:analyze-liveness fn)))))
 (define found-capture?
-  (for*/or ([lf (in-vector (as:located-program-functions located))]
-            [(site info) (in-hash (as:located-function-site-map lf))])
-    (and (eq? (as:sl-site-info-kind info) 'capture)
-         (pair? (as:sl-site-info-live-slots info)))))
+  (for*/or ([plan (in-hash-values capture-plans)]
+            [(site info) (in-hash (pf:scheme-pre-frame-plan-site-map plan))])
+    (and (eq? (pf:sl-site-info-kind info) 'capture)
+         (pair? (pf:sl-site-info-live-slots info)))))
 (check-true (and found-capture? #t))
 
 ;; Emitted image links both new runtime helpers and the raw scratch area.
@@ -86,51 +76,7 @@
 (define bss-labels (asm:asm-program-bss-labels asm))
 (check-true (and (member '(sc_runtime scratch) bss-labels) #t))
 
-;; ---------------------------------------------------------------------------
-;; QEMU behavior tests
-
-(define qemu (find-executable-path "qemu-system-riscv64"))
-(unless qemu
-  (printf "tests/backend/scheme-continuation: host ok; qemu skipped\n")
-  (exit 0))
-
-(define (exit-code bytes expected who)
-  (define tmp (make-temporary-file "lang-scheme-cont-~a.bin"))
-  (call-with-output-file tmp #:exists 'replace
-    (lambda (o) (write-bytes bytes o)))
-  (define-values (proc out in err)
-    (subprocess #f #f #f qemu
-                "-machine" "virt" "-bios" "none" "-nographic"
-                "-monitor" "none" "-serial" "none"
-                "-smp" "1" "-m" "128M"
-                "-device" (format "loader,file=~a,addr=0x80000000,cpu-num=0" tmp)))
-  (close-output-port in)
-  (define done (make-semaphore))
-  (thread (lambda ()
-            (subprocess-wait proc)
-            (semaphore-post done)))
-  (define finished (sync/timeout 10 (semaphore-peek-evt done)))
-  (unless finished
-    (subprocess-kill proc #t)
-    (subprocess-wait proc))
-  (close-input-port out)
-  (close-input-port err)
-  (define status (if finished (subprocess-status proc) 'timeout))
-  (delete-file tmp)
-  (check-equal? status expected who)
-  (void))
-
-(define (check-cont name src expected #:semispace [ss #f])
-  (define img
-    (if ss
-        (parameterize ([current-scheme-semispace-bytes ss])
-          (compile-scheme-source src))
-        (compile-scheme-source src)))
-  (exit-code img expected name))
-
-(define burn-def
-  "(define (burn n)
-     (if (= n 0) 0 (begin (cons n n) (burn (- n 1)))))")
+(require-qemu! "tests/backend/scheme-continuation")
 
 ;; Build a program with a capture point that saves the continuation on first
 ;; entry and returns (+ delivered-value (car p)) on resumed entry.
@@ -150,7 +96,7 @@
    "(provide main))"))
 
 ;; simple capture + immediate resume returns delivered value from capture site
-(check-cont
+(check-scheme-exit
  "continuation simple capture/resume"
  "(module (app) scheme
     (define (main)
@@ -160,7 +106,7 @@
  42)
 
 ;; captured live pair is updated in the snapshot by GC before resume
-(check-cont
+(check-scheme-exit
  "continuation snapshot GC updates frame slots"
  (capture-program
   "(let ((r (capture-point (cons 40 2))))
@@ -171,7 +117,7 @@
 
 ;; the same continuation snapshot is resumed twice; each resume gets an
 ;; independent active stack and survives GC between resumes
-(check-cont
+(check-scheme-exit
  "continuation multi-shot resume under GC"
  (capture-program
   "(let ((r (capture-point (cons 40 2))))
@@ -183,7 +129,7 @@
  140 #:semispace 16384)
 
 ;; capture/resume across multiple active stack segments
-(check-cont
+(check-scheme-exit
  "continuation cross-segment snapshot"
  (capture-program
   "(let ((r (deep 2000 (cons 40 2))))
@@ -198,7 +144,7 @@
 
 ;; unreachable snapshots are reclaimed by GC (small semispace would exhaust
 ;; immediately if every discarded continuation snapshot stayed live)
-(check-cont
+(check-scheme-exit
  "continuation unreachable snapshot reclaimed"
  (string-append
   "(module (app) scheme
@@ -215,7 +161,7 @@
 ;; in the arena at the same time.  With ~35 segments live, the old ordering
 ;; (allocate restored segments before recycling the old chain, plus an arena
 ;; copy of the boot snapshot) exceeded the 64-segment arena.
-(check-cont
+(check-scheme-exit
  "continuation deep immediate resume reuses old segments"
  (string-append
   "(module (app) scheme\n"
@@ -236,12 +182,14 @@
 
 ;; The low-level resume primitive must reject non-continuation objects rather
 ;; than dereferencing arbitrary memory as snapshot fields.
-(check-cont
+(check-scheme-exit
  "resume non-continuation traps type"
  "(module (app) scheme
     (define (main)
       (begin (%resume-continuation 1 0) 0))
     (provide main))"
  12)
+
+(run-scheme-batch! "tests/backend/scheme-continuation")
 
 (printf "tests/backend/scheme-continuation: ok\n")

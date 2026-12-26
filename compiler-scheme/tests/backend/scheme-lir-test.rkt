@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; Host unit tests for S2 scheme LIR pipeline: lowering, analyzer, liveness,
-;; register allocation/spills, assign safepoint tables, optimizer, metadata.
+;; pre-frame home/safepoint planning, optimizer, metadata.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
@@ -18,8 +18,7 @@
          (prefix-in ll: "../../backend/scheme/lower-lir.rkt")
          (prefix-in ana: "../../backend/scheme/analyzer.rkt")
          (prefix-in lv: "../../backend/scheme/liveness.rkt")
-         (prefix-in ra: "../../backend/scheme/regalloc.rkt")
-         (prefix-in as: "../../backend/scheme/assign.rkt")
+         (prefix-in pf: "../../backend/scheme/pre-frame.rkt")
          (prefix-in opt: "../../backend/scheme/optimize.rkt")
          (prefix-in bc: "../../backend/scheme/compile.rkt")
          (prefix-in asm: "../../backend/rv64/asm.rkt"))
@@ -36,16 +35,11 @@
 (define (lir-of src)
   (ll:lower-scheme-lir-program (core:lower-scheme-program (parse-src src))))
 
-(define (pipeline-located lir-program)
+(define (pipeline-plans lir-program)
   (define optimized (opt:optimize-scheme-program lir-program))
-  (define lvs
-    (for/hash ([fn (in-vector (lir:sl-program-functions optimized))])
-      (values (lir:sl-function-id fn) (lv:analyze-liveness fn))))
-  (define als
-    (for/hash ([fn (in-vector (lir:sl-program-functions optimized))])
-      (define id (lir:sl-function-id fn))
-      (values id (ra:allocate-registers fn (hash-ref lvs id)))))
-  (as:assign-program optimized lvs als))
+  (for/hash ([fn (in-vector (lir:sl-program-functions optimized))])
+    (define id (lir:sl-function-id fn))
+    (values id (pf:build-scheme-pre-frame-plan fn (lv:analyze-liveness fn)))))
 
 (define (all-instrs-of-fn fn)
   (append*
@@ -98,7 +92,7 @@
 (check-true (ana:sl-info-pure? info-eq))
 
 ;; ---------------------------------------------------------------------------
-;; liveness + regalloc on a small manual function
+;; liveness + pre-frame planning on a small manual function
 
 (define simple-fn
   (lir:sl-function
@@ -120,14 +114,12 @@
 (check-true (lv:bitset-member? (lv:liveness-item-live-out simple-lv 0 1) 1))
 (check-true (lv:bitset-member? (lv:liveness-item-live-out simple-lv 0 2) 2))
 (check-false (lv:bitset-member? (lv:liveness-item-live-out simple-lv 0 4) 0))
-(define simple-alloc (ra:allocate-registers simple-fn simple-lv))
-(check-true (lv:bitset-empty? (ra:allocation-spilled simple-alloc)))
-(for ([c (in-vector (ra:allocation-colors simple-alloc))])
-  (check-true (symbol? c)))
-(define simple-located (as:assign-function simple-fn simple-lv simple-alloc))
-(check-equal? (as:located-function-nparams simple-located) 1)
-(check-equal? (hash-count (as:located-function-site-map simple-located)) 0)
-(for ([c (in-vector (as:located-function-slot-classes simple-located))])
+(define simple-plan (pf:build-scheme-pre-frame-plan simple-fn simple-lv))
+(check-equal? (lir:sl-function-nparams
+               (pf:scheme-pre-frame-plan-function simple-plan))
+              1)
+(check-equal? (hash-count (pf:scheme-pre-frame-plan-site-map simple-plan)) 0)
+(for ([c (in-vector (pf:scheme-pre-frame-plan-slot-classes simple-plan))])
   (check-eq? c 'value))
 
 ;; ---------------------------------------------------------------------------
@@ -152,23 +144,26 @@
    abi-code-desc-arity-normal 1))
 
 (define sp-lv (lv:analyze-liveness safepoint-fn))
-(define sp-alloc (ra:allocate-registers safepoint-fn sp-lv))
-(define sp-located (as:assign-function safepoint-fn sp-lv sp-alloc))
-(define site-map (as:located-function-site-map sp-located))
+(define sp-plan (pf:build-scheme-pre-frame-plan safepoint-fn sp-lv))
+(define site-map (pf:scheme-pre-frame-plan-site-map sp-plan))
 (check-equal? (sort (hash-keys site-map) <) '(0 1))
 (define site0 (hash-ref site-map 0))
 (define site1 (hash-ref site-map 1))
-(check-eq? (as:sl-site-info-kind site0) 'alloc)
-(check-eq? (as:sl-site-info-kind site1) 'call)
-(check-true (>= (length (as:sl-site-info-save-map site0)) 2))
-(check-true (>= (length (as:sl-site-info-save-map site1)) 1))
-(check-true (pair? (as:sl-site-info-live-slots site0)))
-(check-true (pair? (as:sl-site-info-live-slots site1)))
-;; site live slots include each register-live save slot
-(check-true
- (and (for/and ([p (in-list (as:sl-site-info-save-map site1))])
-        (and (member (cdr p) (as:sl-site-info-live-slots site1)) #t))
-      #t))
+(check-eq? (pf:sl-site-info-kind site0) 'alloc)
+(check-eq? (pf:sl-site-info-kind site1) 'call)
+;; Safepoint-live values are forced to preplanned slot homes, so save maps are
+;; empty and every live value's slot appears directly in the site live mask.
+(check-equal? (pf:sl-site-info-save-map site0) '())
+(check-equal? (pf:sl-site-info-save-map site1) '())
+(check-true (pair? (pf:sl-site-info-live-slots site0)))
+(check-true (pair? (pf:sl-site-info-live-slots site1)))
+(define sp-slot2 (pf:scheme-pre-frame-home-slot-id sp-plan 2))
+(define sp-slot3 (pf:scheme-pre-frame-home-slot-id sp-plan 3))
+(check-true (and (member sp-slot2 (pf:sl-site-info-live-slots site0)) #t))
+(check-true (and (member sp-slot3 (pf:sl-site-info-live-slots site1)) #t))
+(define sp-mark-slot (+ 1 abi-frame-mark-slot-delta))
+(check-true (and (member sp-mark-slot (pf:sl-site-info-live-slots site0)) #t))
+(check-true (and (member sp-mark-slot (pf:sl-site-info-live-slots site1)) #t))
 
 ;; ---------------------------------------------------------------------------
 ;; high register pressure -> spills + caller-save slots
@@ -194,18 +189,16 @@
        ret)))
    abi-code-desc-arity-normal 1))
 (define p-lv (lv:analyze-liveness pressure-fn))
-(define p-alloc (ra:allocate-registers pressure-fn p-lv))
-(check-true (> (lv:bitset-count (ra:allocation-spilled p-alloc)) 0))
-(define p-located (as:assign-function pressure-fn p-lv p-alloc))
-(check-true (> (as:located-function-slot-count p-located)
-               (as:located-function-nparams p-located)))
-(define p-site (hash-ref (as:located-function-site-map p-located) 0))
-(check-true (> (length (as:sl-site-info-save-map p-site)) 0))
-(check-true (> (length (as:sl-site-info-live-slots p-site)) 0))
-;; every spilled value's slot appears in the site live set if live there
-(define colors (ra:allocation-colors p-alloc))
-(define spilled-count (lv:bitset-count (ra:allocation-spilled p-alloc)))
-(check-true (>= (length (as:sl-site-info-live-slots p-site)) spilled-count))
+(define p-plan (pf:build-scheme-pre-frame-plan pressure-fn p-lv))
+(check-true (> (pf:scheme-pre-frame-plan-slot-count p-plan)
+               (lir:sl-function-nparams pressure-fn)))
+(define p-site (hash-ref (pf:scheme-pre-frame-plan-site-map p-plan) 0))
+(check-true (> (length (pf:sl-site-info-live-slots p-site)) 0))
+(check-equal? (pf:sl-site-info-save-map p-site) '())
+;; every value live across the call has a forced slot in the site live set
+(for ([vid (in-list (pf:scheme-pre-frame-plan-forced-slot-ids p-plan))])
+  (define slot (pf:scheme-pre-frame-home-slot-id p-plan vid))
+  (check-true (and (member slot (pf:sl-site-info-live-slots p-site)) #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; optimizer rules
@@ -288,9 +281,9 @@
      (define (helper x) (+ x 1))
      (define (main) (let ((p (cons 1 2))) (helper 41)))
      (provide main helper))")
-(define located1 (pipeline-located (lir-of prog-src)))
-(define located2 (pipeline-located (lir-of prog-src)))
-(check-equal? located1 located2)
+(define plans1 (pipeline-plans (lir-of prog-src)))
+(define plans2 (pipeline-plans (lir-of prog-src)))
+(check-equal? plans1 plans2)
 
 (define prog (parse-src prog-src))
 (define asm1 (bc:compile-scheme-program/asm prog))

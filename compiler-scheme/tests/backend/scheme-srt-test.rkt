@@ -17,6 +17,7 @@
          "../../abi/api.rkt"
          "../../backend/rv64/target.rkt"
          "../../srt/compile.rkt"
+         "../../srt/pre-compile.rkt"
          "../../backend/scheme/compile.rkt"
          "../../frontend/reader.rkt"
          "../../driver.rkt"
@@ -210,8 +211,8 @@
 
 ;; All runtime source functions/globals are compiled with the srt frame layout and
 ;; aliased under their source names for the scheme image.
-(define rt-asm (srt-bundle-asm bundle))
-(check-true (> (length (asm:asm-program-defined-labels rt-asm)) 0))
+(define rt-prelayout (srt-bundle-renamed-prelayout bundle))
+(check-true (> (length (srt-prelayout-program-defined-labels* rt-prelayout)) 0))
 
 ;; ---------------------------------------------------------------------------
 ;; scheme image links the rt runtime artifact and aliases
@@ -223,6 +224,15 @@
 (define mp (expand-program (read-program-string prog-src '<rt-runtime-app>)))
 (define scheme-prog (parse-scheme-program (macro-program-modules mp) #f))
 (define asm (compile-scheme-program/asm scheme-prog))
+(define asm-items (asm:asm-program-program-items asm))
+;; Scheme and srt are relaxed together after pcode merge, so small-program
+;; cross-artifact branches resolve to exact short/medium forms (no
+;; conservative ±2GiB auipc forms).
+(check-false
+ (for/or ([it (in-list asm-items)])
+   (and (pair? it)
+        (memq (car it) '(branch-auipc-jalr jump-auipc-jalr))
+        #t)))
 (define defined (asm:asm-program-defined-labels asm))
 (for ([l (in-list '(sc_gc_alloc_raw sc_gc_copy_forward sc_gc_scan_window
                     sc_gc_scan_object sc_gc_scan_range sc_gc_scan_layout

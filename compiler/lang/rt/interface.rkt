@@ -27,7 +27,6 @@
          "../../abi/raw.rkt"
          "../../common/api.rkt"
          "../../backend/rt/ir.rkt"
-         "../../backend/rt/assign.rkt"
          "../../backend/rt/frame.rkt"
          "ast.rkt"
          "declarations.rkt"
@@ -123,19 +122,17 @@
     (and sd (cons (struct-decl-size sd) (struct-decl-align sd))))
   lookup)
 
-(define (build-rt-interface typed declared located)
+(define (build-rt-interface typed declared frame-layouts lir-globals)
   (unless (and (rt-program? typed)
                (declared-program? declared)
-               (located-program? located))
+               (hash? frame-layouts)
+               (vector? lir-globals))
     (raise-argument-error
      'build-rt-interface
-     "rt-program? declared-program? located-program?"
-     (list typed declared located)))
+     "rt-program? declared-program? hash? vector?"
+     (list typed declared frame-layouts lir-globals)))
   (define layout-lookup (collect-struct-layouts declared))
-  (define fl-by-name
-    (for/hash ([lf (in-vector (located-program-functions located))])
-      (define fn (located-function-function lf))
-      (values (lir-function-name fn) (build-frame-layout fn))))
+  (define fl-by-name frame-layouts)
 
   (define functions
     (for*/vector ([dm (in-vector (declared-program-modules declared))]
@@ -202,15 +199,15 @@
        (frame-layout-size fl)
        (frame-layout-align fl))))
 
-  (define lir-globals
-    (for/hash ([g (in-vector (located-program-globals located))])
+  (define lir-global-by-label
+    (for/hash ([g (in-vector lir-globals)])
       (values (as-symbol-name (lir-global-label g)) g)))
   (define globals
     (for*/vector ([dm (in-vector (declared-program-modules declared))]
                   [gd (in-vector (declared-module-globals dm))])
       (define link (as-symbol-name (global-decl-link-label gd)))
       (define lg
-        (hash-ref lir-globals link
+        (hash-ref lir-global-by-label link
                   (lambda ()
                     (rt-error 'rt-interface
                               (format "missing global ~a" link)

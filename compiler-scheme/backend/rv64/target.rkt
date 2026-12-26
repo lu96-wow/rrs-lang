@@ -43,7 +43,7 @@
 ;; Scheme heap region: two equal semispaces for stop-and-copy GC
 ;; (design/scheme-gc.md §1.1), outside the segmented-stack arena.
 (define rv64-scheme-semispace-bytes #x800000)
-(define rv64-scheme-heap-a-start #x80700000)
+(define rv64-scheme-heap-a-start #x82E00000)
 (define rv64-scheme-heap-a-end
   (+ rv64-scheme-heap-a-start rv64-scheme-semispace-bytes))
 (define rv64-scheme-heap-b-start rv64-scheme-heap-a-end)
@@ -56,7 +56,7 @@
 ;; instead of on the scheme segmented active stack, so GC stack frames and
 ;; program frames never share bytes.  The region sits between the segmented
 ;; stack arena and the semispace heap.
-(define rv64-runtime-stack-address #x80600000)
+(define rv64-runtime-stack-address #x82D00000)
 (define rv64-runtime-stack-size #x10000)
 (define rv64-runtime-stack-limit
   (+ rv64-runtime-stack-address rv64-runtime-stack-size))

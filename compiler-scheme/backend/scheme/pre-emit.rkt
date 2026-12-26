@@ -1,19 +1,15 @@
 #lang racket/base
 
-;; Scheme located LIR -> RV64 asm items + ABI metadata (S2).
+;; Pre-RA scheme LIR -> typed pcode + metadata (GC/safepoints preplanned).
 ;;
-;; Values live in allocated registers or frame-slot homes; templates use the
-;; reserved emitter scratch registers t0..t4.  Control transfers are emitted
-;; logically (short branch / jal x0); the shared rv64 relaxation layer chooses
-;; medium/long forms with the allocator-reserved relax scratch (t5), so no
-;; emitter template passes or depends on a jump scratch.  Frame convention and
-;; safepoint save slots follow design/scheme-abi.md and design/scheme-compiler.md
-;; §2.5.
-;; GC metadata (design/scheme-gc.md): every safepoint site emits a 48B
-;; gc_info + live_mask; frame headers carry return_gc_info directly (24B scheme
-;; frame header) and GC scans frames in O(1) without PC-keyed tables.
+;; Values use fixed-size home loads/stores; control transfers are short typed
+;; forms.  Safepoint-live vregs are forced to preplanned frame slots so site
+;; live-masks are fixed before layout/RA and save-map is always empty.
 
-(provide emit-scheme-program
+(provide (struct-out scheme-emit-unit)
+         (struct-out scheme-prelayout-program)
+         emit-scheme-prelayout-program
+         scheme-function-metadata
          current-scheme-semispace-bytes)
 
 (require racket/list
@@ -27,8 +23,10 @@
          "../rv64/metadata.rkt"
          "../rv64/jump.rkt"
          "../rv64/asm.rkt"
+         "../../../compiler/backend/rv64-prelayout/ir.rkt"
+         "../../../compiler/backend/rv64-prelayout/convert.rkt"
          "lir.rkt"
-         "assign.rkt")
+         "pre-frame.rkt")
 
 ;; Compile-time semispace size knob (bytes per space).  Tests parameterize
 ;; this to a tiny value to force many GC cycles; production uses the full
@@ -107,15 +105,67 @@
 (define runtime-scratch-bytes 512)
 
 ;; ---------------------------------------------------------------------------
+;; pcode units
+
+(struct scheme-emit-unit
+  (kind
+   name
+   code
+   forced-slot-pvs
+   slot-offsets       ; forced pvreg -> preplanned slot byte offset
+   base-slot-count)   ; slots 0..base-slot-count-1 reserved before spill pool
+  #:transparent)
+
+(struct scheme-prelayout-program
+  (units
+   code
+   metadata-functions   ; list of (fn . plan) for post-RA metadata emission
+   rodata-rich-data
+   defined-labels
+   rodata-labels
+   data-rich-data
+   data-labels
+   bss-items
+   bss-labels
+   source-map)
+  #:transparent)
+
+(define (emitted-item->pitem it)
+  (if (pitem? it) it (external-item->pitem it)))
+
+(define (raw-items->unit-code items)
+  (define pitems (for/list ([it (in-list items)]) (emitted-item->pitem it)))
+  (define-values (heads rest)
+    (let loop ([xs pitems] [acc '()])
+      (cond
+        [(and (pair? xs) (plabel? (car xs)))
+         (loop (cdr xs) (cons (plabel-path (car xs)) acc))]
+        [else (values (reverse acc) xs)])))
+  (pcode (list (pblock heads rest)) '()))
+
+(define (scheme-pcode-defined-labels code)
+  ;; Scheme historically exposes single-name code labels as symbols.
+  (for/list ([path (in-list
+                    (append*
+                     (for/list ([b (in-list (pcode-blocks code))])
+                       (append
+                        (for/list ([lbl (in-list (pblock-labels b))]) lbl)
+                        (for/list ([it (in-list (pblock-items b))]
+                                   #:when (plabel? it))
+                          (plabel-path it))))))])
+    (if (and (pair? path) (null? (cdr path)))
+        (car path)
+        path)))
+
+;; ---------------------------------------------------------------------------
 ;; function emitter
 
-(define (emit-function lf fn-info helpers)
-  (define fn (located-function-function lf))
+(define (emit-function fn plan fn-info helpers)
   (define id (sl-function-id fn))
-  (define nparams (located-function-nparams lf))
-  (define frame-size (located-function-frame-size lf))
-  (define slot-classes (located-function-slot-classes lf))
-  (define site-map (located-function-site-map lf))
+  (define nparams (sl-function-nparams fn))
+  (define site-map (scheme-pre-frame-plan-site-map plan))
+  (define (fn-pv vid) (scheme-pvreg-for-vreg plan vid))
+  (define (frame-size-item key reg) (pframesize key reg))
   (define gc-helper (hash-ref helpers 'sc_gc_alloc_raw))
   (define helper-params (srt-helper-param-offsets gc-helper))
   (define (helper-param-offset i)
@@ -153,6 +203,8 @@
   ;; Operand helpers -------------------------------------------------------
   (define (operand->reg! o reg)
     (cond
+      [(sl-vreg? o)
+       (emit! (phome-load (fn-pv (sl-vreg-id o)) reg))]
       [(sl-preg? o)
        (define r (sl-preg-name o))
        (unless (eq? r reg) (emit! (list 'addi reg r 0)))]
@@ -164,6 +216,8 @@
   (define (store-result! dst reg)
     (cond
       [(not dst) (void)]
+      [(sl-vreg? dst)
+       (emit! (phome-store (fn-pv (sl-vreg-id dst)) reg))]
       [(sl-preg? dst)
        (define r (sl-preg-name dst))
        (unless (eq? r reg) (emit! (list 'addi r reg 0)))]
@@ -269,8 +323,9 @@
 
   ;; A new segment's first frame starts at offset 64; a segment created for a
   ;; call/overflow has high-water used = 64 + callee frame size.
-  (define (emit-set-new-seg-used-imm! seg-reg frame-size)
-    (emit! (list 'li R-t0 (+ abi-segment-first-frame-offset frame-size)))
+  (define (emit-set-new-seg-used-key! seg-reg key)
+    (emit! (pframesize key R-t0))
+    (emit! (list 'addi R-t0 R-t0 abi-segment-first-frame-offset))
     (emit! (list 'sd abi-segment-used-offset seg-reg R-t0)))
 
   ;; TMP-REG may equal neither SEG-REG nor FRAME-SIZE-REG and is clobbered.
@@ -1575,7 +1630,7 @@
     (emit! (branch-form 'bne R-t2 R-t3 trap-arity))
     (emit! (list 'label ok-l))
     (emit! (list 'ld R-t2 R-t1 abi-code-desc-frame-size-offset))
-    (emit! (list 'li R-t3 frame-size))
+    (emit! (frame-size-item id R-t3))
     (emit! (list 'add R-t4 R-sfp R-t3))      ; new frame base
     (emit! (list 'add R-t3 R-t4 R-t2))       ; frame end
     (emit! (branch-form 'bltu R-slim R-t3 ovf-l))
@@ -1679,7 +1734,7 @@
     (emit! (branch-form 'bne R-t2 R-t3 trap-arity))
     (emit! (list 'ld R-t2 R-t1 abi-code-desc-frame-size-offset))
     ;; t3 = barrier frame base = sfp + wrapper frame size
-    (emit! (list 'li R-t3 frame-size))
+    (emit! (frame-size-item id R-t3))
     (emit! (list 'add R-t3 R-sfp R-t3))
     ;; t4 = end = barrier base + barrier size + target frame size
     (emit! (list 'li R-t4 barrier-size))
@@ -1814,8 +1869,8 @@
     (define ovf-l (fresh-label 'dovf))
     (define cont-l (fresh-label 'dovfc))
     (emit-save-regs! save-map)
-    (emit! (list 'li R-t3 target-frame-size))
-    (emit! (list 'li R-t4 frame-size))
+    (emit! (frame-size-item callee-id R-t3))
+    (emit! (frame-size-item id R-t4))
     (emit! (list 'add R-t4 R-sfp R-t4))
     (emit! (list 'add R-t2 R-t4 R-t3))
     (emit! (branch-form 'bltu R-slim R-t2 ovf-l))
@@ -1835,7 +1890,8 @@
                    R-t4 R-t0)))
     (emit-init-new-frame-hidden-const! R-t4 R-t0 R-t1 R-t3 target-nparams)
     (emit! (list 'sub R-t0 R-t4 R-seg))
-    (emit! (list 'addi R-t0 R-t0 target-frame-size))
+    (emit! (frame-size-item callee-id R-t3))
+    (emit! (list 'add R-t0 R-t0 R-t3))
     (emit-raise-seg-used! R-t0)
     (emit! (list 'addi R-sfp R-t4 0))
     (emit! (jump-form target-entry))
@@ -1866,7 +1922,7 @@
                              (* 8 (- target-nparams 2)))
                       R-t2 R-t0)))
        (emit-init-new-frame-hidden-const! R-t2 R-t0 R-t3 R-t4 target-nparams)
-       (emit-set-new-seg-used-imm! R-t1 target-frame-size)
+       (emit-set-new-seg-used-key! R-t1 callee-id)
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (jump-form target-entry)))))
@@ -1910,7 +1966,7 @@
     (emit! (branch-form 'bne R-t2 R-t3 trap-arity))
     (emit! (list 'label ok-l))
     (emit! (list 'ld R-t2 R-t1 abi-code-desc-frame-size-offset))
-    (emit! (list 'li R-t4 frame-size))
+    (emit! (frame-size-item id R-t4))
     (emit! (branch-form 'bgeu R-t4 R-t2 self-max-l))
     (emit! (list 'addi R-t4 R-t2 0))
     (emit! (list 'label self-max-l))
@@ -2010,7 +2066,6 @@
           (error 'emit-scheme-program
                  "direct tailcall ~a -> ~a arg count ~a != nparams ~a"
                  id callee-id n target-nparams)))
-    (define max-size (max frame-size target-frame-size))
     (define ovf-l (fresh-label 'tdovf))
     (define cont-l (fresh-label 'tdovfc))
     (define inherit-l (fresh-label 'tdtinherit))
@@ -2022,7 +2077,12 @@
     (emit! (list 'sd scratch-tail-mark-offset R-t0 R-t1))
     (emit! (list 'ld R-t1 R-sfp (hidden-id-slot-offset nparams)))
     (emit! (list 'sd scratch-tail-id-offset R-t0 R-t1))
-    (emit! (list 'li R-t4 max-size))
+    (define max-frame-l (fresh-label 'tdmax))
+    (emit! (frame-size-item id R-t4))
+    (emit! (frame-size-item callee-id R-t3))
+    (emit! (branch-form 'bgeu R-t4 R-t3 max-frame-l))
+    (emit! (list 'addi R-t4 R-t3 0))
+    (emit! (list 'label max-frame-l))
     (emit! (list 'add R-t4 R-sfp R-t4))
     (emit! (list 'li R-t3 (* 8 n)))
     (emit! (list 'add R-t3 R-t4 R-t3))
@@ -2040,7 +2100,8 @@
                    R-sfp R-t0)))
     (emit-install-saved-tail-hidden! R-sfp R-t0 R-t1 target-nparams)
     (emit! (list 'sub R-t0 R-sfp R-seg))
-    (emit! (list 'addi R-t0 R-t0 target-frame-size))
+    (emit! (frame-size-item callee-id R-t1))
+    (emit! (list 'add R-t0 R-t0 R-t1))
     (emit-raise-seg-used! R-t0)
     (emit! (jump-form target-entry))
     (defer-stub!
@@ -2087,13 +2148,15 @@
                              (* 8 (- target-nparams 2)))
                       R-t2 R-t0)))
        (emit-install-saved-tail-hidden! R-t2 R-t0 R-t3 target-nparams)
-       (emit-set-new-seg-used-imm! R-t1 target-frame-size)
+       (emit-set-new-seg-used-key! R-t1 callee-id)
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (jump-form target-entry)))))
 
   (define (operand-safepoint-slot-index o info)
     (cond
+      [(sl-vreg? o)
+       (scheme-pre-frame-home-slot-id plan (sl-vreg-id o))]
       [(sl-slot? o) (sl-slot-index o)]
       [(sl-preg? o)
        (or (for/first ([p (in-list (sl-site-info-save-map info))]
@@ -2261,7 +2324,8 @@
        ;;  ctx, out_addr, cursor_addr, free_addr, seg_size, arena_start,
        ;;  arena_end)
        (write-helper-reg! base (vector-ref apply-params 0) R-sfp)
-       (write-helper-const! base (vector-ref apply-params 1) frame-size)
+       (emit! (frame-size-item id R-t0))
+       (write-helper-reg! base (vector-ref apply-params 1) R-t0)
        (write-helper-const! base (vector-ref apply-params 2) nparams)
        (write-helper-reg! base (vector-ref apply-params 3) R-seg)
        (operand->reg! cont R-t0)
@@ -2593,14 +2657,10 @@
                               (arithmetic-shift 1 b))))
   (vector->list words))
 
-(define (scheme-function-metadata lf)
-  (define fn (located-function-function lf))
+(define (scheme-function-metadata fn plan frame-size slot-count slot-classes)
   (define id (sl-function-id fn))
-  (define nparams (located-function-nparams lf))
-  (define frame-size (located-function-frame-size lf))
-  (define slot-count (located-function-slot-count lf))
-  (define slot-classes (located-function-slot-classes lf))
-  (define site-map (located-function-site-map lf))
+  (define nparams (sl-function-nparams fn))
+  (define site-map (scheme-pre-frame-plan-site-map plan))
   (unless (= frame-size (scheme-frame-size-for-slots slot-count))
     (error 'emit-scheme-program
            "frame size ~a != align16(24 + 8*~a) in ~a"
@@ -2709,10 +2769,10 @@
 ;; ---------------------------------------------------------------------------
 ;; program / image assembly
 
-(define (emit-scheme-program program)
-  (unless (located-program? program)
+(define (emit-scheme-prelayout-program program plans)
+  (unless (sl-program? program)
     (error 'emit-scheme-program
-           "expected located-program (S2 assign output), got ~s" program))
+           "expected sl-program, got ~s" program))
   (define space-bytes (current-scheme-semispace-bytes))
   (unless (and (exact-positive-integer? space-bytes)
                (zero? (modulo space-bytes 8))
@@ -2725,15 +2785,18 @@
   (define heap-b-start heap-a-end)
   (define heap-b-end (+ heap-b-start space-bytes))
 
-  (define functions (located-program-functions program))
+  (define functions (sl-program-functions program))
   (define fn-info
-    (for/hash ([lf (in-vector functions)])
-      (define fn (located-function-function lf))
+    (for/hash ([fn (in-vector functions)])
       (define fid (sl-function-id fn))
+      (define plan (hash-ref plans fid
+                             (lambda ()
+                               (error 'emit-scheme-program
+                                      "missing pre-frame plan for ~a" fid))))
       (values fid
-              (list (located-function-frame-size lf)
+              (list (scheme-pre-frame-plan-frame-size plan)
                     (sl-entry-label fid)
-                    (located-function-nparams lf)
+                    (sl-function-nparams fn)
                     (sl-function-arity-flags fn)
                     (sl-function-min-nparams fn)))))
   ;; Runtime helper metadata from the srt bundle.
@@ -2751,37 +2814,41 @@
              "runtime helper ~a stack budget ~a exceeds runtime stack capacity ~a"
              name budget max-runtime-helper-stack)))
 
-  (define body-items
-    (append*
-     (for/list ([lf (in-vector functions)])
-       (emit-function lf fn-info helpers))))
+  (define emitted-fns
+    (for/list ([fn (in-vector functions)])
+      (define plan (hash-ref plans (sl-function-id fn)))
+      (define raw-items (emit-function fn plan fn-info helpers))
+      (list fn plan raw-items)))
+  (define body-items (append* (map caddr emitted-fns)))
+  (define function-units
+    (for/list ([entry (in-list emitted-fns)])
+      (define fn (car entry))
+      (define plan (cadr entry))
+      (define raw (caddr entry))
+      (define code (raw-items->unit-code raw))
+      (define forced-pvs
+        (for/list ([vid (in-list (scheme-pre-frame-plan-forced-slot-ids plan))])
+          (scheme-pvreg-for-vreg plan vid)))
+      (define offsets
+        (for/hash ([vid (in-range (sl-function-nvregs fn))]
+                   #:when (scheme-pre-frame-home-offset plan vid))
+          (define pv (scheme-pvreg-for-vreg plan vid))
+          (values pv (scheme-pre-frame-home-offset plan vid))))
+      (scheme-emit-unit 'function (sl-function-id fn)
+                        code forced-pvs offsets
+                        (scheme-pre-frame-plan-slot-count plan))))
 
-  (define function-metadata
-    (for/list ([lf (in-vector functions)])
-      (scheme-function-metadata lf)))
-  (define fn-rodata-items
-    (append*
-     (for/list ([m (in-list function-metadata)] [fi (in-naturals)])
-       (define items (car m))
-       ;; The first rich-data run must start with a label; the rodata segment
-       ;; itself is already 8-byte aligned.
-       (if (and (zero? fi)
-                (pair? items)
-                (equal? (car items) '(align 8)))
-           (cdr items)
-           items))))
-  (define fn-rodata-labels
-    (append* (for/list ([m (in-list function-metadata)]) (cadr m))))
-
-  (define rodata-items
-    (append fn-rodata-items
-            (scheme-type-desc->rich-data)))
-  (define rodata-labels
-    (append fn-rodata-labels
-            (scheme-type-desc-labels)))
+  (define metadata-functions
+    (for/list ([entry (in-list emitted-fns)])
+      (cons (car entry) (cadr entry))))
+  ;; Function metadata depends on final post-RA frame/slot counts; pre-emit
+  ;; leaves only the type descriptor table here and pre-compile appends the
+  ;; per-function metadata after allocation.
+  (define rodata-items (scheme-type-desc->rich-data))
+  (define rodata-labels (scheme-type-desc-labels))
 
   ;; Global/constant/extra root tables in data segment (design/scheme-gc.md §1.3).
-  (define globals (located-program-globals program))
+  (define globals (sl-program-globals program))
   (define globals-rich
     (append
      (list (list 'align 8)
@@ -2843,15 +2910,13 @@
   (define bss-labels
     (list cursor-chain free-chain scratch-chain frame-counter-chain* context-chain))
 
-  (define start-fn (located-program-start-fn program))
-  (define start-located
-    (for/first ([lf (in-vector functions)]
-                #:when (eq? (sl-function-id
-                             (located-function-function lf))
-                            start-fn))
-      lf))
-  (define start-frame-size (and start-located (located-function-frame-size start-located)))
-  (define start-nparams (and start-located (located-function-nparams start-located)))
+  (define start-fn (sl-program-start-fn program))
+  (define start-entry
+    (for/first ([entry (in-list emitted-fns)]
+                #:when (eq? (sl-function-id (car entry)) start-fn))
+      entry))
+  (define start-nparams
+    (and start-entry (sl-function-nparams (car start-entry))))
   (define boot-mark-off
     (+ rv64-scheme-boot-initial-sfp-offset
        abi-scheme-frame-header-bytes
@@ -2860,8 +2925,7 @@
     (+ rv64-scheme-boot-initial-sfp-offset
        abi-scheme-frame-header-bytes
        (* 8 (+ start-nparams abi-frame-frame-id-slot-delta))))
-  (define boot-used
-    (+ rv64-scheme-boot-initial-sfp-offset (or start-frame-size 0)))
+
   (define boot-label 'sc_boot)
   (define finish-label 'sc_finish)
   (define halt-label 'sc_halt)
@@ -2874,7 +2938,8 @@
       (sd ,abi-segment-owner-offset ,R-t0 ,R-zero)
       (li ,R-t1 ,rv64-boot-stack-limit)
       (sd ,abi-segment-limit-offset ,R-t0 ,R-t1)
-      (li ,R-t1 ,boot-used)
+      ,(pframesize start-fn R-t1)
+      (addi ,R-t1 ,R-t1 ,rv64-scheme-boot-initial-sfp-offset)
       (sd ,abi-segment-used-offset ,R-t0 ,R-t1)
       (li ,R-t1 ,abi-segment-flag-bottom)
       (sd ,abi-segment-flags-offset ,R-t0 ,R-t1)
@@ -3052,14 +3117,25 @@
       (li ,R-rv 6)
       ,(jump-form halt-label)))
 
-  (define program-items
-    (append boot-items body-items finish-items halt-items trap-items
-            overflow-items underflow-items))
+  (define boot-unit
+    (scheme-emit-unit 'platform 'sc-platform-boot
+                      (raw-items->unit-code boot-items) '() (hash) 0))
+  (define tail-items
+    (append finish-items halt-items trap-items overflow-items underflow-items))
+  (define tail-unit
+    (scheme-emit-unit 'platform 'sc-platform-tail
+                      (raw-items->unit-code tail-items) '() (hash) 0))
+  (define units
+    (append (list boot-unit) function-units (list tail-unit)))
+  (define code
+    (pcode
+     (append* (for/list ([u (in-list units)])
+                (pcode-blocks (scheme-emit-unit-code u))))
+     '()))
   (define defined-labels
-    (for/list ([item (in-list program-items)]
-               #:when (and (pair? item) (eq? (car item) 'label)))
-      (cadr item)))
-  ;; Scheme emission does not produce source-map anchors yet; the shared
-  ;; machine image assembler takes the same 9-field asm-program record.
-  (asm-program program-items rodata-items defined-labels rodata-labels
-               data-rich-data data-labels bss-items bss-labels #()))
+    (append* (for/list ([u (in-list units)])
+               (scheme-pcode-defined-labels (scheme-emit-unit-code u)))))
+  ;; Scheme emission does not produce source-map anchors yet.
+  (scheme-prelayout-program units code metadata-functions rodata-items defined-labels
+                            rodata-labels data-rich-data data-labels
+                            bss-items bss-labels #()))

@@ -2,9 +2,8 @@
 
 ;; RV64 frame sizing and function-label helpers.
 ;;
-;; Capacity comes from rt LIR assignment/regalloc (see backend/rt/assign.rkt);
-;; this module turns an allocated slot count into an aligned frame size and owns
-;; the canonical function entry label.
+;; This module turns a slot count into an aligned frame size and owns the
+;; canonical function entry label.
 
 (provide frame-size-for-slots
          slot-offset

@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; Borrowed RV64 control-transfer relaxation layer from the rt compiler project.
+;; Compatibility facade: relaxation now runs before register allocation.
 
-(provide (all-from-out "../../../compiler/backend/rv64/relax.rkt"))
-(require "../../../compiler/backend/rv64/relax.rkt")
+(provide (all-from-out "../../../compiler/backend/rv64-prelayout/relax.rkt"))
+(require "../../../compiler/backend/rv64-prelayout/relax.rkt")

@@ -4,48 +4,10 @@
 
 (current-check-handler (lambda (ci) (raise ci)))
 
-(require rackunit
-         racket/file
+(require
          racket/string
-         "../../driver.rkt"
-         "../../abi/api.rkt"
-         "../../backend/scheme/emit.rkt")
-
-(define qemu (find-executable-path "qemu-system-riscv64"))
-
-(define (exit-code bytes expected who)
-  (define tmp (make-temporary-file "lang-scheme-prompt-~a.bin"))
-  (call-with-output-file tmp #:exists 'replace
-    (lambda (o) (write-bytes bytes o)))
-  (define-values (proc out in err)
-    (subprocess #f #f #f qemu
-                "-machine" "virt" "-bios" "none" "-nographic"
-                "-monitor" "none" "-serial" "none"
-                "-smp" "1" "-m" "128M"
-                "-device" (format "loader,file=~a,addr=0x80000000,cpu-num=0" tmp)))
-  (close-output-port in)
-  (define done (make-semaphore))
-  (thread (lambda ()
-            (subprocess-wait proc)
-            (semaphore-post done)))
-  (define finished (sync/timeout 10 (semaphore-peek-evt done)))
-  (unless finished
-    (subprocess-kill proc #t)
-    (subprocess-wait proc))
-  (close-input-port out)
-  (close-input-port err)
-  (define status (if finished (subprocess-status proc) 'timeout))
-  (delete-file tmp)
-  (check-equal? status expected who)
-  (void))
-
-(define (check-prompt name src expected #:semispace [ss #f])
-  (define img
-    (if ss
-        (parameterize ([current-scheme-semispace-bytes ss])
-          (compile-scheme-source src))
-        (compile-scheme-source src)))
-  (exit-code img expected name))
+         rackunit
+         "../qemu-support.rkt")
 
 ;; The prompt control module is compiled into every image and new primitives
 ;; are lowered through LIR; verify a non-empty deterministic image first.
@@ -55,11 +17,9 @@
                     (define (main) 42)
                     (provide main))")) 0))
 
-(unless qemu
-  (printf "tests/backend/scheme-prompt: host ok; qemu skipped\n")
-  (exit 0))
+(require-qemu! "tests/backend/scheme-prompt")
 
-(check-prompt
+(check-scheme-exit
  "prompt normal return"
  "(module (app) scheme
     (define (main)
@@ -70,7 +30,7 @@
     (provide main))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "prompt abort to default tag"
  "(module (app) scheme
     (define (main)
@@ -81,7 +41,7 @@
     (provide main))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "nested prompts select matching tag"
  "(module (app) scheme
     (define (main)
@@ -98,7 +58,7 @@
     (provide main))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "abort from deep stack segments"
  "(module (app) scheme
     (define (deep n)
@@ -113,11 +73,8 @@
     (provide main))"
  42)
 
-(define burn-def
-  "(define (burn n)
-     (if (= n 0) 0 (begin (cons n n) (burn (- n 1)))))")
 
-(check-prompt
+(check-scheme-exit
  "prompt/continuation dynamic state survives GC"
  (string-append
   "(module (app) scheme\n"
@@ -130,7 +87,7 @@
   "(provide main))")
  42 #:semispace 16384)
 
-(check-prompt
+(check-scheme-exit
  "captured continuation restores prompt dynamic state"
  "(module (app) scheme
     (define k #f)
@@ -154,7 +111,7 @@
  42)
 
 
-(check-prompt
+(check-scheme-exit
  "captured continuation restores winder dynamic state"
  "(module (app) scheme
     (define k #f)
@@ -172,7 +129,7 @@
     (provide main))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "dynamic-wind normal order"
  "(module (app) scheme
     (define state 0)
@@ -186,7 +143,7 @@
     (provide main rec state))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "abort runs nested winder after thunks before handler"
  "(module (app) scheme
     (define state 0)
@@ -212,7 +169,7 @@
 ;; S4.1 low-level control objects: prompt/mark/winder typed allocation,
 ;; accessors, dynamic winders root, and explicit GC scanners all survive a
 ;; collection that moves every referenced object.
-(check-prompt
+(check-scheme-exit
  "typed prompt/mark/winder objects survive GC"
  (string-append
   "(module (app) scheme\n"
@@ -249,7 +206,7 @@
   "(provide main))")
  42 #:semispace 16384)
 
-(check-prompt
+(check-scheme-exit
  "abort with no matching prompt tag traps"
  "(module (app) scheme
     (define t (cons 9 9))
@@ -261,7 +218,7 @@
  19)
 
 ;; S4.3: root default prompt, default handler, optional prompt args.
-(check-prompt
+(check-scheme-exit
  "root default prompt and default handler"
  "(module (app) scheme
     (define t (cons 1 1))
@@ -293,7 +250,7 @@
  42)
 
 ;; S4.3: optional tags for call/cc + composable continuations.
-(check-prompt
+(check-scheme-exit
  "optional tag arguments for call/cc and composable"
  "(module (app) scheme
     (define t (cons 2 2))
@@ -319,7 +276,7 @@
 
 ;; S4.3: zero/single/multiple values through call-with-values, call/cc, abort,
 ;; dynamic-wind and prompt handlers.
-(check-prompt
+(check-scheme-exit
  "multi-value bundles through values call-with-values call/cc abort"
  "(module (app) scheme
     (define t (cons 3 3))
@@ -359,7 +316,7 @@
  42)
 
 ;; S4.3: values and mark set survive GC pressure.
-(check-prompt
+(check-scheme-exit
  "multi-values and mark sets survive GC"
  (string-append
   "(module (app) scheme\n"
@@ -385,7 +342,7 @@
  42 #:semispace 16384)
 
 ;; S4.3: mark-set list/first queries and barrier crossing.
-(check-prompt
+(check-scheme-exit
  "mark set first/list queries and cross-tag scan"
  "(module (app) scheme
     (define t2 (cons 2 2))
@@ -409,7 +366,7 @@
 
 ;; S4.3 negative paths: unknown call/cc tag, consumer arity mismatch, bad
 ;; values-ref index.
-(check-prompt
+(check-scheme-exit
  "call/cc unknown tag without matching prompt traps"
  "(module (app) scheme
     (define t (cons 8 8))
@@ -417,7 +374,7 @@
     (provide main t))"
  19)
 
-(check-prompt
+(check-scheme-exit
  "call-with-values consumer arity mismatch traps"
  "(module (app) scheme
     (define (main)
@@ -425,7 +382,7 @@
     (provide main))"
  13)
 
-(check-prompt
+(check-scheme-exit
  "let binding of multiple values traps result arity"
  "(module (app) scheme
     (define (main)
@@ -433,7 +390,7 @@
     (provide main))"
  20)
 
-(check-prompt
+(check-scheme-exit
  "if test with multiple values traps result arity"
  "(module (app) scheme
     (define (main)
@@ -441,7 +398,7 @@
     (provide main))"
  20)
 
-(check-prompt
+(check-scheme-exit
  "function argument with multiple values traps result arity"
  "(module (app) scheme
     (define (main)
@@ -449,7 +406,7 @@
     (provide main))"
  20)
 
-(check-prompt
+(check-scheme-exit
  "zero values in let binding traps result arity"
  "(module (app) scheme
     (define (main)
@@ -457,7 +414,7 @@
     (provide main))"
  20)
 
-(check-prompt
+(check-scheme-exit
  "main returning multiple values traps result arity"
  "(module (app) scheme
     (define (main) (values 1 2))
@@ -467,7 +424,7 @@
 
 ;; S4.2 delimited slice capture: slice excludes boundary barrier, clones
 ;; relative prompt/winder chains, and cut snapshots survive GC.
-(check-prompt
+(check-scheme-exit
  "abort truncates marks above barrier and runs handler outside prompt"
  "(module (app) scheme
     (define (main)
@@ -507,7 +464,7 @@
                    ~a)))"
             binds uses)))
 
-(check-prompt
+(check-scheme-exit
  "abort barrier in overflow segment returns through parent segment"
  (format "(module (app) scheme
     (define (deep n)
@@ -527,7 +484,7 @@
          big-proc-lambda)
  42)
 
-(check-prompt
+(check-scheme-exit
  "repeated deep abort reclaims stack segments"
  "(module (app) scheme
     (define (deep n)
@@ -547,7 +504,7 @@
     (provide main))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "abort in winder after reentrantly transfers to outer prompt"
  "(module (app) scheme
     (define t1 (cons 1 1))
@@ -572,7 +529,7 @@
     (provide main t1 t2 after-count))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "delimited continuation applies at matching prompt barrier"
  "(module (app) scheme
     (define t (cons 1 1))
@@ -596,7 +553,7 @@
     (provide main t))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "delimited continuation shared top frame cutoff preserves frame"
  "(module (app) scheme
     (define t (cons 1 1))
@@ -614,7 +571,7 @@
     (provide main t))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "composable continuation splices above caller and returns to caller"
  "(module (app) scheme
     (define t (cons 1 1))
@@ -640,7 +597,7 @@
     (provide main t))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "public call/cc captures and invokes delimited continuation"
  "(module (app) scheme
     (define k #f)
@@ -656,7 +613,7 @@
     (provide main k))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "public composable continuation returns result to caller"
  "(module (app) scheme
     (define k #f)
@@ -679,7 +636,7 @@
     (provide main k))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "composable apply splices relative prompt/winder chains and transitions"
  "(module (app) scheme
     (define t1 (cons 1 1))
@@ -714,7 +671,7 @@
     (provide main t1 t2 k state rec))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "call/cc works at top level without explicit user prompt"
  "(module (app) scheme
     (define k #f)
@@ -726,7 +683,7 @@
     (provide main k))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "call/ec escapes from nested computation"
  "(module (app) scheme
     (define (main)
@@ -734,7 +691,7 @@
     (provide main))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "escape continuation outside dynamic extent traps"
  "(module (app) scheme
     (define k #f)
@@ -746,7 +703,7 @@
     (provide main k))"
  19)
 
-(check-prompt
+(check-scheme-exit
  "delimited capture clones relative prompt and winder chains across GC"
  (string-append
   "(module (app) scheme\n"
@@ -779,7 +736,7 @@
   "(provide main t1 t2))")
  42 #:semispace 16384)
 
-(check-prompt
+(check-scheme-exit
  "delimited capture at inner prompt has empty relative chains"
  "(module (app) scheme
     (define t1 (cons 1 1))
@@ -803,7 +760,7 @@
     (provide main t1 t2))"
  42)
 
-(check-prompt
+(check-scheme-exit
  "delimited capture with no matching prompt traps"
  "(module (app) scheme
     (define (main)
@@ -812,5 +769,7 @@
         0))
     (provide main))"
  19)
+
+(run-scheme-batch! "tests/backend/scheme-prompt")
 
 (printf "tests/backend/scheme-prompt: ok\n")

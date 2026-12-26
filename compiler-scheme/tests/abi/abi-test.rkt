@@ -135,11 +135,11 @@
 (check-equal? abi-frame-mark-slot-delta 0)
 (check-equal? abi-frame-frame-id-slot-delta 1)
 (check-equal? abi-string-length-offset 8)
-(check-equal? abi-string-bytes-offset 12)
+(check-equal? abi-string-bytes-offset 16)
 (check-equal? abi-string-zero-bytes-offset 8)
 (check-equal? abi-symbol-name-offset 8)
 (check-equal? abi-vector-data-offset 8)
-(check-equal? abi-bytevector-data-offset 8)
+(check-equal? abi-bytevector-data-offset 16)
 (check-equal? abi-record-fields-offset 8)
 
 (check-equal? abi-slot-classes '(raw ptr value))

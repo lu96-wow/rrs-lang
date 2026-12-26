@@ -1,29 +1,22 @@
 #lang racket/base
 
-;; S3 scheme precise semispace GC tests:
-;;   - host checks: alloc site live-map keeps source operands, code table and
-;;     GC helper/site labels exist in emitted asm metadata;
-;;   - QEMU stress: tiny semispace forces many GC cycles while retaining pair
-;;     chains, closures/boxes, globals and segmented-stack frames.
+;; S3 scheme precise semispace GC tests.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
          racket/list
-         racket/file
          racket/vector
-         "../../driver.rkt"
+         "../qemu-support.rkt"
          "../../abi/api.rkt"
          "../../backend/rv64/target.rkt"
-         "../../backend/scheme/emit.rkt"
          (prefix-in asm: "../../backend/rv64/asm.rkt")
          (prefix-in lir: "../../backend/scheme/lir.rkt")
          (prefix-in ana: "../../backend/scheme/analyzer.rkt")
          (prefix-in core: "../../backend/scheme/lower.rkt")
          (prefix-in ll: "../../backend/scheme/lower-lir.rkt")
          (prefix-in lv: "../../backend/scheme/liveness.rkt")
-         (prefix-in ra: "../../backend/scheme/regalloc.rkt")
-         (prefix-in as: "../../backend/scheme/assign.rkt")
+         (prefix-in pf: "../../backend/scheme/pre-frame.rkt")
          (prefix-in opt: "../../backend/scheme/optimize.rkt")
          (prefix-in bc: "../../backend/scheme/compile.rkt")
          "../../frontend/reader.rkt"
@@ -61,26 +54,16 @@
      (lir:sl-ret (lir:sl-vreg 2))))
    abi-code-desc-arity-normal 1))
 (define dying-lv (lv:analyze-liveness dying-init-fn))
-(define dying-alloc (ra:allocate-registers dying-init-fn dying-lv))
-(define dying-loc (as:assign-function dying-init-fn dying-lv dying-alloc))
-(define dying-site (hash-ref (as:located-function-site-map dying-loc) 0))
-(check-eq? (as:sl-site-info-kind dying-site) 'alloc)
+(define dying-plan (pf:build-scheme-pre-frame-plan dying-init-fn dying-lv))
+(define dying-site (hash-ref (pf:scheme-pre-frame-plan-site-map dying-plan) 0))
+(check-eq? (pf:sl-site-info-kind dying-site) 'alloc)
 ;; v1 is not live-out of the alloc (dst v2 is the only later use) but must be
-;; present in the site save-map/live slots because the box init reads it after
-;; the GC helper returns.
-(define dying-colors (ra:allocation-colors dying-alloc))
-(define dying-save-map (as:sl-site-info-save-map dying-site))
-(define dying-live-slots (as:sl-site-info-live-slots dying-site))
-(if (vector-ref dying-colors 1)
-    ;; register home: only dying vreg 1 is live at the alloc safepoint, so
-    ;; exactly one save slot is allocated and listed in the live map
-    (begin
-      (check-equal? (length dying-save-map) 1)
-      (check-true (and (member (cdar dying-save-map) dying-live-slots) #t)))
-    ;; slot home: its frame slot must appear in the code-map live set
-    (let* ([home (vector-ref (as:located-function-home dying-loc) 1)]
-           [slot (lir:sl-slot-index home)])
-      (check-true (and (member slot dying-live-slots) #t))))
+;; present in the site live slots because the box init reads it after the GC
+;; helper returns.  Safepoint-live values are forced to preplanned slot homes.
+(define dying-live-slots (pf:sl-site-info-live-slots dying-site))
+(check-equal? (pf:sl-site-info-save-map dying-site) '())
+(define dying-slot (pf:scheme-pre-frame-home-slot-id dying-plan 1))
+(check-true (and (member dying-slot dying-live-slots) #t))
 
 ;; Explicit safepoint live-vreg contract (liveness-owned):
 ;;   call: live-out - defs (dead args are roots? no; live-after values yes)
@@ -109,16 +92,10 @@
      (define (helper x) (+ x 1))
      (define (main) (let ((p (cons 1 2))) (helper (car p))))
      (provide main helper))")
-(define located
+(define gc-opt
   (let* ([core (core:lower-scheme-program (parse-src gc-prog-src))]
-         [lir (ll:lower-scheme-lir-program core)]
-         [opt (opt:optimize-scheme-program lir)]
-         [lvs (for/hash ([fn (in-vector (lir:sl-program-functions opt))])
-                 (values (lir:sl-function-id fn) (lv:analyze-liveness fn)))]
-         [als (for/hash ([fn (in-vector (lir:sl-program-functions opt))])
-                 (define id (lir:sl-function-id fn))
-                 (values id (ra:allocate-registers fn (hash-ref lvs id))))])
-    (as:assign-program opt lvs als)))
+         [lir (ll:lower-scheme-lir-program core)])
+    (opt:optimize-scheme-program lir)))
 (define asm (bc:compile-scheme-program/asm (parse-src gc-prog-src)))
 (define defined-labels (asm:asm-program-defined-labels asm))
 (define rodata-labels (asm:asm-program-rodata-labels asm))
@@ -148,20 +125,19 @@
              #:break (not (and (pair? x) (eq? (car x) 'b64))))
     (cadr x)))
 
-(for ([lf (in-vector (as:located-program-functions located))])
-  (define lfn (as:located-function-function lf))
+(for ([lfn (in-vector (lir:sl-program-functions gc-opt))])
+  (define plan
+    (pf:build-scheme-pre-frame-plan lfn (lv:analyze-liveness lfn)))
   (define fid (lir:sl-function-id lfn))
-  (define frame-size (as:located-function-frame-size lf))
-  (define slot-count (as:located-function-slot-count lf))
-  (define nparams (as:located-function-nparams lf))
-  (check-equal? frame-size (abi-scheme-frame-size-for-slots slot-count))
-  (check-true (>= frame-size 24))
+  (define nparams (lir:sl-function-nparams lfn))
   ;; code-desc: 8 words, calling-convention fields only, no frame_layout ptr
   (define cd-label (list 'code_desc fid))
   (check-true (and (member cd-label rodata-labels) #t))
   (define cd-words (b64-run (rich-after-label cd-label)))
   (check-equal? (length cd-words) 8)
-  (check-equal? (list-ref cd-words 1) frame-size)
+  (define frame-size (list-ref cd-words 1))
+  (check-true (>= frame-size 24))
+  (check-equal? (modulo frame-size 16) 0)
   (check-equal? (list-ref cd-words 2) nparams)
   (check-equal? (list-ref cd-words 3) (list 'param_slots fid))
   (check-equal? (list-ref cd-words 4) (lir:sl-function-arity-flags lfn))
@@ -170,22 +146,28 @@
   ;; no frame_layout metadata is emitted anymore
   (check-false (and (member (list 'frame_layout fid) rodata-labels) #t))
   ;; each safepoint has a code resume label, live_mask and O(1) gc_info
-  (for ([(site info) (in-hash (as:located-function-site-map lf))])
-    (define site-label (as:sl-site-info-label info))
+  (define seen-slot-count #f)
+  (for ([(site info) (in-hash (pf:scheme-pre-frame-plan-site-map plan))])
+    (define site-label (pf:sl-site-info-label info))
     (check-true (and (member site-label defined-labels) #t))
     (define lm-label (list 'live_mask fid site))
     (define gi-label (list 'gc_info fid site))
     (check-true (and (member lm-label rodata-labels) #t))
     (check-true (and (member gi-label rodata-labels) #t))
+    (define gi-words (b64-run (rich-after-label gi-label)))
+    (check-equal? (length gi-words) 6)
+    (define slot-count (list-ref gi-words 1))
+    (if seen-slot-count
+        (check-equal? slot-count seen-slot-count)
+        (begin
+          (set! seen-slot-count slot-count)
+          (check-equal? frame-size (abi-scheme-frame-size-for-slots slot-count))))
     (define lm-words (b64-run (rich-after-label lm-label)))
     (check-equal? (length lm-words)
                   (max 1 (quotient (+ slot-count 63) 64)))
-    (define gi-words (b64-run (rich-after-label gi-label)))
-    (check-equal? (length gi-words) 6)
     (check-equal? (list-ref gi-words 0) lm-label)
-    (check-equal? (list-ref gi-words 1) slot-count)
     (check-equal? (list-ref gi-words 2)
-                  (case (as:sl-site-info-kind info)
+                  (case (pf:sl-site-info-kind info)
                     [(call) abi-gc-info-site-kind-call-return]
                     [(alloc) abi-gc-info-site-kind-alloc-slow-resume]
                     [(capture) abi-gc-info-site-kind-continuation-capture]
@@ -214,54 +196,10 @@
 (define bss-labels (asm:asm-program-bss-labels asm))
 (check-true (and (member (list 'sc_context) bss-labels) #t))
 
-;; ---------------------------------------------------------------------------
-;; QEMU vertical GC tests
-
-(define qemu (find-executable-path "qemu-system-riscv64"))
-
-(define (exit-code bytes expected who)
-  (define tmp (make-temporary-file "lang-scheme-gc-~a.bin"))
-  (call-with-output-file tmp #:exists 'replace
-    (lambda (o) (write-bytes bytes o)))
-  (define-values (proc out in err)
-    (subprocess #f #f #f qemu
-                "-machine" "virt"
-                "-bios" "none"
-                "-nographic"
-                "-monitor" "none"
-                "-serial" "none"
-                "-smp" "1"
-                "-m" "128M"
-                "-device" (format "loader,file=~a,addr=0x80000000,cpu-num=0" tmp)))
-  (close-output-port in)
-  (define done (make-semaphore))
-  (thread (lambda ()
-            (subprocess-wait proc)
-            (semaphore-post done)))
-  (define finished (sync/timeout 10 (semaphore-peek-evt done)))
-  (unless finished
-    (subprocess-kill proc #t)
-    (subprocess-wait proc))
-  (close-input-port out)
-  (close-input-port err)
-  (define status (if finished (subprocess-status proc) 'timeout))
-  (delete-file tmp)
-  (check-equal? status expected who)
-  (void))
+(require-qemu! "tests/backend/scheme-gc")
 
 (define (check-gc name src semispace expected)
-  (define img
-    (parameterize ([current-scheme-semispace-bytes semispace])
-      (compile-scheme-source src)))
-  (exit-code img expected name))
-
-(unless qemu
-  (printf "tests/backend/scheme-gc: host metadata ok; qemu skipped\n")
-  (exit 0))
-
-(define burn-def
-  "(define (burn n)
-     (if (= n 0) 0 (begin (cons n n) (burn (- n 1)))))")
+  (check-scheme-exit name src expected #:semispace semispace))
 
 ;; garbage allocation triggers repeated collections, result preserved
 (check-gc "gc garbage allocation"
@@ -380,5 +318,7 @@
              (define (main) (build 100 (quote ())))
              (provide main))"
           512 16)
+
+(run-scheme-batch! "tests/backend/scheme-gc")
 
 (printf "tests/backend/scheme-gc: ok\n")

@@ -5,17 +5,14 @@
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
-         racket/file
-         "../../driver.rkt"
+         "../qemu-support.rkt"
          "../../abi/api.rkt"
-         "../../backend/scheme/emit.rkt"
+         (prefix-in pf: "../../backend/scheme/pre-frame.rkt")
          "../../backend/scheme/compile.rkt"
          "../../backend/scheme/lir.rkt"
          "../../backend/scheme/lower.rkt"
          "../../backend/scheme/lower-lir.rkt"
          "../../backend/scheme/liveness.rkt"
-         "../../backend/scheme/regalloc.rkt"
-         "../../backend/scheme/assign.rkt"
          "../../backend/scheme/optimize.rkt"
          "../../frontend/reader.rkt"
          "../../../compiler/macro/expand-program.rkt"
@@ -35,24 +32,29 @@
       (define (main)
         (with-continuation-mark 1 42 (%current-mark-set-first 1 0)))
       (provide main))"))
-(define located
-  (let* ([core (lower-scheme-program prog)]
-         [lir (lower-scheme-lir-program core)]
-         [opt (optimize-scheme-program lir)]
-         [lvs (for/hash ([fn (in-vector (sl-program-functions opt))])
-                 (values (sl-function-id fn) (analyze-liveness fn)))]
-         [als (for/hash ([fn (in-vector (sl-program-functions opt))])
-                 (define id (sl-function-id fn))
-                 (values id (allocate-registers fn (hash-ref lvs id))))])
-    (assign-program opt lvs als)))
-(for ([lf (in-vector (located-program-functions located))])
-  (define nparams (located-function-nparams lf))
-  (define slot-count (located-function-slot-count lf))
+(define (opt-lir-src src)
+  (let* ([core (lower-scheme-program (parse-src src))]
+         [lir (lower-scheme-lir-program core)])
+    (optimize-scheme-program lir)))
+
+(define prog-opt (opt-lir-src
+                  "(module (app) scheme
+                     (define (main)
+                       (with-continuation-mark 1 42 (%current-mark-set-first 1 0)))
+                     (provide main))"))
+(define prog-plans
+  (for/hash ([fn (in-vector (sl-program-functions prog-opt))])
+    (values (sl-function-id fn)
+            (pf:build-scheme-pre-frame-plan fn (analyze-liveness fn)))))
+(for ([(fid plan) (in-hash prog-plans)])
+  (define fn (pf:scheme-pre-frame-plan-function plan))
+  (define nparams (sl-function-nparams fn))
+  (define slot-count (pf:scheme-pre-frame-plan-slot-count plan))
   (check-true (>= slot-count (+ nparams abi-frame-aux-slot-count)))
-  (for ([(site info) (in-hash (located-function-site-map lf))])
+  (for ([(site info) (in-hash (pf:scheme-pre-frame-plan-site-map plan))])
     (check-true
      (and (member (+ nparams abi-frame-mark-slot-delta)
-                  (sl-site-info-live-slots info))
+                  (pf:sl-site-info-live-slots info))
           #t)
      (format "mark slot missing from site ~a live mask" site))))
 
@@ -68,23 +70,25 @@
           default-continuation-prompt-tag
           (lambda (v) v)))
       (provide main))"))
-(define barrier-located
-  (let* ([core (lower-scheme-program barrier-prog)]
-         [lir (lower-scheme-lir-program core)]
-         [opt (optimize-scheme-program lir)]
-         [lvs (for/hash ([fn (in-vector (sl-program-functions opt))])
-                 (values (sl-function-id fn) (analyze-liveness fn)))]
-         [als (for/hash ([fn (in-vector (sl-program-functions opt))])
-                 (define id (sl-function-id fn))
-                 (values id (allocate-registers fn (hash-ref lvs id))))])
-    (assign-program opt lvs als)))
-(for ([lf (in-vector (located-program-functions barrier-located))])
-  (for ([(site info) (in-hash (located-function-site-map lf))])
-    (when (eq? (sl-site-info-kind info) 'prompt)
-      (define fid (sl-function-id (located-function-function lf)))
+(define barrier-opt (opt-lir-src
+                     "(module (app) scheme
+                        (define (main)
+                          (call-with-continuation-prompt
+                            (lambda () 42)
+                            default-continuation-prompt-tag
+                            (lambda (v) v)))
+                        (provide main))"))
+(define barrier-plans
+  (for/hash ([fn (in-vector (sl-program-functions barrier-opt))])
+    (values (sl-function-id fn)
+            (pf:build-scheme-pre-frame-plan fn (analyze-liveness fn)))))
+(for ([(fid plan) (in-hash barrier-plans)])
+  (for ([(site info) (in-hash (pf:scheme-pre-frame-plan-site-map plan))])
+    (when (eq? (pf:sl-site-info-kind info) 'prompt)
+      (define fid* fid)
       (define rich (asm:asm-program-rich-data
                     (compile-scheme-program/asm barrier-prog)))
-      (define info-label (list 'prompt_barrier_info fid site))
+      (define info-label (list 'prompt_barrier_info fid* site))
       (define hit
         (for/or ([item (in-list rich)])
           (and (pair? item) (eq? (car item) 'label)
@@ -99,49 +103,9 @@
       (check-equal? (list-ref gi-words 2)
                     abi-gc-info-site-kind-prompt-boundary))))
 
-;; ---------------------------------------------------------------------------
-;; QEMU behavior
+(require-qemu! "tests/backend/scheme-marks")
 
-(define qemu (find-executable-path "qemu-system-riscv64"))
-(unless qemu
-  (printf "tests/backend/scheme-marks: host ok; qemu skipped\n")
-  (exit 0))
-
-(define (exit-code bytes expected who)
-  (define tmp (make-temporary-file "lang-scheme-marks-~a.bin"))
-  (call-with-output-file tmp #:exists 'replace
-    (lambda (o) (write-bytes bytes o)))
-  (define-values (proc out in err)
-    (subprocess #f #f #f qemu
-                "-machine" "virt" "-bios" "none" "-nographic"
-                "-monitor" "none" "-serial" "none"
-                "-smp" "1" "-m" "128M"
-                "-device" (format "loader,file=~a,addr=0x80000000,cpu-num=0" tmp)))
-  (close-output-port in)
-  (define done (make-semaphore))
-  (thread (lambda ()
-            (subprocess-wait proc)
-            (semaphore-post done)))
-  (define finished (sync/timeout 10 (semaphore-peek-evt done)))
-  (unless finished
-    (subprocess-kill proc #t)
-    (subprocess-wait proc))
-  (close-input-port out)
-  (close-input-port err)
-  (define status (if finished (subprocess-status proc) 'timeout))
-  (delete-file tmp)
-  (check-equal? status expected who)
-  (void))
-
-(define (check-q name src expected #:semispace [ss #f])
-  (define img
-    (if ss
-        (parameterize ([current-scheme-semispace-bytes ss])
-          (compile-scheme-source src))
-        (compile-scheme-source src)))
-  (exit-code img expected name))
-
-(check-q
+(check-scheme-exit
  "mark visible in current frame"
  "(module (app) scheme
     (define (main)
@@ -150,7 +114,7 @@
     (provide main))"
  42)
 
-(check-q
+(check-scheme-exit
  "missing mark returns supplied none value"
  "(module (app) scheme
     (define (main)
@@ -158,7 +122,7 @@
     (provide main))"
  42)
 
-(check-q
+(check-scheme-exit
  "mark visible in callee frame"
  "(module (app) scheme
     (define (peek) (%current-mark-set-first 1 0))
@@ -167,7 +131,7 @@
     (provide main peek))"
  42)
 
-(check-q
+(check-scheme-exit
  "tail nested same key replaces mark"
  "(module (app) scheme
     (define (main)
@@ -177,7 +141,7 @@
     (provide main))"
  42)
 
-(check-q
+(check-scheme-exit
  "non-tail nested mark does not leak into outer frame"
  "(module (app) scheme
     (define (peek) (%current-mark-set-first 1 0))
@@ -189,7 +153,7 @@
     (provide main peek))"
  42)
 
-(check-q
+(check-scheme-exit
  "mark survives tail calls through a loop"
  "(module (app) scheme
     (define (ping n)
@@ -199,7 +163,7 @@
     (provide main ping))"
  42)
 
-(check-q
+(check-scheme-exit
  "frame_id preserved across tail call"
  "(module (app) scheme
     (define (tail-check id)
@@ -209,7 +173,7 @@
     (provide main tail-check))"
  42)
 
-(check-q
+(check-scheme-exit
  "fresh frame_id on non-tail call"
  "(module (app) scheme
     (define (fresh-check id)
@@ -218,12 +182,7 @@
       (if (= (fresh-check (%get-current-frame-id)) 1) 42 0))
     (provide main fresh-check))"
  42)
-
-(define burn-def
-  "(define (burn n)
-     (if (= n 0) 0 (begin (cons n n) (burn (- n 1)))))")
-
-(check-q
+(check-scheme-exit
  "captured continuation restores frame mark map across GC"
  (string-append
   "(module (app) scheme\n"
@@ -244,7 +203,7 @@
   "(provide main))")
  42 #:semispace 16384)
 
-(check-q
+(check-scheme-exit
  "marks inside prompt are visible"
  "(module (app) scheme
     (define (main)
@@ -256,7 +215,7 @@
     (provide main))"
  42)
 
-(check-q
+(check-scheme-exit
  "mark query stops at prompt barrier"
  "(module (app) scheme
     (define (main)
@@ -268,5 +227,7 @@
           (lambda (v) v))))
     (provide main))"
  42)
+
+(run-scheme-batch! "tests/backend/scheme-marks")
 
 (printf "tests/backend/scheme-marks: ok\n")

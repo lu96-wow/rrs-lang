@@ -30,6 +30,16 @@
 ;; ---------------------------------------------------------------------------
 ;; ABI single source sanity
 
+;; Flat image sections are each 10 MiB and do not overlap stack/heap regions.
+(check-equal? (- rv64-image-code-end rv64-image-code-start) #xA00000)
+(check-equal? (- rv64-image-rodata-end rv64-image-rodata-start) #xA00000)
+(check-equal? (- rv64-image-data-end rv64-image-data-start) #xA00000)
+(check-equal? (- rv64-image-bss-end rv64-image-bss-start) #xA00000)
+(check-equal? rv64-image-code-end rv64-image-rodata-start)
+(check-equal? rv64-image-rodata-end rv64-image-data-start)
+(check-equal? rv64-image-data-end rv64-image-bss-start)
+(check-true (<= rv64-image-bss-end rv64-boot-stack-address))
+
 (check-equal? abi-frame-header-bytes 16)
 (check-equal? abi-frame-alignment 16)
 (check-equal? (riscv64-fixed-role-register 'sfp) 27)
@@ -39,12 +49,7 @@
 (check-equal? R-rv (riscv64-abi-name 10))
 (check-true (andmap (lambda (r) (and (memq r riscv64-scratch-registers) #t))
                     rv64-emitter-scratch-registers))
-(check-true (andmap (lambda (r) (and (memq r riscv64-scratch-registers) #t))
-                    rv64-relax-scratch-registers))
-(check-true (andmap (lambda (r) (not (memq r rv64-emitter-scratch-registers)))
-                    rv64-relax-scratch-registers))
-(check-true (andmap (lambda (r) (not (memq r rv64-relax-scratch-registers)))
-                    rv64-emitter-scratch-registers))
+(check-true (and (not (member R-t5 rv64-emitter-scratch-registers)) #t))
 
 ;; ---------------------------------------------------------------------------
 ;; helpers

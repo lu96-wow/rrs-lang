@@ -11,8 +11,6 @@
          "../../common/diagnostics.rkt"
          "../../backend/rt/ir.rkt"
          "../../backend/rt/frame.rkt"
-         "../../backend/rt/assign.rkt"
-         "../../backend/rt/materialize.rkt"
          "../../backend/rv64/metadata.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -72,61 +70,4 @@
                  (vector (lir-block 'entry (vector) (term-ret #f #f))) #f)))
 (check-equal? (frame-layout-size fl-empty) 16)
 
-;; ---------------------------------------------------------------------------
-;; inline asm spill materialization
-
-(define asm-desc
-  (lir-asm-descriptor
-   (vector
-    (lir-asm-inout (lir-slot-op 0) 'a 'b64)
-    (lir-asm-temp (lir-preg 't0) 't 'b64))
-   (vector (lir-asm-fixed (lir-preg 't0) 'x5))
-   '()
-   (vector (lir-asm-instr 'addi #(t a 1) #f)
-           (lir-asm-instr 'addi #(a t 0) #f))))
-
-(define mat-fn
-  (lir-function
-   'mat 0 'void 0
-   (vector (lir-slot 0 'spill 'b64 8 8 "spill0" #f))
-   #f
-   (vector
-    (lir-block 'entry
-               (vector (lir-asm asm-desc #f))
-               (term-unreachable #f))) #f))
-
-(define located0
-  (located-function mat-fn #() 0 1 (hash) (hash) (hash) #f #f))
-(define materialized (materialize-function located0))
-(define new-blocks (lir-function-blocks (located-function-function materialized)))
-(check-equal? (vector-length new-blocks) 1)
-(define insts (lir-block-instrs (vector-ref new-blocks 0)))
-(check-equal? (vector-length insts) 3)
-
-;; Fill before asm: scratch <- spill slot. Fixed temp pins t0, so scratch is t1.
-(define pre (vector-ref insts 0))
-(check-true (lir-mov? pre))
-(check-equal? (lir-mov-dst pre) (lir-preg 't1))
-(check-equal? (lir-mov-src pre) (lir-slot-op 0))
-
-;; Finalized asm descriptor has no bindings/fixed regs and raw operands are
-;; rewritten to physical registers (fixed temp t0, scratch t1).
-(define asm-inst (vector-ref insts 1))
-(check-true (lir-asm? asm-inst))
-(define final-desc (lir-asm-desc asm-inst))
-(check-equal? (vector-length (lir-asm-descriptor-bindings final-desc)) 0)
-(check-equal? (vector-length (lir-asm-descriptor-fixed final-desc)) 0)
-(define raw-instrs (lir-asm-descriptor-instrs final-desc))
-(check-equal? (vector-length raw-instrs) 2)
-(check-equal? (lir-asm-instr-operands (vector-ref raw-instrs 0))
-              #(t0 t1 1))
-(check-equal? (lir-asm-instr-operands (vector-ref raw-instrs 1))
-              #(t1 t0 0))
-
-;; Spill after asm: spill slot <- scratch.
-(define post (vector-ref insts 2))
-(check-true (lir-mov? post))
-(check-equal? (lir-mov-dst post) (lir-slot-op 0))
-(check-equal? (lir-mov-src post) (lir-preg 't1))
-
-(printf "tests/backend/rt-frame-materialize: ok\n")
+(printf "tests/backend/rt-frame: ok\n")

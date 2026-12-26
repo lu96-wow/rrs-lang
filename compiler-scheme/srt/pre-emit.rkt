@@ -1,22 +1,14 @@
 #lang racket/base
 
-;; Srt located/materialized LIR -> RV64 assembly items.
+;; Pre-RA srt LIR -> typed pcode + data/metadata (24B scheme frame layout).
 ;;
-;; Srt reuses the raw backend's LIR, assignment, liveness, register allocation,
-;; materialization and RV64 machine helpers, but owns its own frame layout and
-;; emission (24B scheme frame header, sc_stack_* helpers).  rt's emitter and
-;; 16B raw frame ABI in compiler/ are left untouched.
-;;
-;; ABI details expanded here:
-;;   - 24B scheme frame headers (return_pc/parent_offset/return_gc_info);
-;;   - direct calls build callee frames after stack-limit check;
-;;   - caller-save slots around calls;
-;;   - segmented-stack overflow/underflow stubs;
-;;   - scalar load/store, casts, arithmetic normalization, aggregate copy/zero;
-;;   - global data/bss; no platform boot/halt (the scheme image provides it).
+;; Every vreg access is a fixed-size phome-load/store and control transfers
+;; are short typed forms.  Layout/relaxation and home allocation run before
+;; lowering to ordinary asm.
 
-(provide emit-srt-located-program
-         srt-located-program->asm)
+(provide (struct-out srt-emit-unit)
+         (struct-out srt-prelayout-program)
+         emit-srt-prelayout-program)
 
 (require racket/list
          racket/vector
@@ -25,13 +17,15 @@
          "../../compiler/lang/rt/types.rkt"
          "../../compiler/lang/rt/diagnostic.rkt"
          "../../compiler/backend/rt/ir.rkt"
-         "../../compiler/backend/rt/assign.rkt"
          "../../compiler/backend/rt/frame.rkt"
          "../../compiler/backend/rv64/target.rkt"
          "../../compiler/backend/rv64/jump.rkt"
          "../../compiler/backend/rv64/asm.rkt"
          "../../compiler/backend/rv64/metadata.rkt"
-         "frame.rkt")
+         "../../compiler/backend/rv64-prelayout/ir.rkt"
+         "../../compiler/backend/rv64-prelayout/convert.rkt"
+         "frame.rkt"
+         "pre-frame.rkt")
 
 (define current-emit-loc (make-parameter #f))
 
@@ -114,14 +108,57 @@
      [(symbol? x) x]
      [else (emit-error "not a register: ~s" x)])))
 
+(struct srt-emit-unit
+  (kind
+   name
+   code
+   forced-slot-pvs
+   slot-offsets)
+  #:transparent)
+
+(struct srt-prelayout-program
+  (units
+   code
+   frame-layouts
+   rodata-rich-data
+   defined-labels
+   rodata-labels
+   data-rich-data
+   data-labels
+   bss-items
+   bss-labels
+   source-map)
+  #:transparent)
+
+(define (emitted-item->pitem it)
+  (if (pitem? it) it (external-item->pitem it)))
+
+(define (raw-items->unit-code items)
+  (define pitems (for/list ([it (in-list items)]) (emitted-item->pitem it)))
+  (define-values (heads rest)
+    (let loop ([xs pitems] [acc '()])
+      (cond
+        [(and (pair? xs) (plabel? (car xs)))
+         (loop (cdr xs) (cons (plabel-path (car xs)) acc))]
+        [else (values (reverse acc) xs)])))
+  (pcode (list (pblock heads rest)) '()))
+
+(define (pcode-defined-labels code)
+  (append*
+   (for/list ([b (in-list (pcode-blocks code))])
+     (append
+      (for/list ([lbl (in-list (pblock-labels b))]) lbl)
+      (for/list ([it (in-list (pblock-items b))]
+                 #:when (plabel? it))
+        (plabel-path it))))))
+
 ;; Source-map context captured by deferred stubs at their original site.
 (struct emit-context (block item loc) #:transparent)
 
 ;; ---------------------------------------------------------------------------
 ;; per-function emitter
 
-(define (emit-function lf layouts)
-  (define fn (located-function-function lf))
+(define (emit-function fn plan layouts)
   (define fname (lir-function-name fn))
   (define fn-loc (or (lir-function-loc fn)
                      (origin 'srt-emit 'function #f)))
@@ -129,9 +166,14 @@
   (define nparams (lir-function-nparams fn))
   (define blocks (lir-function-blocks fn))
   (define slots (lir-function-slots fn))
-  (define fl (build-srt-frame-layout fn))
+  (define fl (srt-pre-frame-plan-frame-layout plan))
   (define frame-size (frame-layout-size fl))
-  (define call-save-map (located-function-call-save-map lf))
+  (define home-start-offset
+    (if (> (lir-function-nvregs fn) 0)
+        (srt-pre-frame-home-offset plan 0)
+        frame-size))
+  (define call-save-map (hash))
+  (define (fn-pv vid) (srt-pvreg-for-vreg plan vid))
   (define exit-label (string->symbol (format "~a__exit" fname-sym)))
 
   (define out-rev '())
@@ -253,6 +295,9 @@
 
   (define (value-operand-to! op scratch)
     (cond
+      [(lir-vreg? op)
+       (emit! (phome-load (fn-pv (lir-vreg-id op)) scratch))
+       scratch]
       [(lir-preg? op)
        (define r (canonical-preg op))
        (unless (eq? r scratch)
@@ -279,6 +324,8 @@
 
   (define (store-value-operand! dst srcreg tmp)
     (cond
+      [(lir-vreg? dst)
+       (emit! (phome-store (fn-pv (lir-vreg-id dst)) srcreg))]
       [(lir-preg? dst)
        (define d (canonical-preg dst))
        (unless (eq? d srcreg)
@@ -290,6 +337,9 @@
 
   (define (address-operand-to! op scratch)
     (cond
+      [(lir-vreg? op)
+       (emit! (phome-load (fn-pv (lir-vreg-id op)) scratch))
+       scratch]
       [(lir-preg? op)
        (define r (canonical-preg op))
        (unless (eq? r scratch)
@@ -392,6 +442,17 @@
   (define (emit-mov! dst src)
     (define (preg-sym o) (canonical-preg o))
     (cond
+      [(and (lir-vreg? dst) (lir-vreg? src)
+            (= (lir-vreg-id dst) (lir-vreg-id src)))
+       (void)]
+      [(lir-vreg? dst)
+       (value-operand-to! src R-t0)
+       (emit! (phome-store (fn-pv (lir-vreg-id dst)) R-t0))]
+      [(lir-slot-op? dst)
+       (unless (and (lir-slot-op? src)
+                    (= (lir-slot-op-id dst) (lir-slot-op-id src)))
+         (value-operand-to! src R-t0)
+         (store-slot-value! R-t0 (lir-slot-op-id dst) R-t4))]
       [(and (lir-preg? dst) (lir-preg? src))
        (define d (preg-sym dst))
        (define s (preg-sym src))
@@ -400,18 +461,9 @@
        (emit! (list 'li (preg-sym dst) (lir-imm-value src)))]
       [(and (lir-preg? dst) (lir-slot-op? src))
        (load-slot-value! (preg-sym dst) (lir-slot-op-id src))]
-      [(and (lir-slot-op? dst) (lir-preg? src))
-       (define s (preg-sym src))
-       (define tmp (if (eq? s R-t4) R-t3 R-t4))
-       (store-slot-value! s (lir-slot-op-id dst) tmp)]
-      [(and (lir-slot-op? dst) (lir-imm? src))
-       (emit! (list 'li R-t0 (lir-imm-value src)))
-       (store-slot-value! R-t0 (lir-slot-op-id dst)
-                          (if (eq? R-t0 R-t4) R-t3 R-t4))]
-      [(and (lir-slot-op? dst) (lir-slot-op? src))
-       (unless (= (lir-slot-op-id dst) (lir-slot-op-id src))
-         (load-slot-value! R-t0 (lir-slot-op-id src))
-         (store-slot-value! R-t0 (lir-slot-op-id dst) R-t4))]
+      [(and (lir-preg? dst)
+            (or (lir-global-op? src) (lir-label-op? src) (lir-code-ref? src)))
+       (value-operand-to! src (preg-sym dst))]
       [else
        (emit-error "unsupported mov operands: ~s -> ~s" src dst)]))
 
@@ -431,6 +483,9 @@
 
   (define (emit-const! dst value)
     (cond
+      [(lir-vreg? dst)
+       (emit! (list 'li R-t0 value))
+       (emit! (phome-store (fn-pv (lir-vreg-id dst)) R-t0))]
       [(lir-preg? dst)
        (emit! (list 'li (canonical-preg dst) value))]
       [(lir-slot-op? dst)
@@ -809,6 +864,81 @@
     (emit-frame-header! frame-base-reg R-t3 R-zero)
     (finish!))
 
+  (define (asm-binding-name b)
+    (cond
+      [(lir-asm-in? b) (lir-asm-in-asm-name b)]
+      [(lir-asm-out? b) (lir-asm-out-asm-name b)]
+      [(lir-asm-inout? b) (lir-asm-inout-asm-name b)]
+      [(lir-asm-temp? b) (lir-asm-temp-asm-name b)]
+      [else (emit-error "invalid asm binding: ~s" b)]))
+
+  (define (asm-binding-vreg b)
+    (cond
+      [(lir-asm-in? b) (lir-asm-in-vreg b)]
+      [(lir-asm-out? b) (lir-asm-out-vreg b)]
+      [(lir-asm-inout? b) (lir-asm-inout-vreg b)]
+      [(lir-asm-temp? b) (lir-asm-temp-vreg b)]
+      [else (emit-error "invalid asm binding: ~s" b)]))
+
+  (define (emit-pre-asm! desc)
+    (define binds (lir-asm-descriptor-bindings desc))
+    (define fixed (lir-asm-descriptor-fixed desc))
+    (define fixed-reg-by-vreg (make-hash))
+    (define used-regs '())
+    (for ([fr (in-vector fixed)])
+      (define preg (rv64-canonical-preg (lir-asm-fixed-preg fr)))
+      (define v (lir-asm-fixed-vreg fr))
+      (unless (lir-vreg? v)
+        (emit-error "fixed asm temp must be a vreg: ~s" v))
+      (hash-set! fixed-reg-by-vreg (lir-vreg-id v) preg)
+      (set! used-regs (cons preg used-regs)))
+    (define name->reg (make-hasheq))
+    (define pre-loads '())
+    (define post-stores '())
+    (for ([b (in-vector binds)])
+      (define nm (asm-binding-name b))
+      (define v (asm-binding-vreg b))
+      (unless (lir-vreg? v)
+        (emit-error "asm binding must reference a vreg: ~s" b))
+      (define vid (lir-vreg-id v))
+      (define fixed-p (hash-ref fixed-reg-by-vreg vid #f))
+      (cond
+        [fixed-p
+         (hash-set! name->reg nm fixed-p)]
+        [else
+         (define scratch
+           (for/first ([r (in-list rv64-emitter-scratch-registers)]
+                       #:unless (member r used-regs))
+             r))
+         (unless scratch
+           (emit-error
+            "not enough emitter scratch registers for inline asm binding ~a in ~a"
+            nm fname))
+         (set! used-regs (cons scratch used-regs))
+         (hash-set! name->reg nm scratch)
+         (when (and (not (lir-asm-temp? b))
+                    (or (lir-asm-in? b) (lir-asm-inout? b)))
+           (set! pre-loads (cons (phome-load (fn-pv vid) scratch) pre-loads)))
+         (when (and (not (lir-asm-temp? b))
+                    (or (lir-asm-out? b) (lir-asm-inout? b)))
+           (set! post-stores (cons (phome-store (fn-pv vid) scratch) post-stores)))]))
+    (for ([it (in-list (reverse pre-loads))]) (emit! it))
+    (define (rewrite-op o)
+      (cond
+        [(symbol? o)
+         (cond
+           [(hash-has-key? name->reg o) (hash-ref name->reg o)]
+           [(memq o '(x0 zero)) 'zero]
+           [else o])]
+        [else o]))
+    (for ([ri (in-vector (lir-asm-descriptor-instrs desc))])
+      (define raw-ops (lir-asm-instr-operands ri))
+      (define mapped
+        (for/vector ([o (in-vector raw-ops)]) (rewrite-op o)))
+      (emit-asm-instruction!
+       (lir-asm-instr (lir-asm-instr-op ri) mapped (lir-asm-instr-loc ri))))
+    (for ([it (in-list (reverse post-stores))]) (emit! it)))
+
   (define (emit-asm-instruction! ins)
     (define op (lir-asm-instr-op ins))
     (define raw-ops (lir-asm-instr-operands ins))
@@ -849,7 +979,7 @@
 
   (define (tail-args-in-place-safe? args sret)
     (define (safe-operand? op)
-      (or (lir-preg? op) (lir-imm? op)))
+      (or (lir-preg? op) (lir-imm? op) (lir-vreg? op)))
     (and (for/and ([a (in-vector args)])
            (and (lir-call-arg-raw? a)
                 (safe-operand? (lir-call-arg-raw-operand a))))
@@ -864,9 +994,10 @@
                 (lambda ()
                   (emit-error "unknown direct tailcallee ~a in ~a"
                          callee fname))))
-    (if (tail-args-in-place-safe? args sret)
+    (if (and (tail-args-in-place-safe? args sret)
+             (<= (call-args-param-write-end args sret) home-start-offset))
         ;; In-place reuse of the current frame (header stays intact); raw
-        ;; register/immediate sources cannot alias the destination param slots.
+        ;; register/immediate/vreg-home sources cannot alias destination params.
         (let ([callee-frame-size (frame-layout-size callee-fl)]
               [overflow-l (fresh-label "tovf")]
               [cont-l (fresh-label "tovfc")]
@@ -893,12 +1024,33 @@
          (lambda ()
            (emit! (jump-form (chain exit-label)))))))
 
+  (define (call-args-param-write-end args sret)
+    (define cursor abi-scheme-frame-header-bytes)
+    (for ([a (in-vector args)])
+      (define-values (size align)
+        (cond
+          [(lir-call-arg-raw? a)
+           (values (lir-call-arg-raw-width a)
+                   (lir-call-arg-raw-align a))]
+          [else
+           (values (lir-call-arg-aggregate-size a)
+                   (lir-call-arg-aggregate-align a))]))
+      (set! cursor (align-up cursor (max 1 align)))
+      (set! cursor (+ cursor size)))
+    (when sret
+      (set! cursor (align-up cursor 8))
+      (set! cursor (+ cursor 8)))
+    cursor)
+
   (define (emit-tailcall-ptr! inst)
     (define target (term-tailcall-ptr-target inst))
     (define args (term-tailcall-ptr-args inst))
     (define sret (term-tailcall-ptr-sret inst))
-    (define target-safe? (or (lir-preg? target) (lir-imm? target)))
-    (if (and target-safe? (tail-args-in-place-safe? args sret))
+    (define target-safe? (or (lir-preg? target) (lir-imm? target)
+                             (lir-vreg? target)))
+    (if (and target-safe?
+             (tail-args-in-place-safe? args sret)
+             (<= (call-args-param-write-end args sret) home-start-offset))
         ;; In-place reuse with runtime descriptor frame size/param offsets.
         (let ([overflow-l (fresh-label "tpovf")]
               [cont-l (fresh-label "tpovfc")]
@@ -972,9 +1124,7 @@
       [(lir-call-ptr? inst)
        (emit-call-ptr! inst bi ii)]
       [(lir-asm? inst)
-       (define desc (lir-asm-desc inst))
-       (for ([ri (in-vector (lir-asm-descriptor-instrs desc))])
-         (emit-asm-instruction! ri))]
+       (emit-pre-asm! (lir-asm-desc inst))]
       [else
        (emit-error "unsupported instruction: ~s" inst)]))
 
@@ -1044,9 +1194,8 @@
 ;; ---------------------------------------------------------------------------
 ;; program emission
 
-(define (validate-located-program! functions layouts)
-  (for ([lf (in-vector functions)])
-    (define fn (located-function-function lf))
+(define (validate-prelayout-program! functions layouts)
+  (for ([fn (in-vector functions)])
     (define fname (lir-function-name fn))
     (define fl (hash-ref layouts fname))
     (parameterize ([current-emit-loc
@@ -1101,31 +1250,50 @@
        (list (list 'fill size 0))
        (list (cons 'bytes bytes-list)))))
 
-(define (emit-srt-located-program program)
-  (unless (located-program? program)
-    (emit-error "expected located-program, got ~s" program))
-  (define functions (located-program-functions program))
+(define (unit-slot-offsets plan)
+  (define n (vector-length (srt-pre-frame-plan-home-offsets plan)))
+  (for/hash ([vid (in-range n)])
+    (define pv (srt-pvreg-for-vreg plan vid))
+    (values pv (srt-pre-frame-home-offset plan vid))))
+
+(define (make-unit name raw-items plan)
+  (define code (raw-items->unit-code raw-items))
+  (define forced-pvs
+    (for/list ([vid (in-list (srt-pre-frame-plan-forced-slot-ids plan))])
+      (srt-pvreg-for-vreg plan vid)))
+  (srt-emit-unit 'function name code forced-pvs (unit-slot-offsets plan)))
+
+(define (emit-srt-prelayout-program program plans)
+  (unless (lir-program? program)
+    (emit-error "expected lir-program, got ~s" program))
+  (define functions (lir-program-functions program))
   (define layouts
-    (for/hash ([lf (in-vector functions)])
-      (define fn (located-function-function lf))
-      (define fl (build-srt-frame-layout fn))
-      (values (lir-function-name fn) fl)))
-  (validate-located-program! functions layouts)
+    (for/hash ([fn (in-vector functions)])
+      (define plan (hash-ref plans (lir-function-name fn)
+                              (lambda ()
+                                (emit-error "missing pre-frame plan for ~a"
+                                            (lir-function-name fn)))))
+      (values (lir-function-name fn) (srt-pre-frame-plan-frame-layout plan))))
+  (validate-prelayout-program! functions layouts)
 
   (define emitted-parts
-    (for/list ([lf (in-vector functions)])
-      (define-values (items entries) (emit-function lf layouts))
-      (list items entries)))
-  (define body-items (append* (map car emitted-parts)))
+    (for/list ([fn (in-vector functions)])
+      (define plan (hash-ref plans (lir-function-name fn)))
+      (define-values (items entries) (emit-function fn plan layouts))
+      (list items entries plan fn)))
   (define body-source-entries (append* (map cadr emitted-parts)))
+  (define units
+    (for/list ([part (in-list emitted-parts)])
+      (make-unit (lir-function-name (cadddr part))
+                 (car part) (caddr part))))
 
   ;; Globals split into rich data sections and hole/bss core items.
   (define data-globals
-    (for/list ([g (in-vector (located-program-globals program))]
+    (for/list ([g (in-vector (lir-program-globals program))]
                #:when (eq? (lir-global-section g) 'data))
       g))
   (define rodata-globals
-    (for/list ([g (in-vector (located-program-globals program))]
+    (for/list ([g (in-vector (lir-program-globals program))]
                #:when (eq? (lir-global-section g) 'rodata))
       g))
   (define data-rich-data
@@ -1142,8 +1310,7 @@
                 (for/list ([g (in-list data-globals)])
                   (list (as-name (lir-global-label g)))))))
   (define descriptor-entries
-    (for/list ([lf (in-vector functions)])
-      (define fn (located-function-function lf))
+    (for/list ([fn (in-vector functions)])
       (define name (lir-function-name fn))
       (list (call-desc-label name)
             (call-desc-rich-items name name (hash-ref layouts name)))))
@@ -1168,7 +1335,7 @@
 
   ;; BSS: every non-data/rodata global plus the stack segment cursor.
   (define bss-globals
-    (for/list ([g (in-vector (located-program-globals program))]
+    (for/list ([g (in-vector (lir-program-globals program))]
                #:unless (memq (lir-global-section g) '(data rodata)))
       g))
   (define bss-items
@@ -1193,17 +1360,16 @@
      (list (list 'rt_segment_cursor)
            (list 'rt_bss_end))))
 
-  ;; Srt artifacts contain only functions/data/globals; the scheme image
-  ;; provides boot/halt and the shared sc_stack_overflow/sc_stack_underflow
-  ;; segmented-stack helpers.
-  (define program-items body-items)
+  (define code
+    (pcode
+     (append* (for/list ([u (in-list units)])
+                (pcode-blocks (srt-emit-unit-code u))))
+     '()))
   (define defined-labels
-    (for/list ([item (in-list program-items)]
-               #:when (and (pair? item) (eq? (car item) 'label)))
-      (cdr item)))
-
+    (append* (for/list ([u (in-list units)])
+               (pcode-defined-labels (srt-emit-unit-code u)))))
   (define source-map (list->vector body-source-entries))
-  (asm-program program-items rodata-rich-data defined-labels rodata-labels
-               data-rich-data data-labels bss-items bss-labels source-map))
-
-(define srt-located-program->asm emit-srt-located-program)
+  (srt-prelayout-program units code layouts
+                         rodata-rich-data defined-labels rodata-labels
+                         data-rich-data data-labels bss-items bss-labels
+                         source-map))

@@ -6,9 +6,6 @@
 (provide R-sfp R-seg R-slim R-lim R-ap R-ctx R-rv R-zero
          R-t0 R-t1 R-t2 R-t3 R-t4 R-t5 R-t6
          rv64-emitter-scratch-registers
-         rv64-relax-scratch-registers
-         rv64-reserved-registers
-         rv64-relax-scratch-register
          rv64-register-number*
          rv64-canonical-preg
          rv64-boot-stack-address
@@ -68,29 +65,18 @@
 (define rv64-emitter-scratch-registers
   (list R-t0 R-t1 R-t2 R-t3 R-t4))
 
-;; Registers reserved for the control-transfer relaxation layer.  A relaxed
-;; conditional branch or unconditional jump may need one scratch/base register
-;; (auipc + jalr), and that need is only known after layout.  Keeping this
-;; register outside both emitter templates and the register allocator makes the
-;; expansion valid at every PC without per-site liveness or "t0 is dead here"
-;; assumptions.  R-t6 stays allocatable; R-t5 is the dedicated relax scratch.
-(define rv64-relax-scratch-registers
-  (list R-t5))
 
-(define (rv64-relax-scratch-register)
-  (car rv64-relax-scratch-registers))
-
-;; Full reserved set: neither emitter templates nor relaxation scratch may be
-;; assigned to a vreg.
-(define rv64-reserved-registers
-  (append rv64-emitter-scratch-registers rv64-relax-scratch-registers))
-
-;; Boot segment and segmented-stack arena.
-(define rv64-boot-stack-address #x80100000)
+;; VM memory layout after the image region:
+;;   image   : 0x80000000..0x82800000 (four 10 MiB sections)
+;;   boot    : 0x82800000..0x82810000 (64 KiB)
+;;   arena   : 0x82900000..0x82D00000 (4 MiB = 64 x 64 KiB segments)
+;;   runtime : 0x82D00000..0x82D10000 (64 KiB GC/helper stack)
+;;   heap    : 0x82E00000..0x83E00000 (scheme two 8 MiB semispaces)
+(define rv64-boot-stack-address #x82800000)
 (define rv64-boot-stack-limit #x10000)
 (define rv64-segment-size #x10000)
-(define rv64-segment-arena-start #x80200000)
-(define rv64-segment-arena-end #x80600000)
+(define rv64-segment-arena-start #x82900000)
+(define rv64-segment-arena-end #x82D00000)
 
 (define rv64-boot-first-frame-offset abi-segment-first-frame-offset)
 (define rv64-boot-first-frame-parent-offset
@@ -103,15 +89,12 @@
 (define rv64-boot-trap-address #x100000)
 (define rv64-boot-trap-magic #x5555)
 
-;; Flat image section map: code / rodata / data / bss.
-;; Fixed VM address map; capacities are generous so code/runtime growth does
-;; not force implementation compromises.  The image stops below the boot stack
-;; at #x80100000.
+;; Flat image section map: code / rodata / data / bss, each section 10 MiB.
 (define rv64-image-code-start #x80000000)
-(define rv64-image-code-end #x800D0000)   ; 832 KiB
-(define rv64-image-rodata-start #x800D0000)
-(define rv64-image-rodata-end #x800F0000) ; 128 KiB
-(define rv64-image-data-start #x800F0000)
-(define rv64-image-data-end #x800F8000)   ; 32 KiB
-(define rv64-image-bss-start #x800F8000)
-(define rv64-image-bss-end #x80100000)    ; 32 KiB
+(define rv64-image-code-end #x80A00000)   ; 10 MiB
+(define rv64-image-rodata-start #x80A00000)
+(define rv64-image-rodata-end #x81400000) ; 10 MiB
+(define rv64-image-data-start #x81400000)
+(define rv64-image-data-end #x81E00000)   ; 10 MiB
+(define rv64-image-bss-start #x81E00000)
+(define rv64-image-bss-end #x82800000)    ; 10 MiB

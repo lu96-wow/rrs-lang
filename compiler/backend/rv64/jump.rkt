@@ -12,12 +12,12 @@
 ;; actual layout:
 ;;   B-type ±4 KiB -> branch-jal ±1 MiB -> branch-auipc-jalr ±2 GiB
 ;;   jal x0 ±1 MiB -> jump-auipc-jalr ±2 GiB
-;; and reports an error beyond ±2 GiB.  Emitters never pick long forms and
-;; never pass a scratch register; the relaxation layer owns the reserved relax
-;; scratch register from target.rkt.
+;; and reports an error beyond ±2 GiB.  Emitters emit short forms into pcode;
+;; pre-RA relaxation creates an ordinary short-lived pvreg scratch that normal
+;; register allocation colors.
 ;;
-;; Numeric helpers below are pure helpers for known offsets / tests.  Their
-;; default scratch is the target's reserved relax register, never hardcoded t0.
+;; Numeric helpers below are pure helpers for known offsets / tests; far forms
+;; require an explicit scratch register.
 
 (provide branch-form
          jump-form
@@ -39,16 +39,19 @@
 
 ;; Concrete native-order jump sequence for a known numeric PC-relative offset.
 ;; The returned instructions use riscv-compiler's native operand order.
-(define (jump-instructions offset
-                           [scratch (rv64-relax-scratch-register)])
+(define (jump-instructions offset [scratch #f])
   (cond
     [(fits-jal? offset)
      (jump-jal 'x0 offset)]
     [(fits-auipc-pair? offset 'rv64)
+     (unless scratch
+       (error 'rv64-jump "far jump expansion requires an explicit scratch register"))
      (jump-auipc-jalr 'x0 offset
                       #:scratch (list scratch)
                       #:word-size 'rv64)]
     [else
+     (unless scratch
+       (error 'rv64-jump "far jump expansion requires an explicit scratch register"))
      (jump-pcrel-far 'x0 offset
                      #:scratch (list scratch)
                      #:word-size 'rv64)]))
@@ -59,7 +62,7 @@
 ;; (mnemonic offset rs1 rs2) order while leaving jump-jal / jump-auipc-jalr
 ;; output (already native) unchanged.
 (define (branch-instructions condition rs1 rs2 offset
-                              [scratch (rv64-relax-scratch-register)])
+                              [scratch #f])
   (cond
     [(fits-branch? offset)
      (for/list ([ins (in-list (branch-b condition rs1 rs2 offset))])

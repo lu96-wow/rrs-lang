@@ -9,9 +9,9 @@
 ;;   -> macro expand-program
 ;;   -> scheme frontend (binding-resolved Core AST)
 ;;   -> scheme Core IR -> scheme LIR
-;;   -> optimize -> liveness -> regalloc -> assign -> emit
-;;   +  runtime/srt/*.srt -> srt compile bridge (srt 24B frame/emit) -> srt artifact
-;;   -> merge + image -> flat image.
+;;   -> optimize -> pre-RA layout/relax/home allocation -> lower
+;;   +  runtime/srt/*.srt -> srt pre-layout bridge (24B scheme frame) -> pcode
+;;   -> merge pcode + relax + lower + image -> flat image.
 
 (provide compile-scheme-source
          compile-scheme-forms

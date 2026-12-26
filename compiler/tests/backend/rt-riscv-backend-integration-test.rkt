@@ -148,13 +148,12 @@
 (check-equal? (branch-instructions 'beq 'x5 'x6 8)
               '((beq 8 x5 x6)))
 
-(define far-branch (branch-instructions 'beq 'x5 'x6 2000000))
+(define far-branch (branch-instructions 'beq 'x5 'x6 2000000 R-t6))
 (check-equal? (length far-branch) 3)
 (check-equal? (car (car far-branch)) 'bne)
 (check-equal? (cadr (car far-branch)) 12) ; inverse branch skip over 12-byte jump
 (check-equal? (car (cadr far-branch)) 'auipc)
-(check-equal? (cadr (cadr far-branch))
-              (rv64-relax-scratch-register))
+(check-equal? (cadr (cadr far-branch)) R-t6)
 (check-equal? (car (caddr far-branch)) 'jalr)
 
 (printf "tests/backend/rt-riscv-backend-integration: ok\n")
