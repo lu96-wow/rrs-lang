@@ -13,6 +13,7 @@
          racket/list
          "../../backend/rv64/main.rkt"
          "../../backend/rv64/target.rkt"
+         "../../backend/rv64/asm.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
 
 (define target target-rv64-base)
@@ -136,18 +137,17 @@
                          (hash cond-scratch (home-slot 24)))))
 
 ;; ---------------------------------------------------------------------------
-;; far unconditional jump: zero link needs scratch, non-zero link does not
+;; far unconditional jump always materializes a pvreg base scratch
 
 (define far-jump-code
   (make-code
    (list (pblock (list '(entry))
-                 (list (pjal 'zero '(end))
+                 (list (pjump '(end))
                        (ppad 2000000)))
          (pblock (list '(end)) '()))))
 (define far-jump-code/relaxed (relax-pcode far-jump-code))
 (define far-jump (find-pitem far-jump-code/relaxed pjump-auipc?))
 (check-true (and far-jump #t))
-(check-equal? (pjump-auipc-link far-jump) 'zero)
 (check-true (pvreg? (pjump-auipc-base far-jump)))
 (define jump-scratch (pjump-auipc-base far-jump))
 (define lowered-far-jump
@@ -159,17 +159,37 @@
                                     (eq? (car it) 'jump-auipc-jalr))))
               '(jump-auipc-jalr zero x13 (end)))
 
-(define far-call-code
+;; ---------------------------------------------------------------------------
+;; call-like pcall keeps a return continuation but still relaxes with a scratch
+
+(define far-pcall-code
   (make-code
    (list (pblock (list '(entry))
-                 (list (pjal 'ra '(end))
+                 (list (pcall '(callee) '(after))
                        (ppad 2000000)))
-         (pblock (list '(end)) '()))))
-(define far-call-code/relaxed (relax-pcode far-call-code))
-(define far-call (find-pitem far-call-code/relaxed pjump-auipc?))
-(check-equal? far-call (pjump-auipc 'ra 'ra '(end)))
-(check-equal? (pitem-pvregs far-call) '())
-(void (lower-and-check! far-call-code/relaxed (hash)))
+         (pblock (list '(callee))
+                 (list (pcall-indirect 'x5 '(after))))
+         (pblock (list '(after))
+                 (list (ppad 4))))))
+(define far-pcall-code/relaxed (relax-pcode far-pcall-code))
+(define far-pcall (find-pitem far-pcall-code/relaxed pcall-auipc?))
+(check-true (and far-pcall #t))
+(check-equal? (pcall-auipc-cont far-pcall) '(after))
+(define pcall-scratch (pcall-auipc-base far-pcall))
+(check-true (pvreg? pcall-scratch))
+(define lowered-far-pcall
+  (lower-and-check! far-pcall-code/relaxed
+                    (hash pcall-scratch (home-reg 'x13))))
+(check-equal? (find-external lowered-far-pcall
+                             (lambda (it)
+                               (and (pair? it)
+                                    (eq? (car it) 'jump-auipc-jalr))))
+              '(jump-auipc-jalr zero x13 (callee)))
+(check-equal? (find-external lowered-far-pcall
+                             (lambda (it)
+                               (and (pair? it)
+                                    (eq? (car it) 'jalr))))
+              '(jalr zero x5 0))
 
 ;; ---------------------------------------------------------------------------
 ;; each long site gets its own short-lived scratch vreg
@@ -251,9 +271,50 @@
              (relax-pcode
               (make-code
                (list (pblock (list '(entry))
-                             (list (pjal 'zero '(end))
+                             (list (pjump '(end))
                                    (ppad 2200000000)))
                      (pblock (list '(end)) '()))))))
+
+;; ---------------------------------------------------------------------------
+;; shared pipeline honors per-unit frame-size item policies
+(define (test-policy name size)
+  (make-frame-policy #:name name
+                     #:frame-alignment 16
+                     #:header-bytes 16
+                     #:return-offset 0
+                     #:parent-offset 8
+                     #:param-start-offset 16
+                     #:frame-size-item-size size))
+(define (test-plan key size)
+  (make-frame-layout-plan
+   #:function-key key
+   #:frame-policy (test-policy (list 'policy key) size)
+   #:original-frame-layout (list 'test-layout key)
+   #:original-slot-count 0
+   #:original-frame-bytes 16
+   #:home-area-start-offset 16
+   #:fn-key key
+   #:pvreg-namespace 'test))
+(define unit-a
+  (pcode-unit 'function 'a
+              (pcode (list (pblock (list '(a))
+                                   (list (pframesize 'fa 'x5))))
+                     '())
+              (test-plan 'fa 4) 'fa))
+(define unit-b
+  (pcode-unit 'function 'b
+              (pcode (list (pblock (list '(b))
+                                   (list (pframesize 'fb 'x5))))
+                     '())
+              (test-plan 'fb 8) 'fb))
+(define mixed-pipeline
+  (run-pcode-pipeline target (list unit-a unit-b)
+                      (make-layout-spec 'a) '()))
+(define mixed-blocks (code-blocks (pcode-pipeline-result-lowered mixed-pipeline)))
+(define (block-bytes b)
+  (for/sum ([it (in-list (block-items b))]) (item-size target it)))
+(check-equal? (block-bytes (list-ref mixed-blocks 0)) 4)
+(check-equal? (block-bytes (list-ref mixed-blocks 1)) 8)
 
 ;; ---------------------------------------------------------------------------
 ;; external targets resolve through externs rows
@@ -276,6 +337,48 @@
                                (and (pair? it)
                                     (eq? (car it) 'branch-auipc-jalr))))
               '(branch-auipc-jalr x14 beq x5 x6 (far)))
+
+;; ---------------------------------------------------------------------------
+;; pframesize lowers to a policy-fixed size (default 8 bytes)
+
+(define framesize-code
+  (make-code
+   (list (pblock (list '(entry))
+                 (list (pframesize 'fn 'x5)
+                       (plabel '(after))
+                       (ppad 4))))))
+(define framesize-lowered
+  (lower-code target (relax-pcode framesize-code)
+              (hash) (hash 'fn 65536)))
+(check-equal? (pitem-size target (pframesize 'fn 'x5)) 8)
+(define framesize-items
+  (for/list ([b (in-list (code-blocks framesize-lowered))])
+    (for/list ([it (in-list (block-items b))]) it)))
+(define fs-prefix
+  (take (append* framesize-items) 2))
+(check-equal? (for/sum ([it (in-list fs-prefix)]) (item-size target it)) 8)
+(check-equal? (layout-external-positions target framesize-lowered (make-layout-spec))
+              (layout-result-label-addresses
+               (layout-pre-code target (relax-pcode framesize-code)
+                                (make-layout-spec))))
+(check-exn #rx"no final frame size"
+           (lambda ()
+             (lower-code target (relax-pcode framesize-code) (hash) (hash))))
+(check-exn #rx"policy permits"
+           (lambda ()
+             (lower-code target
+                         (make-code
+                          (list (pblock (list '(entry))
+                                        (list (pframesize 'fn 'x5)))))
+                         (hash) (hash 'fn 99999)
+                         (make-frame-policy
+                          #:name 'four
+                          #:frame-alignment 16
+                          #:header-bytes 16
+                          #:return-offset 0
+                          #:parent-offset 8
+                          #:param-start-offset 16
+                          #:frame-size-item-size 4))))
 
 ;; ---------------------------------------------------------------------------
 ;; diagnostics

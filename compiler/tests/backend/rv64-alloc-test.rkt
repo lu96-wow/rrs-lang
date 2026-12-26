@@ -7,13 +7,12 @@
 ;;   - they are colored before spillable values, so pressure spills other vregs;
 ;;   - no physical register is reserved for relaxation (R-t5 is available);
 ;;   - home changes (register <-> slot) preserve layout after lowering;
-;;   - forced-slot values (call-live/safepoint-live style) are never colored.
+;;   - pcall*safepoint/addr-derived must-slot values are never colored.
 
 (current-check-handler (lambda (ci) (raise ci)))
 
 (require rackunit
          racket/list
-         racket/set
          "../../backend/rv64/main.rkt"
          "../../backend/rv64/target.rkt"
          "../../backend/rt/liveness.rkt"
@@ -169,40 +168,8 @@
 (void (lowered-and-checked pressure-code alloc3))
 
 ;; ---------------------------------------------------------------------------
-;; forced slot homes are honored even when registers are free
-
-(define forced-code
-  (pcode
-   (list
-    (pblock (list '(entry))
-            (list (phome-store pv0 'x5)
-                  (phome-load pv0 'x6)
-                  (phome-store pv0 'x7)
-                  (phome-load pv0 'x8))))
-    '()))
-(define alloc-forced
-  (allocate-pcode-homes forced-code
-                        #:available-registers '(a1 a2 a3)
-                        #:forced-slot (set pv0)))
-(check-false (hash-has-key? (pcode-allocation-colors alloc-forced) pv0))
-(check-equal? (hash-ref (pcode-allocation-slots alloc-forced) pv0) 0)
-(define lowered-forced (lowered-and-checked forced-code alloc-forced))
-(define forced-slot-items
-  (for/list ([b (in-list (code-blocks lowered-forced))])
-    (for/list ([it (in-list (block-items b))]) it)))
-(check-true (and (member (list 'ld 'x6 R-sfp 32)
-                         (append* forced-slot-items))
-                 #t))
-(check-true (and (member (list 'sd 32 R-sfp 'x7)
-                         (append* forced-slot-items))
-                 #t))
-
-;; Forced slot may not include an unspillable long-branch scratch.
-(check-exn #rx"unspillable"
-           (lambda ()
-             (allocate-pcode-homes far-code
-                                   #:available-registers '(a1)
-                                   #:forced-slot (set scratch))))
+;; must-slot homes are derived from pcode barriers even when registers are free
+;; (covered by the pcall barrier, psafepoint, and phome-addr cases below).
 
 ;; Unspillable overflow is a clear error, not a fallback register.
 (check-exn #rx"unspillable"
@@ -242,31 +209,33 @@
 (void (lowered-and-checked reuse-code alloc-reuse))
 
 ;; ---------------------------------------------------------------------------
-;; call-like pjal with non-zero link keeps its fallthrough edge
+;; calls carry an explicit continuation label; liveness follows both the
+;; callee target and the continuation edge, not physical adjacency.
 
 (define call-code
   (pcode
    (list
     (pblock (list '(entry))
             (list (phome-store pv0 'x5)
-                  (pjal 'ra '(done))))
+                  (pcall '(callee) '(after))))
     (pblock (list '(callee))
-            (list (phome-load pv0 'x6)))
+            (list (ppad 4)))
     (pblock (list '(after))
-            (list (phome-load pv0 'x7))))
+            (list (phome-load pv0 'x6))))
    '()))
 (define call-lv (analyze-pcode-liveness call-code))
-(define call-node (pcode-liveness-label-node-for call-lv '(entry)))
-;; entry block has phome-store at node 0, pjal at node 1.  pjal is a call:
-;; fallthrough reaches the next physical item (callee block) only in layout;
-;; its live-out is what is live immediately after the control transfer.
-(define call-pjal-node
+(define call-node
   (for/first ([i (in-range (vector-length (pcode-liveness-items call-lv)))]
-              #:when (pjal? (pcode-liveness-node-item call-lv i)))
+              #:when (pcall? (pcode-liveness-node-item call-lv i)))
     i))
 (define pv0-idx2 (hash-ref (pcode-liveness-pvreg-index call-lv) pv0))
+(define call-succs (vector-ref (pcode-liveness-successors call-lv) call-node))
+(check-true (and (member (pcode-liveness-label-node-for call-lv '(callee))
+                         call-succs) #t))
+(check-true (and (member (pcode-liveness-label-node-for call-lv '(after))
+                         call-succs) #t))
 (check-true
- (bitset-member? (pcode-liveness-item-live-out call-lv call-pjal-node)
+ (bitset-member? (pcode-liveness-item-live-out call-lv call-node)
                  pv0-idx2))
 
 ;; short conditional branch has both target and fallthrough; liveness flows to
@@ -275,12 +244,101 @@
 (check-equal? (pcode-liveness-label-node-for branch-lv '(end))
               (hash-ref (pcode-liveness-label-node branch-lv) '(end)))
 
-;; short call-free pjal x0 has no fallthrough edge
+;; pcall* is a pcode barrier: values live across it become must-slot without
+;; any language-supplied list.
+(define pcall-code call-code)
+(define pcall-lv call-lv)
+(define pcall-node call-node)
+(define pv0-idx3 pv0-idx2)
+(define barrier-alloc
+  (allocate-pcode-homes pcall-code #:available-registers '(a1 a2)))
+(define pcall-pv0-idx (hash-ref (pcode-liveness-pvreg-index pcall-lv) pv0))
+(check-true (and (member pv0 (pcode-liveness-barrier-pvregs pcall-lv)) #t))
+(check-false (hash-has-key? (pcode-allocation-colors barrier-alloc) pv0))
+(check-equal? (hash-ref (pcode-allocation-slots barrier-alloc) pv0) 0)
+(check-true (and (member pv0
+                         (pcode-allocation-must-slot-pvregs barrier-alloc))
+                 #t))
+
+;; psafepoint carries (site-id, kind) and derives its live pvreg set from
+;; pcode liveness; live values at the site are forced to slot homes.
+(define safepoint-code
+  (pcode
+   (list
+    (pblock (list '(entry))
+            (list (phome-store pv0 'x5)
+                  (psafepoint 7 'call)
+                  (phome-load pv0 'x6))))
+   '()))
+(define sp-lv (analyze-pcode-liveness safepoint-code))
+(define sp-site (hash-ref (pcode-liveness-safepoint-sites sp-lv) 7))
+(check-equal? (pcode-safepoint-site-kind sp-site) 'call)
+(check-equal? (pcode-safepoint-site-pvregs sp-site) (list pv0))
+(define sp-alloc
+  (allocate-pcode-homes safepoint-code #:available-registers '(a1 a2)))
+(check-false (hash-has-key? (pcode-allocation-colors sp-alloc) pv0))
+(check-equal? (hash-ref (pcode-allocation-slots sp-alloc) pv0) 0)
+
+;; pjump-indirect uses its explicit continuation label as the only CFG edge
+;; when provided, and has no successors when CONT is #f.
+(define indirect-cont-code
+  (pcode
+   (list
+    (pblock (list '(entry))
+            (list (phome-store pv0 'x5)
+                  (pjump-indirect 'x5 '(resume))))
+    (pblock (list '(dead))
+            (list (phome-load pv0 'x6)))
+    (pblock (list '(resume))
+            (list (phome-load pv0 'x7))))
+   '()))
+(define indirect-cont-lv (analyze-pcode-liveness indirect-cont-code))
+(define indirect-cont-node
+  (for/first ([i (in-range (vector-length (pcode-liveness-items indirect-cont-lv)))]
+              #:when (pjump-indirect? (pcode-liveness-node-item indirect-cont-lv i)))
+    i))
+(check-equal? (vector-ref (pcode-liveness-successors indirect-cont-lv)
+                          indirect-cont-node)
+              (list (pcode-liveness-label-node-for indirect-cont-lv '(resume))))
+(define indirect-cont-pv0
+  (hash-ref (pcode-liveness-pvreg-index indirect-cont-lv) pv0))
+(check-true
+ (bitset-member? (pcode-liveness-item-live-out indirect-cont-lv indirect-cont-node)
+                 indirect-cont-pv0))
+
+;; phome-addr takes the address of a slot home, so the target must be slot
+;; allocated even when registers are free.
+(define addr-code
+  (pcode
+   (list
+    (pblock (list '(entry))
+            (list (phome-store pv0 'x5)
+                  (phome-addr pv0 'x6)
+                  (phome-load pv0 'x7))))
+   '()))
+(define addr-alloc
+  (allocate-pcode-homes addr-code #:available-registers '(a1 a2)))
+(check-false (hash-has-key? (pcode-allocation-colors addr-alloc) pv0))
+(check-equal? (hash-ref (pcode-allocation-slots addr-alloc) pv0) 0)
+(define addr-lowered
+  (lower-code target addr-code
+              (pcode-allocation-home-map addr-alloc slot-offset)))
+(define addr-items
+  (for/list ([b (in-list (code-blocks addr-lowered))])
+    (for/list ([it (in-list (block-items b))]) it)))
+(check-true (and (member (list 'addi 'x6 R-sfp 32)
+                         (append* addr-items))
+                 #t))
+(check-exn #rx"must have a slot home"
+           (lambda ()
+             (lower-code target addr-code (hash pv0 (home-reg 'a1)))))
+
+;; non-returning pjump has only its target edge (no fallthrough)
 (define jmp-code
   (pcode
    (list
     (pblock (list '(entry))
-            (list (pjal 'zero '(end))))
+            (list (pjump '(end))))
     (pblock (list '(dead))
             (list (phome-load pv0 'x5)))
     (pblock (list '(end))
@@ -289,7 +347,7 @@
 (define jmp-lv (analyze-pcode-liveness jmp-code))
 (define jmp-node
   (for/first ([i (in-range (vector-length (pcode-liveness-items jmp-lv)))]
-              #:when (pjal? (pcode-liveness-node-item jmp-lv i)))
+              #:when (pjump? (pcode-liveness-node-item jmp-lv i)))
     i))
 (check-equal? (car (vector-ref (pcode-liveness-successors jmp-lv) jmp-node))
               (pcode-liveness-label-node-for jmp-lv '(end)))
@@ -303,16 +361,32 @@
     (beq (done) t0 t1)
     (jal zero (boot))
     (label done)
-    (jal ra (done))))
+    (jalr zero t0 0)))
 (define converted (external-items->pcode raw-fragment))
 (check-equal? (pblock-labels (car (pcode-blocks converted))) '((boot)))
 (define converted-items (all-pitems converted))
 (check-equal? (length converted-items) 5)
 (check-true (and (pinstr? (list-ref converted-items 0)) #t))
 (check-equal? (list-ref converted-items 1) (pbranch 'beq 't0 't1 '(done)))
-(check-equal? (list-ref converted-items 2) (pjal 'zero '(boot)))
+(check-equal? (list-ref converted-items 2) (pjump '(boot)))
 (check-true (and (plabel? (list-ref converted-items 3)) #t))
-(check-equal? (list-ref converted-items 4) (pjal 'ra '(done)))
+(check-equal? (list-ref converted-items 4) (pjump-indirect 't0 #f))
+
+;; calls and malformed/pre-relaxed control forms must not hide in pinstr
+(check-exn #rx"pcall"
+           (lambda ()
+             (external-items->pcode '((label boot) (jal ra (done))))))
+(check-exn #rx"pcall-indirect"
+           (lambda ()
+             (external-items->pcode '((label boot) (jalr ra t0 0)))))
+(check-exn #rx"control"
+           (lambda ()
+             (external-items->pcode
+              '((label boot)
+                (branch-auipc-jalr t0 beq t1 t2 (done))))))
+(check-exn #rx"control"
+           (lambda ()
+             (external-items->pcode '((label boot) (ret)))))
 (define converted-relaxed
   (relax-code target converted '() (make-layout-spec 'boot) '()))
 (check-true (and (find-pitem converted-relaxed pbranch?) #t))

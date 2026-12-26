@@ -58,12 +58,16 @@
 (define dying-site (hash-ref (pf:scheme-pre-frame-plan-site-map dying-plan) 0))
 (check-eq? (pf:sl-site-info-kind dying-site) 'alloc)
 ;; v1 is not live-out of the alloc (dst v2 is the only later use) but must be
-;; present in the site live slots because the box init reads it after the GC
-;; helper returns.  Safepoint-live values are forced to preplanned slot homes.
-(define dying-live-slots (pf:sl-site-info-live-slots dying-site))
+;; present in the safepoint live set because the box init reads it after the GC
+;; helper returns.  pre-frame only records the site; L5 derives live slots from
+;; the pcode psafepoint barrier.
+(define dying-info (lv:liveness-item-info dying-lv 0 2))
+(define dying-live-vregs
+  (lv:safepoint-live-vregs dying-info
+                           (lv:liveness-item-live-out dying-lv 0 2)))
+(check-true (and (member 1 dying-live-vregs) #t))
 (check-equal? (pf:sl-site-info-save-map dying-site) '())
-(define dying-slot (pf:scheme-pre-frame-home-slot-id dying-plan 1))
-(check-true (and (member dying-slot dying-live-slots) #t))
+(check-equal? (pf:sl-site-info-live-slots dying-site) '())
 
 ;; Explicit safepoint live-vreg contract (liveness-owned):
 ;;   call: live-out - defs (dead args are roots? no; live-after values yes)

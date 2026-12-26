@@ -50,22 +50,22 @@
     (when addr (hash-set! h (cadr row) addr)))
   h)
 
-(define (shadow-item target it)
+(define (shadow-item target it frame-size-item-size)
   (cond
     [(plabel? it) (cons 'label (plabel-path it))]
     [(palign? it) (list 'align (palign-bytes it))]
     [else
-     (define sz (pitem-size target it))
+     (define sz (pitem-size target it frame-size-item-size))
      (unless (exact-nonnegative-integer? sz)
        (error 'rv64-backend "item has no fixed size: ~s" it))
      (list 'pad sz)]))
 
-(define (pcode->shadow-code target code)
+(define (pcode->shadow-code target code frame-size-item-size)
   (define blocks
     (for/list ([b (in-list (pcode-blocks code))])
       (make-block (pblock-labels b)
                   (for/list ([it (in-list (pblock-items b))])
-                    (shadow-item target it)))))
+                    (shadow-item target it frame-size-item-size)))))
   (define falls
     (for/list ([f (in-list (pcode-falls code))])
       (make-fall (pfall-from f) (pfall-to f))))
@@ -73,8 +73,9 @@
 
 (define (layout-pre-code target code layout-spec
                          [externs '()]
-                         #:data-items [data-items '()])
-  (define shadow (pcode->shadow-code target code))
+                         #:data-items [data-items '()]
+                         #:frame-size-item-size [frame-size-item-size 8])
+  (define shadow (pcode->shadow-code target code frame-size-item-size))
   (define measured (layout-program target shadow data-items layout-spec externs))
   (define code-seg
     (for/first ([seg (in-list (layout-segments measured))]

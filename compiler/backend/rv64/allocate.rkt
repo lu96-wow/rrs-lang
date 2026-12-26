@@ -22,6 +22,7 @@
 
 (provide
  (struct-out pcode-liveness)
+ (struct-out pcode-safepoint-site)
  (struct-out pcode-allocation)
  pcode-available-registers
  analyze-pcode-liveness
@@ -70,6 +71,10 @@
 ;; ---------------------------------------------------------------------------
 ;; flattened pcode CFG and liveness
 
+;; One explicit pcode safepoint site: the live pvregs are derived from
+;; relaxed-pcode liveness at the psafepoint node.
+(struct pcode-safepoint-site (site-id kind pvregs node) #:transparent)
+
 ;; items: vector of pitem (block labels are separate; item labels are items)
 ;; node-block-index/node-item-index: vectors locating each flattened item
 (struct pcode-liveness
@@ -82,8 +87,11 @@
    live-in-vectors        ; vector bitset
    live-out-vectors       ; vector bitset
    label-node             ; hash normalized label path -> node index
-   home-pvregs            ; set of pvregs accessed via phome-load/store
-   control-pvregs)        ; set of pvregs used as long-branch scratch/base
+   home-pvregs            ; set of pvregs accessed via phome-load/store/addr
+   control-pvregs         ; set of pvregs used as long-branch scratch/base
+   barrier-pvregs         ; pvregs live across pcall*/psafepoint barriers (must-slot)
+   addr-pvregs            ; pvregs whose slot address is taken (must-slot)
+   safepoint-sites)       ; hash site-id -> pcode-safepoint-site
   #:transparent)
 
 (define (pcode-liveness-node-item lv node)
@@ -106,21 +114,13 @@
   (cond
     [(phome-load? it) (values (list (phome-load-vreg it)) '())]
     [(phome-store? it) (values '() (list (phome-store-vreg it)))]
+    [(phome-addr? it) (values (list (phome-addr-vreg it)) '())]
     [else (values '() '())]))
 
 (define (item-local-pvregs it)
-  (if (pcontrol? it)
+  (if (pitem-control? it)
       (filter pvreg? (pitem-pvregs it))
       '()))
-
-(define (control-falls-through? it)
-  (cond
-    [(pbranch? it) #t]
-    [(pbranch-jal? it) #t]
-    [(pbranch-auipc? it) #t]
-    [(pjal? it) (not (zero-register? (pjal-link it)))]
-    [(pjump-auipc? it) (not (zero-register? (pjump-auipc-link it)))]
-    [else #f]))
 
 (define (flatten-pcode code)
   (define items '())
@@ -150,19 +150,54 @@
   (define n (vector-length items))
   (define successors (make-vector n '()))
   (define (next-node i) (and (< (add1 i) n) (add1 i)))
+  (define (label-successor path what item)
+    (define p (normalize-path path))
+    (unless p
+      (error 'rv64-backend "invalid ~a label ~s in item ~s" what path item))
+    (define node (hash-ref label-node p #f))
+    (cond
+      [(and node (< node n)) (list node)]
+      [(eq? what 'continuation)
+       (error 'rv64-backend
+              "missing ~a label ~s for item ~s" what path item)]
+      [else '()]))
+  (define (continuation-successor it)
+    (define raw (pcontinuation-path it))
+    (cond
+      [(not raw)
+       (if (pcall-like? it)
+           (error 'rv64-backend
+                  "call item is missing its return continuation label: ~s" it)
+           '())]
+      [else (label-successor raw 'continuation it)]))
   (for ([it (in-vector items)] [i (in-naturals)])
     (define nxt (next-node i))
+    (define (with-fallthrough target-succ)
+      (append target-succ (if nxt (list nxt) '())))
     (define succs
       (cond
-        [(pcontrol? it)
-         (define target-path (pcontrol-target-path it))
-         (define target-node (hash-ref label-node target-path #f))
-         (define target-succ
-           (if (and target-node (< target-node n)) (list target-node) '()))
-         (append target-succ
-                 (if (and (control-falls-through? it) nxt)
-                     (list nxt)
-                     '()))]
+        [(pbranch? it)
+         (with-fallthrough (label-successor (pbranch-target it) 'branch it))]
+        [(pbranch-jal? it)
+         (with-fallthrough (label-successor (pbranch-jal-target it) 'branch it))]
+        [(pbranch-auipc? it)
+         (with-fallthrough (label-successor (pbranch-auipc-target it) 'branch it))]
+        [(pjump? it)
+         (label-successor (pjump-target it) 'jump-target it)]
+        [(pjump-auipc? it)
+         (label-successor (pjump-auipc-target it) 'jump-target it)]
+        [(pjump-indirect? it)
+         (continuation-successor it)]
+        [(pcall? it)
+         (append (label-successor (pcall-target it) 'call-target it)
+                 (continuation-successor it))]
+        [(pcall-auipc? it)
+         (append (label-successor (pcall-auipc-target it) 'call-target it)
+                 (continuation-successor it))]
+        [(pcall-indirect? it)
+         (continuation-successor it)]
+        [(psafepoint? it)
+         (if nxt (list nxt) '())]
         [(pinstr? it)
          (if (and (falls-through? (pinstr-item it)) nxt)
              (list nxt)
@@ -192,16 +227,19 @@
       (define idx (length pv-list))
       (hash-set! pv-index pv idx)
       (set! pv-list (cons pv pv-list))))
-  (define home-pvregs (foldl (lambda (it acc)
-                               (define-values (u d) (item-home-uses-defs it))
-                               (for ([pv (in-list (append u d))])
-                                 (note-pv! pv))
-                               (if (or (phome-load? it) (phome-store? it))
-                                   (set-add-pv acc (if (phome-load? it)
-                                                       (phome-load-vreg it)
-                                                       (phome-store-vreg it)))
-                                   acc))
-                             '() (vector->list items)))
+  (define home-pvregs
+    (for/fold ([acc '()]) ([it (in-vector items)])
+      (define-values (u d) (item-home-uses-defs it))
+      (for/fold ([acc* acc]) ([pv (in-list (append u d))])
+        (note-pv! pv)
+        (set-add-pv acc* pv))))
+  (define addr-pvregs
+    (for/fold ([acc '()]) ([it (in-vector items)])
+      (if (phome-addr? it)
+          (let ([pv (phome-addr-vreg it)])
+            (note-pv! pv)
+            (set-add-pv acc pv))
+          acc)))
   (define control-pvregs
     (for/fold ([acc '()]) ([it (in-vector items)])
       (for/fold ([acc* acc]) ([pv (in-list (item-local-pvregs it))])
@@ -240,8 +278,34 @@
         (set! changed? #t)))
     (when changed? (loop)))
 
+  ;; Barrier-live pvregs are derived from pcode liveness itself; they are never
+  ;; supplied by the language emitter.  Any value live across a pcall* or
+  ;; psafepoint (or whose slot address is taken) must receive a slot home.
+  (define barrier-sets '())
+  (define safepoint-tbl (make-hash))
+  (for ([it (in-vector items)] [i (in-naturals)])
+    (cond
+      [(pitem-barrier? it)
+       (define out-bits (vector-ref live-out i))
+       (define live-pvs
+         (for/list ([idx (in-list (bs-members out-bits))])
+           (vector-ref pvregs idx)))
+       (set! barrier-sets (cons live-pvs barrier-sets))
+       (when (psafepoint? it)
+         (define sid (psafepoint-site-id it))
+         (when (hash-has-key? safepoint-tbl sid)
+           (error 'rv64-backend "duplicate psafepoint site id ~s" sid))
+         (hash-set! safepoint-tbl sid
+                    (pcode-safepoint-site sid (psafepoint-kind it)
+                                          live-pvs i)))]
+      [else (void)]))
+  (define barrier-pvregs
+    (for/fold ([acc '()]) ([pvs (in-list barrier-sets)])
+      (for/fold ([acc* acc]) ([pv (in-list pvs)])
+        (set-add-pv acc* pv))))
   (pcode-liveness items blocks-idx item-idx pvregs pv-index successors
-                  live-in live-out label-node home-pvregs control-pvregs))
+                  live-in live-out label-node home-pvregs control-pvregs
+                  barrier-pvregs addr-pvregs safepoint-tbl))
 
 ;; Small pvreg set helpers that preserve this module's pvreg struct semantics.
 (define (set-add-pv s pv)
@@ -299,7 +363,9 @@
    slots                 ; hash pvreg -> deterministic ordinal among slot homes
    register-pvregs       ; list of pvregs with register homes
    slot-pvregs           ; list of pvregs with slot homes
-   unspillable-pvregs)   ; list of pvregs forced to registers
+   unspillable-pvregs    ; list of pvregs forced to registers
+   must-slot-pvregs      ; list of barrier/addr pvregs forced to slots
+   slot-count)           ; number of distinct home-pool slot ordinals used
   #:transparent)
 
 (define (pv-set->list s pvregs)
@@ -307,9 +373,66 @@
              #:when (and (member pv s) #t))
     pv))
 
+(define (check-allocation-invariants! lv graph pvregs pv-index colors slots
+                                      avail must-slot unspillable)
+  (define npv (vector-length pvregs))
+  (define (pv-id i) (pvreg-id (vector-ref pvregs i)))
+  (define (fail fmt . args)
+    (apply error 'rv64-backend fmt args))
+  (for ([i (in-range npv)])
+    (define c (vector-ref colors i))
+    (define s (vector-ref slots i))
+    (when (and c s)
+      (fail "pvreg ~s received both register ~a and slot ~a" (pv-id i) c s))
+    (unless (or c (exact-nonnegative-integer? s))
+      (fail "pvreg ~s has no home" (pv-id i)))
+    (when c
+      (unless (member c avail)
+        (fail "pvreg ~s received unavailable register ~a" (pv-id i) c))))
+  (for ([pv (in-list must-slot)])
+    (define i (hash-ref pv-index pv))
+    (when (vector-ref colors i)
+      (fail "must-slot pvreg ~s received register home ~a"
+            (pv-id i) (vector-ref colors i)))
+    (unless (exact-nonnegative-integer? (vector-ref slots i))
+      (fail "must-slot pvreg ~s has no slot home" (pv-id i))))
+  (for ([pv (in-list unspillable)])
+    (define i (hash-ref pv-index pv))
+    (unless (vector-ref colors i)
+      (fail "must-register pvreg ~s has no register home" (pv-id i)))
+    (when (vector-ref slots i)
+      (fail "must-register pvreg ~s received slot home ~a"
+            (pv-id i) (vector-ref slots i))))
+  ;; Interference edges must keep both register and slot homes distinct.
+  (for ([i (in-range npv)])
+    (for ([j (in-list (bs-members (vector-ref graph i)))]
+          #:when (< i j))
+      (define ci (vector-ref colors i))
+      (define cj (vector-ref colors j))
+      (when (and ci cj (equal? ci cj))
+        (fail "interfering pvregs ~s and ~s share register ~a"
+              (pv-id i) (pv-id j) ci))
+      (define si (vector-ref slots i))
+      (define sj (vector-ref slots j))
+      (when (and (exact-nonnegative-integer? si)
+                 (exact-nonnegative-integer? sj)
+                 (= si sj))
+        (fail "interfering pvregs ~s and ~s share slot ordinal ~a"
+              (pv-id i) (pv-id j) si))))
+  ;; Every safepoint live pvreg must have a slot home.
+  (for ([(sid site) (in-hash (pcode-liveness-safepoint-sites lv))])
+    (for ([pv (in-list (pcode-safepoint-site-pvregs site))])
+      (define i (hash-ref pv-index pv))
+      (when (vector-ref colors i)
+        (fail "safepoint ~a live pvreg ~s received register home ~a"
+              sid (pv-id i) (vector-ref colors i)))
+      (unless (exact-nonnegative-integer? (vector-ref slots i))
+        (fail "safepoint ~a live pvreg ~s has no slot home"
+              sid (pv-id i)))))
+  (void))
+
 (define (allocate-pcode-homes code
                               #:available-registers [available (pcode-available-registers)]
-                              #:forced-slot [forced-slot '()]
                               #:unspillable [extra-unspillable '()]
                               #:spill-weight [spill-weight-fn #f])
   (define lv (analyze-pcode-liveness code))
@@ -322,28 +445,33 @@
   (define k (length avail))
   (define graph (build-pcode-interference lv))
 
-  (define forced-slot-list (filter pvreg? (if (set? forced-slot)
-                                               (set->list forced-slot)
-                                               forced-slot)))
   (define extra-unspillable-list
-    (filter pvreg? (if (set? extra-unspillable)
-                       (set->list extra-unspillable)
-                       extra-unspillable)))
+    (filter (lambda (pv)
+              (and (pvreg? pv) (hash-has-key? pv-index pv)))
+            (if (set? extra-unspillable)
+                (set->list extra-unspillable)
+                extra-unspillable)))
   (define control-unspillable (pv-set->list (pcode-liveness-control-pvregs lv) pvregs))
   (define unspillable
     (remove-duplicates (append control-unspillable extra-unspillable-list)))
-  (define forced-slot-known
-    (filter (lambda (pv) (hash-has-key? pv-index pv)) forced-slot-list))
+  (define barrier-must-slot
+    (pv-set->list (pcode-liveness-barrier-pvregs lv) pvregs))
+  (define addr-must-slot
+    (pv-set->list (pcode-liveness-addr-pvregs lv) pvregs))
+  (define must-slot-known
+    (remove-duplicates
+     (filter (lambda (pv) (hash-has-key? pv-index pv))
+             (append barrier-must-slot addr-must-slot))))
   (for ([pv (in-list unspillable)])
-    (when (member pv forced-slot-known)
+    (when (member pv must-slot-known)
       (error 'rv64-backend
-             "unspillable virtual register ~s cannot have a forced slot home" pv)))
+             "unspillable virtual register ~s cannot have a slot home" pv)))
 
   (define unspillable-ids
     (list->vector
      (sort (map (lambda (pv) (hash-ref pv-index pv)) unspillable) <)))
-  (define forced-slot-bits
-    (for/fold ([b 0]) ([pv (in-list forced-slot-known)])
+  (define must-slot-bits
+    (for/fold ([b 0]) ([pv (in-list must-slot-known)])
       (bs-add b (hash-ref pv-index pv))))
   (define unspillable-bits
     (for/fold ([b 0]) ([i (in-vector unspillable-ids)]) (bs-add b i)))
@@ -428,18 +556,18 @@
           (define i (hash-ref pv-index pv))
           (max 1 (vector-ref occurrences i)))))
 
-  ;; 3. Chaitin-style simplify/select over spillable pvregs.  Forced-slot
+  ;; 3. Chaitin-style simplify/select over spillable pvregs.  Must-slot
   ;;    pvregs are excluded from register coloring; unspillable neighbors count
-  ;;    toward degree so a node simplified only when a color is guaranteed.
+  ;;    toward degree so a node is simplified only when a color is guaranteed.
   (define remaining
     (for/fold ([b 0]) ([i (in-range npv)])
       (if (or (bs-member? unspillable-bits i)
-              (bs-member? forced-slot-bits i))
+              (bs-member? must-slot-bits i))
           b
           (bs-add b i))))
   (define (spillable-neighbors i)
     (bitwise-and (vector-ref graph i)
-                 (bitwise-not forced-slot-bits)))
+                 (bitwise-not must-slot-bits)))
   (define (degree-in i remaining-mask)
     (define nbrs (spillable-neighbors i))
     (bs-count (bitwise-ior (bitwise-and nbrs unspillable-bits)
@@ -515,8 +643,17 @@
         (begin
           (hash-set! slot-map pv (vector-ref slot-colors i))
           (set! slot-pvs (cons pv slot-pvs)))))
+  (define final-slot-count
+    (for/fold ([m 0]) ([(pv ordinal) (in-hash slot-map)])
+      (max m (add1 ordinal))))
+  (check-allocation-invariants! lv graph pvregs pv-index colors slot-colors
+                                avail must-slot-known unspillable)
   (pcode-allocation lv avail color-map slot-map
-                    (reverse register-pvs) (reverse slot-pvs) unspillable))
+                    (reverse register-pvs) (reverse slot-pvs) unspillable
+                    (sort must-slot-known
+                          (lambda (a b)
+                            (< (hash-ref pv-index a) (hash-ref pv-index b))))
+                    final-slot-count))
 
 (define (pcode-allocation-home-map alloc slot-offset)
   (define colors (pcode-allocation-colors alloc))

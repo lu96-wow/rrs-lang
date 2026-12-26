@@ -4,7 +4,7 @@
 ;;
 ;; This is the pre-layout emitter for the rt backend.  It never reads located
 ;; LIR operands: every vreg access is emitted as a fixed-size phome-load/store,
-;; and control transfers are emitted as typed pbranch/pjal items.  Branch
+;; and control transfers are emitted as typed pbranch/pjump/pcall* items.  Branch
 ;; relaxation and home allocation then run before lowering to ordinary asm.
 
 (provide (struct-out emit-unit)
@@ -113,8 +113,7 @@
   (kind            ; 'function | 'platform
    name
    code            ; pcode with this unit's blocks
-   forced-slot-pvs ; list of namespaced pvregs forced to frame slots
-   slot-offsets)   ; hash namespaced pvreg -> preplanned byte offset
+   frame-plan)     ; shared L2 frame-layout-plan, or #f for platform units
   #:transparent)
 
 (struct prelayout-program
@@ -172,11 +171,7 @@
   (define blocks (lir-function-blocks fn))
   (define slots (lir-function-slots fn))
   (define fl (pre-frame-plan-frame-layout plan))
-  (define frame-size (frame-layout-size fl))
-  (define home-start-offset
-    (if (> (lir-function-nvregs fn) 0)
-        (pre-frame-home-offset plan 0)
-        frame-size))
+  (define home-start-offset (pre-frame-plan-home-area-start-offset plan))
   ;; Values live across calls/asm are forced to slots by allocation, so no
   ;; allocation-dependent save/restore list is emitted around a call.
   (define call-save-map (hash))
@@ -686,13 +681,15 @@
       (value-operand-to! sret R-t0)
       (emit-store-width! 8 R-t0 R-t4 0 R-t1)))
 
-  (define (emit-call-ptr-entry-and-jump! target frame-base-reg)
+  (define (emit-call-ptr-entry-and-jump! target frame-base-reg call? cont)
     ;; entry = descriptor + mem64[descriptor + 0]
     (load-call-ptr-desc! target R-t0)
     (emit! (list 'ld R-t1 R-t0 0))
     (emit! (list 'add R-t1 R-t0 R-t1))
     (emit! (list 'addi R-sfp frame-base-reg 0))
-    (emit! (list 'jalr R-zero R-t1 0)))
+    (if call?
+        (emit! (pcall-indirect R-t1 cont))
+        (emit! (pjump-indirect R-t1 #f))))
 
   (define (emit-call-ptr-flow! target args sret save-pairs
                                ret-l overflow-l cont-l on-return!)
@@ -700,7 +697,8 @@
     (emit-call-save! save-pairs)
     (load-call-ptr-desc! target R-t0)
     (emit-desc-field-to! R-t1 R-t0 1 R-t4) ; callee frame size
-    (emit-addr-reg! R-t2 R-sfp frame-size) ; new frame base
+    (emit! (pframesize fname R-t2))
+    (emit! (list 'add R-t2 R-sfp R-t2)) ; new frame base
     (emit! (list 'add R-t3 R-t2 R-t1))
     (emit! (branch-form 'bltu R-slim R-t3 (chain overflow-l)))
 
@@ -710,7 +708,7 @@
     (emit! (list 'sub R-t1 R-sfp R-seg))
     (emit-store-width! 8 R-t1 R-t2 abi-frame-parent-offset R-t4)
     (emit-copy-call-ptr-args-to-frame! target args sret R-t2)
-    (emit-call-ptr-entry-and-jump! target R-t2)
+    (emit-call-ptr-entry-and-jump! target R-t2 #t (chain ret-l))
 
     (emit-label! ret-l)
     (emit-call-restore! save-pairs)
@@ -720,7 +718,7 @@
      (lambda ()
        (emit-label! overflow-l)
        (emit! (list 'la-pcrel R-t4 (chain cont-l)))
-       (emit! (jump-form (chain overflow-helper-label)))
+       (emit! (pcall (chain overflow-helper-label) (chain cont-l)))
        (emit-label! cont-l)
        ;; R-t1 = new segment base from overflow helper; old R-sfp/R-seg
        ;; still describe the caller frame/segment.
@@ -735,7 +733,7 @@
        (emit-store-width! 8 R-t0 R-t2 abi-frame-return-offset R-t4)
        (emit-store-width! 8 R-zero R-t2 abi-frame-parent-offset R-t4)
        (emit-copy-call-ptr-args-to-frame! target args sret R-t2)
-       (emit-call-ptr-entry-and-jump! target R-t2))))
+       (emit-call-ptr-entry-and-jump! target R-t2 #t (chain ret-l)))))
 
   (define (emit-call-ptr! inst bi ii)
     (define dst (lir-call-ptr-dst inst))
@@ -757,14 +755,14 @@
       (hash-ref layouts callee
                 (lambda ()
                   (emit-error "unknown direct callee ~a in ~a" callee fname))))
-    (define callee-frame-size (frame-layout-size callee-fl))
 
     ;; Save caller-live registers before changing sfp.
     (emit-call-save! save-pairs)
 
     ;; Fast-path stack check: sfp + caller_frame_size + callee_frame_size <= slim
-    (emit-addr-reg! R-t2 R-sfp frame-size)
-    (emit! (list 'li R-t3 callee-frame-size))
+    (emit! (pframesize fname R-t2))
+    (emit! (list 'add R-t2 R-sfp R-t2))
+    (emit! (pframesize callee R-t3))
     (emit! (list 'add R-t4 R-t2 R-t3))
     (emit! (branch-form 'bltu R-slim R-t4 (chain overflow-l)))
 
@@ -775,7 +773,7 @@
     (emit-store-width! 8 R-t1 R-t2 abi-frame-parent-offset R-t4)
     (emit-copy-args-to-frame! args sret callee-fl R-t2)
     (emit! (list 'addi R-sfp R-t2 0))
-    (emit! (jump-form (chain callee)))
+    (emit! (pcall (chain callee) (chain ret-l)))
 
     ;; Return point in caller frame.
     (emit-label! ret-l)
@@ -787,7 +785,7 @@
      (lambda ()
        (emit-label! overflow-l)
        (emit! (list 'la-pcrel R-t4 (chain cont-l)))
-       (emit! (jump-form (chain overflow-helper-label)))
+       (emit! (pcall (chain overflow-helper-label) (chain cont-l)))
        (emit-label! cont-l)
        ;; R-t1 = new segment base; R-sfp/R-seg still old caller.
        (emit! (list 'addi R-t2 R-t1 0)) ; new segment base
@@ -803,7 +801,7 @@
        (emit-store-width! 8 R-zero R-t3 abi-frame-parent-offset R-t4)
        (emit-copy-args-to-frame! args sret callee-fl R-t3)
        (emit! (list 'addi R-sfp R-t3 0))
-       (emit! (jump-form (chain callee))))))
+       (emit! (pcall (chain callee) (chain ret-l))))))
 
   (define (emit-call! inst bi ii)
     (define dst (lir-call-dst inst))
@@ -839,7 +837,7 @@
                                     frame-base-reg finish!)
     (emit-label! overflow-l)
     (emit! (list 'la-pcrel R-t4 (chain cont-l)))
-    (emit! (jump-form (chain overflow-helper-label)))
+    (emit! (pcall (chain overflow-helper-label) (chain cont-l)))
     (emit-label! cont-l)
     (emit! (list 'addi R-t2 R-t1 0))
     (emit! (list 'ld R-t0 R-sfp abi-frame-parent-offset))
@@ -1010,13 +1008,12 @@
              (<= (callee-param-write-end callee-fl) home-start-offset))
         ;; In-place reuse of the current frame (header stays intact); raw
         ;; register/immediate/vreg-home sources cannot alias destination params.
-        (let ([callee-frame-size (frame-layout-size callee-fl)]
-              [overflow-l (fresh-label "tovf")]
+        (let ([overflow-l (fresh-label "tovf")]
               [cont-l (fresh-label "tovfc")]
               [edge-l (fresh-label "tovfe")]
               [join-l (fresh-label "tovfj")])
           ;; Stack check: sfp + callee_frame_size <= slim
-          (emit! (list 'li R-t3 callee-frame-size))
+          (emit! (pframesize callee R-t3))
           (emit! (list 'add R-t4 R-sfp R-t3))
           (emit! (branch-form 'bltu R-slim R-t4 (chain overflow-l)))
           (emit-copy-args-to-frame! args sret callee-fl R-sfp)
@@ -1075,14 +1072,14 @@
           (emit! (list 'add R-t3 R-sfp R-t1))
           (emit! (branch-form 'bltu R-slim R-t3 (chain overflow-l)))
           (emit-copy-call-ptr-args-to-frame! target args sret R-sfp)
-          (emit-call-ptr-entry-and-jump! target R-sfp)
+          (emit-call-ptr-entry-and-jump! target R-sfp #f #f)
           (defer!
            (lambda ()
              (emit-tail-overflow-stub!
               overflow-l cont-l edge-l join-l R-t2
               (lambda ()
                 (emit-copy-call-ptr-args-to-frame! target args sret R-t2)
-                (emit-call-ptr-entry-and-jump! target R-t2))))))
+                (emit-call-ptr-entry-and-jump! target R-t2 #f #f))))))
         ;; Conservative fallback for aggregate/slot/aliasing arguments:
         ;; ordinary indirect call followed by the current return sequence.
         (emit-call-ptr-flow!
@@ -1201,7 +1198,7 @@
   (emit-load-type! 'addr R-t1 R-sfp abi-frame-parent-offset R-t4)
   (emit! (branch-form 'beq R-t1 R-zero (chain underflow-label)))
   (emit! (list 'add R-sfp R-seg R-t1))
-  (emit! (list 'jalr R-zero R-t0 0))
+  (emit! (pjump-indirect R-t0 #f))
 
   (values (reverse out-rev) (reverse source-entries-rev)))
 
@@ -1264,21 +1261,9 @@
        (list (list 'fill size 0))
        (list (cons 'bytes bytes-list)))))
 
-(define (unit-slot-offsets plan)
-  (define n (vector-length (pre-frame-plan-home-offsets plan)))
-  (for/hash ([vid (in-range n)])
-    (define pv (pvreg-for-vreg plan vid))
-    (values pv (pre-frame-home-offset plan vid))))
-
 (define (make-unit kind name raw-items plan)
   (define code (raw-items->unit-code raw-items))
-  (define forced-pvs
-    (if plan
-        (for/list ([vid (in-list (pre-frame-plan-forced-slot-ids plan))])
-          (pvreg-for-vreg plan vid))
-        '()))
-  (define offsets (if plan (unit-slot-offsets plan) (hash)))
-  (emit-unit kind name code forced-pvs offsets))
+  (emit-unit kind name code (and plan (pre-frame-plan-frame-plan plan))))
 
 (define (emit-prelayout-program program plans)
   (unless (lir-program? program)
@@ -1327,29 +1312,22 @@
         (append (list (list 'rt_data_start))
                 (for/list ([g (in-list data-globals)])
                   (list (as-name (lir-global-label g)))))))
-  (define descriptor-entries
-    (for/list ([fn (in-vector functions)])
-      (define name (lir-function-name fn))
-      (list (call-desc-label name)
-            (call-desc-rich-items name name (hash-ref layouts name)))))
+  ;; Final call descriptors depend on final frame facts and are emitted by the
+  ;; compile stage after L5.
   (define rodata-rich-data
-    (if (and (null? rodata-globals) (null? descriptor-entries))
+    (if (null? rodata-globals)
         '()
         (append
          (list (list 'label 'rt_rodata_start))
          (append* (for/list ([g (in-list rodata-globals)])
-                    (global->rich-items g)))
-         (append* (for/list ([e (in-list descriptor-entries)])
-                    (cadr e))))))
+                    (global->rich-items g))))))
   (define rodata-labels
     (if (null? rodata-rich-data)
         '()
         (append
          (list (list 'rt_rodata_start))
          (for/list ([g (in-list rodata-globals)])
-           (list (as-name (lir-global-label g))))
-         (for/list ([e (in-list descriptor-entries)])
-           (list (car e))))))
+           (list (as-name (lir-global-label g)))))))
 
   ;; BSS: every non-data/rodata global plus the stack segment cursor.
   (define bss-globals

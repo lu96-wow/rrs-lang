@@ -30,7 +30,7 @@
 核心不变量：
 
 1. 编译器是值布局、对象布局、帧布局、metadata 格式的唯一来源；
-2. safepoint 上所有仍存活的 scheme 值都在被 `live_mask` 标记的帧槽/save 槽中，
+2. safepoint 上所有仍存活的 scheme 值都在被 `live_mask` 标记的帧槽中，
    寄存器不承载 GC root；
 3. 对象字段按 type-desc / object layout 精确扫描，raw 永不扫描；
 4. 半初始化对象在 header/字段写完前不可被 GC 观察；
@@ -167,16 +167,16 @@ frame+24  slot 0 ...            帧槽，全部是 tagged value
   - alloc slow stub：返回后还会读取的初始化源操作数必须仍存活，因此 site live 集合显式包含
     这些 source operands（不要依赖隐式的 live-out）；
 - live 集合是抽象 vreg 集合，与堆/对象/栈布局无关；
-- assign 阶段把 live vreg 映射到具体槽：
-  - slot home 的 vreg -> 原帧槽；
-  - register home 的 vreg -> 在 safepoint 的 save 槽（caller-save 保存区）；
+- L5 pcode home allocation 把 safepoint 的 live pvreg 全部强制为 slot home：
+  - `pcall*`/`psafepoint` 是 pcode barrier，其 live-out 中所有 pvreg 都落帧槽；
+  - slot offset 在固定 home 池内按 pcode 干涉图分配/复用；
   - 得到每个 site 的 `live-slots`（帧槽索引集合）；
 - `live-slots` 生成 rodata `live_mask` 位图；位 i 对应 slot i，只标记 live value 槽。
 
 保留 fully-spilled 规则：
 
-- 任何可能触发 GC 的 safepoint 上，所有 live value 都落在帧槽/save 槽；
-- 寄存器不进入 GC root 集；调用者在 call/alloc 前按 save-map 保存，返回后恢复；
+- 任何可能触发 GC 的 safepoint 上，所有 live value 都落在帧槽；
+- 寄存器不进入 GC root 集，也不需要 per-site save-map；
 - 这样无需扫描寄存器、无需寄存器 root 描述，也无需区分 callee-save 根。
 
 ### 3.3 元数据形状（当前即可，去掉版本/复杂布局）
@@ -345,13 +345,15 @@ copy_or_forward(value):
 2. **简化 GC metadata**
    - 去掉 `frame_layout` 的 raw/ptr/value 三窗口与 `class_bitmap`（所有帧槽都是 value）；
    - `gc_info` 简化为 `live_mask_ptr + slot_count + site_kind(+resume_pc)`；
-   - `live_mask` 直接从 `assign` 的 `live-slots` 生成；扫描按置位 bit 遍历槽；
+   - `live_mask` 直接从 L5 后的 `safepoint-live-slots` 生成；扫描按置位 bit 遍历槽；
    - 清理已废弃的 code_table/code_map 遗留函数和测试期望，只保留 code-desc 的调用约定字段。
 
 3. **把 safepoint live 集合定义干净**
    - 在 analyzer/liveness 层显式定义每个 site 的 live 集合（call 用 live-out；
      alloc 显式包含 slow stub 返回后初始化需要的 source operands）；
-   - assign 不再在 site 收集时临时改写语义，只做 vreg -> slot/save-slot 映射；
+   - analyzer/liveness 固定 site 语义；L5 home allocation 只按 pcode barrier/
+     safepoint 做 pvreg -> register/slot home 映射；最终 metadata 从最终 slot
+     分配生成 live-slot 集合；
    - 增加 host 测试验证 no-dead-root、no-missed-root、alloc 源操作数存活。
 
 4. **补全根覆盖**

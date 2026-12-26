@@ -111,9 +111,7 @@
   (kind
    name
    code
-   forced-slot-pvs
-   slot-offsets       ; forced pvreg -> preplanned slot byte offset
-   base-slot-count)   ; slots 0..base-slot-count-1 reserved before spill pool
+   frame-plan)        ; shared L2 frame-layout-plan
   #:transparent)
 
 (struct scheme-prelayout-program
@@ -191,7 +189,9 @@
       (error 'emit-scheme-program "site ~a emitted twice in ~a" site id))
     (hash-set! emitted-sites site #t)
     (set! site-order-rev (cons info site-order-rev))
-    (emit! (list 'label (sl-site-info-label info))))
+    (emit! (list 'label (sl-site-info-label info)))
+    ;; Explicit pcode safepoint barrier; L5 derives the live slot set itself.
+    (emit! (psafepoint site (sl-site-info-kind info))))
 
   (define (site-info site) (hash-ref site-map site))
 
@@ -385,7 +385,7 @@
     (emit! (list 'addi R-seg R-t0 0))
     (emit! (list 'addi R-slim R-t1 0))
     (emit! (list 'addi R-sfp R-t2 0))
-    (emit! (jump-form h-entry))
+    (emit! (pcall h-entry (label-chain-for ret-l)))
     (emit! (list 'label ret-l))
     (emit-restore-scheme-stack!))
 
@@ -1658,7 +1658,7 @@
     (emit! (list 'add R-t3 R-t3 R-t2))
     (emit-raise-seg-used! R-t3)
     (emit! (list 'addi R-sfp R-t4 0))
-    (emit! (list 'jalr R-zero R-t0 0))
+    (emit! (pcall-indirect R-t0 (label-chain-for ret-l)))
     (emit-site-label! site)
     (emit-restore-regs! save-map)
     (store-result! dst R-rv)
@@ -1666,7 +1666,7 @@
      (lambda ()
        (emit! (list 'label ovf-l))
        (emit! (list 'la-pcrel R-t4 (list cont-l)))
-       (emit! (jump-form overflow-helper))
+       (emit! (pcall overflow-helper (label-chain-for cont-l)))
        (emit! (list 'label cont-l))
        ;; R-t1 = new segment base; old seg/sfp still live.
        (emit! (list 'la-pcrel R-t2 (list ret-l)))
@@ -1704,7 +1704,7 @@
        (emit! (list 'addi R-t2 R-t1 abi-segment-first-frame-offset))
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
-       (emit! (list 'jalr R-zero R-t3 0)))))
+       (emit! (pcall-indirect R-t3 (label-chain-for ret-l))))))
 
   ;; Dedicated %call-with-prompt template: establish a fixed-layout prompt
   ;; barrier frame (slot0 = prompt object) between the wrapper frame and a
@@ -1772,14 +1772,16 @@
     (emit! (list 'add R-t0 R-t0 R-t2))
     (emit-raise-seg-used! R-t0)
     (emit! (list 'addi R-sfp R-t3 0))
-    (emit! (list 'jalr R-zero R-t4 0))
+    (emit! (pcall-indirect R-t4 (label-chain-for proc-ret-l)))
     ;; Barrier return trampoline: proc returned with rv intact and sfp = B.
+    ;; Its return_pc is SITE-L; record that as the indirect jump's CFG
+    ;; continuation without emitting a dead physical jump.
     (emit! (list 'label proc-ret-l))
     (emit! (list 'ld R-t0 R-sfp abi-scheme-frame-return-offset))
     (emit! (list 'ld R-t1 R-sfp abi-scheme-frame-parent-offset))
     (emit! (branch-form 'beq R-t1 R-zero underflow-helper))
     (emit! (list 'add R-sfp R-seg R-t1))
-    (emit! (list 'jalr R-zero R-t0 0))
+    (emit! (pjump-indirect R-t0 (label-chain-for site-l)))
     (emit-site-label! site)
     (emit-restore-regs! save-map)
     (store-result! dst R-rv)
@@ -1787,7 +1789,7 @@
      (lambda ()
        (emit! (list 'label ovf-l))
        (emit! (list 'la-pcrel R-t4 (list cont-l)))
-       (emit! (jump-form overflow-helper))
+       (emit! (pcall overflow-helper (label-chain-for cont-l)))
        (emit! (list 'label cont-l))
        ;; R-t1 = new segment base.  Barrier B is first frame at +64, proc
        ;; frame P follows B; segment underflow returns to site-l.
@@ -1834,7 +1836,7 @@
        (emit! (list 'ld R-t3 R-t0 scratch-call-frame-offset))
        (emit! (list 'ld R-t4 R-t0 scratch-call-codedesc-offset))
        (emit! (list 'addi R-sfp R-t3 0))
-       (emit! (list 'jalr R-zero R-t4 0)))))
+       (emit! (pcall-indirect R-t4 (label-chain-for proc-ret-l))))))
 
   (define (emit-direct-call! inst)
     (define dst (sl-call-direct-dst inst))
@@ -1846,11 +1848,10 @@
                                (error 'emit-scheme-program
                                       "unknown direct callee ~a in ~a"
                                       callee-id id))))
-    (define target-frame-size (car target))
-    (define target-entry (cadr target))
-    (define target-nparams (caddr target))
-    (define target-flags (cadddr target))
-    (define target-min-nparams (car (cddddr target)))
+    (define target-entry (car target))
+    (define target-nparams (cadr target))
+    (define target-flags (caddr target))
+    (define target-min-nparams (cadddr target))
     (define variadic? (= target-flags abi-code-desc-arity-variadic))
     (define argc (vector-length args))
     (if variadic?
@@ -1894,7 +1895,7 @@
     (emit! (list 'add R-t0 R-t0 R-t3))
     (emit-raise-seg-used! R-t0)
     (emit! (list 'addi R-sfp R-t4 0))
-    (emit! (jump-form target-entry))
+    (emit! (pcall target-entry (label-chain-for ret-l)))
     (emit-site-label! site)
     (emit-restore-regs! save-map)
     (store-result! dst R-rv)
@@ -1902,7 +1903,7 @@
      (lambda ()
        (emit! (list 'label ovf-l))
        (emit! (list 'la-pcrel R-t4 (list cont-l)))
-       (emit! (jump-form overflow-helper))
+       (emit! (pcall overflow-helper (label-chain-for cont-l)))
        (emit! (list 'label cont-l))
        (emit! (list 'la-pcrel R-t2 (list ret-l)))
        (emit! (list 'sub R-t3 R-sfp R-seg))
@@ -1925,7 +1926,7 @@
        (emit-set-new-seg-used-key! R-t1 callee-id)
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
-       (emit! (jump-form target-entry)))))
+       (emit! (pcall target-entry (label-chain-for ret-l))))))
 
   (define (emit-dynamic-tailcall! term)
     (define callee (sl-tailcall-callee term))
@@ -1988,12 +1989,12 @@
     (emit! (list 'sub R-t3 R-sfp R-seg))
     (emit! (list 'add R-t3 R-t3 R-t2))
     (emit-raise-seg-used! R-t3)
-    (emit! (list 'jalr R-zero R-t0 0))
+    (emit! (pjump-indirect R-t0 #f))
     (defer-stub!
      (lambda ()
        (emit! (list 'label ovf-l))
        (emit! (list 'la-pcrel R-t4 (list cont-l)))
-       (emit! (jump-form overflow-helper))
+       (emit! (pcall overflow-helper (label-chain-for cont-l)))
        (emit! (list 'label cont-l))
        ;; R-t1 = new segment base.  Copy the old frame header's return
        ;; identity (return_pc + return_gc_info) into the new first frame.
@@ -2039,7 +2040,7 @@
        (emit-set-new-seg-used-reg! R-t1 R-t4 R-t0)
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
-       (emit! (list 'jalr R-zero R-t3 0)))))
+       (emit! (pjump-indirect R-t3 #f)))))
 
   (define (emit-direct-tailcall! term)
     (define callee-id (sl-tailcall-direct-fn-id term))
@@ -2049,11 +2050,10 @@
                                (error 'emit-scheme-program
                                       "unknown direct tail callee ~a in ~a"
                                       callee-id id))))
-    (define target-frame-size (car target))
-    (define target-entry (cadr target))
-    (define target-nparams (caddr target))
-    (define target-flags (cadddr target))
-    (define target-min-nparams (car (cddddr target)))
+    (define target-entry (car target))
+    (define target-nparams (cadr target))
+    (define target-flags (caddr target))
+    (define target-min-nparams (cadddr target))
     (define variadic? (= target-flags abi-code-desc-arity-variadic))
     (define n (vector-length args))
     (if variadic?
@@ -2108,7 +2108,7 @@
      (lambda ()
        (emit! (list 'label ovf-l))
        (emit! (list 'la-pcrel R-t4 (list cont-l)))
-       (emit! (jump-form overflow-helper))
+       (emit! (pcall overflow-helper (label-chain-for cont-l)))
        (emit! (list 'label cont-l))
        (emit! (list 'addi R-t3 R-t1 abi-segment-first-frame-offset))
        (emit! (list 'ld R-t0 R-sfp abi-scheme-frame-return-offset))
@@ -2152,22 +2152,6 @@
        (emit-situate-segment! R-t1)
        (emit! (list 'addi R-sfp R-t2 0))
        (emit! (jump-form target-entry)))))
-
-  (define (operand-safepoint-slot-index o info)
-    (cond
-      [(sl-vreg? o)
-       (scheme-pre-frame-home-slot-id plan (sl-vreg-id o))]
-      [(sl-slot? o) (sl-slot-index o)]
-      [(sl-preg? o)
-       (or (for/first ([p (in-list (sl-site-info-save-map info))]
-                       #:when (eq? (car p) (sl-preg-name o)))
-             (cdr p))
-           (error 'emit-scheme-program
-                  "safepoint register ~a has no save slot"
-                  (sl-preg-name o)))]
-      [else
-       (error 'emit-scheme-program
-              "safepoint operand has no frame slot: ~s" o)]))
 
   (define (emit-capture! inst)
     (define dst (sl-capture-dst inst))
@@ -2235,9 +2219,22 @@
        (write-helper-reg! base (vector-ref cap-params 7) R-t0)
        (if (sl-imm? tag)
            (write-helper-const! base (vector-ref cap-params 8) 0)
-           (let ([slot (operand-safepoint-slot-index tag info)])
-             (emit! (list 'addi R-t0 R-sfp
-                          (scheme-frame-slot-offset slot)))
+           (begin
+             (cond
+               [(sl-vreg? tag)
+                ;; Address of the pvreg's final slot home; L5 assigns the
+                ;; offset and forces the pvreg to a slot.
+                (emit! (phome-addr (fn-pv (sl-vreg-id tag)) R-t0))]
+               [(sl-slot? tag)
+                (emit! (list 'addi R-t0 R-sfp
+                             (scheme-frame-slot-offset (sl-slot-index tag))))]
+               [(sl-preg? tag)
+                (error 'emit-scheme-program
+                       "capture-delimited register tag ~a has no slot home"
+                       (sl-preg-name tag))]
+               [else
+                (error 'emit-scheme-program
+                       "capture-delimited tag operand has no frame slot: ~s" tag)])
              (write-helper-reg! base (vector-ref cap-params 8) R-t0)))))
     ;; A zero result means no matching prompt barrier frame.
     (emit! (branch-form 'beq R-rv R-zero trap-no-prompt))
@@ -2247,6 +2244,10 @@
     (emit! (list 'add R-ap R-t0 R-t2))
     (emit! (list 'ld R-lim R-ctx abi-ctx-from-end-offset))
     (emit-site-label! site)
+    ;; Keep the tag value live at the safepoint so its slot is included in the
+    ;; live_mask and updated by GC; the helper reloads it through tag_slot_addr.
+    (when (sl-vreg? tag)
+      (emit! (phome-load (fn-pv (sl-vreg-id tag)) R-t0)))
     (emit-restore-regs! save-map)
     (store-result! dst R-rv))
 
@@ -2292,7 +2293,7 @@
     (emit! (list 'add R-slim R-t0 R-t4))
     (emit! (list 'addi R-seg R-t0 0))
     (emit! (list 'addi R-sfp R-t2 0))
-    (emit! (list 'jalr R-zero R-t3 0))
+    (emit! (pjump-indirect R-t3 #f))
     ;; Unreachable result definition keeps the lowered primitive shape valid.
     (emit! (list 'li R-t0 abi-immediate-unspecified))
     (store-result! dst R-t0))
@@ -2369,7 +2370,7 @@
     (emit! (list 'add R-slim R-t0 R-t4))
     (emit! (list 'addi R-seg R-t0 0))
     (emit! (list 'addi R-sfp R-t2 0))
-    (emit! (list 'jalr R-zero R-t3 0))
+    (emit! (pjump-indirect R-t3 #f))
     (emit! (list 'li R-t0 abi-immediate-unspecified))
     (store-result! dst R-t0))
 
@@ -2433,7 +2434,7 @@
     (emit! (list 'add R-slim R-rv R-t1))
     (emit! (list 'addi R-seg R-rv 0))
     (emit! (list 'addi R-rv R-t3 0))
-    (emit! (list 'jalr R-zero R-t4 0)))
+    (emit! (pjump-indirect R-t4 #f)))
 
   ;; Instructions ----------------------------------------------------------
   (define (emit-instr! inst)
@@ -2593,7 +2594,7 @@
        (emit! (list 'ld R-t1 R-sfp abi-scheme-frame-parent-offset))
        (emit! (branch-form 'beq R-t1 R-zero underflow-helper))
        (emit! (list 'add R-sfp R-seg R-t1))
-       (emit! (list 'jalr R-zero R-t0 0))]
+       (emit! (pjump-indirect R-t0 #f))]
       [(sl-tailcall? term) (emit-dynamic-tailcall! term)]
       [(sl-tailcall-direct? term) (emit-direct-tailcall! term)]
       [else
@@ -2657,7 +2658,8 @@
                               (arithmetic-shift 1 b))))
   (vector->list words))
 
-(define (scheme-function-metadata fn plan frame-size slot-count slot-classes)
+(define (scheme-function-metadata fn plan frame-size slot-count slot-classes
+                                  [site-live-slots #f])
   (define id (sl-function-id fn))
   (define nparams (sl-function-nparams fn))
   (define site-map (scheme-pre-frame-plan-site-map plan))
@@ -2678,8 +2680,15 @@
       (define info (hash-ref site-map site))
       (define live-mask-label (scheme-live-mask-label-name id site))
       (define gc-info-label (scheme-gc-info-label-name id site))
+      (define final-live-slots
+        (if site-live-slots
+            (sort (remove-duplicates
+                   (cons (+ nparams abi-frame-mark-slot-delta)
+                         (hash-ref site-live-slots site '())))
+                  <)
+            (sl-site-info-live-slots info)))
       (define mask-words
-        (scheme-live-mask-words (sl-site-info-live-slots info)
+        (scheme-live-mask-words final-live-slots
                                 slot-count slot-classes))
       (define site-kind
         (site-kind-code-int (sl-site-info-kind info)))
@@ -2789,13 +2798,12 @@
   (define fn-info
     (for/hash ([fn (in-vector functions)])
       (define fid (sl-function-id fn))
-      (define plan (hash-ref plans fid
-                             (lambda ()
-                               (error 'emit-scheme-program
-                                      "missing pre-frame plan for ~a" fid))))
+      (hash-ref plans fid
+                (lambda ()
+                  (error 'emit-scheme-program
+                         "missing pre-frame plan for ~a" fid)))
       (values fid
-              (list (scheme-pre-frame-plan-frame-size plan)
-                    (sl-entry-label fid)
+              (list (sl-entry-label fid)
                     (sl-function-nparams fn)
                     (sl-function-arity-flags fn)
                     (sl-function-min-nparams fn)))))
@@ -2826,17 +2834,8 @@
       (define plan (cadr entry))
       (define raw (caddr entry))
       (define code (raw-items->unit-code raw))
-      (define forced-pvs
-        (for/list ([vid (in-list (scheme-pre-frame-plan-forced-slot-ids plan))])
-          (scheme-pvreg-for-vreg plan vid)))
-      (define offsets
-        (for/hash ([vid (in-range (sl-function-nvregs fn))]
-                   #:when (scheme-pre-frame-home-offset plan vid))
-          (define pv (scheme-pvreg-for-vreg plan vid))
-          (values pv (scheme-pre-frame-home-offset plan vid))))
       (scheme-emit-unit 'function (sl-function-id fn)
-                        code forced-pvs offsets
-                        (scheme-pre-frame-plan-slot-count plan))))
+                        code (scheme-pre-frame-plan-frame-plan plan))))
 
   (define metadata-functions
     (for/list ([entry (in-list emitted-fns)])
@@ -3119,12 +3118,12 @@
 
   (define boot-unit
     (scheme-emit-unit 'platform 'sc-platform-boot
-                      (raw-items->unit-code boot-items) '() (hash) 0))
+                      (raw-items->unit-code boot-items) #f))
   (define tail-items
     (append finish-items halt-items trap-items overflow-items underflow-items))
   (define tail-unit
     (scheme-emit-unit 'platform 'sc-platform-tail
-                      (raw-items->unit-code tail-items) '() (hash) 0))
+                      (raw-items->unit-code tail-items) #f))
   (define units
     (append (list boot-unit) function-units (list tail-unit)))
   (define code

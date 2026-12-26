@@ -46,16 +46,37 @@
   (for/hash ([fn (in-vector (sl-program-functions prog-opt))])
     (values (sl-function-id fn)
             (pf:build-scheme-pre-frame-plan fn (analyze-liveness fn)))))
+(define marks-asm (compile-scheme-program/asm prog))
+(define marks-rich (asm:asm-program-rich-data marks-asm))
+(define (marks-after-label lbl)
+  (let loop ([xs marks-rich])
+    (cond
+      [(null? xs) #f]
+      [(and (pair? (car xs)) (eq? (car (car xs)) 'label)
+            (equal? (cdr (car xs)) lbl))
+       (cdr xs)]
+      [else (loop (cdr xs))])))
+(define (marks-b64-run xs)
+  (for/list ([x (in-list xs)]
+             #:break (not (and (pair? x) (eq? (car x) 'b64))))
+    (cadr x)))
 (for ([(fid plan) (in-hash prog-plans)])
   (define fn (pf:scheme-pre-frame-plan-function plan))
   (define nparams (sl-function-nparams fn))
   (define slot-count (pf:scheme-pre-frame-plan-slot-count plan))
   (check-true (>= slot-count (+ nparams abi-frame-aux-slot-count)))
   (for ([(site info) (in-hash (pf:scheme-pre-frame-plan-site-map plan))])
+    ;; Pre-frame only records the site; the final live_mask from L5 must
+    ;; include the hidden mark_map slot at index nparams.
+    (define mask-words
+      (marks-b64-run (marks-after-label (list 'live_mask fid site))))
+    (define nparams* (+ nparams abi-frame-mark-slot-delta))
+    (define word (quotient nparams* 64))
+    (define bit (modulo nparams* 64))
+    (check-true (> (length mask-words) word))
     (check-true
-     (and (member (+ nparams abi-frame-mark-slot-delta)
-                  (pf:sl-site-info-live-slots info))
-          #t)
+     (not (zero? (bitwise-and (list-ref mask-words word)
+                              (arithmetic-shift 1 bit))))
      (format "mark slot missing from site ~a live mask" site))))
 
 

@@ -119,6 +119,8 @@
                (pf:scheme-pre-frame-plan-function simple-plan))
               1)
 (check-equal? (hash-count (pf:scheme-pre-frame-plan-site-map simple-plan)) 0)
+(check-equal? (pf:scheme-pre-frame-plan-slot-count simple-plan)
+              (+ (lir:sl-function-nparams simple-fn) abi-frame-aux-slot-count))
 (for ([c (in-vector (pf:scheme-pre-frame-plan-slot-classes simple-plan))])
   (check-eq? c 'value))
 
@@ -151,19 +153,12 @@
 (define site1 (hash-ref site-map 1))
 (check-eq? (pf:sl-site-info-kind site0) 'alloc)
 (check-eq? (pf:sl-site-info-kind site1) 'call)
-;; Safepoint-live values are forced to preplanned slot homes, so save maps are
-;; empty and every live value's slot appears directly in the site live mask.
+;; pre-frame records only site label/kind; live slots are derived later by L5
+;; from explicit pcode psafepoint/pcall barriers.
 (check-equal? (pf:sl-site-info-save-map site0) '())
 (check-equal? (pf:sl-site-info-save-map site1) '())
-(check-true (pair? (pf:sl-site-info-live-slots site0)))
-(check-true (pair? (pf:sl-site-info-live-slots site1)))
-(define sp-slot2 (pf:scheme-pre-frame-home-slot-id sp-plan 2))
-(define sp-slot3 (pf:scheme-pre-frame-home-slot-id sp-plan 3))
-(check-true (and (member sp-slot2 (pf:sl-site-info-live-slots site0)) #t))
-(check-true (and (member sp-slot3 (pf:sl-site-info-live-slots site1)) #t))
-(define sp-mark-slot (+ 1 abi-frame-mark-slot-delta))
-(check-true (and (member sp-mark-slot (pf:sl-site-info-live-slots site0)) #t))
-(check-true (and (member sp-mark-slot (pf:sl-site-info-live-slots site1)) #t))
+(check-equal? (pf:sl-site-info-live-slots site0) '())
+(check-equal? (pf:sl-site-info-live-slots site1) '())
 
 ;; ---------------------------------------------------------------------------
 ;; high register pressure -> spills + caller-save slots
@@ -190,15 +185,12 @@
    abi-code-desc-arity-normal 1))
 (define p-lv (lv:analyze-liveness pressure-fn))
 (define p-plan (pf:build-scheme-pre-frame-plan pressure-fn p-lv))
-(check-true (> (pf:scheme-pre-frame-plan-slot-count p-plan)
-               (lir:sl-function-nparams pressure-fn)))
+(check-equal? (pf:scheme-pre-frame-plan-slot-count p-plan)
+              (+ (lir:sl-function-nparams pressure-fn) abi-frame-aux-slot-count))
 (define p-site (hash-ref (pf:scheme-pre-frame-plan-site-map p-plan) 0))
-(check-true (> (length (pf:sl-site-info-live-slots p-site)) 0))
+(check-eq? (pf:sl-site-info-kind p-site) 'call)
 (check-equal? (pf:sl-site-info-save-map p-site) '())
-;; every value live across the call has a forced slot in the site live set
-(for ([vid (in-list (pf:scheme-pre-frame-plan-forced-slot-ids p-plan))])
-  (define slot (pf:scheme-pre-frame-home-slot-id p-plan vid))
-  (check-true (and (member slot (pf:sl-site-info-live-slots p-site)) #t)))
+(check-equal? (pf:sl-site-info-live-slots p-site) '())
 
 ;; ---------------------------------------------------------------------------
 ;; optimizer rules

@@ -50,18 +50,19 @@ runtime/srt/gc.srt        precise semispace GC + snapshot/stack runtime
 3. 将 srt 模块适配进 `compiler/` 既有 raw typed/backend 算法 passes（模块路径保持
    `(srt ...)`；仅在调用未修改的 rt declare 前把 macro-module language tag 适配为 raw `rt`，
    适配只存在于 `compiler-scheme/srt/`）；
-4. 复用 rt 的 `compile-rt-typed-located`（verify/optimize/liveness/regalloc/assign）与
-   materialize/final-verify，得到 located LIR；
-5. 用 srt 自己的 `frame.rkt`/`emit.rkt` 按 24B scheme frame 发射 asm（不使用 rt 16B frame
-   emitter，不使用 profile 开关）；
-6. 从 srt 声明与 located program 解析 `sc_gc_alloc_raw`：link-label、frame-size、参数槽偏移
-   （24/32/40/48/56）；
-7. 沿 located call graph 计算静态栈预算 `budget(f) = frame_size(f) + max(budget(callee))`，
-   检环并拒绝超段容量；
-8. 将机器标签 `rt_*` 重命名为 `srt_*`，生成源名 alias；
-9. 与 scheme asm-program 合并（code/rodata/data/bss、alias、source map）；
-   合并后的代码整体进入共享 `backend/rv64/relax.rkt`，srt 与 scheme 之间的跨段跳转
-   也由同一松弛层选择短/中/长形式；
+4. 复用 rt 的 verify/optimize/liveness 与 srt 自己的 `frame.rkt`/`pre-emit.rkt`
+   生成 24B scheme frame 的固定尺寸 pcode（不使用 rt 16B frame emitter，不使用
+   profile 开关）；
+5. 从 srt 声明与 pre-emit 结果解析 `sc_gc_alloc_raw` 等 helper 的 link-label、
+   参数槽偏移（24/32/40/48/56）；frame size 属于最终 frame facts，在 L5 后确定；
+6. 沿 call graph 计算静态栈预算 `budget(f) = frame_size(f) + max(budget(callee))`，
+   检环并拒绝超段容量；预算检查在最终 frame facts 确定后进行；
+7. 将机器标签 `rt_*` 重命名为 `srt_*`，生成源名 alias；rename 只改 label 字段，
+   不改 rich-data 字符串/字节 payload；
+8. srt pcode units 与 scheme pcode units 按最终 image 顺序合并，合并后统一进入共享
+   后端：code-only layout -> relax -> pcode liveness/home allocation -> lower；
+   srt 与 scheme 之间的跨段跳转由同一松弛层选择短/中/长形式；
+9. 最终 metadata/data/image 由共享最终阶段生成；
 10. `srt-bundle` 进程内缓存，编译确定、可复现。
 
 ### srt frame 布局（compiler-scheme/srt/frame.rkt）
@@ -94,8 +95,9 @@ runtime/GC stack（固定 64KiB，位于 arena 与 heap 之间）:
   +24  param0...
 ```
 
-- 调用前在 scheme 当前栈的 safepoint save slots 保存活寄存器；将 helper 帧建在 runtime
-  stack 上，并把 scheme `R-seg/R-sfp/R-slim` 暂存到 raw scratch（非 GC root）；
+- helper 调用是 pcode `pcall` barrier：跨越该点的 live pvreg 已由 L5 分配到 scheme
+  当前帧槽，无 per-site save-map；将 helper 帧建在 runtime stack 上，并把 scheme
+  `R-seg/R-sfp/R-slim` 暂存到 raw scratch（非 GC root）；
 - 切换 `R-seg/R-slim/R-sfp` 到 runtime stack 后跳 srt helper；srt helper 内部调用继续在
   runtime stack 上使用 24B frame / 静态预算检查；
 - 静态预算在编译期检查 `helper_frame_base + budget <= runtime_stack_limit`，因此 srt 内部

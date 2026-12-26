@@ -11,16 +11,20 @@
 ;;
 ;; No physical register is globally reserved for branch relaxation.
 
-(require "ir.rkt"
+(require "frame.rkt"
+         "ir.rkt"
          "layout.rkt"
          "relax.rkt"
          "convert.rkt"
          "allocate.rkt"
-         "lower.rkt")
+         "lower.rkt"
+         "pipeline.rkt")
 
-(provide (all-from-out "ir.rkt")
+(provide (all-from-out "frame.rkt")
+         (all-from-out "ir.rkt")
          (all-from-out "layout.rkt")
          (all-from-out "relax.rkt")
          (all-from-out "convert.rkt")
          (all-from-out "allocate.rkt")
-         (all-from-out "lower.rkt"))
+         (all-from-out "lower.rkt")
+         (all-from-out "pipeline.rkt"))

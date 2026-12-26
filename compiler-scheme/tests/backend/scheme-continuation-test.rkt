@@ -46,8 +46,7 @@
 (define found-capture?
   (for*/or ([plan (in-hash-values capture-plans)]
             [(site info) (in-hash (pf:scheme-pre-frame-plan-site-map plan))])
-    (and (eq? (pf:sl-site-info-kind info) 'capture)
-         (pair? (pf:sl-site-info-live-slots info)))))
+    (eq? (pf:sl-site-info-kind info) 'capture)))
 (check-true (and found-capture? #t))
 
 ;; Emitted image links both new runtime helpers and the raw scratch area.
@@ -158,9 +157,10 @@
  42 #:semispace 16384)
 
 ;; Immediate resume from deep inside the stack must not need old + new stacks
-;; in the arena at the same time.  With ~35 segments live, the old ordering
-;; (allocate restored segments before recycling the old chain, plus an arena
-;; copy of the boot snapshot) exceeded the 64-segment arena.
+;; in the arena at the same time.  pcall barriers force live parameter values
+;; into home slots, so each frame is ~400B; 9000 frames still occupy ~56 of the
+;; 64 arena segments and exercise segment reuse without relying on the old
+;; smaller pre-barrier frame footprint.
 (check-scheme-exit
  "continuation deep immediate resume reuses old segments"
  (string-append
@@ -176,7 +176,7 @@
   "              v))\n"
   "        (+ 0 (deep (- n 1) a b c d e f g h i j k l m o p q r s t u))))\n"
   "  (define (main)\n"
-  "    (deep 11000 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1))\n"
+  "    (deep 9000 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1))\n"
   "  (provide main saved))")
  42)
 

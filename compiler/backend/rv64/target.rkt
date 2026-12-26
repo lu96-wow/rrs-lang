@@ -11,6 +11,7 @@
          rv64-boot-stack-address
          rv64-boot-stack-limit
          rv64-segment-size
+         rv64-max-frame-bytes
          rv64-segment-arena-start
          rv64-segment-arena-end
          rv64-boot-trap-address
@@ -75,6 +76,10 @@
 (define rv64-boot-stack-address #x82800000)
 (define rv64-boot-stack-limit #x10000)
 (define rv64-segment-size #x10000)
+;; Largest frame that can fit in a fresh segment after the segment header /
+;; first-frame reservation.  Final L5 frame facts are checked against this.
+(define rv64-max-frame-bytes
+  (- rv64-segment-size abi-segment-first-frame-offset))
 (define rv64-segment-arena-start #x82900000)
 (define rv64-segment-arena-end #x82D00000)
 

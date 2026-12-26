@@ -164,7 +164,7 @@ GC `sc_gc_scan_mark` 扫描三个 value 槽。节点链共享尾部，同一 fra
   slot 1..nparams-1  user params
   slot nparams       mark_map        value：当前 frame 的 mark map 或 null
   slot nparams+1     frame_id        value：interned symbol ID 唯一身份（可读名 `frame-<id>`）
-  slot nparams+2 ... spill/save slots（assign 的普通槽起点后移 2）
+  slot nparams+2 ... home 池（pre-frame 固定在 hidden aux 槽之后）
   ```
   - 24B frame header、`frame_size = align16(24+8*slot_count)` 公式和
     `live_mask` 机制不变；参数槽偏移 0..nparams-1 不变；
@@ -191,8 +191,8 @@ GC `sc_gc_scan_mark` 扫描三个 value 槽。节点链共享尾部，同一 fra
     做 tail call，使 helper 的 frame_id/mark_map 经尾调用传递到 body），返回后 helper
     frame 消失；这样内层 mark 不泄漏，外层 mark 作为另一 frame 可见；
 - 已落地：
-  - `assign` 将 spill/save 槽起点后移 `abi-frame-aux-slot-count=2`，每个 safepoint 的
-    `live_mask` 固定包含 `mark_slot = nparams`；`gc_info +32` 写入
+  - pre-frame 将 home 池起点固定在 `abi-frame-aux-slot-count=2` 之后；每个
+    safepoint 的 `live_mask` 固定包含 `mark_slot = nparams`；`gc_info +32` 写入
     `aux_slot_base = nparams`（`abi-gc-info-aux-base-offset`）；
   - 新调用帧（dynamic/direct call 与 overflow）初始化 `mark_map=null`、fresh
     interned symbol `frame_id`（bss `frame_counter` 每次 +8）；boot 为 `sc_start` 帧
@@ -532,8 +532,9 @@ GC `sc_gc_scan_mark` 扫描三个 value 槽。节点链共享尾部，同一 fra
   `%current-marks-bundle` 降为 `sl-marks-bundle`（alloc safepoint 动态 size）；
   `with-continuation-mark` 按 tail/非 tail 语义降为 frame mark ops；
 - `analyzer.rkt`：新原语 effects（读写动态状态/trap/alloc/读写 frame marks）；
-- `assign.rkt` / `emit.rkt`：为构造 prompt/winder/mark/values/marks-bundle 的 alloc site
-  生成精确 live mask；新 site kind 进入 `gc_info`；variadic closure code-desc
+- `pre-frame.rkt` / `pre-emit.rkt` / `pre-compile.rkt`：为构造 prompt/winder/mark/
+  values/marks-bundle 的 alloc site 生成精确 live 集合与最终 live mask；新 site kind
+  进入 `gc_info`；variadic closure code-desc
   arity flags/min-nparam 与 argc slot、call/tailcall arity 检查/传参路径已实现；
 - 入口包装：`parse.rkt` 识别 `(scheme control)` 的 `%run-under-root-prompt` 并记录在
   `sc-program-entry-wrapper`；`lower.rkt` 合成 `sc_root_thunk` 并在模块 init 之后由
@@ -601,7 +602,7 @@ GC `sc_gc_scan_mark` 扫描三个 value 槽。节点链共享尾部，同一 fra
 3. prompt(10)/winder(13)/mark(14) ABI 布局、GC 显式 scanner、`abi-gc-info-site-kind-prompt-boundary=6`；
 4. 低层构造/访问原语和动态状态原语；`(scheme control)` 已从 Scheme list prompt 迁移到
    typed prompt 对象；QEMU 覆盖对象/字段跨 GC 与既有 prompt/abort；
-5. **frame hidden `mark_map`/`frame_id` 槽**：assign 槽布局、call/direct-call/overflow
+5. **frame hidden `mark_map`/`frame_id` 槽**：原始 frame 槽布局、call/direct-call/overflow
    初始化、tailcall/tail-overflow 搬运、boot 初始化、`gc_info+32 aux_slot_base`、
    隐藏槽 live_mask root；
 6. **frame-indexed continuation marks**：per-frame mark map、`with-continuation-mark`

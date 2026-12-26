@@ -3,15 +3,17 @@
 ;; Control-transfer relaxation before register allocation.
 ;;
 ;; Input is typed pre-RA code whose items all have fixed sizes.  Layout is
-;; exact, so relaxation simply promotes branch forms until they fit:
+;; exact, so relaxation simply promotes control forms until they fit:
 ;;
 ;;   B ±4 KiB -> branch-jal ±1 MiB -> branch-auipc-jalr ±2 GiB
-;;   jal x0 ±1 MiB -> jump-auipc-jalr ±2 GiB
+;;   pjump ±1 MiB -> pjump-auipc ±2 GiB
+;;   pcall ±1 MiB -> pcall-auipc ±2 GiB
 ;;
 ;; A long form that needs an address/scratch register receives a fresh logical
 ;; register (pvreg).  It is intentionally not a reserved physical register: the
 ;; post-layout register allocator colors it as an ordinary short-lived vreg and
-;; handles pressure by spilling other values if needed.
+;; handles pressure by spilling other values if needed.  Calls preserve their
+;; explicit return-continuation label across promotion.
 
 (provide relax-code
          (struct-out scratch-site))
@@ -35,8 +37,10 @@
     [(b) (fits-branch? d)]
     [(branch-jal) (fits-jal? (- d branch-jump-offset))]
     [(branch-auipc) (fits-auipc-pair? (- d branch-jump-offset) word-size)]
-    [(jal) (fits-jal? d)]
+    [(jump) (fits-jal? d)]
     [(jump-auipc) (fits-auipc-pair? d word-size)]
+    [(call-jal) (fits-jal? d)]
+    [(call-auipc) (fits-auipc-pair? d word-size)]
     [else #f]))
 
 ;; Promote one level.  Only called when the current form does not fit.
@@ -53,12 +57,14 @@
                     (pbranch-jal-rs1 it)
                     (pbranch-jal-rs2 it)
                     (pcontrol-target-path it))]
-    [(jal)
-     (define link (pjal-link it))
-     (pjump-auipc link
-                  (if (zero-register? link) (new-scratch) link)
-                  (pcontrol-target-path it))]
-    [(branch-auipc jump-auipc)
+    [(jump)
+     (pjump-auipc (new-scratch) (pcontrol-target-path it))]
+    [(call-jal)
+     (define cont (pcontinuation-path it))
+     (unless cont
+       (relax-error "call item has no return continuation label: ~s" it))
+     (pcall-auipc (new-scratch) (pcontrol-target-path it) cont)]
+    [(branch-auipc jump-auipc call-auipc)
      (relax-error
       "control transfer out of ±2 GiB range: ~s offset ~a" it d)]))
 
@@ -87,7 +93,7 @@
           ;; Conservatively promote it to the widest form now; its final
           ;; ±2 GiB distance is checked by the external encoder after merge.
           [(not addr)
-           (if (memq level '(branch-auipc jump-auipc))
+           (if (memq level '(branch-auipc jump-auipc call-auipc))
                (values it #f)
                (let ([site (scratch-site block-idx item-idx it)])
                  (values (promote-control it site 0 make-scratch!) #t)))]
@@ -98,13 +104,15 @@
 
 (define (relax-code target code data-items layout-spec
                     [externs '()]
-                    #:make-scratch [make-scratch #f])
+                    #:make-scratch [make-scratch #f]
+                    #:frame-size-item-size [frame-size-item-size 8])
   (define word-size (target-xlen target))
   (define scratch-factory
     (or make-scratch (fresh-scratch-factory code)))
   (let loop ([code code])
     (define lay (layout-pre-code target code layout-spec externs
-                                 #:data-items data-items))
+                                 #:data-items data-items
+                                 #:frame-size-item-size frame-size-item-size))
     (define addresses (layout-result-label-addresses lay))
     (define changed? #f)
     (define new-blocks

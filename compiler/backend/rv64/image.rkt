@@ -70,12 +70,15 @@
   ;; boot label when present, otherwise use the first defined code label (for
   ;; example sc_boot from the scheme backend).
   (define code-anchor
-    (let ([labels (asm-program-defined-labels asm)])
+    (let* ([labels (asm-program-defined-labels asm)]
+           [rt-boot (for/first ([l (in-list labels)]
+                                #:when (equal? (normalize-path l) '(rt_boot)))
+                      (normalize-path l))])
       (cond
-        [(memq 'rt_boot labels) 'rt_boot]
-        [(and (pair? labels) (pair? (car labels))) (car labels)]
-        [(and (pair? labels) (symbol? (car labels))) (car labels)]
-        [else 'rt_boot])))
+        [rt-boot rt-boot]
+        [(and (pair? labels) (normalize-path (car labels)))
+         (normalize-path (car labels))]
+        [else '(rt_boot)])))
   (define layout-spec
     `((origin ,code-start)
       (segments

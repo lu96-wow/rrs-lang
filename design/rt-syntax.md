@@ -39,8 +39,9 @@ surface syntax
   -> storage-plan
   -> Core/LIR
   -> optimized LIR
-  -> located LIR
-  -> asm
+  -> fixed-size pcode (pre-emit)
+  -> relaxed pcode + home allocation
+  -> lowered asm
   -> flat image + rt-interface
 ```
 
@@ -718,10 +719,10 @@ land lor lnot
 - `in/out/inout` 变量直接复用其 vreg，不做边界复制；全局变量由 lower 在 asm 前/后
   生成显式 global-load/store。`in` 输入值必须满足声明类型的规范表示；`out/inout`
   写回后必须留下声明类型的规范 64-bit 表示（bool 0/1、窄整数规范化），否则 UB；
-  materialize 不插入隐式转换。
+  后端展开不插入隐式转换。
 - 分析阶段从 raw 指令计算 reads/writes 并校验方向、effects 覆盖、fixed 约束；
   liveness/interference 对所有 asm vreg 建 clique；fixed 不可 spill；spill 绑定由
-  后端用 scratch 前后 load/store materialize（fixed 冲突导致无 scratch 时诊断）。
+  后端在 pcode 中通过 phome/固定寄存器读写展开（fixed 冲突导致无可用寄存器时诊断）。
 - 不在 asm 前后生成隐式复制指令；不支持聚合/全局槽/取地址变量的 asm 绑定；
   不支持 asm 内控制流。
 

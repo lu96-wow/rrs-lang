@@ -1,14 +1,13 @@
 #lang racket/base
 
-;; Pre-layout rt backend pipeline:
+;; rt backend orchestration (shared L4-L6 pcode pipeline).
 ;;
 ;;   optimized LIR
-;;     -> liveness + pre-frame plan (fixed home slots, forced call/asm slots)
-;;     -> pre-emitter (pcode with fixed-size home accesses + short controls)
-;;     -> layout + pre-RA branch relaxation (scratch pvregs)
-;;     -> per-unit home allocation (scratch colored first, live-across forced)
-;;     -> lower-code (ordinary asm, layout preserved)
-;;     -> prelayout image (validate/layout/check/bind/encode, no old relax)
+;;     -> L2 original frame plans (no preallocated vreg homes)
+;;     -> L3 pre-emitter (fixed-size pcode + explicit pcall barriers)
+;;     -> shared pipeline: code-only layout/relax -> pcode liveness/home
+;;        allocation -> final frame facts -> lower
+;;     -> L7 descriptors from final frame facts + asm/image
 
 (provide compile-rt-lir-prelayout-asm
          (struct-out rt-prelayout-metadata)
@@ -21,17 +20,21 @@
          "../../common/api.rkt"
          "../../lang/rt/diagnostic.rkt"
          "../rt/ir.rkt"
+         "../rt/frame.rkt"
          "../rt/liveness.rkt"
          "asm.rkt"
          "target.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
+         "frame.rkt"
          "ir.rkt"
          "layout.rkt"
          "relax.rkt"
          "allocate.rkt"
          "lower.rkt"
+         "pipeline.rkt"
          "rt-frame.rkt"
          "rt-emit.rkt"
+         "metadata.rkt"
          "image.rkt")
 
 (define target target-rv64-base)
@@ -44,11 +47,6 @@
   (cond [(symbol? x) x]
         [(string? x) (string->symbol x)]
         [else (format "~a" x)]))
-
-(define (place-clause seg labels)
-  (if (null? labels)
-      '()
-      (list (cons 'place (cons seg labels)))))
 
 (define (prelayout-layout-spec pp)
   (define code-start rv64-image-code-start)
@@ -65,26 +63,18 @@
                     #:when (equal? (normalize-path l) '(rt_boot)))
           (normalize-path (car (prelayout-program-defined-labels pp))))
         '(rt_boot)))
-  (define spec
-    `((origin ,code-start)
-      (segments
-       (segment (name c) (kind code)
-                (start ,code-start) (end ,code-end) (align 16))
-       (segment (name rodata) (kind data)
-                (start ,rodata-start) (end ,rodata-end) (align 8))
-       (segment (name data) (kind data)
-                (start ,data-start) (end ,data-end) (align 8))
-       (segment (name bss) (kind hole)
-                (start ,bss-start) (end ,bss-end) (align 8)))
-      (place c ,code-anchor)
-      ,@(place-clause 'rodata (prelayout-program-rodata-labels pp))
-      ,@(place-clause 'data (prelayout-program-data-labels pp))
-      ,@(place-clause 'bss (prelayout-program-bss-labels pp))))
-  (define all-data-items
-    (append (expand-data (prelayout-program-rodata-rich-data pp))
-            (expand-data (prelayout-program-data-rich-data pp))
-            (prelayout-program-bss-items pp)))
-  (values spec all-data-items))
+  ;; Code-only layout: data/metadata are laid out once in the final image pass.
+  `((origin ,code-start)
+    (segments
+     (segment (name c) (kind code)
+              (start ,code-start) (end ,code-end) (align 16))
+     (segment (name rodata) (kind data)
+              (start ,rodata-start) (end ,rodata-end) (align 8))
+     (segment (name data) (kind data)
+              (start ,data-start) (end ,data-end) (align 8))
+     (segment (name bss) (kind hole)
+              (start ,bss-start) (end ,bss-end) (align 8)))
+    (place c ,code-anchor)))
 
 (define (make-scratch-factory)
   (define counter 0)
@@ -96,45 +86,6 @@
     (set! counter (add1 counter))
     (pvreg id)))
 
-(define (slice-relaxed-units relaxed units)
-  (define blocks (list->vector (pcode-blocks relaxed)))
-  (define total (vector-length blocks))
-  (define offset 0)
-  (define all-homes (make-hash))
-  (define allocs '())
-  (define available (pcode-available-registers))
-  (for ([u (in-list units)])
-    (define count (length (pcode-blocks (emit-unit-code u))))
-    (when (> (+ offset count) total)
-      (error 'rt-prelayout "relaxed code lost blocks for unit ~a" (emit-unit-name u)))
-    (define unit-blocks
-      (for/list ([i (in-range count)])
-        (vector-ref blocks (+ offset i))))
-    (set! offset (+ offset count))
-    (define slice (pcode unit-blocks '()))
-    (define alloc
-      (allocate-pcode-homes slice
-                            #:available-registers available
-                            #:forced-slot (emit-unit-forced-slot-pvs u)))
-    (define offsets (emit-unit-slot-offsets u))
-    (define homes
-      (pcode-allocation-home-map
-       alloc
-       (lambda (pv ordinal)
-         (hash-ref offsets pv
-                   (lambda ()
-                     (error 'rt-prelayout
-                            "virtual register ~s spilled without a preplanned frame slot"
-                            pv))))))
-    (for ([(pv home) (in-hash homes)])
-      (when (hash-has-key? all-homes pv)
-        (error 'rt-prelayout "duplicate pvreg home for ~s" pv))
-      (hash-set! all-homes pv home))
-    (set! allocs (cons alloc allocs)))
-  (unless (= offset total)
-    (error 'rt-prelayout "extra blocks after unit slicing: ~a vs ~a" offset total))
-  (values all-homes (reverse allocs)))
-
 (define (lowered-code->program-items lowered)
   (append*
    (for/list ([b (in-list (code-blocks lowered))])
@@ -143,15 +94,15 @@
         (cons 'label path))
       (block-items b)))))
 
-(define (make-metadata lir plans)
-  ;; Interface consumers only need function/global identities and final frame
-  ;; layouts.  Use the extended pre-frame functions so frame-size/slot data
-  ;; match the emitted code exactly.
-  (define frame-layouts
-    (for/hash ([fn (in-vector (lir-program-functions lir))])
-      (define plan (hash-ref plans (lir-function-name fn)))
-      (values (lir-function-name fn) (pre-frame-plan-frame-layout plan))))
-  (rt-prelayout-metadata frame-layouts (lir-program-globals lir)))
+(define (frame-layout-with-size fl size)
+  (struct-copy frame-layout fl [size size]))
+
+(define (make-unit-specs pp)
+  (for/list ([u (in-list (prelayout-program-units pp))])
+    (define plan (emit-unit-frame-plan u))
+    (pcode-unit (emit-unit-kind u) (emit-unit-name u)
+                (emit-unit-code u) plan
+                (and plan (frame-layout-plan-function-key plan)))))
 
 (define (compile-rt-lir-prelayout-result lir)
   (unless (lir-program? lir)
@@ -165,27 +116,50 @@
       (define name (lir-function-name fn))
       (values name (build-pre-frame-plan fn (hash-ref lives name) name))))
   (define pp (emit-prelayout-program lir plans))
-  (define-values (layout-spec all-data-items) (prelayout-layout-spec pp))
-  (define relaxed
-    (relax-code target (prelayout-program-code pp) all-data-items
-                layout-spec '() #:make-scratch (make-scratch-factory)))
-  (define-values (all-homes allocs)
-    (slice-relaxed-units relaxed (prelayout-program-units pp)))
-  (define lowered (lower-code target relaxed all-homes))
-  (check-layout-preserved target relaxed lowered layout-spec '()
-                          #:data-items all-data-items)
-  (define program-items (lowered-code->program-items lowered))
+  (define layout-spec (prelayout-layout-spec pp))
+  (define pipeline
+    (run-pcode-pipeline target (make-unit-specs pp) layout-spec '()
+                        #:make-scratch (make-scratch-factory)))
+  (define facts-by-key (pcode-pipeline-result-frame-facts-by-key pipeline))
+
+  ;; Final frame layouts for interface/metadata and descriptors: original slot
+  ;; offsets are unchanged, only final frame size comes from L5 facts.
+  (define final-layouts
+    (for/hash ([fn (in-vector functions)])
+      (define name (lir-function-name fn))
+      (define plan (hash-ref plans name))
+      (define facts (hash-ref facts-by-key name))
+      (values name (frame-layout-with-size
+                    (pre-frame-plan-frame-layout plan)
+                    (frame-facts-frame-size facts)))))
+  (define descriptor-entries
+    (for/list ([fn (in-vector functions)])
+      (define name (lir-function-name fn))
+      (list (call-desc-label name)
+            (call-desc-rich-items name name (hash-ref final-layouts name)))))
+  (define-values (rodata-rich-data rodata-labels)
+    (append-section-start
+     'rt_rodata_start
+     (prelayout-program-rodata-rich-data pp)
+     (prelayout-program-rodata-labels pp)
+     (append* (for/list ([e (in-list descriptor-entries)]) (cadr e)))
+     (for/list ([e (in-list descriptor-entries)]) (list (car e)))))
   (define asm
-    (asm-program program-items
-                 (prelayout-program-rodata-rich-data pp)
+    (asm-program (lowered-code->program-items (pcode-pipeline-result-lowered pipeline))
+                 rodata-rich-data
                  (prelayout-program-defined-labels pp)
-                 (prelayout-program-rodata-labels pp)
+                 rodata-labels
                  (prelayout-program-data-rich-data pp)
                  (prelayout-program-data-labels pp)
                  (prelayout-program-bss-items pp)
                  (prelayout-program-bss-labels pp)
                  (prelayout-program-source-map pp)))
-  (values asm (make-metadata lir plans) allocs))
+  (define metadata
+    (rt-prelayout-metadata final-layouts (lir-program-globals lir)))
+  (define allocs
+    (for/list ([r (in-list (pcode-pipeline-result-unit-results pipeline))])
+      (pcode-unit-result-allocation r)))
+  (values asm metadata allocs))
 
 (define (compile-rt-lir-prelayout-asm lir)
   (define-values (asm _metadata _allocs)

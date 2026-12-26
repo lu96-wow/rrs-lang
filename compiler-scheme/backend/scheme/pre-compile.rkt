@@ -1,6 +1,11 @@
 #lang racket/base
 
-;; Pre-RA layout/relax/home-allocation pipeline for the scheme compiler.
+;; Scheme + srt merged pcode pipeline -> final metadata/data -> asm-program.
+;;
+;; Scheme and srt pcode units are merged in final image order BEFORE code-only
+;; layout/relaxation.  The shared backend computes pcode liveness, home
+;; allocation, final frame facts and lowered code.  Scheme code-desc/gc_info/
+;; live_mask are generated only afterwards from those final facts.
 
 (provide compile-scheme-prelayout-asm)
 
@@ -8,17 +13,21 @@
          racket/vector
          "../../abi/api.rkt"
          "../rv64/layout.rkt"
+         "../rv64/target.rkt"
          "../../../compiler/common/api.rkt"
          "../../../compiler/backend/rv64/target.rkt"
          "../../../compiler/backend/rv64/asm.rkt"
+         "../../../compiler/backend/rv64/frame.rkt"
          "../../../compiler/backend/rv64/ir.rkt"
          "../../../compiler/backend/rv64/layout.rkt"
          "../../../compiler/backend/rv64/relax.rkt"
          "../../../compiler/backend/rv64/allocate.rkt"
          "../../../compiler/backend/rv64/lower.rkt"
+         "../../../compiler/backend/rv64/pipeline.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
          "../../srt/compile.rkt"
          "../../srt/pre-emit.rkt"
+         "../../srt/pre-compile.rkt"
          "lir.rkt"
          "liveness.rkt"
          "pre-frame.rkt"
@@ -26,15 +35,10 @@
 
 (define target target-rv64-base)
 
-(define (place-clause seg labels)
-  (if (null? labels)
-      '()
-      (list (cons 'place (cons seg labels)))))
-
 (define (label-path-normalized l)
   (normalize-path l))
 
-(define (prelayout-layout-spec pp)
+(define (combined-code-layout-spec pp)
   (define code-start rv64-image-code-start)
   (define code-end rv64-image-code-end)
   (define rodata-start rv64-image-rodata-start)
@@ -49,75 +53,19 @@
   (define code-anchor
     (or (label-path-normalized (car labels))
         (error 'scheme-prelayout "invalid code anchor label ~s" (car labels))))
-  (define spec
-    `((origin ,code-start)
-      (segments
-       (segment (name c) (kind code)
-                (start ,code-start) (end ,code-end) (align 16))
-       (segment (name rodata) (kind data)
-                (start ,rodata-start) (end ,rodata-end) (align 8))
-       (segment (name data) (kind data)
-                (start ,data-start) (end ,data-end) (align 8))
-       (segment (name bss) (kind hole)
-                (start ,bss-start) (end ,bss-end) (align 8)))
-      (place c ,code-anchor)
-      ,@(place-clause 'rodata (scheme-prelayout-program-rodata-labels pp))
-      ,@(place-clause 'data (scheme-prelayout-program-data-labels pp))
-      ,@(place-clause 'bss (scheme-prelayout-program-bss-labels pp))))
-  (define all-data-items
-    (append (expand-data (scheme-prelayout-program-rodata-rich-data pp))
-            (expand-data (scheme-prelayout-program-data-rich-data pp))
-            (scheme-prelayout-program-bss-items pp)))
-  (values spec all-data-items))
-
-(define (combined-layout-spec pp srt-pp)
-  (define code-start rv64-image-code-start)
-  (define code-end rv64-image-code-end)
-  (define rodata-start rv64-image-rodata-start)
-  (define rodata-end rv64-image-rodata-end)
-  (define data-start rv64-image-data-start)
-  (define data-end rv64-image-data-end)
-  (define bss-start rv64-image-bss-start)
-  (define bss-end rv64-image-bss-end)
-  (define labels (scheme-prelayout-program-defined-labels pp))
-  (unless (pair? labels)
-    (error 'scheme-prelayout "scheme program has no code labels"))
-  (define code-anchor
-    (or (label-path-normalized (car labels))
-        (error 'scheme-prelayout "invalid code anchor label ~s" (car labels))))
-  (define rodata-labels
-    (append (scheme-prelayout-program-rodata-labels pp)
-            (srt-prelayout-program-rodata-labels srt-pp)))
-  (define data-labels
-    (append (scheme-prelayout-program-data-labels pp)
-            (srt-prelayout-program-data-labels srt-pp)))
-  (define bss-labels
-    (append (scheme-prelayout-program-bss-labels pp)
-            (srt-prelayout-program-bss-labels srt-pp)))
-  (define spec
-    `((origin ,code-start)
-      (segments
-       (segment (name c) (kind code)
-                (start ,code-start) (end ,code-end) (align 16))
-       (segment (name rodata) (kind data)
-                (start ,rodata-start) (end ,rodata-end) (align 8))
-       (segment (name data) (kind data)
-                (start ,data-start) (end ,data-end) (align 8))
-       (segment (name bss) (kind hole)
-                (start ,bss-start) (end ,bss-end) (align 8)))
-      (place c ,code-anchor)
-      ,@(place-clause 'rodata rodata-labels)
-      ,@(place-clause 'data data-labels)
-      ,@(place-clause 'bss bss-labels)))
-  (define all-data-items
-    (append
-     (expand-data (scheme-prelayout-program-rodata-rich-data pp))
-     (expand-data (srt-prelayout-program-rodata-rich-data srt-pp))
-     (expand-data (scheme-prelayout-program-data-rich-data pp))
-     (expand-data (srt-prelayout-program-data-rich-data srt-pp))
-     (scheme-prelayout-program-bss-items pp)
-     (srt-prelayout-program-bss-items srt-pp)))
-  (values spec all-data-items))
+  ;; Code relaxation depends only on code labels.  Data/metadata layout is
+  ;; finalized once, after register allocation, in the final image pass.
+  `((origin ,code-start)
+    (segments
+     (segment (name c) (kind code)
+              (start ,code-start) (end ,code-end) (align 16))
+     (segment (name rodata) (kind data)
+              (start ,rodata-start) (end ,rodata-end) (align 8))
+     (segment (name data) (kind data)
+              (start ,data-start) (end ,data-end) (align 8))
+     (segment (name bss) (kind hole)
+              (start ,bss-start) (end ,bss-end) (align 8)))
+    (place c ,code-anchor)))
 
 (define (make-scratch-factory)
   (define counter 0)
@@ -129,78 +77,6 @@
     (set! counter (add1 counter))
     (pvreg id)))
 
-(define (slice-relaxed-units relaxed unit-specs)
-  (define blocks (list->vector (pcode-blocks relaxed)))
-  (define total (vector-length blocks))
-  (define offset 0)
-  (define all-homes (make-hash))
-  (define frame-sizes (make-hash))
-  (define slot-counts (make-hash))
-  (define available (pcode-available-registers))
-  (for ([spec (in-list unit-specs)])
-    (define kind (car spec))
-    (define name (cadr spec))
-    (define code (caddr spec))
-    (define forced-pvs (cadddr spec))
-    (define forced-offsets (car (cddddr spec)))
-    (define base-slots (cadr (cddddr spec)))
-    (define count (length (pcode-blocks code)))
-    (when (> (+ offset count) total)
-      (error 'scheme-prelayout "relaxed code lost blocks for unit ~a" name))
-    (define unit-blocks
-      (for/list ([i (in-range count)])
-        (vector-ref blocks (+ offset i))))
-    (set! offset (+ offset count))
-    (define slice (pcode unit-blocks '()))
-    (define alloc
-      (allocate-pcode-homes slice
-                            #:available-registers available
-                            #:forced-slot forced-pvs))
-    (cond
-      [(eq? kind 'scheme)
-       (for ([(pv r) (in-hash (pcode-allocation-colors alloc))])
-         (when (hash-has-key? all-homes pv)
-           (error 'scheme-prelayout "duplicate pvreg home for ~s" pv))
-         (hash-set! all-homes pv (home-reg r)))
-       (define max-dynamic-ordinal -1)
-       (for ([(pv ord) (in-hash (pcode-allocation-slots alloc))])
-         (define forced-off (hash-ref forced-offsets pv #f))
-         (define home
-           (cond
-             [forced-off (home-slot forced-off)]
-             [(> base-slots 0)
-              (set! max-dynamic-ordinal (max max-dynamic-ordinal ord))
-              (home-slot (scheme-frame-slot-offset (+ base-slots ord)))]
-             [else
-              (error 'scheme-prelayout
-                     "platform unit ~a spilled virtual register ~s" name pv)]))
-         (when (hash-has-key? all-homes pv)
-           (error 'scheme-prelayout "duplicate pvreg home for ~s" pv))
-         (hash-set! all-homes pv home))
-       (define final-slots
-         (+ base-slots (if (< max-dynamic-ordinal 0) 0 (add1 max-dynamic-ordinal))))
-       (hash-set! slot-counts name final-slots)
-       (hash-set! frame-sizes name (scheme-frame-size-for-slots final-slots))]
-      [(eq? kind 'srt)
-       (define homes
-         (pcode-allocation-home-map
-          alloc
-          (lambda (pv ordinal)
-            (hash-ref forced-offsets pv
-                      (lambda ()
-                        (error 'scheme-prelayout
-                               "srt spill virtual register ~s has no preplanned slot"
-                               pv))))))
-       (for ([(pv home) (in-hash homes)])
-         (when (hash-has-key? all-homes pv)
-           (error 'scheme-prelayout "duplicate pvreg home for ~s" pv))
-         (hash-set! all-homes pv home))]
-      [else (error 'scheme-prelayout "unknown unit kind ~s" kind)]))
-  (unless (= offset total)
-    (error 'scheme-prelayout "extra blocks after unit slicing: ~a vs ~a"
-           offset total))
-  (values all-homes frame-sizes slot-counts))
-
 (define (lowered-code->program-items lowered)
   (append*
    (for/list ([b (in-list (code-blocks lowered))])
@@ -208,6 +84,64 @@
       (for/list ([path (in-list (block-head b))])
         (cons 'label path))
       (block-items b)))))
+
+(define (unit-spec kind name code plan)
+  (pcode-unit kind name code plan
+              (and plan (frame-layout-plan-function-key plan))))
+
+(define (scheme-unit-specs pp)
+  (for/list ([u (in-list (scheme-prelayout-program-units pp))])
+    (unit-spec (scheme-emit-unit-kind u) (scheme-emit-unit-name u)
+               (scheme-emit-unit-code u) (scheme-emit-unit-frame-plan u))))
+
+(define (srt-unit-specs pp)
+  (for/list ([u (in-list (srt-prelayout-program-units pp))])
+    (unit-spec (srt-emit-unit-kind u) (srt-emit-unit-name u)
+               (srt-emit-unit-code u) (srt-emit-unit-frame-plan u))))
+
+;; Convert L5 safepoint live byte offsets into scheme slot indices.
+(define (scheme-final-site-live-slots result)
+  (for/hash ([(site offsets) (in-hash (pcode-unit-result-safepoint-live-offsets result))])
+    (values
+     site
+     (sort
+      (remove-duplicates
+       (for/list ([off (in-list offsets)])
+         (unless (and (>= off abi-scheme-frame-header-bytes)
+                      (zero? (modulo (- off abi-scheme-frame-header-bytes) 8)))
+           (error 'scheme-prelayout
+                  "safepoint live offset ~a is not a scheme slot offset" off))
+         (quotient (- off abi-scheme-frame-header-bytes) 8)))
+      <))))
+
+(define (validate-srt-runtime-budgets bundle facts-by-key)
+  (define graph (srt-bundle-call-graph bundle))
+  (define max-stack (- rv64-runtime-stack-size rv64-runtime-helper-frame-offset))
+  (define (final-frame-size name)
+    (define facts (hash-ref facts-by-key name
+                            (lambda ()
+                              (error 'scheme-prelayout
+                                     "srt callee ~a missing from merged final frame facts"
+                                     name))))
+    (frame-facts-frame-size facts))
+  (for ([(name helper) (in-hash (srt-bundle-helpers bundle))])
+    (define link (srt-helper-link-label helper))
+    (define final-fs (final-frame-size link))
+    (define budget (srt-call-budget graph final-frame-size link))
+    ;; The bundle was built from a standalone srt layout; the merged scheme+srt
+    ;; layout must agree on final helper frame facts and budgets.
+    (unless (= (srt-helper-frame-size helper) final-fs)
+      (error 'scheme-prelayout
+             "runtime helper ~a frame size changed across srt merge: bundle ~a, merged ~a"
+             name (srt-helper-frame-size helper) final-fs))
+    (unless (= (srt-helper-budget helper) budget)
+      (error 'scheme-prelayout
+             "runtime helper ~a stack budget changed across srt merge: bundle ~a, merged ~a"
+             name (srt-helper-budget helper) budget))
+    (when (> budget max-stack)
+      (error 'scheme-prelayout
+             "runtime helper ~a final stack budget ~a exceeds runtime stack capacity ~a"
+             name budget max-stack))))
 
 (define (compile-scheme-prelayout-asm program)
   (unless (sl-program? program)
@@ -222,53 +156,36 @@
   (define pp (emit-scheme-prelayout-program program plans))
 
   ;; Merge scheme and renamed srt pcode units in final image order BEFORE
-  ;; relaxation, so cross-artifact control distances are exact.
-  (define scheme-units (scheme-prelayout-program-units pp))
-  (define srt-units (srt-prelayout-program-units srt-pp))
-  (define unit-specs
-    (append
-     (for/list ([u (in-list scheme-units)])
-       (list 'scheme
-             (scheme-emit-unit-name u)
-             (scheme-emit-unit-code u)
-             (scheme-emit-unit-forced-slot-pvs u)
-             (scheme-emit-unit-slot-offsets u)
-             (scheme-emit-unit-base-slot-count u)))
-     (for/list ([u (in-list srt-units)])
-       (list 'srt
-             (srt-emit-unit-name u)
-             (srt-emit-unit-code u)
-             (srt-emit-unit-forced-slot-pvs u)
-             (srt-emit-unit-slot-offsets u)
-             0))))
-  (define combined-code
-    (pcode
-     (append* (for/list ([spec (in-list unit-specs)])
-                (pcode-blocks (caddr spec))))
-     '()))
-  (define-values (layout-spec all-data-items)
-    (combined-layout-spec pp srt-pp))
-  (define relaxed
-    (relax-code target combined-code all-data-items
-                layout-spec '() #:make-scratch (make-scratch-factory)))
-  (define-values (all-homes frame-sizes slot-counts)
-    (slice-relaxed-units relaxed unit-specs))
-  (define lowered (lower-code target relaxed all-homes frame-sizes))
-  (check-layout-preserved target relaxed lowered layout-spec '()
-                          #:data-items all-data-items)
+  ;; layout/relaxation, then run the shared L4-L6 pipeline once.
+  (define all-units
+    (append (scheme-unit-specs pp) (srt-unit-specs srt-pp)))
+  (define layout-spec (combined-code-layout-spec pp))
+  (define pipeline
+    (run-pcode-pipeline target all-units layout-spec '()
+                        #:make-scratch (make-scratch-factory)))
+  (define results-by-name (pcode-pipeline-result-units-by-name pipeline))
+  (define facts-by-key (pcode-pipeline-result-frame-facts-by-key pipeline))
 
-  ;; Scheme GC metadata depends on final slot counts / frame sizes.
+  ;; Final srt runtime-stack budgets depend on combined final frame facts.
+  (validate-srt-runtime-budgets bundle facts-by-key)
+
+  ;; Scheme GC metadata depends on final slot counts / frame sizes / site homes.
   (define function-metadata
     (for/list ([pair (in-list (scheme-prelayout-program-metadata-functions pp))])
       (define fn (car pair))
       (define plan (cdr pair))
       (define id (sl-function-id fn))
-      (define fs (hash-ref frame-sizes id
-                           (lambda ()
-                             (error 'scheme-prelayout
-                                    "missing final frame size for ~a" id))))
-      (define sc (hash-ref slot-counts id))
-      (scheme-function-metadata fn plan fs sc (make-vector sc 'value))))
+      (define result
+        (hash-ref results-by-name id
+                  (lambda ()
+                    (error 'scheme-prelayout
+                           "missing pcode unit result for ~a" id))))
+      (define facts (pcode-unit-result-frame-facts result))
+      (define fs (frame-facts-frame-size facts))
+      (define sc (frame-facts-slot-count facts))
+      (scheme-function-metadata
+       fn plan fs sc (make-vector sc 'value)
+       (scheme-final-site-live-slots result))))
   (define fn-rodata-items
     (append*
      (for/list ([m (in-list function-metadata)] [fi (in-naturals)])
@@ -280,14 +197,17 @@
            items))))
   (define fn-rodata-labels
     (append* (for/list ([m (in-list function-metadata)]) (cadr m))))
+  (define srt-descriptors (srt-descriptor-entries srt-pp facts-by-key #:renamed? #t))
   (define combined-rodata-items
     (append fn-rodata-items
             (scheme-prelayout-program-rodata-rich-data pp)
-            (srt-prelayout-program-rodata-rich-data srt-pp)))
+            (srt-prelayout-program-rodata-rich-data srt-pp)
+            (append* (for/list ([e (in-list srt-descriptors)]) (cadr e)))))
   (define combined-rodata-labels
     (append fn-rodata-labels
             (scheme-prelayout-program-rodata-labels pp)
-            (srt-prelayout-program-rodata-labels srt-pp)))
+            (srt-prelayout-program-rodata-labels srt-pp)
+            (for/list ([e (in-list srt-descriptors)]) (list (car e)))))
   (define combined-data-items
     (append (scheme-prelayout-program-data-rich-data pp)
             (srt-prelayout-program-data-rich-data srt-pp)))
@@ -310,7 +230,7 @@
   (define combined-source-map
     (vector-append (scheme-prelayout-program-source-map pp)
                    (srt-prelayout-program-source-map srt-pp)))
-  (asm-program (lowered-code->program-items lowered)
+  (asm-program (lowered-code->program-items (pcode-pipeline-result-lowered pipeline))
                combined-rodata-items
                combined-defined
                combined-rodata-labels

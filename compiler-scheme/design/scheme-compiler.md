@@ -41,9 +41,12 @@ source/file
   -> analysis (assigned/captured/boxed)
   -> lower (scheme Core IR)
   -> lower-lir (scheme LIR)
-  -> optimize -> liveness -> regalloc -> assign -> emit
-  -> shared rv64 relax (short B/jal -> branch-jal/jump-auipc-jalr, ±2GiB)
-  -> flat RV64 image
+  -> optimize -> liveness
+  -> pre-frame -> pre-emit (fixed-size pcode + explicit barriers/safepoints)
+  -> merge scheme/srt pcode in final image order
+  -> shared backend: code-only layout -> relax (scratch pvreg)
+     -> pcode liveness/home allocation -> lower -> final frame facts
+  -> metadata/data layout -> flat RV64 image
 ```
 
 ### 1.2 可变捕获（box）
@@ -169,44 +172,57 @@ terminator:
   ret(value)
 ```
 
-- `alloc`/`call`/`call-direct`/`tailcall` 带 site id；assign 后每个 site 记录
-  `site-info(label, live-slots, save-map, kind)`；
+- `alloc`/`call`/`call-direct`/`tailcall` 带 site id；pre-frame 为每个 site 记录
+  `site-info(label, kind)`，L5 后按最终 home 分配生成该 site 的 live-slot 集合；
 - `tailcall*` 是 terminator；不产生返回 safepoint；
 - 一个 block 恰好一个 terminator；vreg dense `0..nvregs-1`；block label 唯一。
 
 ### 2.2 统一 analyzer
 
 `backend/scheme/analyzer.rkt` 产出统一 `inst-info(uses, defs, all-vregs, effects, clobbers,
-safepoint?, alloc-size-raw?, ...)`；liveness、优化、干涉图、assign、metadata 生成只消费这一份
-分析结果，不各自写 case。`prim` 的 pure/trap/read-memory 分类集中在此。
+safepoint?, alloc-size-raw?, ...)`；liveness、优化、pre-frame、pre-emit、metadata 生成只消费
+这一份分析结果，不各自写 case。`prim` 的 pure/trap/read-memory 分类集中在此。
 
-### 2.3 liveness 与分配
+### 2.3 liveness、safepoint 与 home 分配
 
 - vreg liveness 用块级整数 bitset fixpoint + 逐 item live 边界；
-- 干涉图规则与 rt 一致：def × (live-out ∪ defs)、call/asm barrier；
-- **safepoint 约束**：在 `call/call-direct/alloc` 之后仍存的 vreg 不能只以寄存器 home 存活；
-  assign 对每个 safepoint 计算 `live = live-out - defs`：
-  - 永久 slot-home vreg 直接在其 slot（class=value）；
-  - register-home vreg 分配该 site save 槽；emitter 在进入 safepoint 慢路径前保存、恢复后重载；
-  - live 槽集合 = 永久 value 槽 ∪ 本 site save 槽；写入 site 的 `live_mask`；
-- 可分配寄存器为 scratch 去掉 emitter 保留寄存器与松弛层预留 scratch（`t5`）；固定角色
-  `rv/ctx/seg/slim/lim/ap/sfp` 永不分配；
-- 帧槽布局全部为 `value` class（参数槽 0..nparams-1 固定，其后 spill/save/staging 槽）；
-  safepoint 只通过 `live_mask` 描述根，不做 class 窗口布局。
+- safepoint live 集合由 `liveness.rkt` 统一定义：
+  - call 返回点：`live-out - defs`（返回值在 `rv`，不占 live vreg）；
+  - alloc/capture slow stub 返回后仍要读取的 source operands 显式并入 live 集合；
+- pre-frame 固定 24B frame 的原始槽：参数槽 0..nparams-1、hidden `mark_map`/
+  `frame_id` 槽、home 池起点；不按 LIR 干涉图预分配普通 home slot；
+- pre-emit 输出固定尺寸 pcode：`phome-load/store`（4B）、逻辑短控制形式、
+  `pcall*`/`psafepoint` barrier、`pframesize`（策略固定尺寸）。普通 vreg 的 home
+  offset 尚未决定；
+- 共享 L5 在 relaxed-pcode 上重算 liveness/干涉：
+  - `pcall*`/`psafepoint` 的 live pvreg 全部强制为 slot home（不进入寄存器 root，
+    不需要 per-site save-map）；
+  - relax scratch 为 register-only、不可 spill；
+  - 普通 pvreg 在 pcode 干涉图上二选一：register home 或在 home 池中分配/复用
+    slot offset；
+- L5 产出最终 frame facts（slot count、frame size、每 vreg home、每 safepoint
+  live-slot 集合）；之后才生成 `live_mask`/`gc_info`/`code-desc`；
+- 可分配寄存器为 scratch 去掉 emitter 保留寄存器与固定 ABI 角色；`t5` 可分配，
+  无松弛专用保留寄存器；帧槽全部为 `value` class，safepoint 只通过 `live_mask`
+  描述根。
 
-### 2.4 emitter
+### 2.4 emitter 与最终 metadata
 
-- 只消费 located LIR；每条 LIR op 一个明确 RV64 模板；prim 模板含 tag/type/overflow 检查；
-- alloc 模板：bump `ap/lim` 快路径；失败跳 per-site slow stub（见 `design/scheme-gc.md §7`）；
+- pre-emitter 每个 LIR op 展开为固定尺寸 pcode item；prim 模板含 tag/type/overflow
+  检查；所有调用的返回延续边和 clobber barrier 由 `pcall*` 表达，所有 GC site
+  由 `psafepoint` 表达（包括 overflow/helper 合成调用）；
+- alloc 模板：bump `ap/lim` 快路径；失败跳 per-site slow stub（见
+  `design/scheme-gc.md §7`）；
 - call 模板：标准 caller 建帧/分段栈 overflow/underflow；
 - tailcall 模板：staging/overflow 算法；
-- metadata：
+- 最终 metadata（L5 之后按最终 frame facts 生成）：
   - 每函数 64B `code-desc` + `param_slots` + 56B `type-desc`；
-  - 每个 safepoint 独立 48B `gc_info`（live_mask_ptr/slot_count/site_kind/resume_pc）+ `live_mask`，
-    frame header（24B）直接携带 `return_gc_info`；不发射 frame_layout/code-table/code-map；
+  - 每个 safepoint 独立 48B `gc_info`（live_mask_ptr/slot_count/site_kind/resume_pc）
+    + `live_mask`，frame header（24B）直接携带 `return_gc_info`；不发射
+    frame_layout/code-table/code-map；
 - 无写屏障；所有 heap 字段写直接生成 store。
 
-### 2.5 优化（顺序：lower -> optimize -> liveness -> regalloc -> assign -> emit）
+### 2.5 优化（顺序：lower -> optimize -> liveness -> pre-frame -> pre-emit -> shared backend）
 
 新增 S4.3 LIR/编译约定：`%make-values-*` 降为 `sl-obj-alloc` + raw count/value stores；
 `%current-marks-bundle` 降为 `sl-marks-bundle`（alloc safepoint，动态 size 模板内分配
@@ -234,8 +250,9 @@ define RHS、main 返回）插入 `%single-value`（values bundle 命中时 trap
 
 实现职责：
 
-- `backend/scheme/{assign,emit}.rkt`：24B frame header、`gc_info`/`live_mask`、
-  per-site alloc slow stub、栈 overflow/underflow、栈快照捕获/恢复原语调用；
+- `backend/scheme/{pre-frame,pre-emit,pre-compile}.rkt`：24B frame header、
+  safepoint pre-frame、固定尺寸 pcode、per-site alloc slow stub、栈 overflow/underflow、
+  最终 `gc_info`/`live_mask`、栈快照捕获/恢复原语调用；
 - `runtime/srt/*.srt`：精确 semispace GC、对象/continuation/snapshot 扫描、stack arena
   辅助原语；srt 与 scheme 共用 24B frame header 与固定寄存器，srt 帧不参与 GC 扫描；
 - `compiler-scheme/abi/scheme.rkt`：唯一 ABI 常量来源；
@@ -268,7 +285,7 @@ define RHS、main 返回）插入 `%single-value`（values bundle 命中时 trap
    原语；`(scheme control)` 已迁移到 typed prompt 对象实现
    `call-with-continuation-prompt` / `abort-current-continuation`（default tag、嵌套
    prompt、跨段 abort）。S4.2 前半已落地：frame hidden `mark_map`/`frame_id` 槽
-   （assign 槽后移、call/overflow 初始化、tailcall 搬运、boot 初始化、live_mask root、
+   （原始槽布局后移、call/overflow 初始化、tailcall 搬运、boot 初始化、live_mask root、
    `gc_info+32 aux_slot_base`）、frame-indexed continuation marks
    （`with-continuation-mark` tail/非 tail、`%current-mark-set-first`、`%mark-map-set`）、
    `dynamic-wind` 宏与 abort 的可重入 `%wind-step` 转移、`%continuation-winders`。

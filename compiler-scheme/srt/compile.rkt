@@ -48,7 +48,8 @@
    helpers              ; hash export-name -> srt-helper
    function-aliases     ; list of (source-symbol . target-symbol)
    global-aliases       ; list of (source-symbol . target-symbol)
-   renamed-prelayout)   ; pre-RA pcode bundle renamed+aliased for scheme merge
+   renamed-prelayout    ; pre-RA pcode bundle renamed+aliased for scheme merge
+   call-graph)          ; hash renamed-fn-label -> list of renamed callee labels
   #:transparent)
 
 (define cached (box #f))
@@ -132,37 +133,21 @@
               #:when (binding-id=? (function-decl-binding-id fd) bid))
     fd))
 
-(define (pre-frame-info lir frame-layouts)
+(define (build-call-graph lir)
   (for/hash ([fn (in-vector (lir-program-functions lir))])
-    (define name (as-symbol-name (lir-function-name fn)))
-    (define fl (hash-ref frame-layouts (lir-function-name fn)))
+    (define name (srt-label-symbol (as-symbol-name (lir-function-name fn))))
     (define callees
       (remove-duplicates
        (append
         (for*/list ([b (in-vector (lir-function-blocks fn))]
                     [i (in-vector (lir-block-instrs b))]
                     #:when (lir-call? i))
-          (as-symbol-name (lir-call-callee i)))
+          (srt-label-symbol (as-symbol-name (lir-call-callee i))))
         (for/list ([b (in-vector (lir-function-blocks fn))]
                    #:when (term-tailcall? (lir-block-term b)))
-          (as-symbol-name (term-tailcall-callee (lir-block-term b)))))))
-    (values name (list (frame-layout-size fl) callees))))
-
-(define (compute-budget info root)
-  (define (dfs name path)
-    (when (memq name path)
-      (error 'srt "srt call graph cycle at ~a" name))
-    (define hit (hash-ref info name
-                          (lambda ()
-                            (error 'srt
-                                   "srt callee ~a missing from pre-frame program"
-                                   name))))
-    (define fs (car hit))
-    (define callees (cadr hit))
-    (+ fs
-       (for/fold ([m 0]) ([c (in-list callees)])
-         (max m (dfs c (cons name path))))))
-  (dfs root '()))
+          (srt-label-symbol
+           (as-symbol-name (term-tailcall-callee (lir-block-term b))))))))
+    (values name callees)))
 
 (define (compile-srt-bundle)
   (define files (srt-source-files))
@@ -186,8 +171,17 @@
   ;; before layout/relaxation for precise cross-artifact branches.
   (define pre-build (prepare-srt-typed-prelayout typed declared))
   (define lir (srt-prelayout-build-lir pre-build))
+  (define-values (_final-pipeline final-frame-layouts)
+    (srt-prelayout-final-facts pre-build))
+  ;; Parameter slot offsets are fixed by the original L2 layout; frame sizes and
+  ;; static stack budgets consume final L5 frame facts through one canonical
+  ;; srt_* label namespace shared with the scheme merge.
   (define frame-layouts (srt-prelayout-build-frame-layouts pre-build))
-  (define frame-info (pre-frame-info lir frame-layouts))
+  (define call-graph (build-call-graph lir))
+  (define final-frame-sizes-by-label
+    (for/hash ([(name fl) (in-hash final-frame-layouts)])
+      (values (srt-label-symbol (as-symbol-name name))
+              (frame-layout-size fl))))
 
   (define (build-helper export-name expected-params)
     (define dm (find-export-module declared export-name))
@@ -199,6 +193,7 @@
              export-name (module-path->datum (declared-module-path dm))))
     (define link-label-raw
       (as-symbol-name (function-decl-link-label helper-fd)))
+    (define link-label (srt-label-symbol link-label-raw))
     (define helper-fn
       (for/first ([fn (in-vector (lir-program-functions lir))]
                   #:when (eq? (as-symbol-name (lir-function-name fn))
@@ -217,11 +212,17 @@
           (unless (= (frame-param-index p) i)
             (error 'srt "unexpected param index in helper ~a" export-name))
           (frame-param-offset p))))
+    (define helper-frame-size
+      (hash-ref final-frame-sizes-by-label link-label
+                (lambda ()
+                  (error 'srt "missing final frame layout for ~a"
+                         link-label-raw))))
     (srt-helper export-name
-                (srt-label-symbol link-label-raw)
-                (frame-layout-size helper-fl)
+                link-label
+                helper-frame-size
                 param-offsets
-                (compute-budget frame-info link-label-raw)))
+                (srt-call-budget call-graph final-frame-sizes-by-label
+                                 link-label)))
 
   ;; Runtime entry points consumed by scheme emit, with required raw arity.
   (define helper-specs
@@ -253,7 +254,7 @@
      (srt-prelayout-build-prelayout-program pre-build)
      function-aliases global-aliases))
   (srt-bundle helper helpers function-aliases global-aliases
-              renamed-prelayout))
+              renamed-prelayout call-graph))
 
 (define (load-srt-bundle)
   (or (unbox cached)

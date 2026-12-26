@@ -46,12 +46,15 @@ source text/files (.rt)
   │       生成模块 init / %rt-start / 静态数据描述；不可达块 prune
   │
   ├─ backend/rt
-  │    verify -> optimize -> analyze -> liveness -> regalloc -> assign
-  │      -> materialize(asm spill) -> frame -> emit
-  │    -> located asm items + metadata + data/rodata/bss
+  │    verify -> optimize -> analyze -> liveness
+  │      -> pre-frame（16B raw frame 原始槽 + home 池起点）
+  │      -> pre-emit（固定尺寸 pcode + 显式 pcall barrier + data 骨架）
   │
-  ├─ rv64/image
-  │    layout / relax / encode（外部 riscv-compiler 编码）
+  ├─ backend/v2（共享 RV64 机器层）
+  │    code-only layout -> relax（scratch 为 pvreg）
+  │      -> pcode liveness/干涉 -> home allocation（register/slot）
+  │      -> lower（pvreg home + pframesize 解析）
+  │      -> final frame facts/metadata + data/rodata/bss 布局/校验/编码
   │    -> flat image
   │
   └─ rt-interface / raw link artifact
@@ -61,11 +64,11 @@ source text/files (.rt)
 ### 0.2 硬不变量
 
 1. **rt-only、RV64-only、单 hart 顺序一致**；不引入多语言 profile/shared core IR。
-2. **一条 LIR 链**：typed AST → LIR → optimized LIR → located LIR → asm；不造
-   MIR/Core/Final 多套 IR。
+2. **一条 LIR 链**：typed AST → LIR → optimized LIR → pre-emit pcode → relaxed pcode
+   → lowered asm；不造多套语义 IR。
 3. **单一指令分析源**：所有 LIR 指令（含 inline asm）的 uses/defs/effects/clobbers/
-   fixed 由 `analyzer.rkt`（asm 由 `asm-analysis.rkt`）唯一提供；优化/活跃性/干涉/
-   分配/物化共用，不在各 pass 重复写 case。
+   fixed 由 `analyzer.rkt`（asm 由 `asm-analysis.rkt`）唯一提供；优化/活跃性/
+   pre-emit/home allocation/lower 共用，不在各 pass 重复写 case。
 4. **无 GC/closure/continuation**：rt 帧为 raw/no-scan 帧，不生成 GC root map/
    safepoint/alloc；rt 编译器不生成自动 trap。
 5. **无隐式转换**：类型检查/寄存器和 ABI 展开不得引入语法层未声明的转换；所有跨类型
@@ -120,22 +123,24 @@ compiler/
     analyzer.rkt         统一 inst-info + use/def/effects/clobbers
     asm-analysis.rkt     inline asm 方向/effects/fixed/reads/writes 校验
     optimize.rkt         常量折叠/局部传播/常量分支/死块/死纯 def
-    liveness.rkt         CFG + bitset live-in/out + 指令 live 边界 + call-live
-    regalloc.rkt         干涉图 + fixed precolor + Chaitin simplify/select
-    assign.rkt           vreg->preg/slot + spill slot coloring + caller-save map
-    materialize.rkt      asm spill bind materialization + final operand 检查
+    liveness.rkt         CFG + bitset live-in/out + 指令 live 边界 + barrier live
     frame.rkt            frame-layout（参数/slot offset/size/align/sret）
-    emit.rkt             located LIR -> RV64 asm items/metadata/data
-    compile.rkt          后端编排 facade
+    compile.rkt          rt 前端/LIR -> pre-emit/pcode 编排
   backend/rv64/
-    target.rkt           平台 profile/内存图/寄存器角色/emitter scratch 与 relax 预留 scratch
+    ir.rkt               typed pre-RA pcode、固定尺寸、控制/pvreg 查询
+    layout.rkt           code-only layout 适配
+    relax.rkt            RA 前分支/跳转松弛（只创建 pvreg scratch）
+    allocate.rkt         pcode liveness/干涉 + register/slot home 分配
+    convert.rkt          concrete asm snippet -> typed pcode
+    lower.rkt            post-RA lowering + 尺寸/布局保持检查
+    target.rkt           平台 profile/内存图/寄存器角色/emitter scratch
     frame.rkt            frame builder 契约
-    metadata.rkt         code-desc/frame-layout/code-map/descriptor data
-    jump.rkt             逻辑控制转移（短 branch/jal）+ 数值范围 helper
-    relax.rkt            控制转移松弛层（B→branch-jal→auipc，JAL→auipc，±2GiB）
+    metadata.rkt         code-desc/descriptor/source-map data
+    jump.rkt             逻辑控制形式 + 数值范围 helper
     runtime-abi.rkt      平台 boot/栈 adapter 标签契约
     asm.rkt              asm 容器
-    image.rkt            校验 -> 松弛 -> 多段布局 -> flat image 适配外部编码器
+    image.rkt            最终布局/校验/绑定/编码适配
+  backend-v2/README.md   机器层唯一设计真源
   driver.rkt             source/file -> image / interface / artifact
 lang-lib/
   rt-default-syntax.rt   默认语法模块：cond/unless 与便利宏
@@ -167,8 +172,8 @@ diagnostic(kind, who, code, message, srcloc-or-origin, form, site)
 
 ### 2.2 pass 输出契约
 
-每个用户输入相关的 pass（declare/parse/check/optimize/storage/lower/verify/
-materialize）返回 `(values output diagnostics)`；内部辅助可抛仅代表编译器内部错误的
+每个用户输入相关的 pass（declare/parse/check/optimize/storage/lower/verify）
+返回 `(values output diagnostics)`；内部辅助可抛仅代表编译器内部错误的
 异常（不变式破坏），但用户错误必须以 diagnostic 返回；driver 边界统一转异常/文本。
 每个 pass 必须确定性：不依赖 hash 遍历顺序；集合输出按 ID/源码顺序/显式排序。
 
@@ -655,10 +660,11 @@ vreg(id) | imm(value) | preg(name) | slot(index/id) | global(name) | label(sym)
          | code-ref(function-id) | type-value? (仅查询已折叠，不进 LIR)
 ```
 
-- assign 前只用 vreg/imm/slot/global/label/code；assign 后无 vreg，出现 preg/slot/
-  imm/global/label；后端 emit 只消费 located LIR。
-- slot 作为地址操作数表示帧槽地址；slot 作为值操作数表示槽读/写（emit 展开）；
-  聚合 slot 只作为地址/复制来源，不作为标量值。
+- LIR/optimized LIR 只用 vreg/imm/slot/global/label/code；pre-emit 后是固定尺寸 pcode
+  （`phome-load/store` + 逻辑控制形式），pvreg home 在 L5 分配；lower 后无 pvreg，
+  只剩物理寄存器/立即数/slot offset/global/label。
+- slot 作为地址操作数表示帧槽地址；slot 作为值操作数表示槽读/写；聚合 slot 只作为
+  地址/复制来源，不作为标量值。
 
 ### 10.3 指令
 
@@ -748,8 +754,7 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
   - 调用 callee/signature/arg 数与类型匹配（含 sret/aggregate）；
   - sret 只在聚合返回函数出现，return/tailcall 一致；
   - asm desc 字段完整；
-  - final/located LIR 阶段检查无 vreg、slot/preg/imm/global/label 合法（可拆 final
-    verify）。
+  - lowered 阶段检查无 pvreg、operand 只剩物理寄存器/立即数/global/label/slot。
 
 ### 11.2 optimize（LIR）
 
@@ -773,7 +778,7 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
   参考实现 `refs/racket-s-compiler/riscv/riscv-compiler/tools/instruction-effects`（统一
   使用 image target 的扩展集），不再在本项目维护 opcode 读写表；本层仅保留 rt 表面
   适配（structured load/store、历史 R-type 立即数扩展、绑定名/方向与 memory/trap 分类）。
-- liveness/regalloc/assign/emit 不直接重新解释指令是否读写内存，只查 inst-info。
+- liveness/pre-emit/home allocation/metadata 不重新解释指令是否读写内存，只查 inst-info。
 
 ### 11.4 liveness
 
@@ -784,57 +789,49 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
 - `dead-pure` 由 analyzer effects 判定；
 - 只跟踪 vreg；slot/global/内存内容不精确追踪，仅作为效果边界。
 
-### 11.5 干涉与 regalloc
+### 11.5 pre-frame 与 pcode emitter
 
-- 干涉边：
-  1. defs × (live-after ∪ defs)；
-  2. 同指令多 def 两两干涉；
-  3. asm：all-vregs（bind ∪ fixed）两两 clique，fixed vreg 与 live-after 干涉；
-  4. fixed-map vreg 预着色、unspillable，与同指令 all-vregs/live-after 干涉；
-  5. 同指令读写/约束由 analyzer 提供。
-- 可用寄存器 = `abi`/target 声明的 allocatable 集合（去掉保留 fixed roles 和 emitter
-  scratch）；固定角色寄存器只能在受控 asm/fixed/平台 adapter 中使用；x10/rv 仅在
-  返回边界角色，其他位置可分配。
-- 图着色：fixed 计入度；Chaitin simplify/select 乐观；低度阈值；无低度节点按
-  `spill-cost/degree`（cost 来自 use/def 计数与循环深度权重可选）选 victim；select
-  优先 move hint，再固定候选寄存器顺序；无颜色则 spill；fixed 无颜色/冲突内部错误。
-- 分配结果：`allocation(colors[v]=preg|#f, spilled, fixed-map, interference graph,
-  move hints)`；每个 vreg 有 color 或 spilled。
+- pre-frame 只规划原始 16B raw frame 槽：参数区（offset 16 起，标量/聚合按 width/
+  align 排布）、局部/聚合/sret 槽；计算 `home-area-start-offset`（原始槽对齐后的
+  结束位置）。普通 vreg home 槽不在此时分配；
+- pre-emit 把优化 LIR 展开为固定尺寸 pcode：
+  - vreg 访问只发 `phome-load` / `phome-store`（固定 4B）；
+  - 控制转移只发逻辑短形式 `pbranch` / `pjump`；所有真实调用/helper 调用发
+    `pcall*` barrier（带显式 continuation label + clobber-all）；尾调用发
+    `pjump` / `pjump-indirect`；return / continuation 恢复发 `pjump-indirect`
+    （可在 CFG 字段中带已知本地 continuation label，不生成死跳转）；任何控制流/调用
+    都不藏在 `pinstr` 中；
+  - frame size 立即数使用策略固定尺寸的 `pframesize`，不在 emitter 写死会随编码
+    长度变化的 `li`；
+  - inline asm 的 fixed 寄存器只出现在 `pinstr`，其 vreg 读写通过 phome 访问；
+- pre-emit 同时生成 data/rodata/bss 骨架与 source-map anchor；依赖最终 frame facts
+  的 descriptor/interface 元数据在 L5 之后生成。
 
-### 11.6 assign（located LIR + caller-save + slot coloring）
+### 11.6 layout/relax、home allocation 与 lower
 
-- 为 spilled vreg 分配帧槽：按干涉图对 spilled vreg 做 slot coloring 复用槽；参数
-  槽保留在 slot 0..nparams/params 区（具体用显式 slot 记录），spill/caller-save 槽追加；
-- call 点：call-live = live-after − defs（含 call-ptr/tailcall? tailcall 无 live-out）；
-  - home=slot 的值已在槽中，直接进入 call-live slot map；
-  - home=preg 的跨 call live 值分配调用点临时 save 槽（不同 call 之间复用最大尺寸
-    区域）；emit 在切换 sfp/建帧前 save，返回后 reload；分段栈 overflow 路径保持保存槽
-    位于调用者父段帧中；
-- asm 跨 call live fixed/普通值同样按此处理；asm 内部 fixed 不可 spill；
-- 重写指令/terminator 的 operand：vreg -> preg/slot（imm/global/label/code 保留）；
-  聚合 slot/地址操作数保持 slot/addr；输出 located LIR 带：
-  `home[vreg], liveness, allocation, call-live-map, call-save-map, slot/param/sret
-  layout plan`。
-- 不再有新 vreg；后续 materialize/frame/emit 只消费 located LIR。
+- 共享 `backend/rv64` 流程（详见 `compiler/backend-v2/README.md`）：
+  1. code-only layout：只按固定 item 尺寸与 label 计算 code 地址；
+  2. relax：迭代 layout，单调升级短/中/长控制形式；长形式 scratch/base 创建新的
+     item-local pvreg；不预留、不硬编码物理寄存器（无 `t5` 预留）；
+  3. relaxed-pcode liveness/干涉：`phome-load` 为 use、`phome-store` 为 def；
+     `pcall*` barrier 的 live-out 全部标记 must-slot；relax scratch 标记
+     must-register；
+  4. home allocation：must-register scratch 优先着色（不足则诊断）；must-slot 分配
+     固定 home 池中的 slot；普通 pvreg 在 pcode 干涉图上选择 register home 或在
+     home 池中复用 slot offset；原始槽 offset 与 `home-area-start-offset` 不变；
+  5. 产出最终 frame facts：slot count、frame size、每 pvreg home、call/asm-live
+     slot 集合；
+  6. lower：`phome` 解析为 4B move/load/store，`pframesize` 解析为最终 frame size，
+     每个 item 尺寸与 code label 地址与 relaxed-pcode 完全一致；slot offset 超范围
+     明确诊断。
+- `convert.rkt` 把平台静态 asm snippet 提升为 typed pcode：短分支 -> `pbranch`，
+  `(j target)` / `(jal zero target)` -> `pjump`，`(jalr zero reg 0)` /
+  `(jr reg)` -> `pjump-indirect`；非零 link 的 `jal`/`jalr`（调用）、预松弛长控制
+  形式和未知控制形式报错，不静默降为 `pinstr`。
+- layout 只处理 code；data/rodata/bss 与最终 metadata 在 image 阶段一次性布局，
+  不参与 code 地址计算。
 
-### 11.7 materialize（asm spill + final 检查）
-
-- 目的：把 inline asm 的 spill 绑定变为物理寄存器操作，不产生新 vreg；
-- 普通非 asm 指令的 slot operand 由 emit 模板按需 load/store scratch；只有 asm raw
-  指令要求操作数是物理寄存器；
-- 对每条 located `lir-asm`：
-  - 遍历 binds：home=preg 的直接映射 asm-name->preg；home=slot 的绑定需要 scratch；
-  - 从 emitter 保留 scratch 寄存器集合中选出**未被该 asm 的 fixed-reg 占用且不在
-    raw 指令/该点其他冲突使用**的 scratch；每个 spilled bind 独立 scratch（asm clique
-    保证同 asm 多个 bind 互不共享）；不足 -> diagnostic；
-  - asm 前对 in/inout spill 生成 `load scratch, slot-home`；asm 后对 out/inout spill
-    生成 `store slot-home, scratch`；raw instrs 中 asm-name 替换为对应 preg/scratch；
-  - fixed temp 不可 spill，必须已着色到固定 preg；raw instr 中不得残留 vreg/asm-name；
-  - effects/order 保留在原 asm 位置；pre/post load/store 继承 asm 原 srcloc；
-- 输出 final asm desc 只含 effects + 已 materialize 的 raw instrs（操作数 preg/imm/
-  CSR/symbol）；如无 asm 则 pass 可空跑。
-
-### 11.8 frame layout
+### 11.7 frame layout
 
 - 保持 **16B 帧头**：`SFP[0]` 返回地址、`SFP[1]` 父帧段内偏移（0=本段最老帧）；
   帧大小 16B 对齐；rt 帧纯 raw/no-scan，不生成 GC layout/root map；
@@ -842,14 +839,15 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
   - 参数区从 offset 16 开始按源签名顺序排列：标量参数按 width/align 对齐（1/2/4/8B）；
     聚合参数占 `size` 字节（按字段 align 对齐）并按字节复制；隐藏 sret 参数追加在源
     参数之后，8B raw 指针槽；
-  - 局部/聚合/sret/spill/caller-save slot 按 kind 与自然 align 顺序排布；slot 有
-    `(id, kind, offset, size, align)`；所有参数/slot 的 offset 由本 pass 一次定稿；
-  - 空帧/仅有 header 仍 16 对齐；大帧/对齐溢出报诊断；
-- 输出 `frame-layout(function, size, align, header-size=16, params[], slots[])`；
-  `code-desc`/`frame-layout` metadata 从它派生；`rt-interface` 使用参数槽 offset/
-  width/align 与 frame-size。
+  - 局部/聚合/sret 槽按 kind 与自然 align 排布；slot 有
+    `(id, kind, offset, size, align)`；这些原始槽 offset 在 pre-frame 一次定稿；
+  - home 池追加在原始槽之后，起点为 `home-area-start-offset`；普通 spill 槽 offset
+    由 L5 在 home 池内分配；最终 frame size 由 L5 后的 slot count/对齐得到；
+  - 空帧/仅有 header 仍 16 对齐；大帧/对齐溢出/超出 home slot 可编码范围报诊断；
+- 输出 frame-layout + 最终 frame facts；`code-desc`/descriptor metadata 与
+  `rt-interface` 消费同一份最终 facts。
 
-### 11.9 ABI 展开（emit）
+### 11.8 ABI 展开（emit）
 
 所有 ABI 细节只在此处展开：
 
@@ -885,29 +883,26 @@ tailcall-ptr(target, sig, args[vector call-arg], sret?)
 - **分段栈**：64B 段头（link/owner/limit/used/flags/ur.ret/ur.parent/reserved）；
   overflow 从 segment arena bump 分配新段、写 underflow 记录、在新段首帧建帧；段底
   underflow 恢复父 seg/slim/sfp 与返回地址；初始段/stack reserve 固定 profile；
-- **控制转移松弛**：emitter 只发逻辑短形式（B-type branch、`jal zero`），不传 scratch；
-  共享 `backend/rv64/relax.rkt` 在 validate 后、layout/check 前统一选择
-  `B ±4KiB -> branch-jal ±1MiB -> branch-auipc-jalr ±2GiB` 和
-  `jal x0 ±1MiB -> jump-auipc-jalr ±2GiB`，超 ±2GiB 报错。RISC-V 指令长度固定：
-  正常路径以固定 slot 大小建 Fenwick 前缀和 + 静态区间点查询树，做单调 worklist
-  （仅重查依赖区间包含已增长 slot 的分支；每个分支最多升级两次），不含 align 的
-  代码无需重复全 layout；含显式 align 的代码回退到 measured-layout 迭代到最后稳定。
-  长形式 scratch 使用 target profile 预留的 `R-t5`，allocator 通过
-  `rv64-reserved-registers` 排除 emitter scratch 与 relax scratch，模板不依赖“某处
-  t0/t4 已死”。`jump.rkt` 的数值 helper（`jump-instructions` / `branch-instructions`）
-  与范围判断（`fits-*`）直接委托给 riscv-help；
-- **asm/emit**：located asm 已 materialize；raw instr 原样输出为 raw asm item；普通
-  指令按模板展开（slot operand load/store、立即数、比较、算术宽度/符号规范化）；聚合
-  `copy-bytes`/`zero-bytes` 全部由 emit 内联展开（小常量直接 load/store，大块生成本地
-  复制/清零循环），不引用编译器默认 runtime 库函数；
+- **控制转移松弛**：emitter 只发逻辑短形式；共享 `backend/rv64/relax.rkt` 在
+  layout/check 前统一选择 `B ±4KiB -> branch-jal ±1MiB -> branch-auipc-jalr ±2GiB`、
+  `pjump ±1MiB -> pjump-auipc ±2GiB`、`pcall ±1MiB -> pcall-auipc ±2GiB`（保持显式 continuation label），
+  超 ±2GiB 报错。长形式 scratch/base 是松弛阶段创建的 item-local pvreg，交给同一
+  寄存器分配着色；scratch 必须 register-only，不可 spill；没有物理寄存器预留。
+  `jump.rkt` 的数值 helper 与范围判断直接委托 riscv-help；
+- **asm/emit**：inline asm 的 spill 绑定通过 pcode phome 访问/固定寄存器展开，
+  raw instr 原样输出为 raw asm item；普通指令按模板展开（slot operand load/store、
+  立即数、比较、算术宽度/符号规范化）；聚合 `copy-bytes`/`zero-bytes` 全部由 emit
+  内联展开（小常量直接 load/store，大块生成本地复制/清零循环），不引用编译器默认
+  runtime 库函数；
 - **metadata/rodata/data**：
-  - 每个函数 code-desc/frame-layout/code-map（raw 调试/调用元数据，不是 GC 扫描依据）；
+  - 每个函数 code-desc/descriptor（raw 调试/调用元数据，不是 GC 扫描依据）；
   - 每个函数 call-descriptor（lambda-ptr 引用）进 rodata；
   - globals 按 section data/bss/rodata 排序输出：data 标量常量字节、bss 零保留、
     runtime init 槽；标签/重定位项只经 image 适配器；
-  - 名称/符号来自 declare/binding id，输出确定。
+  - 名称/符号来自 declare/binding id，输出确定；metadata 依赖的 frame facts 来自
+    L5 后的唯一来源。
 
-### 11.10 image / encoding
+### 11.9 image / encoding
 
 - `backend/rv64/image.rkt` 适配外部 riscv 编码器：section layout（code/rodata/data/
   bss/initial stack boot data）、符号绑定/重定位、flat image 生成；确定性字节输出；
@@ -1001,8 +996,8 @@ tests/lang/rt-*.rkt
   lower：四上下文/never/tail/aggregate/sret/place/global init/prune/golden；
   never call 后补 unreachable terminator；常量 global 静态物化顺序测试
 tests/backend/rt-*.rkt
-  verify/analyzer/liveness/interference/regalloc/assign/materialize/frame/emit
-  单元/golden/性质（对称性、dense id、无 vreg final、确定输出）
+  verify/analyzer/liveness/pre-frame/pre-emit/pcode layout/relax/home allocation/
+  lower/frame/image 单元/golden/性质（对称性、dense id、无 pvreg final、确定输出）
   asm-analysis 正负例
 tests/runtime/ + tests/qemu/
   QEMU virt exit-code/UART smoke：
@@ -1051,8 +1046,8 @@ tests/interface/ + tests/link/
   prune）与 Core/LIR 指令扩展；
 - 先打通标量/控制流/直接调用/全局/scalar load-store/单模块 + 多模块 init，再接入聚合/
   sret/place/转换/asm；
-- 后端补齐 LIR verify/analyzer/liveness/regalloc/assign/materialize/frame/emit 标量与
-  新 op 支持；
+- 后端补齐 LIR verify/analyzer/liveness/pre-frame/pre-emit、共享 layout/relax/
+  home allocation/lower 对标量与新 op 的支持；
 - 闸门：lower golden/verify；QEMU 标量/控制流/cond 常量无分支/内存/聚合/sret/global。
 
 ### P3：ABI/frame/接口/lambda-ptr
@@ -1060,7 +1055,7 @@ tests/interface/ + tests/link/
 - frame byte-offset 定稿、参数宽度/对齐/聚合参数/sret 参数、metadata；
 - call-descriptor、`lambda-ptr-ref`/`call-ptr`/`tailcall-ptr`、动态 frame-size 栈检查/
   overflow；
-- inline asm 源级全链路 + spill materialize；
+- inline asm 源级全链路 + pcode home 展开；
 - `rt-interface` 扩展（sret/aggregate/global size/align/section/param layout）；
 - 闸门：QEMU lambda-ptr/asm spill/聚合参数返回/接口 golden。
 
