@@ -11,7 +11,7 @@
 
 (require rackunit
          racket/list
-         "../../backend/rv64-prelayout/main.rkt"
+         "../../backend/rv64/main.rkt"
          "../../backend/rv64/target.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt")
 
@@ -294,4 +294,4 @@
                                         (list (pinstr (list pv0))))))
                          (hash))))
 
-(printf "tests/backend/rv64-prelayout: ok\n")
+(printf "tests/backend/rv64-layout-relax: ok\n")

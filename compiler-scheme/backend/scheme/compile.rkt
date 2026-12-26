@@ -13,7 +13,7 @@
          "lir.rkt"
          "optimize.rkt"
          "pre-compile.rkt"
-         "../../../compiler/backend/rv64-prelayout/image.rkt")
+         "../../../compiler/backend/rv64/image.rkt")
 
 (define (compile-scheme-program/asm program)
   (define core (lower-scheme-program program))
@@ -22,4 +22,4 @@
   (compile-scheme-prelayout-asm optimized))
 
 (define (compile-scheme-program program)
-  (prelayout-image-bytes (compile-scheme-program/asm program)))
+  (rv64-image-bytes (compile-scheme-program/asm program)))

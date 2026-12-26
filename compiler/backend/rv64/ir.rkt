@@ -109,7 +109,7 @@
     [(pbranch-auipc? x) 'branch-auipc]
     [(pjal? x) 'jal]
     [(pjump-auipc? x) 'jump-auipc]
-    [else (error 'rv64-prelayout "not a control item: ~s" x)]))
+    [else (error 'rv64-backend "not a control item: ~s" x)]))
 
 (define (pcontrol-target x)
   (cond
@@ -118,12 +118,12 @@
     [(pbranch-auipc? x) (pbranch-auipc-target x)]
     [(pjal? x) (pjal-target x)]
     [(pjump-auipc? x) (pjump-auipc-target x)]
-    [else (error 'rv64-prelayout "not a control item: ~s" x)]))
+    [else (error 'rv64-backend "not a control item: ~s" x)]))
 
 (define (pcontrol-target-path x)
   (define p (normalize-path (pcontrol-target x)))
   (unless p
-    (error 'rv64-prelayout "invalid control target: ~s" (pcontrol-target x)))
+    (error 'rv64-backend "invalid control target: ~s" (pcontrol-target x)))
   p)
 
 (define (pitem? x)
@@ -160,7 +160,7 @@
     [(pbranch-jal? it) branch-jal-size]
     [(pbranch-auipc? it) branch-auipc-size]
     [(pjump-auipc? it) jump-auipc-size]
-    [else (error 'rv64-prelayout "unknown pre-RA item: ~s" it)]))
+    [else (error 'rv64-backend "unknown pre-RA item: ~s" it)]))
 
 ;; ---------------------------------------------------------------------------
 ;; logical register queries

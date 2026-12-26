@@ -18,7 +18,7 @@
          "../../lang/rt/diagnostic.rkt"
          "artifact.rkt"
          "asm.rkt"
-         "../rv64-prelayout/image.rkt")
+         "image.rkt")
 
 (define (link-error fmt . args)
   (rt-error 'rt-link (apply format fmt args)
@@ -87,7 +87,7 @@
                (raw-artifact-source-map linked)))
 
 (define (link-raw-artifacts->image artifacts)
-  (prelayout-image-bytes (link-raw-artifacts->asm artifacts)))
+  (rv64-image-bytes (link-raw-artifacts->asm artifacts)))
 
 (define (link-raw-artifacts->image/source-map artifacts)
-  (prelayout-image-result (link-raw-artifacts->asm artifacts)))
+  (rv64-image-result (link-raw-artifacts->asm artifacts)))

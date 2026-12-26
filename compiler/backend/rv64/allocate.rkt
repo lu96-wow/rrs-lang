@@ -39,7 +39,7 @@
          racket/vector
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
          "../../abi/api.rkt"
-         "../rv64/target.rkt"
+         "target.rkt"
          "ir.rkt")
 
 ;; ---------------------------------------------------------------------------
@@ -174,7 +174,7 @@
 
 (define (analyze-pcode-liveness code)
   (unless (pcode? code)
-    (error 'rv64-prelayout "expected pcode, got ~s" code))
+    (error 'rv64-backend "expected pcode, got ~s" code))
   (define-values (items blocks-idx item-idx raw-label-node)
     (flatten-pcode code))
   (define n (vector-length items))
@@ -318,7 +318,7 @@
   (define npv (vector-length pvregs))
   (define avail (remove-duplicates available))
   (when (null? avail)
-    (error 'rv64-prelayout "no registers available for pcode allocation"))
+    (error 'rv64-backend "no registers available for pcode allocation"))
   (define k (length avail))
   (define graph (build-pcode-interference lv))
 
@@ -336,7 +336,7 @@
     (filter (lambda (pv) (hash-has-key? pv-index pv)) forced-slot-list))
   (for ([pv (in-list unspillable)])
     (when (member pv forced-slot-known)
-      (error 'rv64-prelayout
+      (error 'rv64-backend
              "unspillable virtual register ~s cannot have a forced slot home" pv)))
 
   (define unspillable-ids
@@ -405,7 +405,7 @@
     (unless (rec)
       (define names
         (for/list ([i (in-vector unspillable-ids)]) (pvreg-id (vector-ref pvregs i))))
-      (error 'rv64-prelayout
+      (error 'rv64-backend
              "cannot assign registers to unspillable virtual registers ~s with ~a available registers"
              names k))
     (for ([i (in-vector unspillable-ids)])

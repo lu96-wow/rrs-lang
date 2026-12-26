@@ -26,8 +26,8 @@
          "verify.rkt"
          "optimize.rkt"
          "liveness.rkt"
-         "../rv64-prelayout/rt-compile.rkt"
-         "../rv64-prelayout/image.rkt"
+         "../rv64/rt-compile.rkt"
+         "../rv64/image.rkt"
          "../rv64/artifact.rkt"
          "../rv64/link.rkt")
 
@@ -48,7 +48,7 @@
   (compile-rt-lir-prelayout-asm (prepare-lir lir)))
 
 (define (compile-rt-lir-image lir)
-  (prelayout-image-bytes (compile-rt-lir-asm lir)))
+  (rv64-image-bytes (compile-rt-lir-asm lir)))
 
 (define (compile-rt-typed-lir typed declared)
   (define-values (storage sdiags) (compute-storage-plan typed declared))
@@ -74,7 +74,7 @@
   asm)
 
 (define (compile-rt-typed-image typed declared)
-  (prelayout-image-bytes (compile-rt-typed-asm typed declared)))
+  (rv64-image-bytes (compile-rt-typed-asm typed declared)))
 
 (define (compile-rt-typed-interface typed declared)
   (define-values (_asm iface) (compile-rt-typed-asm+interface typed declared))

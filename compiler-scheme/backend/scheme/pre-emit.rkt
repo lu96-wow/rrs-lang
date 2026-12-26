@@ -23,8 +23,8 @@
          "../rv64/metadata.rkt"
          "../rv64/jump.rkt"
          "../rv64/asm.rkt"
-         "../../../compiler/backend/rv64-prelayout/ir.rkt"
-         "../../../compiler/backend/rv64-prelayout/convert.rkt"
+         "../../../compiler/backend/rv64/ir.rkt"
+         "../../../compiler/backend/rv64/convert.rkt"
          "lir.rkt"
          "pre-frame.rkt")
 

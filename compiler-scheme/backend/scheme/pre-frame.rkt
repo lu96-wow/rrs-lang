@@ -27,7 +27,7 @@
          "../scheme/analyzer.rkt"
          "../scheme/liveness.rkt"
          "../scheme/analyzer.rkt"
-         "../../../compiler/backend/rv64-prelayout/ir.rkt")
+         "../../../compiler/backend/rv64/ir.rkt")
 
 (struct sl-site-info (site label live-slots save-map kind) #:transparent)
 

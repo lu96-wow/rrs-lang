@@ -13,12 +13,12 @@
          check-layout-preserved)
 
 (require "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
-         "../rv64/target.rkt"
+         "target.rkt"
          "ir.rkt"
          "layout.rkt")
 
 (define (lower-error fmt . args)
-  (apply error 'rv64-prelayout fmt args))
+  (apply error 'rv64-backend fmt args))
 
 (define (lookup-home pv home-map)
   (define h (hash-ref home-map pv #f))

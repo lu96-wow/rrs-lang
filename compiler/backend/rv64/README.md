@@ -1,9 +1,9 @@
-# RV64 pre-layout / pre-RA relaxation layer
+# RV64 backend: pre-RA layout, relaxation, and home allocation
 
-This directory contains the replacement design for the RV64 control-transfer
-layer.  Layout and branch relaxation run **before** register allocation, so a
-long-branch scratch register is an ordinary short-lived virtual register rather
-than a globally reserved physical register (`t5`).
+This directory is the canonical RV64 backend implementation.  Layout and
+branch relaxation run **before** register allocation, so a long-branch scratch
+register is an ordinary short-lived virtual register rather than a globally
+reserved physical register (`t5`).
 
 ## Own IR instead of magic s-expressions
 
@@ -121,9 +121,9 @@ Key design points:
   without the old post-RA relax pass).
 
 Tests:
-- `compiler/tests/backend/rv64-prelayout-test.rkt`
-- `compiler/tests/backend/rv64-prelayout-alloc-test.rkt`
-- `compiler/tests/backend/rv64-prelayout-rt-test.rkt`
+- `compiler/tests/backend/rv64-layout-relax-test.rkt`
+- `compiler/tests/backend/rv64-alloc-test.rkt`
+- `compiler/tests/backend/rv64-rt-pipeline-test.rkt`
 
 ## Migration status
 
@@ -142,8 +142,9 @@ Key points of the completed migration:
 - Long-branch scratch/base operands are ordinary short-lived `pvreg`s colored
   by normal pcode allocation; no physical register is reserved for relaxation,
   and `t5` is allocatable again in all allocators.
-- The old post-RA relaxation pass (`compiler/backend/rv64/relax.rkt`) and its
-  dedicated `t5` reservation in `target.rkt` have been removed.
+- The old post-RA relaxation pass has been replaced by the pre-RA
+  `compiler/backend/rv64/relax.rkt`; the dedicated `t5` reservation in
+  `target.rkt` has been removed.
 - `compiler/backend/rv64/image.rkt` and `link.rkt` now use the final-form image
   flow (no relaxation stage).  All artifacts produced by rt/srt/scheme already
   contain final short/long control forms before register allocation.
@@ -161,6 +162,6 @@ Key points of the completed migration:
   (`0x80000000..0x82800000`); boot stack, segmented arena, runtime stack, and
   scheme semispaces were shifted above the image region accordingly.
 
-The legacy located-LIR/register-allocation/emission files have been removed
-from the backend; all production and test paths now use the pre-RA pipeline
-directly.
+The legacy located-LIR/register-allocation/emission files have been removed,
+and the pre-RA implementation now lives directly in `compiler/backend/rv64/`
+as the canonical backend; all production and test paths use it directly.

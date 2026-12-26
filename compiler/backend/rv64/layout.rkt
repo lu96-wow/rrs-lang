@@ -42,7 +42,7 @@
     (define start
       (hash-ref start-of seg
                 (lambda ()
-                  (error 'rv64-prelayout
+                  (error 'rv64-backend
                          "anchor ~s refers to unknown segment ~a" path seg))))
     (hash-set! h path (+ start off)))
   (for ([row (in-list (or (layout-externs measured) '()))])
@@ -57,7 +57,7 @@
     [else
      (define sz (pitem-size target it))
      (unless (exact-nonnegative-integer? sz)
-       (error 'rv64-prelayout "item has no fixed size: ~s" it))
+       (error 'rv64-backend "item has no fixed size: ~s" it))
      (list 'pad sz)]))
 
 (define (pcode->shadow-code target code)
@@ -81,7 +81,7 @@
                 #:when (eq? (segment-field seg 'kind) 'code))
       seg))
   (unless code-seg
-    (error 'rv64-prelayout "layout has no code segment"))
+    (error 'rv64-backend "layout has no code segment"))
   (define start (segment-field code-seg 'start))
   (define entries (list->vector (segment-items code-seg)))
   (define blocks (pcode-blocks code))
@@ -93,14 +93,14 @@
     (set! idx (+ idx (length (pblock-labels b))))
     (for ([_it (in-list (pblock-items b))] [ii (in-naturals)])
       (when (>= idx (vector-length entries))
-        (error 'rv64-prelayout
+        (error 'rv64-backend
                "layout code entries shorter than pre-RA code stream"))
       (define entry (vector-ref entries idx))
       (vector-set! (vector-ref item-addresses bi) ii
                    (+ start (cadr entry)))
       (set! idx (add1 idx))))
   (unless (= idx (vector-length entries))
-    (error 'rv64-prelayout
+    (error 'rv64-backend
            "layout code entries (~a) do not match pre-RA code items (~a)"
            (vector-length entries) idx))
   (layout-result (collect-external-positions measured) item-addresses))

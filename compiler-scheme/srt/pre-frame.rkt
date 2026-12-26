@@ -22,7 +22,7 @@
          "../../compiler/backend/rt/frame.rkt"
          "../../compiler/backend/rt/liveness.rkt"
          "../../compiler/backend/rt/analyzer.rkt"
-         "../../compiler/backend/rv64-prelayout/ir.rkt"
+         "../../compiler/backend/rv64/ir.rkt"
          "frame.rkt")
 
 (struct srt-pre-frame-plan

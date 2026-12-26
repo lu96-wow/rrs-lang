@@ -14,7 +14,7 @@
 (require rackunit
          racket/list
          racket/set
-         "../../backend/rv64-prelayout/main.rkt"
+         "../../backend/rv64/main.rkt"
          "../../backend/rv64/target.rkt"
          "../../backend/rt/liveness.rkt"
          "../../abi/api.rkt"
@@ -326,4 +326,4 @@
                                 (make-layout-spec 'boot))))
               '())
 
-(printf "tests/backend/rv64-prelayout-alloc: ok\n")
+(printf "tests/backend/rv64-alloc: ok\n")

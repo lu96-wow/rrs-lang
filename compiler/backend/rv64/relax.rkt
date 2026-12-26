@@ -16,13 +16,13 @@
 (provide relax-code
          (struct-out scratch-site))
 
-(require "../rv64/target.rkt"
+(require "target.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
          "ir.rkt"
          "layout.rkt")
 
 (define (relax-error fmt . args)
-  (apply error 'rv64-prelayout fmt args))
+  (apply error 'rv64-backend fmt args))
 
 ;; Enclosing location of a long-branch scratch request, so a backend factory
 ;; can bind the new pvreg to the owning function/instruction.

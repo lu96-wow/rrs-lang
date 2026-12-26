@@ -22,8 +22,8 @@
          "../../compiler/backend/rv64/jump.rkt"
          "../../compiler/backend/rv64/asm.rkt"
          "../../compiler/backend/rv64/metadata.rkt"
-         "../../compiler/backend/rv64-prelayout/ir.rkt"
-         "../../compiler/backend/rv64-prelayout/convert.rkt"
+         "../../compiler/backend/rv64/ir.rkt"
+         "../../compiler/backend/rv64/convert.rkt"
          "frame.rkt"
          "pre-frame.rkt")
 

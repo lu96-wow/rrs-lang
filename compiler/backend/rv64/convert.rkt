@@ -27,7 +27,7 @@
 (define (path-or-error target item)
   (define p (normalize-path target))
   (unless p
-    (error 'rv64-prelayout "invalid control target ~s in item ~s" target item))
+    (error 'rv64-backend "invalid control target ~s in item ~s" target item))
   p)
 
 (define (external-item->pitem item)

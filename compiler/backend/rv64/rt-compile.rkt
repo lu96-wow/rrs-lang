@@ -22,8 +22,8 @@
          "../../lang/rt/diagnostic.rkt"
          "../rt/ir.rkt"
          "../rt/liveness.rkt"
-         "../rv64/asm.rkt"
-         "../rv64/target.rkt"
+         "asm.rkt"
+         "target.rkt"
          "../../../refs/racket-s-compiler/riscv/riscv-compiler/api.rkt"
          "ir.rkt"
          "layout.rkt"
@@ -193,4 +193,4 @@
   asm)
 
 (define (compile-rt-lir-prelayout-image lir)
-  (prelayout-image-bytes (compile-rt-lir-prelayout-asm lir)))
+  (rv64-image-bytes (compile-rt-lir-prelayout-asm lir)))

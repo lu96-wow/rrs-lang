@@ -30,9 +30,9 @@
          "../../backend/rt/ir.rkt"
          "../../backend/rt/verify.rkt"
          "../../backend/rt/optimize.rkt"
-         "../../backend/rv64-prelayout/rt-compile.rkt"
-         "../../backend/rv64-prelayout/allocate.rkt"
-         "../../backend/rv64-prelayout/image.rkt")
+         "../../backend/rv64/rt-compile.rkt"
+         "../../backend/rv64/allocate.rkt"
+         "../../backend/rv64/image.rkt")
 
 (define (lower-source src)
   (define forms (read-program-string src '<prelayout-rt-test>))
@@ -96,7 +96,7 @@
 ;; End-to-end execution checks under QEMU.
 (define qemu (find-executable-path "qemu-system-riscv64"))
 (unless qemu
-  (printf "tests/backend/rv64-prelayout-rt: qemu checks skipped (qemu-system-riscv64 not found)\n")
+  (printf "tests/backend/rv64-rt-pipeline: qemu checks skipped (qemu-system-riscv64 not found)\n")
   (exit 0))
 
 (define (run-exit src expected who)
@@ -171,4 +171,4 @@
     (entry main))"
  5 "indirect lambda-ptr tail recursion")
 
-(printf "tests/backend/rv64-prelayout-rt: ok\n")
+(printf "tests/backend/rv64-rt-pipeline: ok\n")
